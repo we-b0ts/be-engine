@@ -37,7 +37,12 @@ impl GlobalDocumentPolicy {
 
 impl DocumentPolicy for GlobalDocumentPolicy {
     fn may_compare_unclaimed(&self) -> bool {
-        policy(&self.owner).auth_matcher().is_some()
+        let plan = policy(&self.owner);
+        plan.infers_positional_identities() || plan.auth_matcher().is_some()
+    }
+
+    fn infers_positional_identities(&self) -> bool {
+        policy(&self.owner).infers_positional_identities()
     }
 
     fn authenticated_paths(
@@ -235,10 +240,8 @@ impl PreparedDocumentComparison for PreparedFields {
     ) -> Result<Comparison> {
         if let Some(json) = &self.json {
             let base = crate::value_contract::execution_context();
-            let auth = traffic_policy_value::auth::Metadata::new(
-                base.metadata,
-                policy(&self.owner).auth_matcher(),
-            );
+            let auth =
+                traffic_policy_value::auth::Metadata::for_plan(base.metadata, policy(&self.owner));
             let context = traffic_policy_execution::ExecutionContext {
                 metadata: auth.rules(),
                 ..base

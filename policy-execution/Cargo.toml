@@ -8,6 +8,7 @@ test-support = []
 
 [dependencies]
 anyhow = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 traffic-contract = { workspace = true }
 traffic-policy-value = { workspace = true }

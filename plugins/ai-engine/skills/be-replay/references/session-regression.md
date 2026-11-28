@@ -113,13 +113,15 @@ to read the full list when the handoff contains only the count.
 | `dispatch_required` | Launch every assignment without an `agent_handle` in parallel and register the handles. |
 | `worker_status_required` | Query the agent runtime for the registered handles and report their actual state. |
 | `implementation_required` | Follow the registered implementers and submit sequence confirmations, fixes, and rule plans as they arrive. |
+| `policy_correction_required` | Correct the Target behavior or apply an explicit policy for rejected automatic strategies, then run Replay again. |
 | `advance_required` | Start a full Replay with `action.command`. |
 | `wait_required` | Follow the active Replay or outstanding assignments and refresh `status`. |
 | `complete` | The candidate passed full Replay and required API work is complete. [Pre-final validation and Replay](coordinator.md#pre-final-validation-and-replay) |
 
 The engine checks that `.traffic-e2e/project.yaml`, `.traffic-e2e/apis.yaml`,
-and the effective policy are committed before `run`, `plan`, and candidate
-publication. Paths in `action.details.files` are relative to the Target root.
+the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
+before `run`, `plan`, and candidate publication. Paths in
+`action.details.files` are relative to the Target root.
 
 An eligible committed engine revision can qualify for a retry on the same
 Target code, including configuration-only commits. Follow the current
@@ -132,8 +134,9 @@ fresh attempt. The retry identity follows the committed engine revision.
 `dispatch_task` and `await_delivery` use `action.details.task` for the
 `task_id`, `role`, `requirement`, and task-specific context. The requirement
 is `api_grouping_required` for new API groupings, `ownership_required` for
-an unowned failed sequence, `lookahead_ownership_required` for outstanding
-window ownership, or `integration_required` for a candidate.
+an unowned failed sequence, `policy_review_required` for new inferred
+strategies, `lookahead_ownership_required` for outstanding window ownership,
+or `integration_required` for a candidate.
 
 At `dispatch_task`, launch the named role through the agent runtime and pass
 its task context. Ask the agent to load `be-replay` for its assigned role.
@@ -151,7 +154,7 @@ When the runtime returns the handle, register it with
 
 The engine then returns `await_delivery` with the registered `agent_handle`.
 Follow that handle through the runtime. Submit the agent's returned artifact
-with the current task and handle. Grouping and ownership use
+with the current task and handle. Grouping, ownership, and policy review use
 `be-replay plan --findings FILE`. Candidates use `be-replay report --file FILE`.
 When the runtime confirms an agent exited without delivering, submit
 the same `task_dispatch` receipt with `state: exited` to make dispatch
@@ -260,6 +263,39 @@ Use `api:/case/pattern` with the catalog group, `job:NAME` with its
 implementation group, or `startup` or `shutdown` with the corresponding
 group. Group names use 1–128 ASCII letters, digits, periods, underscores,
 or hyphens.
+
+### Review automatic strategies
+
+Dispatch `policy_review_required` at the first mismatch when Replay has new
+strategies to review, or when all events have matched. The task provides a
+local `inference_file`, its `evidence` digest, and `pending_indices` into
+the file's `entries` array. Only the supplied indices require a decision.
+When `ownership_required` is true, the same analyst can also return the
+failed event's ownership.
+
+After the attempt finalizes, refresh `status` and submit the findings with
+`be-replay plan --findings FILE`. If the evidence changes during
+finalization, have the analyst confirm the entries in the finalized file.
+Copy the current digest into `policy_review.evidence`. List rejected
+zero-based indices under `rejected`, or send an empty list to approve all
+pending strategies.
+
+```json
+{
+  "task_id": "policy-review-task-id-from-status",
+  "agent_handle": "agent-d4e5f6",
+  "policy_review": {
+    "evidence": "digest-from-status",
+    "rejected": []
+  }
+}
+```
+
+The engine writes accepted strategies to `.traffic-e2e/policy-reviewed.yaml`.
+Commit any updates when `configuration_commit_required` lists the file.
+Its tracked descriptors let subsequent attempts skip the same reviews.
+Keep runtime rules and corrections in the policy selected by
+`project.policy`. [Rule corrections](rule-policy.md)
 
 ### Lookahead ownership
 

@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use traffic_contract::compare::Field;
 use traffic_contract::rule::FieldContract;
-use traffic_policy_value::fields::SelectedGlobalField;
+use traffic_policy_value::fields::{FieldOrigin, SelectedGlobalField};
 
 type Owners<'a> = BTreeMap<String, Vec<&'a FieldContract>>;
 
@@ -21,6 +21,20 @@ pub(super) fn append<'a>(
         index(&mut owners, source, field.pointer, field.contract);
     }
     for selected in selected {
+        if selected.origin == FieldOrigin::Inferred
+            && (owners.contains_key(&selected.pointer)
+                || selected.pointer.match_indices('/').any(|(index, _)| {
+                    owners
+                        .get(&selected.pointer[..index])
+                        .is_some_and(|contracts| {
+                            contracts
+                                .iter()
+                                .any(|contract| matches!(contract, FieldContract::Exact))
+                        })
+                }))
+        {
+            continue;
+        }
         // Compatible contextual clocks still compose in the comparator.
         // Only an identical complete declaration at every existing owner
         // removes the duplicate; original field and rule order stay intact.

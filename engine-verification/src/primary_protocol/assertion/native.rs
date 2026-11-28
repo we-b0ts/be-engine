@@ -12,9 +12,9 @@ use std::{
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::policy::native::{BodyCodec, BodyField, BodySelector, GeneratedResponse, NativeEffect};
+use crate::policy::native::{BodyCodec, GeneratedResponse, NativeEffect};
 use crate::policy::runtime::native_crypto_key::EncryptionKeySnapshot;
-use crate::policy::{CompiledNativeRule, CompiledPolicy, CompiledRule, FieldContract};
+use crate::policy::{CompiledNativeRule, CompiledPolicy, CompiledRule};
 use crate::value_contract::json::{
     self, AnchorClocks, Comparison, Field, LeafContext, LeafObservations, NativeField,
     NonceIdentity, VerifiedField,
@@ -39,8 +39,6 @@ pub struct NativeResponseContext {
     generated: Vec<GeneratedField>,
     jwt: Vec<JwtField>,
     header_jwt: Vec<JwtField>,
-    fields: Vec<(String, String, FieldContract)>,
-    joined: Vec<(String, String, String)>,
     codec: Option<crate::policy::Codec>,
     codec_ids: Vec<String>,
 }
@@ -104,8 +102,6 @@ impl NativeResponseContext {
             generated: vec![],
             jwt: vec![],
             header_jwt: vec![],
-            fields: vec![],
-            joined: vec![],
             codec: None,
             codec_ids: vec![],
         };
@@ -163,28 +159,6 @@ impl NativeResponseContext {
                 }
                 NativeEffect::ResponseBody(effect) if effect.codec == BodyCodec::Json => {
                     output.add_codec(crate::policy::Codec::Json)?;
-                    for value in &effect.fields {
-                        match &value.contract {
-                            BodyField::Unordered {
-                                selector: BodySelector::Json { pointer },
-                            } => output.fields.push((
-                                rule.id.clone(),
-                                pointer.clone(),
-                                FieldContract::Unordered,
-                            )),
-                            BodyField::JoinedString {
-                                selector: BodySelector::Json { pointer },
-                                separator,
-                            } => output.joined.push((
-                                rule.id.clone(),
-                                pointer.clone(),
-                                separator.clone(),
-                            )),
-                            _ => {
-                                anyhow::bail!("native JSON body contains another codec's selector")
-                            }
-                        }
-                    }
                 }
                 NativeEffect::ResponseBody(effect) if effect.codec == BodyCodec::Protobuf => {
                     output.add_codec(
@@ -192,32 +166,6 @@ impl NativeResponseContext {
                             .value_codec(traffic_extensions::codecs())?
                             .context("native Protobuf codec is absent")?,
                     )?;
-                    for value in &effect.fields {
-                        let (selector, unordered, separator) = match &value.contract {
-                            BodyField::Unordered { selector } => (selector, true, None),
-                            BodyField::JoinedString {
-                                selector,
-                                separator,
-                            } => (selector, false, Some(separator)),
-                            _ => anyhow::bail!("Protobuf body cannot own a package timestamp"),
-                        };
-                        let BodySelector::Protobuf { alias, .. } = selector else {
-                            anyhow::bail!("Protobuf body requires a typed wire selector")
-                        };
-                        if unordered {
-                            output.fields.push((
-                                rule.id.clone(),
-                                alias.clone(),
-                                FieldContract::Unordered,
-                            ));
-                        } else {
-                            output.joined.push((
-                                rule.id.clone(),
-                                format!("{alias}/*"),
-                                separator.unwrap().clone(),
-                            ));
-                        }
-                    }
                 }
                 _ => (),
             }
@@ -275,11 +223,9 @@ impl NativeResponseContext {
         let source = crate::value_codec::CodecView::decode(&codec, source)?;
         let target = crate::value_codec::CodecView::decode(&codec, target)?;
         let mut paths = self
-            .fields
+            .generated
             .iter()
-            .map(|(_, pointer, _)| pointer.clone())
-            .chain(self.joined.iter().map(|(_, pointer, _)| pointer.clone()))
-            .chain(self.generated.iter().map(|field| field.pointer.clone()))
+            .map(|field| field.pointer.clone())
             .chain(self.jwt.iter().flat_map(|field| {
                 std::iter::once(field.rule.pointer.clone())
                     .chain(field.rule.companion_pointers().map(str::to_owned))
@@ -320,13 +266,17 @@ impl NativeResponseContext {
                 .into_iter()
                 .chain(paths.iter().cloned())
                 .collect::<Vec<_>>();
-        self.compare_values_global(
-            &source.comparison_value(&source_paths),
-            &target.comparison_value(&target_paths),
+        let positional =
+            global.is_some_and(crate::policy::CompiledJsonPolicy::infers_positional_identities);
+        let mut compared = self.compare_values_global(
+            &serde_json::to_value(source.logical_positional_view(&source_paths, positional))?,
+            &serde_json::to_value(target.logical_positional_view(&target_paths, positional))?,
             rules,
             global,
             clocks,
-        )
+        )?;
+        compared.scope_codec_positions(&source);
+        Ok(compared)
     }
 
     pub fn compare_encoded_source_coverage(
@@ -340,11 +290,7 @@ impl NativeResponseContext {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.generated.is_empty()
-            && self.jwt.is_empty()
-            && self.fields.is_empty()
-            && self.joined.is_empty()
-            && self.codec.is_none()
+        self.generated.is_empty() && self.jwt.is_empty() && self.codec.is_none()
     }
 
     pub fn rule_ids(&self) -> Vec<String> {
@@ -352,8 +298,6 @@ impl NativeResponseContext {
             .iter()
             .map(|field| field.id.clone())
             .chain(self.jwt.iter().map(|field| field.id.clone()))
-            .chain(self.fields.iter().map(|(id, _, _)| id.clone()))
-            .chain(self.joined.iter().map(|(id, _, _)| id.clone()))
             .chain(self.codec_ids.iter().cloned())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -437,11 +381,6 @@ impl NativeResponseContext {
                     })
             })
             .collect::<Vec<_>>();
-        fields.extend(self.fields.iter().map(|(id, pointer, contract)| Field {
-            rule_id: id,
-            pointer,
-            contract,
-        }));
         let native_owned = fields
             .iter()
             .map(|field| field.pointer)
@@ -451,7 +390,6 @@ impl NativeResponseContext {
                     .chain(field.rule.companion_pointers())
                     .chain(field.rule.ttl.iter().map(String::as_str))
             }))
-            .chain(self.joined.iter().map(|(_, pointer, _)| pointer.as_str()))
             .map(|pattern| crate::value_contract::delivery::select(pattern, source))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
@@ -460,7 +398,7 @@ impl NativeResponseContext {
         for selected in &global_fields {
             let pointer = &selected.pointer;
             let contract = &selected.contract;
-            if selected.rule_id == crate::value_contract::time::automatic::RULE_ID
+            if selected.origin == traffic_policy_value::fields::FieldOrigin::Inferred
                 && native_owned.contains(pointer)
             {
                 continue;
@@ -553,6 +491,7 @@ impl NativeResponseContext {
                                 )
                                 .chain(validated.nonces.iter().map(|nonce| {
                                     crate::value_contract::identities::IdentityPair {
+                                        position: None,
                                         source: serde_json::to_string(&nonce.source)
                                             .expect("validated nonce string"),
                                         target: serde_json::to_string(&nonce.target)
@@ -583,23 +522,6 @@ impl NativeResponseContext {
                 ));
             }
         }
-        for (id, pointer, separator) in &self.joined {
-            callbacks.push((
-                id,
-                pointer,
-                Box::new(move |context| {
-                    let (Some(source), Some(target)) =
-                        (context.source.as_str(), context.target.as_str())
-                    else {
-                        return Err("joined collection requires two strings".into());
-                    };
-                    if !super::joined_string::equal(source, target, separator) {
-                        return Err("joined multiset changed".into());
-                    }
-                    Ok(LeafObservations::default())
-                }),
-            ));
-        }
         let mut verified = callbacks
             .iter()
             .map(|(id, pointer, verifier)| VerifiedField {
@@ -614,10 +536,12 @@ impl NativeResponseContext {
         if let Some(checks) = &protocol_checks {
             verified.extend(checks.fields());
         }
-        let metadata = traffic_policy_value::auth::Metadata::new(
-            &json::PolicyMetadata,
-            global.and_then(crate::policy::CompiledJsonPolicy::auth_matcher),
-        );
+        let metadata = match global {
+            Some(plan) => {
+                traffic_policy_value::auth::Metadata::for_plan(&json::PolicyMetadata, plan)
+            }
+            None => traffic_policy_value::auth::Metadata::new(&json::PolicyMetadata, None),
+        };
         let mut result = json::compare_with_verified_metadata(
             source,
             target,

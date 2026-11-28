@@ -132,34 +132,4 @@ mod tests {
         assert_eq!(compared.differences.len(), 1);
         assert_eq!(compared.differences[0].pointer, "/a~1~0/0");
     }
-
-    #[test]
-    fn unordered_pairs_keep_both_child_paths_during_structural_descent() {
-        let source = serde_json::from_value(json!({"rows":[{"a/~":[1]}, {"a/~":[2]}]})).unwrap();
-        let target = serde_json::from_value(json!({"rows":[{"a/~":[2]}, {"a/~":[1]}]})).unwrap();
-        let fields = [
-            Field {
-                rule_id: "rows",
-                pointer: "/rows",
-                contract: &FieldContract::Unordered,
-            },
-            Field {
-                rule_id: "nested-exact",
-                pointer: "/rows/*/a~1~0/0",
-                contract: &FieldContract::Exact,
-            },
-        ];
-        let compared = compare_logical_all(
-            &source,
-            &target,
-            &fields,
-            &[],
-            &[],
-            AnchorClocks::default(),
-            &[],
-            &RegisteredRules(traffic_extensions::policies()),
-        );
-        assert!(compared.passed(), "{:?}", compared.differences);
-        assert!(compared.evaluated.contains("nested-exact"));
-    }
 }

@@ -14,7 +14,6 @@ json:
     /headers/id: {kind: identity, formats: [uuid]}
     /properties/correlation_id: {kind: identity, formats: [uuid]}
     /timestamp: {kind: time, formats: [unix_seconds, unix_milliseconds]}
-    /items: {kind: unordered}
 ```
 
 The engine detects complete JSON values in supported Redis value positions,

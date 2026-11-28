@@ -13,6 +13,12 @@ pub trait RuleMetadata {
     fn accepts_exact_time(&self, _rule: &str) -> bool {
         false
     }
+    fn infers_positional_identities(&self) -> bool {
+        false
+    }
+    fn requires_unselected_text_authentication(&self, _value: &str) -> bool {
+        false
+    }
     fn compare_unselected_text(
         &self,
         _source: &str,

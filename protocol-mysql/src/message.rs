@@ -90,6 +90,14 @@ impl ProtocolMessage for RequestMessage {
         Some(&self.command)
     }
 
+    fn position_context(&self, projected: &ProjectedMessage) -> Result<String> {
+        traffic_contract::fingerprint::digest("mysql-statement-positions/v1", &projected.structure)
+    }
+
+    fn position_kind(&self) -> &'static str {
+        "mysql.request"
+    }
+
     fn project(&self) -> Result<ProjectedMessage> {
         ensure!(
             !matches!(

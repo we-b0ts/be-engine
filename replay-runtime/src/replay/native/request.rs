@@ -155,7 +155,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         );
         self.diagnostics = diagnostics.into_inner();
         let selected = selected?;
-        let selected = match selected {
+        let mut selected = match selected {
             Selection::Matched(selected) => selected,
             Selection::LaneBlocked { blocker, .. } => {
                 return Err(Rejected {
@@ -187,6 +187,11 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             }
         };
         let index = selected.index;
+        selected.comparison.inferences.scope(
+            None,
+            Some(self.protocol.as_str()),
+            native.recorded_sequence(index),
+        );
         let request_identity = identity(
             native.contracts.as_ref(),
             native,

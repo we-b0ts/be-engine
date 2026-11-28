@@ -1,8 +1,14 @@
-//! Recognize standard textual timestamp grammar from the Source value alone.
+//! Recognize standard timestamp representations from the Source.
 use super::*;
 
+pub const DEFAULT_EPOCH_WINDOW_DAYS: u32 = 90;
+
 pub fn recognize_timestamp(source: &Value, default_utc_offset: &str) -> Option<TimeContract> {
-    let format = timestamp_format(source.as_str()?)?;
+    recognize_timestamp_text(source.as_str()?, default_utc_offset)
+}
+
+pub fn recognize_timestamp_text(text: &str, default_utc_offset: &str) -> Option<TimeContract> {
+    let format = timestamp_format(text)?;
     let utc_offset = matches!(
         format,
         TimestampFormat::Iso8601Naive
@@ -10,20 +16,56 @@ pub fn recognize_timestamp(source: &Value, default_utc_offset: &str) -> Option<T
             | TimestampFormat::CalendarDate
     )
     .then(|| default_utc_offset.to_owned());
-    let contract = TimeContract {
+    let contract = observation_time(format, utc_offset);
+    parse_time_value(&Value::String(text.to_owned()), &contract).ok()?;
+    Some(contract)
+}
+
+/// Choose the only unit that places the integer near the recorded event.
+pub fn recognize_epoch(value: i128, observed: i128, window_days: u32) -> Option<TimeContract> {
+    let window = u128::from(window_days) * 86_400 * 1_000_000_000;
+    let mut units = [
+        (TimestampFormat::UnixSeconds, 1_000_000_000),
+        (TimestampFormat::UnixMilliseconds, 1_000_000),
+        (TimestampFormat::UnixMicroseconds, 1_000),
+        (TimestampFormat::UnixNanoseconds, 1),
+    ]
+    .into_iter()
+    .filter(|&(_, unit)| {
+        value
+            .checked_mul(unit)
+            .is_some_and(|nanos| nanos.abs_diff(observed) <= window)
+    });
+    let (format, _) = units.next()?;
+    units
+        .next()
+        .is_none()
+        .then(|| observation_time(format, None))
+}
+
+fn observation_time(format: TimestampFormat, utc_offset: Option<String>) -> TimeContract {
+    TimeContract {
         format,
         relation: TimeRelation::PreserveOffset,
         anchor: TimeAnchor::Observation,
         utc_offset,
         clock_group: None,
         clock_scope: ClockScope::default(),
-    };
-    parse_time_value(source, &contract).ok()?;
-    Some(contract)
+    }
 }
 
 pub fn timestamp_format(text: &str) -> Option<TimestampFormat> {
     let bytes = text.as_bytes();
+    if bytes.len() == 16
+        && bytes[8] == b'T'
+        && bytes[15] == b'Z'
+        && bytes[..8]
+            .iter()
+            .chain(&bytes[9..15])
+            .all(u8::is_ascii_digit)
+    {
+        return Some(TimestampFormat::AmzDate);
+    }
     if !(10..=35).contains(&bytes.len())
         || !bytes[..10]
             .iter()

@@ -263,8 +263,9 @@ pub fn native_field_claims(rule: &NativeRule) -> Vec<NativeFieldClaim> {
         NativeEffect::ResponseBody(effect) => {
             for field in &effect.fields {
                 let (location, collection) = match &field.contract {
-                    BodyField::Unordered { selector } => (body_location(selector), true),
-                    BodyField::JoinedString { selector, .. } => (body_location(selector), false),
+                    BodyField::Protobuf { .. }
+                    | BodyField::Unordered { .. }
+                    | BodyField::JoinedString { .. } => continue,
                     BodyField::Timestamp { part, element, .. } => (
                         OwnedLocation::Docx {
                             part: part.clone(),
@@ -375,18 +376,5 @@ fn redis_argument(operation: &str, index: usize) -> NativeOwnedSlot {
 fn json(pointer: &str) -> OwnedLocation {
     OwnedLocation::JsonPointer {
         pointer: pointer.into(),
-    }
-}
-
-fn body_location(selector: &BodySelector) -> OwnedLocation {
-    match selector {
-        BodySelector::Json { pointer } => json(pointer),
-        BodySelector::Protobuf { field_path, .. } => OwnedLocation::Protobuf {
-            field_path: field_path.clone(),
-            element: None,
-        },
-        BodySelector::Hessian2 { value_path, .. } => OwnedLocation::Hessian2 {
-            value_path: value_path.clone(),
-        },
     }
 }

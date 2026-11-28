@@ -20,6 +20,7 @@ use crate::{
     round::{Recording, Repository, Round, RoundLock},
 };
 
+use super::policy_review::PendingReview;
 use super::status::{attempt_action, configuration_action, mismatch_sequence, round_status};
 
 pub(super) async fn replay(
@@ -71,6 +72,10 @@ pub(super) async fn replay(
     ensure!(
         action.task.is_none(),
         "complete the current delegated task before Replay; inspect status"
+    );
+    ensure!(
+        kind != Some("policy_correction_required"),
+        "correct the rejected Replay strategies before verifying the candidate again"
     );
     if let Some(candidate) = current
         .attempt
@@ -160,6 +165,43 @@ pub(super) fn plan(
     round.workflow.require_task_delivery(&task, &binding)?;
     if let Some(max_implementers) = max_implementers {
         round.workflow.set_max_implementers(max_implementers)?;
+    }
+    if let Some(submission) = plan.policy_review {
+        ensure!(
+            task.is_policy_review() && plan.apis.is_none() && plan.lookahead.is_none(),
+            "policy review belongs to the current analysis task"
+        );
+        ensure!(
+            matches!(
+                current.state,
+                E2eEventSessionState::Failed | E2eEventSessionState::Passed
+            ),
+            "submit reviewed strategies after Replay finalizes"
+        );
+        let attempt = current
+            .attempt
+            .as_ref()
+            .context("policy review has no Replay attempt")?;
+        let pending = PendingReview::load(&repo.root, attempt, false)?
+            .context("no new automatic strategies remain to review")?;
+        let reviewed = pending.prepare(&submission)?;
+        if let Some(mut owner) = plan.ownership {
+            ensure!(
+                round.ungrouped_apis() == 0 && failed_sequence(&current) == Some(owner.seq),
+                "ownership must describe the current failed sequence"
+            );
+            owner.resolve_api(&repo.root)?;
+            round.workflow.set_owner(owner, &repo.head)?;
+            repo.reserve_worktrees(&lock, &mut round)?;
+        }
+        round
+            .workflow
+            .record_policy_review(attempt, reviewed.rejected_count());
+        // Persist rejected strategies before publishing reusable approvals.
+        let round = repo.save_round(&lock, round)?;
+        repo.check_checkout(&lock)?;
+        reviewed.publish(&repo.root)?;
+        return print_action(&repo, &round, &recording, &current, pretty);
     }
     let catalog = match (plan.apis, plan.ownership, plan.lookahead) {
         (Some(apis), None, None) => {

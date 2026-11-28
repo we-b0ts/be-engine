@@ -26,6 +26,11 @@ pub fn value_capability_support(
     capability: CapabilityId,
 ) -> CapabilitySupport {
     use CapabilitySupport::{Supported, Unsupported};
+    if capability == CapabilityId::Unordered {
+        return Unsupported {
+            reason: "unordered value policies were retired; preserve Source order in Target with brz-collections",
+        };
+    }
     let ValueCoordinate {
         protocol,
         role,

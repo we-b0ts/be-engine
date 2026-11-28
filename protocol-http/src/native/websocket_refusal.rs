@@ -85,6 +85,14 @@ struct WebSocketOffer {
 }
 
 impl ProtocolMessage for WebSocketOffer {
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.request.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.request.position_kind()
+    }
+
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         self.alternative
             .as_deref()

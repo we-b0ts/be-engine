@@ -81,7 +81,7 @@ fn removing_policy_registration_removes_context_diagnostics() {
     assert!(
         installed
             .iter()
-            .any(|finding| finding.policy == "unordered")
+            .all(|finding| finding.policy != "unordered")
     );
     assert!(
         installed

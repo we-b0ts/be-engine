@@ -17,6 +17,7 @@ signatures:
   unused:
     kind: jwt
     algorithm: HS512
+    infer: false
     key: {kind: target_file, path: /absent-signature-registry-fixture.env, field: UNUSED}
 json:
   fields:

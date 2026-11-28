@@ -10,12 +10,7 @@ pub(super) fn analyze(input: &AnalysisInput<'_>) -> Result<Vec<Finding>> {
     }
     let source = serde_json::to_value(pair.source)?;
     let target = serde_json::to_value(pair.target)?;
-    let offset = input
-        .facts
-        .pointer("/settings/time/default_utc_offset")
-        .and_then(Value::as_str)
-        .unwrap_or("+08:00");
-    if let Some(config) = traffic_time::declaration::recognize_timestamp(&source, offset) {
+    if let Some(config) = infer_source(pair.source, input.facts) {
         let automatic = Configuration {
             config,
             clock: "observation".into(),
@@ -29,6 +24,7 @@ pub(super) fn analyze(input: &AnalysisInput<'_>) -> Result<Vec<Finding>> {
     }
     let formats: &[TimestampFormat] = if source.is_number() && target.is_number() {
         match source.as_i64().unwrap_or(0) {
+            946_684_800_000_000_000.. => &[TimestampFormat::UnixNanoseconds],
             946_684_800_000_000.. => &[TimestampFormat::UnixMicroseconds],
             946_684_800_000.. => &[TimestampFormat::UnixMilliseconds],
             946_684_800.. => &[TimestampFormat::UnixSeconds],

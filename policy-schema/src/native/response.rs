@@ -221,6 +221,14 @@ pub enum BodyCodec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BodyField {
+    /// A typed field projection. Repeated elements retain their wire order.
+    Protobuf {
+        field_path: Vec<u32>,
+        alias: String,
+        field_type: crate::ProtobufType,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        repeated: bool,
+    },
     Unordered {
         selector: BodySelector,
     },
@@ -309,23 +317,19 @@ impl BodyEffect {
             BodyCodec::Protobuf => {
                 let mut fields = BTreeMap::new();
                 for value in &self.fields {
-                    let selector = match &value.contract {
-                        BodyField::Unordered { selector }
-                        | BodyField::JoinedString { selector, .. } => selector,
-                        _ => anyhow::bail!("Protobuf body requires a field selector"),
-                    };
-                    let BodySelector::Protobuf {
+                    let BodyField::Protobuf {
                         field_path,
                         alias,
-                        element_type,
-                    } = selector
+                        field_type,
+                        repeated,
+                    } = &value.contract
                     else {
                         anyhow::bail!("Protobuf body requires a typed wire binding")
                     };
                     let field = ProtobufField {
                         field_path: field_path.clone(),
-                        field_type: (*element_type).into(),
-                        repeated: true,
+                        field_type: *field_type,
+                        repeated: *repeated,
                     };
                     anyhow::ensure!(
                         fields.insert(alias.clone(), field).is_none(),

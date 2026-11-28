@@ -524,7 +524,7 @@ pub struct ResponseField {
 
 pub fn validate_response_rules(
     rules: &ResponseRules,
-    policies: &traffic_policy::PolicyRegistry,
+    _policies: &traffic_policy::PolicyRegistry,
 ) -> Result<()> {
     let unordered = rules
         .json
@@ -533,10 +533,7 @@ pub fn validate_response_rules(
         .chain(rules.protobuf.values().map(|rules| rules.unordered.len()))
         .chain(rules.hessian2.values().map(|rules| rules.unordered.len()))
         .sum::<usize>();
-    if unordered > 0 {
-        policies.prepare("unordered", &traffic_value::Value::Null)?;
-    }
-    let separators = rules
+    let mut separators = rules
         .json
         .values()
         .flat_map(|rules| {
@@ -557,10 +554,10 @@ pub fn validate_response_rules(
                 .iter()
                 .map(|field| &field.separator)
         }));
-    for separator in separators {
-        let options = serde_json::from_value(serde_json::json!({"separator":separator}))?;
-        policies.prepare("unordered-joined-string", &options)?;
-    }
+    ensure!(
+        unordered == 0 && separators.next().is_none(),
+        "unordered response policies were retired; preserve Source order in Target with brz-collections"
+    );
     super::response_headers::validate(&rules.headers)?;
     let mut locations = Vec::new();
     validate_json_rule_map(&rules.json, &mut locations)?;

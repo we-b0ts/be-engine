@@ -810,7 +810,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 }
                 let request::ResponsePlan {
                     output: response,
-                    comparison,
+                    mut comparison,
                     identity,
                 } = response;
                 let response = framer.prepare_output(response)?;
@@ -822,6 +822,11 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 // under the same lock a waiting request uses to select its event.
                 matched.ticket.try_publish_wire()?;
                 let contracts = state.native.contracts.clone();
+                comparison.inferences.scope(
+                    None,
+                    Some(self.protocol.as_str()),
+                    state.native.recorded_sequence(matched.index),
+                );
                 match state
                     .native
                     .core

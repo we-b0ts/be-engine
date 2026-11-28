@@ -30,13 +30,13 @@ Null is exact and creates no timestamp or identity observation. Unselected JSON
 fields, array contents and native HTTP endpoint, method, query, headers and finite
 exchange consumption keep their existing comparisons.
 
-Time and array ordering use the same global section:
+Time format exceptions use the global field map. Preserve Source array order
+in Target code using `brz-collections`.
 
 ```yaml
 json:
   fields:
     /requested_at: {kind: time, formats: [unix_seconds]}
-    /tools: {kind: unordered}
 ```
 
 Use unified `rule plan --file ... --evidence ...` and `rule apply`. The transaction

@@ -148,6 +148,14 @@ impl ProtocolMessage for RequestMessage {
         self.project_request(RequestView::Match)
     }
 
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        Ok(Some(vec!["/body".into()]))
+    }
+
+    fn position_kind(&self) -> &'static str {
+        "http.request"
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
         self.request_locations(selector, RequestView::Match)
     }

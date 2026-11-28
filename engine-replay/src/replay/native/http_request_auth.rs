@@ -49,9 +49,12 @@ impl NativeRequestFallback for Fallback {
         if presigned {
             // A presigned request covers the complete URI, including its other
             // query values. Interpret its signature fields as a single group.
-            if let Some(compared) =
+            if let Some(mut compared) =
                 self.compare_values(&source_uri, &target_uri, Carrier::Value, clocks)
             {
+                compared
+                    .inferences
+                    .scope(Some("http"), Some("/uri/query"), None);
                 result.merge_and_validate(compared);
                 unmatched.retain(|location| !location.starts_with(QUERY));
             }
@@ -86,6 +89,7 @@ impl Fallback {
         let target = std::str::from_utf8(&target.values.get(location)?.bytes).ok()?;
         let mut result = self.compare_values(source, target, carrier, clocks)?;
         result.scope_observations(location);
+        result.inferences.scope(Some("http"), Some(location), None);
         Some(result)
     }
 
@@ -107,7 +111,7 @@ impl Fallback {
             pointer: "",
             verifier: &verify,
         };
-        let result = compare::compare_with_verified(
+        let mut result = compare::compare_with_verified(
             &Value::String(source.to_owned()),
             &Value::String(target.to_owned()),
             &[],
@@ -115,7 +119,11 @@ impl Fallback {
             &[field],
             clocks,
         );
-        result.passed().then_some(result)
+        if !result.passed() {
+            return None;
+        }
+        result.inferences.record(RULE_ID, "");
+        Some(result)
     }
 }
 

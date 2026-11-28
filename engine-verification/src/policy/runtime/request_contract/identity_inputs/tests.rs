@@ -36,6 +36,7 @@ fn owner(uri: &str, body: Option<Value>, prefix: &str, format: &str) -> RequestC
 
 fn pair(source: &str, target: &str) -> IdentityPair {
     IdentityPair {
+        position: None,
         source: serde_json::to_string(source).unwrap(),
         target: serde_json::to_string(target).unwrap(),
     }
@@ -116,6 +117,7 @@ fn exact_decoded_path_query_json_and_numeric_inputs_are_fixed_anchors() {
     ] {
         let owner = owner("/tasks", Some(body), prefix, "decimal");
         let pair = IdentityPair {
+            position: None,
             source: serde_json::to_string(&source).unwrap(),
             target: serde_json::to_string(&target).unwrap(),
         };

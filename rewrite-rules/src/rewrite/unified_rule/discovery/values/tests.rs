@@ -96,7 +96,7 @@ fn source_only_field_locations_generalize_arrays_and_preserve_escaped_object_key
 }
 
 #[test]
-fn automatic_codecs_reach_registered_hints_and_keep_opaque_bytes_scalar() {
+fn automatic_codecs_keep_text_and_opaque_bytes_scalar() {
     let mut drafts = installed_drafts();
     drafts
         .observe(
@@ -111,16 +111,7 @@ fn automatic_codecs_reach_registered_hints_and_keep_opaque_bytes_scalar() {
         .unwrap();
     let candidates = drafts.candidates();
     assert!(candidates.is_empty());
-    let finding = drafts
-        .findings
-        .iter()
-        .find(|finding| finding["policy"] == "unordered-joined-string")
-        .unwrap();
-    assert_eq!(finding["requires_value_binding"], true);
-    assert_eq!(
-        finding["proposal"]["value"]["id"],
-        "unordered-joined-string"
-    );
+    assert!(drafts.findings.is_empty());
 
     let mut opaque = installed_drafts();
     opaque
@@ -421,25 +412,6 @@ fn wildcard_candidate_paging_keeps_ids_and_no_identity_drafts_are_inferred() {
 }
 
 #[test]
-fn repeated_unordered_fields_merge_without_inventing_time_or_identity_permissions() {
-    let mut drafts = installed_drafts();
-    observe(
-        &mut drafts,
-        json!({"items":[{"members":[1,2,2],"id":"a"},{"members":[3,4],"id":"b"}]}),
-        json!({"items":[{"members":[2,1,2],"id":"a"},{"members":[4,3],"id":"b"}]}),
-        "case",
-    );
-    let candidates = drafts.candidates();
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0]["location_count"], 2);
-    assert_eq!(
-        candidates[0]["draft_policy"]["json"]["fields"]["/items/*/members"],
-        json!({"kind":"unordered"})
-    );
-    assert_eq!(candidates[0]["plan_ready"], false);
-}
-
-#[test]
 fn changed_array_cardinality_does_not_supply_a_time_or_unordered_draft() {
     let mut drafts = installed_drafts();
     observe(&mut drafts, block_times(1, 0), block_times(2, 60), "case");
@@ -531,9 +503,9 @@ fn response_drafts_allow_elapsed_sampling_without_borrowing_missing_event_clocks
         target: chrono::DateTime::from_timestamp(target, 0),
     };
     for (target, completion_available) in [
-        (1_792_108_950_i64, true),
-        (1_792_108_890, true),
-        (1_792_108_890, false),
+        (1_692_108_950_i64, true),
+        (1_692_108_890, true),
+        (1_692_108_890, false),
     ] {
         let clocks = AnchorClocks::for_response(
             pair(1_792_108_800, 1_792_108_860),
@@ -546,7 +518,7 @@ fn response_drafts_allow_elapsed_sampling_without_borrowing_missing_event_clocks
         let mut drafts = installed_drafts();
         drafts
             .collect(
-                &serde_json::from_value(json!({"at":1_792_108_830_i64})).unwrap(),
+                &serde_json::from_value(json!({"at":1_692_108_830_i64})).unwrap(),
                 &serde_json::from_value(json!({"at":target})).unwrap(),
                 &JsonLocation::default(),
                 &base(),

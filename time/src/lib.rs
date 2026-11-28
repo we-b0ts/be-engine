@@ -37,6 +37,7 @@ pub enum TimestampFormat {
     UnixSeconds,
     UnixMilliseconds,
     UnixMicroseconds,
+    UnixNanoseconds,
     Rfc3339,
     AmzDate,
     Iso8601Naive,
@@ -247,6 +248,7 @@ pub fn parse_timestamp(
         TimestampFormat::UnixSeconds => parse_duration(value, DurationUnit::Seconds),
         TimestampFormat::UnixMilliseconds => parse_duration(value, DurationUnit::Milliseconds),
         TimestampFormat::UnixMicroseconds => parse_duration(value, DurationUnit::Microseconds),
+        TimestampFormat::UnixNanoseconds => numeric_nanos_scaled(value, 0, 1).ok_or(invalid),
         TimestampFormat::Rfc3339 => DateTime::parse_from_rfc3339(value.as_str().ok_or(invalid)?)
             .map(|time| date_nanos(time.with_timezone(&Utc)))
             .map_err(|_| invalid),

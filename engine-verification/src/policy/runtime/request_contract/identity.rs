@@ -58,6 +58,7 @@ impl RequestContracts {
         decision: &mut Decision,
     ) -> Result<()> {
         let pair = IdentityPair {
+            position: None,
             source: crate::value_contract::json::identity_key(&Value::String(source.into()), "")
                 .map_err(|difference| anyhow::anyhow!(difference.reason))?,
             target: crate::value_contract::json::identity_key(&Value::String(target.into()), "")
@@ -70,6 +71,7 @@ impl RequestContracts {
     #[allow(dead_code)]
     pub fn knows_identity_value(&self, case: &str, source: &Value, target: &Value) -> Result<bool> {
         let pair = IdentityPair {
+            position: None,
             source: serde_json::to_string(source)?,
             target: serde_json::to_string(target)?,
         };

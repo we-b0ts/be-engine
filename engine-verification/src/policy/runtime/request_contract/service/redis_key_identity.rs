@@ -27,8 +27,12 @@ pub(super) fn bindings(
         return Ok(Vec::new());
     };
 
+    let Ok(indices) = key_slots::key_indices(&request.command.to_ascii_uppercase(), &request.args)
+    else {
+        return Ok(Vec::new());
+    };
     let mut bindings = Vec::new();
-    for index in key_slots::key_indices(&request.command.to_ascii_uppercase(), &request.args)? {
+    for index in indices {
         let key = &request.args[index];
         let Some(identity) = redis.key_identity(key) else {
             continue;
@@ -45,7 +49,10 @@ pub(super) fn bindings(
             None,
             traffic_extensions::policies(),
         )?;
-        if !matches!(contract, FieldContract::Identity { .. }) {
+        if !matches!(
+            contract,
+            FieldContract::Identity { .. } | FieldContract::Exact
+        ) {
             continue;
         }
         bindings.push(RuleBinding {

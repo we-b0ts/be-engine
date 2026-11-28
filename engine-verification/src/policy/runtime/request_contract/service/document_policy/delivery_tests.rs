@@ -129,6 +129,7 @@ fn commit_identity(owner: &RequestContracts, source: &str, target: &str) {
         .preview_run_identity_pairs(
             "session",
             &[IdentityPair {
+                position: None,
                 source: json!(source).to_string(),
                 target: json!(target).to_string(),
             }],

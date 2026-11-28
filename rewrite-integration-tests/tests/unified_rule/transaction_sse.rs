@@ -6,7 +6,8 @@ use crate::interaction::{
 };
 use serde_json::Value;
 
-const START: i64 = 1_792_108_800;
+// An explicit-plan fixture uses an epoch outside the automatic window.
+const START: i64 = 1_700_000_000;
 const PRIVATE: &str = "synthetic-private-delta";
 
 #[path = "transaction_sse_discovery.rs"]

@@ -7,7 +7,6 @@ pub mod native;
 mod unified;
 pub use headers::date::ResponseHeaderDateCandidate;
 mod interaction;
-mod joined_string;
 pub mod jwt;
 mod model;
 pub mod time;
@@ -59,7 +58,8 @@ impl ResponseAssertionRuntime {
             .is_some()
     }
     pub fn load(policy: &Path) -> Result<Self> {
-        let policy = load_replay_policy(policy)?;
+        let mut policy = load_replay_policy(policy)?;
+        policy.enable_positional_identities();
         policy.prepare_signatures()?;
         Ok(Self { policy })
     }

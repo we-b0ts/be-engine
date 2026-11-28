@@ -145,7 +145,8 @@ pub fn shift(value: &Value, config: &TimeContract, delta: i128) -> Result<Value>
     match config.format {
         TimestampFormat::UnixSeconds
         | TimestampFormat::UnixMilliseconds
-        | TimestampFormat::UnixMicroseconds => {
+        | TimestampFormat::UnixMicroseconds
+        | TimestampFormat::UnixNanoseconds => {
             ensure!(
                 value.is_number(),
                 "numeric timestamp delivery requires a number"

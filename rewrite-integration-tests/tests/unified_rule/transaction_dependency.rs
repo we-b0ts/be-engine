@@ -165,7 +165,7 @@ fn redis_setex_json_checks_the_actual_value_slot_and_every_option() {
             "command":"SETEX","args":[raw_body(b"session"),raw_body(b"30"),raw_body(br#"{"members":[1,2],"business":"exact"}"#)],"response":raw_body(b"+OK\r\n")});
         install(&fixture, event, |raw| {
             let mut args: Vec<Vec<u8>> = serde_json::from_slice(&raw).unwrap();
-            args[2] = br#"{"members":[2,1],"business":"exact"}"#.to_vec();
+            args[2] = br#"{"members":[1,2],"business":"exact"}"#.to_vec();
             if change_expiry {
                 args[1] = b"31".to_vec();
             }
@@ -204,7 +204,7 @@ fn http_body_rule_keeps_path_query_and_endpoint_native() {
         install(&fixture, event, |raw| {
             let mut envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
             envelope["request_body"] =
-                json!(STANDARD.encode(br#"{"members":[2,1],"business":"exact"}"#));
+                json!(STANDARD.encode(br#"{"members":[1,2],"business":"exact"}"#));
             if change_query {
                 envelope["uri"] = json!("/dependency?tenant=8");
             }
@@ -242,7 +242,7 @@ fn inferred_sql_json_keeps_other_literals_and_statement_shape_strict() {
             let mut envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
             let tenant = if change_tenant { 43 } else { 42 };
             envelope["sql"] = json!(format!(
-                "INSERT INTO cache(payload,tenant) VALUES ('{{\"members\":[2,1],\"business\":\"exact\"}}',{tenant})"
+                "INSERT INTO cache(payload,tenant) VALUES ('{{\"members\":[1,2],\"business\":\"exact\"}}',{tenant})"
             ));
             serde_json::to_vec(&envelope).unwrap()
         });
@@ -272,7 +272,7 @@ fn missing_exchange_identity_cannot_authorize_a_global_resource_rule() {
         "args":[raw_body(b"session"),raw_body(br#"{"members":[1,2]}"#)],"response":raw_body(b"+OK\r\n")});
     install(&fixture, event, |raw| {
         let mut args: Vec<Vec<u8>> = serde_json::from_slice(&raw).unwrap();
-        args[1] = br#"{"members":[2,1]}"#.to_vec();
+        args[1] = br#"{"members":[1,2]}"#.to_vec();
         serde_json::to_vec(&args).unwrap()
     });
     fixture.confirm();
@@ -292,7 +292,7 @@ fn dependency_only_rules_cannot_replace_the_finished_primary_response_oracle() {
             "args":[raw_body(b"session"),raw_body(br#"{"members":[1,2]}"#)],"response":raw_body(b"+OK\r\n")});
         install(&fixture, event, |raw| {
             let mut args: Vec<Vec<u8>> = serde_json::from_slice(&raw).unwrap();
-            args[1] = br#"{"members":[2,1]}"#.to_vec();
+            args[1] = br#"{"members":[1,2]}"#.to_vec();
             serde_json::to_vec(&args).unwrap()
         });
         fixture.confirm();
@@ -344,12 +344,12 @@ fn native_sql_discovery_uses_registered_locations_and_shared_policy_analysis() {
     let fixture = Fixture::new();
     let event = json!({"event_type":"mysql_exchange","connection_id":uuid::Uuid::nil(),"query_sequence":1,
         "target_host":"db.test","target_port":3306,"database":"app","username":"worker","command":"COM_QUERY",
-        "sql":"INSERT INTO cache(payload,tenant) VALUES ('{\"members\":[1,2]}',42)",
+        "sql":"INSERT INTO cache(payload,tenant) VALUES ('{\"archive_stamp\":1600000000}',42)",
         "response":{"status":"ok"},"timestamp":"2026-10-16T00:00:00Z","duration_ms":0,"outcome":"response"});
     install(&fixture, event, |raw| {
         let mut envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         envelope["sql"] =
-            json!("INSERT INTO cache(payload,tenant) VALUES ('{\"members\":[2,1]}',42)");
+            json!("INSERT INTO cache(payload,tenant) VALUES ('{\"archive_stamp\":1600000060}',42)");
         serde_json::to_vec(&envelope).unwrap()
     });
     fixture.confirm();
@@ -373,12 +373,8 @@ fn native_sql_discovery_uses_registered_locations_and_shared_policy_analysis() {
             .any(|entry| entry["location"]["native_location"].as_str().is_some())
     );
     let findings = report.facts["policy_findings"].as_array().unwrap();
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding["policy"] == "unordered"
-                && finding["location"]["native_location"].as_str().is_some())
-    );
+    assert!(findings.iter().any(|finding| finding["policy"] == "time"
+        && finding["location"]["native_location"].as_str().is_some()));
     assert_eq!(
         serde_json::to_value(fixture.state()).unwrap(),
         serde_json::to_value(state).unwrap()

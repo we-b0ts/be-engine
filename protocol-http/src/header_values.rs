@@ -1,6 +1,5 @@
 //! Selected HTTP header occurrences reuse the global scalar comparison kernel.
 use traffic_contract::compare::{AnchorClocks, Comparison, Field, RuleMetadata};
-use traffic_contract::rule::TimestampFormat;
 use traffic_policy_value::fields::{FieldPlan, GLOBAL_JSON_ID, GlobalField, TimePolicy};
 pub const GLOBAL_HTTP_ID: &str = "global.http";
 use anyhow::{Result, ensure};
@@ -122,14 +121,7 @@ pub fn compare(
 }
 fn numeric_source(value: &str, field: &GlobalField) -> bool {
     let numeric = match field {
-        GlobalField::Time { formats } => formats.iter().any(|format| {
-            matches!(
-                format.format,
-                TimestampFormat::UnixSeconds
-                    | TimestampFormat::UnixMilliseconds
-                    | TimestampFormat::UnixMicroseconds
-            )
-        }),
+        GlobalField::Time { formats } => formats.iter().any(|format| format.format.is_epoch()),
         GlobalField::Duration { .. } => true,
         _ => false,
     };

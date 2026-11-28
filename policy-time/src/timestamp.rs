@@ -62,17 +62,7 @@ impl PolicyProvider for TimestampPolicy {
         source: &Value,
         facts: &Value,
     ) -> Result<Option<traffic_policy::PolicyInference>> {
-        let Some(text) = source.as_str() else {
-            return Ok(None);
-        };
-        let offset = facts
-            .pointer("/settings/time/default_utc_offset")
-            .and_then(Value::as_str)
-            .unwrap_or("+08:00");
-        let Some(config) = traffic_time::declaration::recognize_timestamp(
-            &serde_json::Value::String(text.into()),
-            offset,
-        ) else {
+        let Some(config) = infer_source(source, facts) else {
             return Ok(None);
         };
         let mut declaration = serde_json::to_value(&config)?;
@@ -133,6 +123,39 @@ impl PolicyProvider for TimestampPolicy {
     fn analyze(&self, input: &AnalysisInput<'_>, _: &dyn EvidenceAccess) -> Result<Vec<Finding>> {
         analysis::analyze(input)
     }
+}
+
+fn infer_source(source: &Value, facts: &Value) -> Option<TimeContract> {
+    use traffic_value::Number;
+    match source {
+        Value::String(text) => {
+            let offset = facts
+                .pointer("/settings/time/default_utc_offset")
+                .and_then(Value::as_str)
+                .unwrap_or("+08:00");
+            traffic_time::declaration::recognize_timestamp_text(text, offset)
+        }
+        Value::Number(Number::Signed(value)) => infer_epoch(i128::from(*value), facts),
+        Value::Number(Number::Unsigned(value)) => infer_epoch(i128::from(*value), facts),
+        _ => None,
+    }
+}
+
+fn infer_epoch(value: i128, facts: &Value) -> Option<TimeContract> {
+    use traffic_time::declaration::DEFAULT_EPOCH_WINDOW_DAYS;
+    use traffic_value::Number;
+    let observed = facts.pointer("/clocks/observation")?.as_object()?;
+    let nanos = match observed.get("source_epoch_nanos") {
+        Some(Value::Number(Number::Signed(nanos))) => i128::from(*nanos),
+        Some(Value::Number(Number::Unsigned(nanos))) => i128::from(*nanos),
+        _ => traffic_time::date_nanos(observed.get("source")?.as_str()?.parse().ok()?),
+    };
+    let window_days = match facts.pointer("/settings/time/epoch_window_days") {
+        Some(Value::Number(Number::Unsigned(days))) => u32::try_from(*days).ok()?,
+        Some(Value::Number(Number::Signed(days))) => u32::try_from(*days).ok()?,
+        _ => DEFAULT_EPOCH_WINDOW_DAYS,
+    };
+    traffic_time::declaration::recognize_epoch(value, nanos, window_days)
 }
 
 impl ComparisonPolicy for Configuration {

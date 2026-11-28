@@ -291,6 +291,13 @@ impl RequestRuleRuntime for RequestContracts {
     fn pre_match_reports(&self) -> Vec<crate::value_contract::pre_match::Candidate> {
         Self::pre_match_reports(self)
     }
+    fn policy_inferences(&self) -> traffic_contract::compare::InferenceTrace {
+        self.state
+            .lock()
+            .expect("request contracts")
+            .policy_inferences
+            .clone()
+    }
     fn await_hypotheses_durable(&self) -> NativeFuture<'_, ()> {
         Box::pin(Self::await_hypotheses_durable(self))
     }

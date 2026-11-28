@@ -54,24 +54,22 @@ pub(super) fn global_scalar_selection(
     target: Value,
     clocks: AnchorClocks,
 ) -> Result<Option<Selection>> {
-    if !plan
+    let fields = plan
         .field_plan()
-        .inferred_contract(&source)
-        .ok()
-        .flatten()
-        .is_some_and(|contract| contract.time().is_some())
-    {
+        .selected_fields_with_clocks(&source, clocks)?;
+    let Some(field) = fields.into_iter().find(|field| {
+        field.pointer.is_empty()
+            && field.origin == traffic_policy_value::fields::FieldOrigin::Inferred
+            && (field.contract.time().is_some()
+                || matches!(field.contract, FieldContract::Identity { .. }))
+    }) else {
         return Ok(None);
-    }
-    let fields = plan.field_plan().fields_with_clocks(&source, clocks)?;
-    if !fields.iter().any(|(_, field)| field.time().is_some()) {
-        return Ok(None);
-    }
+    };
     Ok(Some(Selection {
         source,
         target,
-        fields,
-        id: GLOBAL_JSON_ID,
+        fields: vec![(field.pointer, field.contract)],
+        id: field.rule_id,
         date: false,
         inferred: false,
         native_scalar: true,

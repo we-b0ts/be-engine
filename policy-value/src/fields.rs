@@ -71,11 +71,16 @@ impl ScalarFormat for GlobalField {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GlobalField {
+    Exact,
     Policy(traffic_policy::PolicyDefinition),
     Time {
         formats: Vec<GlobalTimeFormat>,
     },
     Identity {
+        #[serde(
+            default = "default_identity_formats",
+            skip_serializing_if = "is_default_identity_formats"
+        )]
         formats: Vec<GlobalIdentityFormat>,
     },
     Duration {
@@ -102,6 +107,26 @@ fn default_signature() -> String {
 }
 fn is_default_signature(name: &str) -> bool {
     name == "default"
+}
+
+fn default_identity_formats() -> Vec<GlobalIdentityFormat> {
+    [IdentityFormat::String, IdentityFormat::Decimal]
+        .into_iter()
+        .map(|format| GlobalIdentityFormat {
+            prefix: String::new(),
+            format,
+        })
+        .collect()
+}
+
+fn is_default_identity_formats(formats: &[GlobalIdentityFormat]) -> bool {
+    matches!(
+        formats,
+        [
+            GlobalIdentityFormat { prefix: a, format: IdentityFormat::String },
+            GlobalIdentityFormat { prefix: b, format: IdentityFormat::Decimal }
+        ] if a.is_empty() && b.is_empty()
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +263,7 @@ impl GlobalField {
     }
     pub fn validate_with_registry(&self, policies: &PolicyRegistry) -> Result<()> {
         match self {
+            Self::Exact => {}
             Self::Policy(definition) => {
                 policies.prepare_definition(definition)?;
             }
@@ -338,7 +364,9 @@ impl GlobalField {
                 policies.prepare_definition(&definition)?;
             }
             Self::Unordered => {
-                policies.prepare("unordered", &traffic_value::Value::Null)?;
+                anyhow::bail!(
+                    "unordered value policies were retired; preserve Source order in Target with brz-collections"
+                );
             }
         }
         Ok(())

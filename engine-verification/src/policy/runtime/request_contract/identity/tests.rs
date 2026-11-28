@@ -21,6 +21,7 @@ fn read_payload_reuses_one_decode_preserves_unselected_values_and_commits_only_w
         .preview_identity_pairs(
             "case",
             &[IdentityPair {
+                position: None,
                 source: serde_json::to_string("msg_11").unwrap(),
                 target: serde_json::to_string("msg_1011").unwrap(),
             }],
@@ -46,6 +47,7 @@ fn read_payload_reuses_one_decode_preserves_unselected_values_and_commits_only_w
     ], "untouched":11})
     );
     let alternate = [IdentityPair {
+        position: None,
         source: serde_json::to_string("msg_13").unwrap(),
         target: serde_json::to_string("msg_1013").unwrap(),
     }];
@@ -95,6 +97,7 @@ fn source_self_validation_does_not_implicitly_populate_the_runtime_bijection() {
             .preview_identity_pairs(
                 "case",
                 &[IdentityPair {
+                    position: None,
                     source: serde_json::to_string("msg_7").unwrap(),
                     target: serde_json::to_string("msg_1007").unwrap(),
                 }]
@@ -111,6 +114,7 @@ fn delivery_preview_sees_staged_request_pairs_without_publishing_them() {
         .preview_identity_pairs(
             "case",
             &[IdentityPair {
+                position: None,
                 source: json!("msg_7").to_string(),
                 target: json!("msg_1007").to_string(),
             }],
@@ -129,6 +133,7 @@ fn delivery_preview_sees_staged_request_pairs_without_publishing_them() {
             .preview_identity_pairs(
                 "case",
                 &[IdentityPair {
+                    position: None,
                     source: json!("msg_7").to_string(),
                     target: json!("msg_2007").to_string(),
                 }]

@@ -28,8 +28,9 @@ under `bounded_analysis.nonresumable_limits`. Missing drafts are not proof of a
 missing capability, and supported mechanism hints never supply Source proof.
 
 At the first relevant mismatch, inspect the single global `json.fields` map.
-Declare time, identity, protocol or single-unit duration `formats` and unordered
-semantics once per logical pointer, regardless of APIs, SSE events, tables or cache keys. JSON payloads
+Declare exceptions once per logical pointer. Replay automatically recognizes time,
+registered signatures and positional IDs. Use `{kind: exact}` to pin a fixed
+business value. Preserve Source collection order in Target using `brz-collections`. JSON payloads
 are recognized automatically. Root `mysql` enables native time metadata;
 `mysql.tables` declares remaining explicit scalar formats. Redis scalar values
 use `redis.keys` patterns across physical databases; JSON objects still use
@@ -40,8 +41,8 @@ ambiguous numeric epoch units; unresolved units stay exact. Paired nulls are
 implicit for time and identity fields. Equal scalars pass exact comparison
 without time validation; equal identity scalars still reserve equality anchors.
 
-Declare common HTTP header formats once under `http.headers`, such as
-`x-amz-date: {kind: time, formats: [amz_date]}`. Names are case-insensitive;
+Declare HTTP header exceptions once under `http.headers`. Replay already
+recognizes `x-amz-date`. Names are case-insensitive;
 presence, occurrence count and order remain strict. Header IDs join the same
 complete-value graph. Per-API request-header timestamp declarations are retired.
 
@@ -75,16 +76,15 @@ using independent Target witnesses and clocks where available. Use genuine
 Replay when Target evidence is missing, and align each comparison with its
 recording and attempt. `calendar_date` retains its required explicit `utc_offset`.
 
-Use `kind: url, formats: [aws_sigv4]` for signed S3-style JSON URLs: signing date,
-credential date and signature shape are validated while static URL components
-stay exact. JSON JWTs use `kind: jwt` with the explicit default or named
-`signatures` profile. Runtime key snapshots authenticate HMAC signatures,
-NumericDates and stable/declared claims while preserving complete-token
-correspondence across carriers. Old authored identity `formats: [jwt]` is
-rejected; there is no keyless JWT policy mode. `api` request positions explicitly
-authorize time translation and re-signing; API response positions retain extra
-nonce/expiry relationships. Keep ordinary formats under `json.fields`, including
-Redis JSON values. See [signature profiles](../../../../../docs/signature-profiles.md).
+Replay recognizes standard SigV4 requests and presigned URLs. Signing date,
+credential date and signature shape are checked while static URL components
+stay exact. Configure trusted JWT keys under `signatures`. The engine
+recognizes JWTs in supported value positions, verifies signatures, and
+compares NumericDates and claims. Use `kind: jwt` with a named
+`signature` to select an explicit profile at an exceptional path. `api`
+request positions explicitly authorize time translation and re-signing.
+API response positions retain extra nonce and expiry relationships.
+[Signature profiles](../../../../../docs/signature-profiles.md)
 
 Review changes to the complete typed policy document and retain the untouched
 rules. For every altered selector, validate the affected payload and preserve
@@ -112,9 +112,7 @@ origin mapping remains conservative and does not guess units from a column name.
 format: traffic-policy/v3
 json:
   fields:
-    /written_at: {kind: time, formats: [unix_milliseconds]}
-    /item_id: {kind: identity, formats: [{prefix: msg_, hex: 12}]}
-    /members: {kind: unordered}
+    /status_code: {kind: exact}
 mysql: {}
 rules: []
 ```
@@ -134,25 +132,18 @@ presence fails. Time and identity fields accept paired nulls implicitly; null
 versus a value or absent field fails. Fixed sentinels compare exactly without a
 clock; no sentinel configuration is needed.
 
-Identity formats validate both complete typed values. Equal Source values must
-remain equal Target values across paths and carriers; the engine maintains this
-correspondence internally. Generated-format UUIDs may map; unrecognized scalar
-IDs remain exact and reserve their equality anchors. Prefixes are part of the full ID;
-Target cannot choose another format branch. No authored binding or business
-model group is supported.
-
-Unordered arrays preserve complete elements and duplicate counts. Every
-unselected member, protocol envelope, command argument and SQL predicate stays
-strict. Native signature, derivation and causal contracts retain their own
-proof, scope and finite consumption. Old resource fields, response declaration
-graphs, per-API value rules and `field_ref` are rejected.
+Automatic ID comparison maintains one-to-one correspondences at aligned
+value positions. Explicit identity rules can connect complete typed values
+across paths and carriers. JSON arrays and Protobuf repeated fields compare
+in order. Use `brz-collections` in Target code to preserve Source iteration
+order. Native signature, derivation and causal contracts retain their own
+proof, scope and finite consumption.
 
 ## Stateful And Source Effects
 
-Use root `http.headers` for global header formats, for example
-`x-amz-date: {kind: time, formats: [amz_date]}`. Header names are
-case-insensitive; presence, multiplicity, order, transport and integrity remain
-checked. Do not add one HTTP request rule per API for the same header.
+Use root `http.headers` for explicit global header formats. Replay recognizes
+`x-amz-date` automatically. Header names are case-insensitive. Presence,
+multiplicity, order, transport and integrity remain checked.
 
 Use root `async_api` for a request whose business work outlives its response:
 

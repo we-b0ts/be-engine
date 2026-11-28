@@ -43,6 +43,15 @@ impl RequestContracts {
             })
             .collect::<Vec<_>>();
         for pair in pairs {
+            if pair.position.is_some() {
+                ensure!(
+                    self.global_json().is_some_and(
+                        crate::policy::CompiledJsonPolicy::infers_positional_identities
+                    ),
+                    "positional identity observations require live Replay"
+                );
+                continue;
+            }
             let source: Value = serde_json::from_str(&pair.source)?;
             let target: Value = serde_json::from_str(&pair.target)?;
             ensure!(

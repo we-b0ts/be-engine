@@ -40,6 +40,25 @@ Return `ownership` with `seq`, `scope`, and `group`. Use `api:/case/pattern`
 and its catalog group for API work, or `job:NAME`, `startup`, or `shutdown`
 with the group that owns the subsystem. [Ownership format](session-regression.md#plan-implement-and-verify)
 
+## Review automatically inferred strategies
+
+For `policy_review_required`, read `inference_file` and review the zero-based
+`pending_indices` in its `entries` array. Use each sample sequence to locate
+the Source value and available Target observations. Check whether the
+inferred time, signature, or ID comparison preserves the Source behavior.
+Check fixed business values especially when Replay inferred an ID mapping.
+If the list is marked `truncated`, describe the evidence limit in your
+findings. The task requests only the supplied indices.
+
+Return `policy_review` with the exact `evidence` value supplied in the task
+and the indices of rejected strategies under `rejected`. An empty list
+accepts every pending strategy. Explain rejections and relevant Source
+evidence to the coordinator so the responsible implementer can correct the
+Target or propose an explicit path rule. When the task also requests
+ownership, include an `ownership` finding for its failed sequence. Hand the
+findings back when ready. The coordinator submits them after Replay finalizes.
+[Strategy review receipt](session-regression.md#review-automatic-strategies)
+
 ## Lookahead ownership
 
 For `lookahead_ownership_required`, read the outstanding sequences for `task_id`

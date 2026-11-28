@@ -24,7 +24,7 @@ pub(super) fn compare(
     } else {
         ResponseBodyCodec::ExactBytes
     };
-    let comparison = match crate::value_contract::global::compare(
+    let mut comparison = match crate::value_contract::global::compare(
         source_payload,
         target_payload,
         global,
@@ -46,7 +46,12 @@ pub(super) fn compare(
         }
         Err(error) => return Err(error),
     };
+    comparison.scope_identity_positions(&["primary-response"]);
     report.identity_pairs.extend(comparison.identity_pairs());
+    if let Some(codec) = codec.and_then(|codec| codec.declaration().ok()) {
+        comparison.inferences.scope(Some(codec.id()), None, None);
+    }
+    report.inferences.merge(comparison.inferences);
     report.applied_body_rule_ids.extend(comparison.evaluated);
     for diff in comparison.differences {
         report.differences.push(contract_difference(diff));

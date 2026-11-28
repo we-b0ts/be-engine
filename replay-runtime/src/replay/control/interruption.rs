@@ -23,7 +23,7 @@ async fn snapshot<P: ReplayProtocolSet>(
     if let Err(error) = policy::await_durable(&state).await {
         tracing::warn!(error=%error,"publishing incomplete interrupted hypothesis evidence");
     }
-    let report = {
+    let (mut report, providers, trace) = {
         let state = state.lock().await;
         ensure!(
             state.finalized_at.is_none(),
@@ -36,8 +36,8 @@ async fn snapshot<P: ReplayProtocolSet>(
         report["interrupted"] = true.into();
         report["interrupted_at"] = serde_json::to_value(Utc::now())?;
         report["complete"] = false.into();
-        report
+        (report, state.providers.clone(), state.policy_inferences())
     };
-    let providers = state.lock().await.providers.clone();
+    report::attach_policy_inference(path, &mut report, &trace).await?;
     write_final_report_value(path.to_path_buf(), &report, providers.report_codecs()).await
 }

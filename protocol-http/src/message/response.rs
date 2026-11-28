@@ -14,6 +14,14 @@ pub struct ResponseMessage {
 }
 
 impl ProtocolMessage for ResponseMessage {
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        Ok(Some(vec!["/body".into()]))
+    }
+
+    fn position_kind(&self) -> &'static str {
+        "http.response"
+    }
+
     fn project(&self) -> Result<ProjectedMessage> {
         let headers = crate::headers::normalized(&self.headers);
         let mut shape = BTreeMap::new();

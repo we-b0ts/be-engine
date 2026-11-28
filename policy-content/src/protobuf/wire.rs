@@ -18,8 +18,6 @@ pub fn parse_fields(payload: &[u8]) -> Result<Vec<Field<'_>>> {
             "invalid protobuf field number"
         );
         let mut nested = None;
-        let value_offset = index - start;
-        let mut payload_offset = 0;
         match wire_type {
             0 => {
                 read_varint(payload, &mut index)?;
@@ -28,7 +26,6 @@ pub fn parse_fields(payload: &[u8]) -> Result<Vec<Field<'_>>> {
             2 => {
                 let length = usize::try_from(read_varint(payload, &mut index)?)
                     .map_err(|_| anyhow::anyhow!("protobuf length is not representable"))?;
-                payload_offset = index - start;
                 let end = index
                     .checked_add(length)
                     .ok_or_else(|| anyhow::anyhow!("protobuf length overflow"))?;
@@ -48,8 +45,6 @@ pub fn parse_fields(payload: &[u8]) -> Result<Vec<Field<'_>>> {
             wire_type,
             raw: &payload[start..index],
             payload: nested,
-            value_offset,
-            payload_offset,
         });
     }
     Ok(fields)

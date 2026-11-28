@@ -49,7 +49,7 @@ rules:
     slot: value
     codec: json
     contract:
-      /members: {kind: unordered}
+      /members: {kind: exact}
       /expiry: {kind: time, format: unix_microseconds, relation: preserve_offset}
     delivery: {rebase_time: [/expiry]}
     proof: {source: 'src/session.py:40 read', fact: 'Source expiry retains its offset from the recorded input delivery.'}

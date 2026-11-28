@@ -52,7 +52,7 @@ pub fn preview_values(
     let automatic = match plan.selected_fields_with_clocks(source, clocks) {
         Ok(fields) => fields
             .into_iter()
-            .filter(|field| field.rule_id == super::time::automatic::RULE_ID)
+            .filter(|field| field.origin == traffic_policy_value::fields::FieldOrigin::Inferred)
             .map(|field| field.pointer)
             .collect::<Vec<_>>(),
         Err(_) => {
@@ -264,6 +264,7 @@ fn leaf_hypotheses(source: &Value) -> Vec<(Value, Value)> {
         )];
     }
     let formats: &[&str] = match source.as_i64() {
+        Some(946_684_800_000_000_000..) => &["unix_nanoseconds"],
         Some(946_684_800_000_000..) => &["unix_microseconds"],
         Some(946_684_800_000..) => &["unix_milliseconds"],
         Some(946_684_800..) => &["unix_seconds"],

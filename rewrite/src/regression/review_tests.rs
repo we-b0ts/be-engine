@@ -283,7 +283,7 @@ fn assert_first_traffic_policy_update(source_effect: bool) {
 fn append_runtime_rule(path: &std::path::Path) {
     let mut policy = crate::policy::parse_policy(&fs::read_to_string(path).unwrap()).unwrap();
     policy.json = Some(
-        serde_json::from_value(serde_json::json!({"fields":{"/members":{"kind":"unordered"}}}))
+        serde_json::from_value(serde_json::json!({"fields":{"/members":{"kind":"exact"}}}))
             .unwrap(),
     );
     crate::policy::compile_policy(&policy).unwrap();

@@ -114,37 +114,6 @@ fn registered_analyzers_receive_decoded_values_from_arbitrary_native_locations()
     );
 }
 
-#[test]
-fn registered_collection_analysis_is_bounded_without_authorizing_a_comparison() {
-    let source = message(Value::Object(
-        (0..20)
-            .map(|index| (format!("field-{index}"), json!([1, 2, 1])))
-            .collect(),
-    ));
-    let target = message(Value::Object(
-        (0..20)
-            .map(|index| (format!("field-{index}"), json!([1, 1, 2])))
-            .collect(),
-    ));
-    let result = analyze(
-        &source,
-        &target,
-        traffic_extensions::codecs(),
-        traffic_extensions::policies(),
-        &differences(),
-        &json!({}),
-    )
-    .unwrap();
-    assert_eq!(result.findings.len(), MAX_FINDINGS);
-    assert!(result.limited);
-    assert!(
-        result
-            .findings
-            .iter()
-            .all(|finding| finding.finding.policy == "unordered")
-    );
-}
-
 fn differences() -> Vec<traffic_contract::comparison::Difference> {
     vec![traffic_contract::comparison::Difference {
         pointer: "opaque-native-location".into(),

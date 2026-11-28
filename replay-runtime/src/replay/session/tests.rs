@@ -77,6 +77,7 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
         state.native.contracts.clone()
     };
     let pair = |source: char, target: char| IdentityPair {
+        position: None,
         source: json!(format!("vnc-{}", source.to_string().repeat(24))).to_string(),
         target: json!(format!("vnc-{}", target.to_string().repeat(24))).to_string(),
     };

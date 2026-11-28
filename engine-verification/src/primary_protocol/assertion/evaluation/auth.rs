@@ -93,6 +93,13 @@ pub(super) fn compare_headers(
                 .differences
                 .retain(|difference| !value_mismatch(difference));
             report.identity_pairs.extend(observations.identities);
+            let mut inferred = traffic_contract::compare::InferenceTrace::default();
+            inferred.record(
+                traffic_policy_value::auth::RULE_ID,
+                &format!("/headers/{name}"),
+            );
+            inferred.scope(Some("http"), None, None);
+            report.inferences.merge(inferred);
         } else if name == "authorization" {
             report.differences.push(ResponseDifference::header(
                 name,

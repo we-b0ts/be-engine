@@ -265,6 +265,11 @@ async fn run(
                 );
             }
         }
+        if result.events.failure.is_some()
+            && let Err(error) = control.publish_policy_inference_preview().await
+        {
+            tracing::warn!(%error, "could not publish early Replay policy evidence");
+        }
         target.stop_after_failure().await;
     }
     if outcome.is_ok() {
@@ -475,7 +480,7 @@ async fn apply(
             return control.commit(sequence).await;
         }
     };
-    let mut response_identities = Vec::new();
+    let mut response_values = control::ResponseValues::default();
     let completed = match event {
         SessionEvent::SourceStart => {
             control.commit(sequence).await?;
@@ -529,7 +534,7 @@ async fn apply(
             None
         }
         SessionEvent::PrimaryResponseEnd { exchange } => {
-            response_identities = http.end(exchange).await?;
+            response_values = http.end(exchange).await?;
             Some(exchange)
         }
         SessionEvent::PrimaryCancel { exchange, reason } => {
@@ -550,9 +555,7 @@ async fn apply(
             Some(exchange)
         }
     };
-    control
-        .commit_with_response_identities(sequence, &response_identities)
-        .await?;
+    control.commit_response(sequence, &response_values).await?;
     if let Some(exchange) = completed {
         live.lock()
             .expect("Replay driver progress")

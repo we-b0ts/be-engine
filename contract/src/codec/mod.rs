@@ -63,12 +63,32 @@ impl CodecView {
 }
 
 impl DecodedDocument {
+    pub fn codec_id(&self) -> &str {
+        self.kind.as_str()
+    }
+
     pub fn value(&self) -> &traffic_value::Value {
         self.document.value()
     }
 
     pub fn logical_comparison_view(&self, paths: &[String]) -> Cow<'_, traffic_value::Value> {
         self.document.comparison_view(paths)
+    }
+
+    pub fn logical_positional_view(
+        &self,
+        paths: &[String],
+        positional: bool,
+    ) -> Cow<'_, traffic_value::Value> {
+        if positional {
+            self.document.positional_comparison_view(paths)
+        } else {
+            self.logical_comparison_view(paths)
+        }
+    }
+
+    pub(crate) fn position_path(&self, pointer: &str) -> Option<&str> {
+        self.document.position_path(pointer)
     }
 
     pub fn retains_unselected_encoding(&self) -> bool {

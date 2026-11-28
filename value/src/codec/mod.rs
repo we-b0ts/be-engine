@@ -81,6 +81,13 @@ pub trait ValueDocument: Send + Sync {
     fn value(&self) -> &Value;
     fn original_bytes(&self) -> &[u8];
     fn comparison_view<'a>(&'a self, selected: &[String]) -> Cow<'a, Value>;
+    /// Project decoded scalar positions while retaining unknown wire data.
+    fn positional_comparison_view<'a>(&'a self, selected: &[String]) -> Cow<'a, Value> {
+        self.comparison_view(selected)
+    }
+    fn position_path(&self, _pointer: &str) -> Option<&str> {
+        None
+    }
     /// True when accepted logical paths must also be selected in the wire view.
     fn retains_unselected_encoding(&self) -> bool {
         false

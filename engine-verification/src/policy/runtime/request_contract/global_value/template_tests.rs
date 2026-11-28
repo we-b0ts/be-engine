@@ -156,6 +156,7 @@ fn prefetch_reuses_only_committed_session_identities() {
     );
 
     let pair = crate::value_contract::identities::IdentityPair {
+        position: None,
         source: json!(source_session).to_string(),
         target: json!(target_session).to_string(),
     };

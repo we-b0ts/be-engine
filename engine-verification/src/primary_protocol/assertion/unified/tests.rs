@@ -54,7 +54,7 @@ fn new_policy_compares_json_without_weakening_status_or_stable_values() {
         r#"format: traffic-policy/v3
 json:
   fields:
-    /members: {kind: unordered}
+    /members: {kind: exact}
     /expiry: {kind: time, formats: [unix_microseconds]}
 "#,
     )
@@ -83,12 +83,12 @@ json:
         )
         .unwrap()
     };
-    let target = json!({"members":[2,1,1],"expiry":1_792_108_870_000_001i64,"stable":"yes"});
+    let target = json!({"members":[1,2,1],"expiry":1_792_108_870_000_001i64,"stable":"yes"});
     assert!(evaluate(target.clone(), 200).passed);
     assert!(!evaluate(target, 500).passed);
     assert!(
         !evaluate(
-            json!({"members":[2,1,1],"expiry":1_792_108_870_000_001i64,"stable":"changed"}),
+            json!({"members":[1,2,1],"expiry":1_792_108_870_000_001i64,"stable":"changed"}),
             200
         )
         .passed

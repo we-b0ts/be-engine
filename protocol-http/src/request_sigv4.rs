@@ -279,6 +279,14 @@ impl ProtocolMessage for SigV4Request {
         })
     }
 
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.raw.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.raw.position_kind()
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
         match serde_json::from_value::<RequestLocation>(selector.clone())? {
             RequestLocation::Request => Ok(self.projection.values.keys().cloned().collect()),

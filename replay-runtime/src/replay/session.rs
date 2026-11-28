@@ -26,6 +26,7 @@ pub(super) struct Session {
     pub(super) prefetch: Option<Arc<prefetch::Responses>>,
     pub(super) stream_task: Option<tokio::task::AbortHandle>,
     first_failure: Option<Failure>,
+    pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,6 +62,7 @@ impl Session {
             prefetch: None,
             stream_task: None,
             first_failure: None,
+            policy_inferences: Default::default(),
         }
     }
 
@@ -277,25 +279,50 @@ async fn control_result<P: ReplayProtocolSet>(
         );
     }
     if request.command == "session_commit" {
-        let committed = if let Some(pairs) = request.parameters.get("identity_pairs") {
+        let inferences = request
+            .parameters
+            .get("policy_inferences")
+            .map(
+                |trace| -> Result<traffic_contract::compare::InferenceTrace> {
+                    let trace: traffic_contract::compare::InferenceTrace =
+                        serde_json::from_value(serde_json::to_value(trace)?)?;
+                    ensure!(
+                        trace.is_bounded(),
+                        "response policy inference exceeds its bound"
+                    );
+                    Ok(trace)
+                },
+            )
+            .transpose()?;
+        let pairs = request.parameters.get("identity_pairs");
+        let committed = if pairs.is_some() || inferences.is_some() {
             // The driver already asserted the complete response and its formats.
-            let pairs: Vec<IdentityPair> = serde_json::from_value(serde_json::to_value(pairs)?)?;
-            ensure!(
-                pairs.len() <= crate::value_contract::response_constraints::MAX_PAIRS,
-                "response identity constraint bound exceeded"
-            );
+            let pairs: Vec<IdentityPair> = pairs
+                .map(|pairs| serde_json::from_value(serde_json::to_value(pairs)?))
+                .transpose()?
+                .unwrap_or_default();
+            crate::value_contract::response_constraints::validate_pair_count(&pairs)?;
             session.runtime.commit_driver_with(sequence, |event| {
                 ensure!(
                     event.kind == EventKind::PrimaryResponseEnd,
-                    "response identities require a primary response end"
+                    "response value observations require a primary response end"
                 );
-                native.commit_session_response_identities(&pairs)
+                if !pairs.is_empty() {
+                    native.commit_session_response_identities(&pairs)?;
+                }
+                Ok(())
             })
         } else {
             session.runtime.commit_driver(sequence)
         };
-        if let Err(error) = committed {
-            session.fail(Some(sequence), None, &error.to_string());
+        match committed {
+            Ok(()) => {
+                if let Some(mut trace) = inferences {
+                    trace.scope(None, Some("primary_response"), Some(sequence));
+                    session.policy_inferences.merge(trace);
+                }
+            }
+            Err(error) => session.fail(Some(sequence), None, &error.to_string()),
         }
         return Ok(());
     }

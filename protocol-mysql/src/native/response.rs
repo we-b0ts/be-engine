@@ -64,6 +64,17 @@ impl ResponseMessage {
 }
 
 impl ProtocolMessage for ResponseMessage {
+    fn position_kind(&self) -> &'static str {
+        "mysql.response"
+    }
+
+    fn position_context(&self, projected: &ProjectedMessage) -> Result<String> {
+        traffic_contract::fingerprint::digest(
+            "mysql-result-columns/v1",
+            &projected.structure["columns"],
+        )
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }

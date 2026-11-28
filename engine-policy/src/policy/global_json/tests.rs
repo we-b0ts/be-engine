@@ -1,7 +1,7 @@
 use super::*;
 use crate::policy::{compile_policy, parse_policy, render_policy};
 
-const POLICY: &str = "format: traffic-policy/v3\njson:\n  fields:\n    /created_at: {kind: time, formats: [unix_seconds]}\n    /item_id: {kind: identity, formats: [uuid, {prefix: msg_, hex: 12}]}\n    /array: {kind: unordered}\n";
+const POLICY: &str = "format: traffic-policy/v3\njson:\n  fields:\n    /created_at: {kind: time, formats: [unix_seconds]}\n    /item_id: {kind: identity, formats: [uuid, {prefix: msg_, hex: 12}]}\n    /array: {kind: exact}\n";
 
 #[test]
 fn global_formats_roundtrip_without_location_declarations_or_expanded_rules() {
@@ -124,8 +124,8 @@ fn redundant_exact_literal_and_null_format_syntax_is_rejected() {
 fn global_document_rejects_bindings_duplicate_paths_and_ambiguous_selectors() {
     for yaml in [
         POLICY.replace("formats: [uuid, {prefix: msg_, hex: 12}]", "formats: [uuid], binding: item"),
-        POLICY.replace("/array: {kind: unordered}", "/created_at: {kind: unordered}"),
-        POLICY.replace("/array: {kind: unordered}", "/rows/*/id: {kind: identity, formats: [uuid]}\n    /rows/0/id: {kind: identity, formats: [uuid]}"),
+        POLICY.replace("/array: {kind: exact}", "/created_at: {kind: exact}"),
+        POLICY.replace("/array: {kind: exact}", "/rows/*/id: {kind: identity, formats: [uuid]}\n    /rows/0/id: {kind: identity, formats: [uuid]}"),
         POLICY.replace("formats: [unix_seconds]", "formats: []"),
         POLICY.replace("formats: [unix_seconds]", "formats: [calendar_date]"),
     ] {
@@ -257,13 +257,13 @@ fn url_and_authenticated_jwt_formats_roundtrip_without_carrier_ownership() {
 fn inferred_jwt_is_loaded_without_authored_token_positions() {
     let yaml = r#"format: traffic-policy/v3
 signatures:
-  automatic: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: AUTH_KEY}, infer: true}
-  explicit: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: UNUSED_KEY}}
+  automatic: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: AUTH_KEY}}
+  explicit: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: UNUSED_KEY}, infer: false}
 "#;
     let policy = parse_policy(yaml).unwrap();
     let rendered = render_policy(&policy).unwrap();
     assert_eq!(parse_policy(&rendered).unwrap(), policy);
-    assert_eq!(rendered.matches("infer: true").count(), 1);
+    assert_eq!(rendered.matches("infer: false").count(), 1);
 
     let global = compile_policy(&policy).unwrap().global_json.unwrap();
     assert!(global.fields.is_empty());

@@ -269,7 +269,7 @@ fn interaction_rules_require_a_positive_ordinary_body_witness() {
     let fixture = mixed("");
     write(
         &fixture.proposal,
-        json!({"format":"traffic-policy/v3","json":{"fields":{"/absent":{"kind":"unordered"}}}}),
+        json!({"format":"traffic-policy/v3","json":{"fields":{"/absent":{"kind":"exact"}}}}),
     );
     let error = format!("{:#}", fixture.plan().unwrap_err());
     assert!(

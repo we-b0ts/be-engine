@@ -15,24 +15,31 @@ pub(crate) fn script_key_slots(count: &[u8], argument_count: usize) -> Result<Ra
 }
 
 pub fn key_indices(command: &str, args: &[impl AsRef<[u8]>]) -> Result<Vec<usize>> {
-    let indices = match command {
+    Ok(key_positions(command, args)?.collect())
+}
+
+pub(crate) fn key_positions(
+    command: &str,
+    args: &[impl AsRef<[u8]>],
+) -> Result<impl Iterator<Item = usize>> {
+    let (indices, stride) = match command {
         "MGET" | "DEL" | "UNLINK" | "EXISTS" | "TOUCH" | "SDIFF" | "SINTER" | "SUNION"
-        | "PFCOUNT" => (0..args.len()).collect(),
+        | "PFCOUNT" => (0..args.len(), 1),
         "MSET" | "MSETNX" => {
             ensure!(
                 args.len().is_multiple_of(2),
                 "Redis key/value pairs are incomplete"
             );
-            (0..args.len()).step_by(2).collect()
+            (0..args.len(), 2)
         }
         "RENAME" | "RENAMENX" | "RPOPLPUSH" | "BRPOPLPUSH" | "SMOVE" | "LMOVE" | "BLMOVE"
         | "COPY" => {
             ensure!(args.len() >= 2, "Redis command requires two keys");
-            vec![0, 1]
+            (0..2, 1)
         }
         "EVAL" | "EVALSHA" => {
             ensure!(args.len() >= 2, "Redis script key count is absent");
-            script_key_slots(args[1].as_ref(), args.len())?.collect()
+            (script_key_slots(args[1].as_ref(), args.len())?, 1)
         }
         "DELEX" | "GET" | "SET" | "SETNX" | "SETEX" | "PSETEX" | "GETSET" | "GETDEL" | "GETEX"
         | "APPEND" | "STRLEN" | "GETRANGE" | "SETRANGE" | "INCR" | "INCRBY" | "INCRBYFLOAT"
@@ -47,9 +54,9 @@ pub fn key_indices(command: &str, args: &[impl AsRef<[u8]>]) -> Result<Vec<usize
         | "ZREVRANK" | "ZSCAN" | "ZREMRANGEBYSCORE" | "ZREMRANGEBYRANK" | "PFADD" | "XADD"
         | "XLEN" | "XRANGE" | "XREVRANGE" | "XTRIM" | "XDEL" => {
             ensure!(!args.is_empty(), "Redis command key is absent");
-            vec![0]
+            (0..1, 1)
         }
-        _ => Vec::new(),
+        _ => (0..0, 1),
     };
-    Ok(indices)
+    Ok(indices.step_by(stride))
 }

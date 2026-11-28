@@ -470,16 +470,16 @@ impl Inventory {
             .providers
             .bindings()
             .for_protocol(exchange.reference.protocol());
-        let (request_bindings, request_policy) =
+        let (request_bindings, request_policy, infer_unclaimed) =
             match contracts.native_request_bindings(exchange)? {
-                Some(bindings) => (bindings, None),
+                Some(bindings) => (bindings, None, false),
                 None => {
                     let mut bindings = rules.request;
                     if let Some(request) = exchange.request() {
                         bindings.extend(contracts.additional_request_bindings(request)?);
                         bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
                     }
-                    (bindings, contracts.document_policy(clocks))
+                    (bindings, contracts.document_policy(clocks), true)
                 }
             };
         let response = exchange
@@ -495,6 +495,10 @@ impl Inventory {
                     &request_bindings,
                     request_policy,
                 )?;
+                if !infer_unclaimed {
+                    return Ok(prepared);
+                }
+                let prepared = prepared.with_cache_key(request, &exchange.endpoint)?;
                 if matches!(exchange.reference.protocol(), "http" | "https") {
                     Ok(prepared.with_request_fallback(http_request_auth::Fallback(
                         contracts.native_request_auth().unwrap_or_default(),

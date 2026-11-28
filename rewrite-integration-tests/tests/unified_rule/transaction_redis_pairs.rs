@@ -10,7 +10,7 @@ fn install(fixture: &Fixture, scenario: &str, reversed: bool) {
     write(
         &fixture.proposal,
         json!({"format":"traffic-policy/v3","json":{"fields":{
-            "/members":{"kind":"unordered"},
+            "/members":{"kind":"exact"},
             "/id":{"kind":"identity","formats":[
                 {"prefix":"thinking-","hex":12},
                 {"prefix":"text-","format":"decimal"}

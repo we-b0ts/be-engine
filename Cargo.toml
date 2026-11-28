@@ -29,7 +29,6 @@ members = [
     "policy-identity",
     "policy-schema",
     "policy-time",
-    "policy-unordered",
     "policy-value",
     "protocol",
     "protocol-fixture",
@@ -86,7 +85,6 @@ default-members = [
     "policy-identity",
     "policy-schema",
     "policy-time",
-    "policy-unordered",
     "policy-value",
     "protocol",
     "protocol-fixture",
@@ -149,7 +147,6 @@ traffic-policy-generated = { path = "policy-generated" }
 traffic-policy-identity = { path = "policy-identity" }
 traffic-policy-schema = { path = "policy-schema" }
 traffic-policy-time = { path = "policy-time" }
-traffic-policy-unordered = { path = "policy-unordered" }
 traffic-policy-value = { path = "policy-value" }
 traffic-protocol = { path = "protocol" }
 traffic-protocol-fixture = { path = "protocol-fixture" }

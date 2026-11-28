@@ -32,11 +32,6 @@ fn catalog_features_control_the_complete_installation_set() {
         );
     }
     for (id, installed) in [
-        ("unordered", cfg!(feature = "policy-unordered")),
-        (
-            "unordered-joined-string",
-            cfg!(feature = "policy-unordered"),
-        ),
         ("duration", cfg!(feature = "policy-time")),
         ("time", cfg!(feature = "policy-time")),
         ("identity", cfg!(feature = "policy-identity")),
@@ -47,14 +42,6 @@ fn catalog_features_control_the_complete_installation_set() {
             installed
         );
     }
-    assert_eq!(
-        policies.supports("unordered", traffic_policy::PolicyAction::Compare),
-        cfg!(feature = "policy-unordered")
-    );
-    assert_eq!(
-        policies.supports("unordered", traffic_policy::PolicyAction::Analyze),
-        cfg!(feature = "policy-unordered")
-    );
     assert!(
         codecs
             .prepare("missing-codec", &traffic_value::Value::Null)

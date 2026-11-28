@@ -184,28 +184,3 @@ fn time_array_rules_fail_on_one_invalid_element_or_missing_response_time() {
         );
     }
 }
-
-#[test]
-fn array_selection_is_shared_by_unordered_and_joined_string_rules() {
-    for (kind, extra, expected, actual) in [
-        (
-            "unordered",
-            "",
-            json!([{"names": ["alice", "bob"]}, {"names": ["eve", "dan"]}]),
-            json!([{"names": ["bob", "alice"]}, {"names": ["dan", "eve"]}]),
-        ),
-        (
-            "unordered_joined_string",
-            "          separator: ','\n",
-            json!([{"names": "alice,bob"}, {"names": "eve,dan"}]),
-            json!([{"names": "bob,alice"}, {"names": "dan,eve"}]),
-        ),
-    ] {
-        let rules = format!(
-            "response_rules:\n  json:\n    'GET /api/resource/token':\n      {kind}:\n        - pointer: /content/*/names\n{extra}          source_evidence: src/names.rs:set\n"
-        );
-        let (_temp, options) = write_case(&rules, expected, actual);
-        let report = assert_recorded_response(options).unwrap();
-        assert!(report.passed, "{report:?}");
-    }
-}

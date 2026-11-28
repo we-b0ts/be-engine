@@ -22,30 +22,15 @@ fn rule() -> ResponseBodyRuleMatch {
 }
 
 #[test]
-fn supplied_catalog_controls_content_hints_and_rule_execution() {
+fn retired_protobuf_order_rule_cannot_override_wire_order() {
     let source = b"\x0a\x01a\x0a\x01b\x10\x01";
     let target = b"\x0a\x01b\x0a\x01a\x10\x01";
-    let empty = PolicyRegistry::default();
-    let unconfigured = body::discover(&empty, source, target).unwrap().unwrap();
-    assert!(unconfigured.unordered_path_candidates.is_empty());
-    assert!(!unconfigured.candidates_explain_all_differences);
-    assert!(body::evaluate(&empty, &rule(), source, target, Default::default()).is_err());
-
-    let installed = traffic_extensions::policies();
-    let diagnosed = body::discover(installed, source, target).unwrap().unwrap();
-    assert!(!diagnosed.unordered_path_candidates.is_empty());
-    let (matched, _) =
-        body::evaluate(installed, &rule(), source, target, Default::default()).unwrap();
-    assert!(matched);
-    let (matched, _) = body::evaluate(
-        installed,
-        &rule(),
-        source,
-        b"\x0a\x01b\x0a\x01a\x10\x02",
-        Default::default(),
-    )
-    .unwrap();
-    assert!(!matched);
+    for policies in [&PolicyRegistry::default(), traffic_extensions::policies()] {
+        let diagnosed = body::discover(policies, source, target).unwrap().unwrap();
+        assert!(diagnosed.unordered_path_candidates.is_empty());
+        assert!(!diagnosed.candidates_explain_all_differences);
+        assert!(body::evaluate(policies, &rule(), source, target, Default::default()).is_err());
+    }
 }
 
 #[test]

@@ -7,17 +7,17 @@ fn registered_policy_definitions_use_the_public_plan_apply_transaction() {
     write(
         &fixture.proposal,
         json!({"format":"traffic-policy/v3","json":{"fields":{
-            "/members":{"kind":"policy","id":"unordered","version":1}
+            "/members/*":{"kind":"policy","id":"identity","version":1,"options":{"format":"decimal"}}
         }}}),
     );
     fixture.confirm();
     let planned = fixture.plan().unwrap();
     assert_eq!(
-        planned.traffic_e2e_report["json"]["fields"]["/members"]["id"],
-        "unordered"
+        planned.traffic_e2e_report["json"]["fields"]["/members/*"]["id"],
+        "identity"
     );
     assert_eq!(
-        planned.traffic_e2e_report["json"]["fields"]["/members"]["version"],
+        planned.traffic_e2e_report["json"]["fields"]["/members/*"]["version"],
         1
     );
     assert!(
@@ -35,7 +35,7 @@ fn registered_policy_definitions_use_the_public_plan_apply_transaction() {
         crate::policy::parse_and_compile_policy(&fs::read_to_string(fixture.policy()).unwrap())
             .unwrap();
     assert!(
-        matches!(&published.global_json.unwrap().fields["/members"], crate::policy::GlobalField::Policy(definition) if definition.id == "unordered")
+        matches!(&published.global_json.unwrap().fields["/members/*"], crate::policy::GlobalField::Policy(definition) if definition.id == "identity")
     );
 }
 
@@ -44,7 +44,7 @@ fn global_format_failure_identifies_primary_case_and_independent_target_phase() 
     let fixture = Fixture::new();
     fixture.replace_response_bodies(
         br#"{"members":[1,2],"client_ip":"private-source-address"}"#,
-        br#"{"members":[2,1],"client_ip":"private-target-address"}"#,
+        br#"{"members":[1,2],"client_ip":"private-target-address"}"#,
     );
     fixture.confirm();
     let report = fixture.plan().unwrap().traffic_e2e_report;
@@ -62,7 +62,7 @@ fn global_json_formats_plan_and_apply_without_resource_api_or_binding_declaratio
     let fixture = Fixture::new();
     write(
         &fixture.proposal,
-        json!({"format":"traffic-policy/v3", "json":{"fields":{"/members":{"kind":"unordered"}}}}),
+        json!({"format":"traffic-policy/v3", "json":{"fields":{"/members":{"kind":"exact"}}}}),
     );
     fixture.confirm();
     let plan = fixture.plan().unwrap();
@@ -81,7 +81,7 @@ fn global_json_formats_plan_and_apply_without_resource_api_or_binding_declaratio
     );
     assert_eq!(
         plan.traffic_e2e_report["json"]["fields"]["/members"]["kind"],
-        "unordered"
+        "exact"
     );
     assert!(!plan.traffic_e2e_report.to_string().contains("\"binding\""));
     let applied = apply_rewrite_rule(fixture.context(), &plan.plan_id).unwrap();
@@ -101,7 +101,7 @@ fn global_format_plan_rejects_a_changed_source_payload_before_apply() {
     let fixture = Fixture::new();
     write(
         &fixture.proposal,
-        json!({"format":"traffic-policy/v3", "json":{"fields":{"/members":{"kind":"unordered"}}}}),
+        json!({"format":"traffic-policy/v3", "json":{"fields":{"/members":{"kind":"exact"}}}}),
     );
     fixture.confirm();
     let plan = fixture.plan().unwrap();

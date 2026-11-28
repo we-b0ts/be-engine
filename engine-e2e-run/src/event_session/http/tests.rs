@@ -29,15 +29,15 @@ async fn complete_primary_response_returns_validated_identity_pairs() -> Result<
     let policy = directory.path().join("policy.yaml");
     std::fs::write(
         &policy,
-        "format: traffic-policy/v3\njson:\n  fields:\n    /session_id: {kind: identity, formats: [{prefix: vnc-, base64url: 24}]}\n",
+        "format: traffic-policy/v3\njson:\n  fields:\n    /stable: {kind: exact}\n",
     )?;
     let assertions = ResponseAssertionRuntime::load(&policy)?;
-    let source_id = "vnc-AAAAAAAAAAAAAAAAAAAAAAAA";
-    let target_id = "vnc-BBBBBBBBBBBBBBBBBBBBBBBB";
+    let source_id = "60d38eef-8268-4731-8f59-3cba44648a10";
+    let target_id = "d0989564-070d-450a-ae69-f98c2110ed25";
     let request = json!({"method":"POST", "uri":"/sessions", "timestamp":Utc::now()});
     let source = json!({"session_id":source_id, "stable":"yes"}).to_string();
-    for stable in ["yes", "bad"] {
-        let body = json!({"session_id":target_id, "stable":stable}).to_string();
+    for (expected_id, stable) in [(target_id, "yes"), (source_id, "yes"), (target_id, "bad")] {
+        let body = json!({"session_id":expected_id, "stable":stable}).to_string();
         let length = body.len();
         let wire = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
@@ -63,13 +63,13 @@ async fn complete_primary_response_returns_validated_identity_pairs() -> Result<
             assertions: &assertions,
         });
         if stable == "yes" {
-            assert_eq!(
-                verified?,
-                vec![IdentityPair {
-                    source: json!(source_id).to_string(),
-                    target: json!(target_id).to_string(),
-                }]
-            );
+            let verified = verified?;
+            assert_eq!(verified.inferences.is_empty(), source_id == expected_id);
+            assert_eq!(verified.identities.len(), 1);
+            let pair = &verified.identities[0];
+            assert!(pair.position.is_some());
+            assert_eq!(pair.source == pair.target, source_id == expected_id);
+            assert!(!pair.source.contains(source_id));
         } else {
             assert!(verified.is_err());
         }

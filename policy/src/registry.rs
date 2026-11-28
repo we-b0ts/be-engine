@@ -43,17 +43,9 @@ impl PolicyRegistry {
     pub fn infer(&self, source: &Value, facts: &Value) -> Result<Option<crate::PolicyInference>> {
         let mut selected = None;
         for provider in self.providers.values() {
-            if !provider.descriptor().actions.contains(&PolicyAction::Infer) {
-                continue;
-            }
-            let Some(inferred) = provider.infer(source, facts)? else {
+            let Some(inferred) = self.infer_provider(provider.as_ref(), source, facts)? else {
                 continue;
             };
-            ensure!(
-                inferred.definition.id == provider.descriptor().id,
-                "policy inference changed its registered identity"
-            );
-            self.prepare_definition(&inferred.definition)?;
             ensure!(
                 selected.is_none(),
                 "multiple installed policies infer the same Source value"
@@ -61,6 +53,39 @@ impl PolicyRegistry {
             selected = Some(inferred);
         }
         Ok(selected)
+    }
+
+    pub fn infer_from(
+        &self,
+        id: &str,
+        source: &Value,
+        facts: &Value,
+    ) -> Result<Option<crate::PolicyInference>> {
+        match self.providers.get(id) {
+            Some(provider) => self.infer_provider(provider.as_ref(), source, facts),
+            None => Ok(None),
+        }
+    }
+
+    fn infer_provider(
+        &self,
+        provider: &dyn PolicyProvider,
+        source: &Value,
+        facts: &Value,
+    ) -> Result<Option<crate::PolicyInference>> {
+        let descriptor = provider.descriptor();
+        if !descriptor.actions.contains(&PolicyAction::Infer) {
+            return Ok(None);
+        }
+        let Some(inferred) = provider.infer(source, facts)? else {
+            return Ok(None);
+        };
+        ensure!(
+            inferred.definition.id == descriptor.id,
+            "policy inference changed its registered identity"
+        );
+        self.prepare_definition(&inferred.definition)?;
+        Ok(Some(inferred))
     }
     pub fn compatible(&self, left: &PolicyDefinition, right: &PolicyDefinition) -> Result<bool> {
         if left.id != right.id || left.version != right.version {

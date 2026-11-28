@@ -29,6 +29,9 @@ impl GlobalField {
         policies: &PolicyRegistry,
         prepared: Option<&PreparedFieldFormat>,
     ) -> Result<FieldContract> {
+        if matches!(self, Self::Exact) {
+            return Ok(FieldContract::Exact);
+        }
         if let Self::Policy(definition) = self {
             let applies = match prepared {
                 Some(PreparedFieldFormat::Policy(policy)) => policy.applies(source, facts)?,
@@ -44,7 +47,7 @@ impl GlobalField {
         }
         let is_null = matches!(source, Value::Null);
         let is_composite = matches!(source, Value::Array(_) | Value::Bytes(_) | Value::Object(_));
-        if is_null && !matches!(self, Self::Unordered) {
+        if is_null {
             return Ok(FieldContract::Exact);
         }
         match self.select_format(source, facts, policies, prepared) {
@@ -65,7 +68,7 @@ impl GlobalField {
         prepared: Option<&PreparedFieldFormat>,
     ) -> Result<FieldContract> {
         match self {
-            Self::Policy(_) => unreachable!("registered policies select their own applicability"),
+            Self::Exact | Self::Policy(_) => unreachable!("handled before format selection"),
             Self::Time { .. } | Self::Identity { .. } => {
                 // Built-in declarations historically passed JSON-compatible
                 // values to their registered policies, including byte arrays.
@@ -114,11 +117,7 @@ impl GlobalField {
                 })
             }
             Self::Unordered => {
-                ensure!(
-                    matches!(source, Value::Array(_) | Value::Bytes(_)),
-                    "unordered requires an array"
-                );
-                Ok(FieldContract::Unordered)
+                anyhow::bail!("unordered value policies were retired");
             }
         }
     }

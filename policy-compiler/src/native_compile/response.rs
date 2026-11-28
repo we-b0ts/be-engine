@@ -72,6 +72,9 @@ pub fn validate_generated_response(value: &GeneratedResponse) -> Result<()> {
             for (pointer, field) in fields {
                 compiler::validate_pointer(pointer, true)?;
                 proven(field, |field| match field {
+                    PlaintextContract::Unordered => anyhow::bail!(
+                        "unordered plaintext policies were retired; preserve Source order in Target with brz-collections"
+                    ),
                     PlaintextContract::Time(time) => validate_json_time(time, pointer),
                     _ => Ok(()),
                 })?;
@@ -81,12 +84,8 @@ pub fn validate_generated_response(value: &GeneratedResponse) -> Result<()> {
     }
 }
 
-pub fn validate_body_field(
-    codec: BodyCodec,
-    field: &BodyField,
-    context: &crate::CompilationContext<'_>,
-) -> Result<()> {
-    let selector = match field {
+pub fn validate_body_field(codec: BodyCodec, field: &BodyField) -> Result<()> {
+    match field {
         BodyField::Timestamp {
             part,
             element,
@@ -117,71 +116,21 @@ pub fn validate_body_field(
                         .all(|byte| byte.is_ascii_alphanumeric() || b":_-.".contains(&byte)),
                 "DOCX element requires a qualified XML name"
             );
-            return Ok(());
+            Ok(())
         }
-        BodyField::Unordered { selector } => {
-            context
-                .policies
-                .prepare("unordered", &traffic_value::Value::Null)?;
-            selector
+        BodyField::Protobuf { .. } => {
+            ensure!(
+                codec == BodyCodec::Protobuf,
+                "typed Protobuf field requires Protobuf body"
+            );
+            Ok(())
         }
-        BodyField::JoinedString {
-            selector,
-            separator,
-        } => {
-            ensure!(
-                !separator.is_empty() && separator.len() <= 16 && !separator.contains(['\r', '\n']),
-                "joined-string separator exceeds bounds"
-            );
-            let options = serde_json::from_value(serde_json::json!({"separator":separator}))?;
-            context
-                .policies
-                .prepare("unordered-joined-string", &options)?;
-            selector
-        }
-    };
-    match selector {
-        BodySelector::Json { pointer } => {
-            ensure!(
-                codec == BodyCodec::Json,
-                "JSON selector requires JSON codec"
-            );
-            compiler::validate_pointer(pointer, true)?;
-        }
-        BodySelector::Protobuf {
-            field_path,
-            alias,
-            element_type,
-        } => {
-            ensure!(
-                codec == BodyCodec::Protobuf && !field_path.is_empty() && field_path.len() <= 32,
-                "invalid Protobuf response selector"
-            );
-            ensure!(
-                field_path
-                    .iter()
-                    .all(|n| (1..=536_870_911).contains(n) && !(19_000..=19_999).contains(n)),
-                "invalid Protobuf field number"
-            );
-            text(alias, "Protobuf field alias", 1024)?;
-            ensure!(
-                !matches!(field, BodyField::JoinedString { .. })
-                    || *element_type == ProtobufElement::String,
-                "joined Protobuf value must be a string"
-            );
-        }
-        BodySelector::Hessian2 { value_path, alias } => {
-            ensure!(
-                codec == BodyCodec::Hessian2 && value_path.len() <= 32,
-                "invalid Hessian2 response selector"
-            );
-            for part in value_path {
-                text(part, "Hessian2 path segment", 256)?;
-            }
-            text(alias, "Hessian2 field alias", 1024)?;
+        BodyField::Unordered { .. } | BodyField::JoinedString { .. } => {
+            anyhow::bail!(
+                "unordered body policies were retired; preserve Source order in Target with brz-collections"
+            )
         }
     }
-    Ok(())
 }
 
 pub fn validate_nonce(nonce: &NonceClaim) -> Result<()> {

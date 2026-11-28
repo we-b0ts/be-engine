@@ -23,6 +23,10 @@ impl ResponseMessage {
 }
 
 impl ProtocolMessage for ResponseMessage {
+    fn position_kind(&self) -> &'static str {
+        "redis.response"
+    }
+
     fn project(&self) -> Result<ProjectedMessage> {
         let mut values = BTreeMap::new();
         let structure = project(&self.frame, "", &mut values);

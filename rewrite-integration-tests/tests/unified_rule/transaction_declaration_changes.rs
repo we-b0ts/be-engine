@@ -13,7 +13,7 @@ fn public_plan_distinguishes_default_additions_and_explicit_section_replacements
             );
             vec![]
         });
-        let fields = json!({"/members":{"kind":"unordered"}});
+        let fields = json!({"/members":{"kind":"exact"}});
         let policy = json!({"format":"traffic-policy/v3","json":{"fields":fields}});
         write(
             &fixture.proposal,
@@ -67,7 +67,7 @@ fn identity_fixture(formats: serde_json::Value) -> Fixture {
         write(
             &root.join(".traffic-e2e/policy.yaml"),
             json!({"format":"traffic-policy/v3",
-            "json":{"fields":{"/id":{"kind":"identity","formats":formats},"/kept":{"kind":"unordered"}}}}),
+            "json":{"fields":{"/id":{"kind":"identity","formats":formats},"/kept":{"kind":"exact"}}}}),
         );
         vec![]
     });

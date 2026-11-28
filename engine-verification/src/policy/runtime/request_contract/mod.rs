@@ -98,6 +98,7 @@ struct State {
     applicable: BTreeSet<String>,
     usage: BTreeMap<String, usize>,
     time_validations: BTreeMap<String, usize>,
+    policy_inferences: traffic_contract::compare::InferenceTrace,
     candidates: Vec<Candidate>,
 }
 #[derive(Clone, Default)]
@@ -131,6 +132,7 @@ pub struct Decision {
     pub ids: Vec<String>,
     time_validations: usize,
     unified_time_validations: BTreeMap<String, usize>,
+    inferences: traffic_contract::compare::InferenceTrace,
 }
 impl RequestContracts {
     #[allow(dead_code)]
@@ -265,6 +267,7 @@ impl RequestContracts {
             self.commit_identity(identity)?;
         }
         let mut state = self.state.lock().expect("request contracts");
+        state.policy_inferences.merge(decision.inferences);
         for candidate in decision.pre_matches {
             if !state.pre_matches.contains(&candidate) {
                 state.pre_matches.push(candidate);

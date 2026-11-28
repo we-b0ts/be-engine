@@ -187,6 +187,14 @@ impl ProtocolMessage for MetadataRequest {
         })
     }
 
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.raw.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.raw.position_kind()
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
         let mut locations = self.raw.locate(selector)?;
         locations.retain(|location| self.projection.values.contains_key(location));
@@ -238,6 +246,14 @@ impl ProtocolMessage for TlsRequest {
 
     fn project(&self) -> Result<ProjectedMessage> {
         self.raw.project()
+    }
+
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.raw.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.raw.position_kind()
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {

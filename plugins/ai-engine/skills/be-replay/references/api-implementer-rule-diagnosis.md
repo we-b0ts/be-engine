@@ -1,6 +1,7 @@
 # Rule Diagnosis
 
-Propose rules for time, ID and token values. Trace Source and Target behavior to
+Check automatic comparison before proposing rules for time, ID and token values.
+Trace Source and Target behavior to
 establish the exact value location, the Source file and symbol, and the
 relationship the comparison must preserve. Use the
 [shared rule evidence contract](rule-policy.md).
@@ -17,14 +18,14 @@ value came from and where it is reused. See [session workflow](session-regressio
 
 | Rule | Diagnosis and supported placement |
 | --- | --- |
-| Time | Use `kind: time` for a Source-proven generated time in a recognized JSON field under `json.fields` or a supported primary response header under `http.headers`. Prove the encoding, units, clock and relative offset. For a copied input, trace the original read and subsequent write. |
-| ID | Use `kind: identity` and a proven format for a generated ID in a recognized JSON field, a supported primary response header, or a Redis physical key slot. The engine preserves equality for repeated complete Source IDs and distinctness for different IDs across these surfaces in one Session. |
-| Token | Use `kind: jwt` and the applicable named `signatures` profile for a JWT in recognized JSON. Use an exact API position for supported inbound re-signing or response token checks. Prove the signed claims, lifetime and key provenance. Return a startup key reference without including key material. See [signature profiles](../../../../../docs/signature-profiles.md). |
+| Time | Check the standard text grammar or the numeric epoch window, which defaults to 90 days and can be set with `time.epoch_window_days`. Use `kind: time` for a Source-proven exception or required delivery translation. Prove the encoding, clock and relative offset. For a copied input, trace the original read and subsequent write. |
+| ID | Check the codec path and prior correspondences at that position. Use `kind: exact` for a fixed business value. Declare `kind: identity` to link values across positions or translate a delivered input. |
+| Token | Register a trusted startup key under `signatures` for standard JWT comparison. Use an exact API position for inbound re-signing or extra response checks. Prove any required signed claim relationship, lifetime and key provenance. Return a startup key reference. See [signature profiles](../../../../../docs/signature-profiles.md). |
 
 Declare a generated Redis physical key slot with one bounded wildcard under
 `redis.keys`. For `vnc_session:vnc-xxx`, the wildcard extracts the complete
-`vnc-xxx` ID. Redis JSON values and primary JSON responses can declare the same
-ID at `json.fields./session_id` and share the mapping by complete typed value.
+`vnc-xxx` ID. An explicit identity declaration can link Redis JSON values and primary decoded
+responses that carry the same complete typed value.
 The mapping lasts for one Replay Session and commits after a complete match.
 If the Redis key and JSON start with the same Source ID, they must agree on the
 Target ID. Distinct Source IDs must map to distinct Target IDs.
@@ -33,19 +34,16 @@ Target ID. Distinct Source IDs must map to distinct Target IDs.
 redis:
   keys:
     'vnc_session:*':
-      key_format: {kind: identity, formats: [{prefix: vnc-, base64url: 24}]}
+      key_format: {kind: identity}
 ```
 
 Top-level `kind` and `formats` on a Redis key entry govern its scalar stored
 value. Use `key_format` for the physical key itself.
 
-Redis script timestamps use a time rule for one exact key and one `EVAL` under
-`redis.keys.<exact-key>.commands`. Specify the script's exact lowercase SHA-256
-digest and `kind: time, formats: [unix_seconds]` for each selected scalar
-argument. The first ARGV position is 3 for a single-key invocation because the
-argument index starts at the script text. The engine compares selected slots
-relative to each side's dependency request clock. The script, key, unselected
-arguments and every recorded call remain strict.
+Redis script ARGV positions can use built-in time recognition. To override one
+timestamp, select the exact key, script SHA-256 and ARGV position under
+`redis.keys.<exact-key>.commands`. The first ARGV position is 3 for a
+single-key invocation because indexing starts at the script text.
 
 Managed Replay automatically compares recognized outbound `AWS4-HMAC-SHA256`
 headers when `Authorization` differs from the recording. The bucket-location
@@ -80,13 +78,14 @@ The plan preserves the Source revision, time defaults, capture scope, and
 other declarations. An API-specific policy selector still uses the actual
 method when its schema requires it. [Traffic Policy](../../../../../docs/replay-policy.md)
 
-For a proven Unix-seconds field, `rule.yaml` can contain the following.
+For a numeric field with a proven business value that resembles a recent
+epoch, `rule.yaml` can pin strict comparison.
 
 ```yaml
 format: traffic-policy/v3
 json:
   fields:
-    /report/created_at: {kind: time, formats: [unix_seconds]}
+    /report/version: {kind: exact}
 ```
 
 Supply `plan.json`, its proposal, and the exact sequences file to the
@@ -102,9 +101,9 @@ against the active assignment and current failed Replay attempt.
   "proposal_file": "rule.yaml",
   "source_evidence": {
     "source": "src/reports/serializer.rs#map_report",
-    "fact": "map_report writes created_at using the wall clock in Unix seconds."
+    "fact": "map_report writes a fixed version from the stored report schema."
   },
-  "checks": ["assigned report timestamp regression passed"]
+  "checks": ["assigned report version regression passed"]
 }
 ```
 

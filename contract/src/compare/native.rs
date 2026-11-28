@@ -129,6 +129,10 @@ pub(super) fn compare(
 }
 
 fn merge(decisions: &mut Decisions, comparison: Comparison) -> Result<(), String> {
+    decisions.inferences.merge(comparison.inferences);
+    decisions
+        .positional_identities
+        .merge(comparison.positional_identities);
     decisions
         .identities
         .merge(comparison.identities)
@@ -162,89 +166,4 @@ fn merge(decisions: &mut Decisions, comparison: Comparison) -> Result<(), String
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rule::FieldContract;
-    use serde_json::json;
-
-    #[test]
-    fn failed_unordered_candidate_does_not_commit_nonce_or_target_index() {
-        let metadata = super::super::RegisteredRules(traffic_extensions::policies());
-        let contract = FieldContract::Unordered;
-        let fields = [super::super::Field {
-            rule_id: "order",
-            pointer: "/items",
-            contract: &contract,
-        }];
-        let source = json!({"items":[{"auth":"s1","name":"A"},{"auth":"s2","name":"B"}]});
-        let target = json!({"items":[{"auth":"t2","name":"B"},{"auth":"t1","name":"A"}]});
-        let verify = |context: LeafContext<'_>| {
-            assert_eq!(
-                context.source_root.pointer(context.source_pointer),
-                Some(context.source)
-            );
-            assert_eq!(
-                context.target_root.pointer(context.target_pointer),
-                Some(context.target)
-            );
-            Ok(LeafObservations {
-                time_validations: 0,
-                identities: vec![],
-                nonces: vec![NonceIdentity::new(
-                    "/nonce".into(),
-                    context.source.as_str().unwrap(),
-                    context.target.as_str().unwrap(),
-                )],
-            })
-        };
-        let verified = [VerifiedField {
-            rule_id: "token",
-            pointer: "/items/*/auth",
-            verifier: &verify,
-        }];
-        assert!(
-            super::super::compare_all(
-                &source,
-                &target,
-                &fields,
-                &[],
-                &verified,
-                AnchorClocks::default(),
-                &[],
-                &metadata,
-            )
-            .passed()
-        );
-        let collapsed = json!({"items":[{"auth":"t1","name":"B"},{"auth":"t1","name":"A"}]});
-        assert!(
-            !super::super::compare_all(
-                &source,
-                &collapsed,
-                &fields,
-                &[],
-                &verified,
-                AnchorClocks::default(),
-                &[],
-                &metadata,
-            )
-            .passed()
-        );
-        let changed = json!({"items":[{"auth":"t2","name":"C"},{"auth":"t1","name":"A"}]});
-        assert!(
-            !super::super::compare_all(
-                &source,
-                &changed,
-                &fields,
-                &[],
-                &verified,
-                AnchorClocks::default(),
-                &[],
-                &metadata,
-            )
-            .passed()
-        );
-    }
 }

@@ -5,7 +5,7 @@ fn current() -> TrafficPolicy {
     crate::policy::parse_policy(&json!({"format":"traffic-policy/v3","source_revision":"source",
         "signatures":{"default":{"kind":"jwt","algorithm":"HS256","key":{"kind":"target_env","name":"SECRET_KEY"}}},
         "resources":{"storage":{"protocol":"http","endpoint":"storage.test:9100"}},
-        "json":{"fields":{"/old":{"kind":"unordered"}}},
+        "json":{"fields":{"/old":{"kind":"exact"}}},
         "docx":{"fields":[{"kind":"timestamp","part":"docProps/core.xml","element":"dcterms:created","format":"rfc3339"}]},
         "api":{"GET /old":{"response":{"body":{"codec":"docx"}}}}
     }).to_string()).unwrap()

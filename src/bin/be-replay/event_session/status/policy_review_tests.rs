@@ -1,0 +1,179 @@
+use std::{fs, process::Command};
+
+use traffic_e2e::replay::report::writer::{policy_inference_path, policy_inference_preview_path};
+
+use super::{tests::attempt, *};
+use crate::handoff::{Receipt, Registration};
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn fixture(root: &Path, passed: bool) -> (Repository, Round, E2eEventSessionResult) {
+    git(root, &["init", "-qb", "work"]);
+    fs::write(root.join(".gitignore"), "/.traffic-e2e/local/\n").unwrap();
+    git(root, &["add", ".gitignore"]);
+    git(root, &["commit", "-qm", "candidate"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let repo = Repository {
+        root: root.to_owned(),
+        branch: Some("work".into()),
+        pr_base: "main".into(),
+        head,
+    };
+    let round = serde_json::from_value(json!({
+        "branch":"work", "pr_base":"main", "base_commit":repo.head,
+        "recording_id":"recording", "recording_identity":"sealed", "run_key":"fixture",
+        "workflow":{}
+    }))
+    .unwrap();
+    let mut attempt = if passed {
+        attempt(E2eEventSessionPhase::Complete, None)
+    } else {
+        attempt(
+            E2eEventSessionPhase::Replaying,
+            Some(json!({"reason":"mismatch","expected":{"sequence":10}})),
+        )
+    };
+    let directory = traffic_e2e::internal_runtime::root(root).join(&attempt.attempt_id);
+    fs::create_dir_all(&directory).unwrap();
+    attempt.progress = directory.join("event-progress.json");
+    attempt.report = directory.join("replay-report.json");
+    attempt.target_commit = Some(repo.head.clone());
+    attempt.target_inputs = Some(execution_identity::repository_fingerprint(root).unwrap());
+    attempt.passed = passed;
+    attempt.events.complete = passed;
+    (repo, round, attempt)
+}
+
+fn write_trace(path: &Path, pointers: &[&str]) {
+    let entries: Vec<_> = pointers.iter().map(|pointer| {
+        json!({"rule":"builtin.identity", "pointer":pointer, "codec":"json", "sequence":7})
+    }).collect();
+    fs::write(
+        path,
+        json!({"entries":entries, "truncated":false}).to_string(),
+    )
+    .unwrap();
+}
+
+fn action(
+    repo: &Repository,
+    round: &Round,
+    state: E2eEventSessionState,
+    attempt: &E2eEventSessionResult,
+) -> AttemptAction {
+    attempt_action(repo, round, state, Some(attempt), AssignmentDetail::Summary).unwrap()
+}
+
+#[test]
+fn preview_and_final_trace_share_one_registered_analyst_task() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, mut round, attempt) = fixture(target.path(), false);
+    assert_eq!(
+        action(&repo, &round, E2eEventSessionState::Running, &attempt).output["kind"],
+        "wait_required"
+    );
+    write_trace(&policy_inference_preview_path(&attempt.report), &["/id"]);
+    let running = action(&repo, &round, E2eEventSessionState::Running, &attempt);
+    assert_eq!(running.output["kind"], "dispatch_task");
+    let task_id = running.task.as_ref().unwrap().id().to_owned();
+    let handle = "analyst-1".to_owned();
+    let dispatch = serde_json::from_value::<Receipt>(json!({
+        "kind":"task_dispatch", "task_id":task_id, "agent_handle":handle, "state":"started"
+    }))
+    .unwrap();
+    round
+        .workflow
+        .report(
+            &repo.root,
+            &repo.head,
+            Some(&attempt),
+            None,
+            running.task.as_ref(),
+            dispatch,
+        )
+        .unwrap();
+
+    write_trace(&policy_inference_path(&attempt.report), &["/id", "/result"]);
+    let finished = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(finished.output["kind"], "await_delivery");
+    let details = &finished.output["details"]["task"];
+    assert_eq!(details["task_id"], task_id);
+    assert_eq!(details["agent_handle"], handle);
+    assert_eq!(details["seq"], 10);
+    assert_eq!(details["pending_indices"], json!([0, 1]));
+    assert_ne!(
+        details["evidence"],
+        running.output["details"]["task"]["evidence"]
+    );
+    round
+        .workflow
+        .require_task_delivery(
+            finished.task.as_ref().unwrap(),
+            &Registration {
+                task_id,
+                agent_handle: handle,
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn successful_replay_requires_review_and_accepts_the_ledger_commit() {
+    use crate::event_session::policy_review::ReviewSubmission;
+
+    let target = tempfile::tempdir().unwrap();
+    let (mut repo, mut round, attempt) = fixture(target.path(), true);
+    write_trace(&policy_inference_path(&attempt.report), &["/id"]);
+    let review = action(&repo, &round, E2eEventSessionState::Passed, &attempt);
+    assert_eq!(
+        review.output["details"]["task"]["requirement"],
+        "policy_review_required"
+    );
+    round.workflow.record_policy_review(&attempt, 1);
+    assert_eq!(
+        action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["kind"],
+        "policy_correction_required"
+    );
+    round.workflow.record_policy_review(&attempt, 0);
+
+    let pending = PendingReview::load(&repo.root, &attempt, false)
+        .unwrap()
+        .unwrap();
+    let submission = ReviewSubmission {
+        evidence: pending.evidence().to_owned(),
+        rejected: Default::default(),
+    };
+    pending
+        .prepare(&submission)
+        .unwrap()
+        .publish(&repo.root)
+        .unwrap();
+    assert_eq!(
+        configuration_action(&repo.root).unwrap().unwrap()["kind"],
+        "configuration_commit_required"
+    );
+    git(&repo.root, &["add", REVIEWED_POLICY_PATH]);
+    git(
+        &repo.root,
+        &["commit", "-qm", "approve inferred strategies"],
+    );
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    assert!(configuration_action(&repo.root).unwrap().is_none());
+    assert_eq!(
+        action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["kind"],
+        "complete"
+    );
+}

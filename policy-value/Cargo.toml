@@ -19,4 +19,4 @@ chrono = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-traffic-extensions = { workspace = true, default-features = true, features = ["codec-json", "codec-protobuf", "policy-unordered"] }
+traffic-extensions = { workspace = true, default-features = true, features = ["codec-json", "codec-protobuf"] }

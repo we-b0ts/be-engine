@@ -57,6 +57,7 @@ impl NativeResponseContext {
                     )?];
                     pairs.extend(checked.nonces.into_iter().map(|nonce| {
                         crate::value_contract::identities::IdentityPair {
+                            position: None,
                             source: serde_json::to_string(&nonce.source).expect("nonce string"),
                             target: serde_json::to_string(&nonce.target).expect("nonce string"),
                         }

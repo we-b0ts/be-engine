@@ -1,6 +1,9 @@
 //! Typed identity formats and shared candidate-local correspondence state.
 use crate::comparison::Difference;
 use serde_json::Value;
+mod position;
+#[doc(hidden)]
+pub use position::PositionalIdentities;
 mod store;
 pub use store::*;
 

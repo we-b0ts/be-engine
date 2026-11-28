@@ -29,6 +29,9 @@ impl traffic_policy_value::formats::FormatHost for crate::policy::CompiledJsonPo
     fn auth_matcher(&self) -> Option<traffic_policy_value::auth::Matcher> {
         self.auth_matcher()
     }
+    fn infers_positional_identities(&self) -> bool {
+        self.infers_positional_identities()
+    }
     fn fields(&self) -> &std::collections::BTreeMap<String, crate::policy::GlobalField> {
         &self.fields
     }
@@ -40,6 +43,9 @@ impl traffic_policy_value::formats::FormatHost for crate::policy::CompiledJsonPo
     }
     fn selectors(&self) -> Option<&traffic_policy_value::fields::FieldSelectors> {
         Some(self.compiled_selectors())
+    }
+    fn field_plan(&self) -> traffic_policy_value::fields::FieldPlan<'_> {
+        self.plan()
     }
     fn signing_key(&self, signature: &str) -> anyhow::Result<(traffic_jwt::Algorithm, &[u8])> {
         use crate::policy::native::SignatureAlgorithm;

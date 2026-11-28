@@ -110,7 +110,7 @@ pub fn query_kinds(
             queries.push((QUERY_TARGET_RUNTIME_DIAGNOSTICS, "Inspect bounded target stdout, stderr, and container state alongside failed response or dependency evidence"));
         }
         queries.push((QUERY_HTTP_REQUESTS, "Inspect failed HTTP dependency requests, exact Source/Target body differences, and complete protected body pages"));
-        queries.push((QUERY_UNIFIED_RULE_CANDIDATES,"Inspect physical field bindings and bounded strategy drafts; inventory Source-owned time, duration, unordered and identity locations together"));
+        queries.push((QUERY_UNIFIED_RULE_CANDIDATES,"Inspect physical field bindings and bounded strategy drafts; inventory Source-owned time, duration and identity locations together"));
     }
     queries
 }

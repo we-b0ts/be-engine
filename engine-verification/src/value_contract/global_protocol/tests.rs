@@ -99,6 +99,7 @@ fn jwt_identity_preserves_large_whole_tokens_during_delivery() {
             IdentityDecision::prepare(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: json!(source).to_string(),
                     target: json!(target).to_string(),
                 }],

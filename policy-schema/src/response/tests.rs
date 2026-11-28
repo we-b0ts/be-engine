@@ -23,8 +23,7 @@ fn rejects_overlapping_array_patterns_and_explicit_indexes() {
             json: BTreeMap::from([(
                 "GET /api/resource".into(),
                 JsonResponseRules {
-                    uuid: vec![uuid(left)],
-                    unordered: vec![unordered(right)],
+                    uuid: vec![uuid(left), uuid(right)],
                     ..Default::default()
                 },
             )]),
@@ -134,7 +133,7 @@ fn accepts_json_rules_on_a_motan_gateway() {
         json: BTreeMap::from([(
             "MOTAN /rpc/example".to_string(),
             JsonResponseRules {
-                unordered: vec![unordered("/content")],
+                uuid: vec![uuid("/content/id")],
                 ..Default::default()
             },
         )]),
@@ -144,7 +143,7 @@ fn accepts_json_rules_on_a_motan_gateway() {
     validate_response_rules(&rules, traffic_extensions::policies()).unwrap();
     assert_eq!(
         rules.matching_replay_fields("MOTAN", "/rpc/example")[0].kind,
-        ResponseRuleKind::Unordered
+        ResponseRuleKind::Uuid
     );
 }
 

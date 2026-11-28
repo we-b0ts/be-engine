@@ -26,6 +26,11 @@ enum Requirement {
         attempt_id: String,
         seq: u64,
     },
+    PolicyReview {
+        attempt_id: String,
+        seq: Option<u64>,
+        evidence: Value,
+    },
     Lookahead {
         attempt_id: String,
         from_seq: u64,
@@ -58,6 +63,22 @@ impl Task {
             Requirement::Ownership {
                 attempt_id: attempt_id.to_owned(),
                 seq,
+            },
+        )
+    }
+
+    pub fn policy_review(
+        run_key: &str,
+        attempt_id: &str,
+        seq: Option<u64>,
+        evidence: Value,
+    ) -> Self {
+        Self::new(
+            json!(["policy_review_required", run_key, attempt_id, seq]),
+            Requirement::PolicyReview {
+                attempt_id: attempt_id.to_owned(),
+                seq,
+                evidence,
             },
         )
     }
@@ -121,6 +142,10 @@ impl Task {
         matches!(self.requirement, Requirement::Ownership { .. })
     }
 
+    pub fn is_policy_review(&self) -> bool {
+        matches!(self.requirement, Requirement::PolicyReview { .. })
+    }
+
     pub fn is_lookahead(&self) -> bool {
         matches!(self.requirement, Requirement::Lookahead { .. })
     }
@@ -140,6 +165,19 @@ impl Task {
                     "requirement":"ownership_required", "attempt_id":attempt_id, "seq":seq
                 }),
             ),
+            Requirement::PolicyReview {
+                attempt_id,
+                seq,
+                evidence,
+            } => {
+                let mut task = evidence.clone();
+                task["requirement"] = json!("policy_review_required");
+                task["attempt_id"] = json!(attempt_id);
+                if let Some(seq) = seq {
+                    task["seq"] = json!(seq);
+                }
+                ("issue-analyst", task)
+            }
             Requirement::Lookahead {
                 attempt_id,
                 from_seq,

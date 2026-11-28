@@ -57,6 +57,8 @@ pub(super) struct Workflow {
     rule_plans: RulePlans,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_registration: Option<Registration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejected_policy_review: Option<RejectedPolicyReview>,
 }
 
 impl Default for Workflow {
@@ -70,6 +72,7 @@ impl Default for Workflow {
             candidate: None,
             rule_plans: RulePlans::default(),
             task_registration: None,
+            rejected_policy_review: None,
         }
     }
 }
@@ -78,6 +81,12 @@ impl Default for Workflow {
 struct Failure {
     attempt_id: Uuid,
     seq: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RejectedPolicyReview {
+    attempt_id: String,
+    count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +125,7 @@ pub(super) struct Plan {
     pub apis: Option<Vec<ApiGrouping>>,
     pub ownership: Option<Ownership>,
     pub lookahead: Option<Vec<WindowFinding>>,
+    pub policy_review: Option<crate::event_session::policy_review::ReviewSubmission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +194,20 @@ impl Workflow {
 
     pub fn require_task_delivery(&self, task: &Task, binding: &Registration) -> Result<()> {
         task.require_delivery(self.registration(task), binding)
+    }
+
+    pub fn rejected_policy_strategies(&self, attempt: &E2eEventSessionResult) -> usize {
+        self.rejected_policy_review
+            .as_ref()
+            .filter(|review| review.attempt_id == attempt.attempt_id)
+            .map_or(0, |review| review.count)
+    }
+
+    pub fn record_policy_review(&mut self, attempt: &E2eEventSessionResult, rejected: usize) {
+        self.rejected_policy_review = (rejected != 0).then(|| RejectedPolicyReview {
+            attempt_id: attempt.attempt_id.clone(),
+            count: rejected,
+        });
     }
 
     fn registration(&self, task: &Task) -> Option<&Registration> {

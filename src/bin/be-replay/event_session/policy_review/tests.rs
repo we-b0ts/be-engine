@@ -1,0 +1,192 @@
+use std::os::unix::fs::symlink;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+
+struct Fixture {
+    target: TempDir,
+    attempt: E2eEventSessionResult,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
+        let target = tempfile::tempdir()?;
+        let attempt_id = "d01f35d44c91422992bbf39fd894daab";
+        let directory = traffic_e2e::internal_runtime::root(target.path())
+            .join("run")
+            .join("event-sessions")
+            .join("source-digest")
+            .join(attempt_id);
+        let report = directory.join("reports/replay-report.json");
+        fs::create_dir_all(report.parent().unwrap())?;
+        let attempt = E2eEventSessionResult {
+            run_key: "run".into(),
+            attempt_id: attempt_id.into(),
+            recording_root: target.path().join("recording"),
+            target_commit: None,
+            target_inputs: None,
+            engine_revision: None,
+            target_image_id: None,
+            passed: false,
+            events: Default::default(),
+            phase: Default::default(),
+            apis: Default::default(),
+            cases: Default::default(),
+            error: None,
+            progress: directory.join("event-progress.json"),
+            report,
+        };
+        Ok(Self { target, attempt })
+    }
+
+    fn root(&self) -> &Path {
+        self.target.path()
+    }
+
+    fn write_trace(&self, live: bool, entries: &[Value], truncated: bool) -> Result<()> {
+        let path = if live {
+            policy_inference_preview_path(&self.attempt.report)
+        } else {
+            policy_inference_path(&self.attempt.report)
+        };
+        fs::write(
+            path,
+            serde_json::to_vec(&json!({ "entries": entries, "truncated": truncated }))?,
+        )?;
+        Ok(())
+    }
+
+    fn pending(&self, live: bool) -> Result<PendingReview> {
+        PendingReview::load(self.root(), &self.attempt, live)?
+            .context("test expects pending strategies")
+    }
+}
+
+fn identity(sequence: u64) -> Value {
+    json!({
+        "rule": "builtin.identity", "pointer": "/7", "codec": "protobuf",
+        "location": "primary_response", "sequence": sequence,
+    })
+}
+
+fn timestamp(sequence: u64) -> Value {
+    json!({
+        "rule": "builtin.time", "pointer": "/updated_at", "format": "unix_millis",
+        "codec": "json", "location": "primary_response", "sequence": sequence,
+    })
+}
+
+#[test]
+fn reviewed_strategies_deduplicate_across_observations() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.write_trace(false, &[identity(4), timestamp(11)], true)?;
+    let review = fixture.pending(false)?;
+    assert_eq!(review.count(), 2);
+    assert_eq!(review.indices(), [0, 1]);
+    assert!(review.truncated());
+    let submission = ReviewSubmission {
+        evidence: review.evidence().to_owned(),
+        rejected: BTreeSet::from([1]),
+    };
+    let prepared = review.prepare(&submission)?;
+    assert_eq!(prepared.rejected_count(), 1);
+    assert!(prepared.publish(fixture.root())?);
+    let reviewed: Value =
+        serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
+    assert_eq!(
+        reviewed,
+        json!({"version": 1, "strategies": [{
+            "rule": "builtin.identity", "pointer": "/7", "codec": "protobuf",
+            "location": "primary_response"
+        }]}),
+    );
+
+    fixture.write_trace(false, &[identity(16), timestamp(21)], false)?;
+    assert_eq!(fixture.pending(false)?.indices(), [1]);
+    fixture.write_trace(false, &[identity(23)], false)?;
+    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn review_requires_current_evidence_and_pending_indices() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.write_trace(true, &[identity(4)], false)?;
+    let preview = fixture.pending(true)?;
+    assert!(
+        serde_json::from_value::<ReviewSubmission>(json!({
+            "evidence": preview.evidence()
+        }))
+        .is_err()
+    );
+    assert_eq!(
+        preview.inference_file(),
+        policy_inference_preview_path(&fixture.attempt.report)
+    );
+    let mut submission = ReviewSubmission {
+        evidence: preview.evidence().to_owned(),
+        rejected: BTreeSet::from([0]),
+    };
+
+    let failed = fixture.pending(false)?;
+    assert_eq!(failed.evidence(), preview.evidence());
+    let prepared = failed.prepare(&submission)?;
+    assert_eq!(prepared.rejected_count(), 1);
+    assert!(!prepared.publish(fixture.root())?);
+
+    let mut passed = fixture.attempt.clone();
+    passed.passed = true;
+    assert!(PendingReview::load(fixture.root(), &passed, false)?.is_none());
+    fixture.write_trace(false, &[identity(5)], false)?;
+    let final_review = fixture.pending(false)?;
+    assert_eq!(
+        final_review.inference_file(),
+        policy_inference_path(&fixture.attempt.report)
+    );
+    assert!(final_review.prepare(&submission).is_err());
+    let final_review = fixture.pending(false)?;
+    submission.evidence = final_review.evidence().to_owned();
+    submission.rejected = BTreeSet::from([1]);
+    assert!(final_review.prepare(&submission).is_err());
+    Ok(())
+}
+
+#[test]
+fn publishing_checks_for_competing_reviewed_policy_edits() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.write_trace(false, &[timestamp(8)], false)?;
+    let review = fixture.pending(false)?;
+    let submission = ReviewSubmission {
+        evidence: review.evidence().to_owned(),
+        rejected: BTreeSet::new(),
+    };
+    let prepared = review.prepare(&submission)?;
+    let path = fixture.root().join(REVIEWED_POLICY_PATH);
+    let prior = b"version: 1\nstrategies: []\n";
+    fs::write(&path, prior)?;
+    assert!(prepared.publish(fixture.root()).is_err());
+    assert_eq!(fs::read(path)?, prior);
+    Ok(())
+}
+
+#[test]
+fn inference_artifact_cannot_link_into_another_attempt() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = policy_inference_path(&fixture.attempt.report);
+    let outside = fixture.root().join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join(path.file_name().unwrap()), "{}")?;
+    fs::remove_dir(path.parent().unwrap())?;
+    symlink(outside, path.parent().unwrap())?;
+    let error = PendingReview::load(fixture.root(), &fixture.attempt, false)
+        .err()
+        .context("expected path validation error")?;
+    assert!(
+        error
+            .to_string()
+            .contains("outside its registered Replay attempt")
+    );
+    Ok(())
+}

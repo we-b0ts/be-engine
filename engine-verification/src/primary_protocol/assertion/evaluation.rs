@@ -245,14 +245,11 @@ pub(super) fn evaluate_response(
             if !plan.fields.is_empty() {
                 return Ok(true);
             }
-            // The implicit plan recognizes textual times in actual JSON
-            // payloads. It does not replace native codecs or exact-body
-            // diagnostics for unrelated bytes.
-            if expected_body.body() == actual_body.body() {
-                return Ok(false);
-            }
             crate::json_value::parse(expected_body.body())
                 .map(|source| -> Result<bool> {
+                    if plan.infers_positional_identities() {
+                        return Ok(true);
+                    }
                     if !plan
                         .selected_fields_with_clocks(&source, clocks)?
                         .is_empty()
@@ -288,7 +285,7 @@ pub(super) fn evaluate_response(
                             .all(|rule| rule.codec == ResponseBodyCodec::Protobuf),
                 "native value contracts cannot consume another opaque body codec"
             );
-            let comparison = context.compare_encoded_global(
+            let mut comparison = context.compare_encoded_global(
                 expected_body.body(),
                 actual_body.body(),
                 &[],
@@ -313,7 +310,10 @@ pub(super) fn evaluate_response(
                 diagnosis.used_for_verdict = false;
                 report.body_diagnosis = Some(diagnosis);
             }
+            comparison.scope_identity_positions(&["primary-response"]);
             report.identity_pairs.extend(comparison.identity_pairs());
+            comparison.inferences.scope(Some(codec.id()), None, None);
+            report.inferences.merge(comparison.inferences);
             report.applied_body_rule_ids.extend(comparison.evaluated);
             for diff in comparison.differences {
                 report.differences.push(unified::contract_difference(diff));

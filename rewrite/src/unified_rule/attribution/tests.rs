@@ -196,7 +196,7 @@ async fn source_owner_planning_rejects_stale_assignment_and_value_permissions() 
     );
     fs::write(
         &file,
-        "format: traffic-policy/v3\njson:\n  fields:\n    /values: {kind: unordered}\n",
+        "format: traffic-policy/v3\njson:\n  fields:\n    /values: {kind: exact}\n",
     )
     .unwrap();
     let result = plan_rewrite_unified_rule(

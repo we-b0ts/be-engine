@@ -167,10 +167,9 @@ fn different_ivs_preserve_full_plaintext_business_comparison_for_all_aes_key_siz
 }
 
 #[test]
-fn encrypted_plaintext_composes_unordered_time_and_uuid_with_strict_remainder() {
+fn encrypted_plaintext_composes_time_and_uuid_with_strict_remainder() {
     let key = [9; 32];
     let fields = BTreeMap::from([
-        ("/roles".into(), proof(PlaintextContract::Unordered)),
         (
             "/expires".into(),
             proof(PlaintextContract::Time(NativeTime {
@@ -186,7 +185,7 @@ fn encrypted_plaintext_composes_unordered_time_and_uuid_with_strict_remainder() 
     ]);
     let contract = encrypted(fields);
     let source = json!({"user":7,"roles":["read","write"],"expires":1_700_000_060,"jti":"f5a90118-572c-48a5-8103-d870bdc7b8e5"});
-    let target = json!({"user":7,"roles":["write","read"],"expires":1_800_000_060,"jti":"332348d4-46d5-467b-a179-d8aee5e04b5f"});
+    let target = json!({"user":7,"roles":["read","write"],"expires":1_800_000_060,"jti":"332348d4-46d5-467b-a179-d8aee5e04b5f"});
     let clocks = AnchorClocks {
         dependency: traffic_contract::time::ClockPair {
             source: Some(chrono::Utc.timestamp_opt(1_700_000_000, 0).unwrap()),
@@ -367,20 +366,14 @@ fn encrypted_iv_identity_cannot_collapse_or_split_within_one_rule() {
 }
 
 #[test]
-fn encrypted_iv_bindings_survive_unordered_pairing_without_committing_failed_candidates() {
+fn encrypted_iv_bindings_remain_consistent_at_ordered_positions() {
     let key = [8u8; 32];
     let contract = encrypted(BTreeMap::new());
     let ciphertext = |iv| encode::<Aes256>(br#"{"stable":true}"#, &key, [iv; 16]);
     let source =
         json!({"items":[{"name":"A","cipher":ciphertext(1)}, {"name":"B","cipher":ciphertext(2)}]});
     let target =
-        json!({"items":[{"name":"B","cipher":ciphertext(4)}, {"name":"A","cipher":ciphertext(3)}]});
-    let unordered = FieldContract::Unordered;
-    let fields = [json::Field {
-        rule_id: "order",
-        pointer: "/items",
-        contract: &unordered,
-    }];
+        json!({"items":[{"name":"A","cipher":ciphertext(3)}, {"name":"B","cipher":ciphertext(4)}]});
     let native = [json::NativeField {
         global: None,
         rule_id: "cipher",
@@ -388,9 +381,8 @@ fn encrypted_iv_bindings_survive_unordered_pairing_without_committing_failed_can
         contract: &contract,
         key: Some(&key),
     }];
-    let compare = |target| {
-        json::compare_with_native(&source, target, &fields, &native, AnchorClocks::default())
-    };
+    let compare =
+        |target| json::compare_with_native(&source, target, &[], &native, AnchorClocks::default());
     assert!(compare(&target).passed());
     let mut collapsed = target.clone();
     collapsed["items"][0]["cipher"] = collapsed["items"][1]["cipher"].clone();

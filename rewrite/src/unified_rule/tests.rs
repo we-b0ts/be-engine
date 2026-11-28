@@ -34,7 +34,7 @@ fn single_list_and_document_use_the_same_schema_and_compiler() {
     assert!(parse_proposal(&no_proof.to_string()).is_err());
     assert!(parse_proposal(&json!([native(), native()]).to_string()).is_err());
     let global =
-        json!({"format":"traffic-policy/v3","json":{"fields":{"/members":{"kind":"unordered"}}}});
+        json!({"format":"traffic-policy/v3","json":{"fields":{"/members":{"kind":"exact"}}}});
     assert_eq!(
         parse_proposal(&global.to_string()).unwrap(),
         parse_proposal(&json!({"format":"traffic-policy/v3","json":global["json"]}).to_string())

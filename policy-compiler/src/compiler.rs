@@ -134,7 +134,11 @@ pub fn compile_rule(rule: &Rule, context: &crate::CompilationContext<'_>) -> Res
                     "time contracts require the corresponding comparison event"
                 );
             }
-            FieldContract::Unordered => {}
+            FieldContract::Unordered => {
+                anyhow::bail!(
+                    "unordered value policies were retired; preserve Source order in Target with brz-collections"
+                )
+            }
             FieldContract::IdentityAnchor => {
                 anyhow::bail!("identity anchors are internal comparator decisions")
             }
@@ -451,7 +455,7 @@ fn validate_field_overlaps(
             ensure!(
                 fields[parent].supports_child_rules(context.policies)?
                     && child_segments[parent_length] == "*",
-                "overlapping contracts at {left:?} and {right:?}; child contracts require unordered element scope"
+                "overlapping contracts at {left:?} and {right:?}; a parent policy must support child contracts"
             );
         }
     }

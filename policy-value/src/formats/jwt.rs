@@ -87,6 +87,7 @@ fn compare_authenticated(
     );
     let mut identities = comparison.identity_pairs();
     identities.push(IdentityPair {
+        position: None,
         source: serde_json::to_string(context.source)?,
         target: serde_json::to_string(context.target)?,
     });

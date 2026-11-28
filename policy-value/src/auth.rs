@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use traffic_contract::compare::{AnchorClocks, LeafObservations, RuleMetadata};
 use traffic_jwt::{
     contract,
+    nonce::DynamicClaim,
     verification::{PreparedKey, Token},
 };
 
@@ -19,15 +20,33 @@ pub const RULE_ID: &str = "builtin.auth";
 pub struct Metadata<'a> {
     base: &'a dyn RuleMetadata,
     matcher: Option<Matcher>,
+    positional_identities: bool,
 }
 
 impl<'a> Metadata<'a> {
     pub fn new(base: &'a dyn RuleMetadata, matcher: Option<Matcher>) -> Self {
-        Self { base, matcher }
+        Self {
+            base,
+            matcher,
+            positional_identities: false,
+        }
+    }
+
+    pub fn for_plan(base: &'a dyn RuleMetadata, plan: &dyn crate::formats::FormatHost) -> Self {
+        Self {
+            base,
+            matcher: plan.auth_matcher(),
+            positional_identities: plan.infers_positional_identities(),
+        }
+    }
+
+    pub fn with_positional_identities(mut self, enabled: bool) -> Self {
+        self.positional_identities = enabled;
+        self
     }
 
     pub fn rules(&self) -> &dyn RuleMetadata {
-        if self.matcher.is_some() {
+        if self.matcher.is_some() || self.positional_identities {
             self
         } else {
             self.base
@@ -44,6 +63,19 @@ impl RuleMetadata for Metadata<'_> {
     }
     fn accepts_exact_time(&self, rule: &str) -> bool {
         self.base.accepts_exact_time(rule)
+    }
+    fn infers_positional_identities(&self) -> bool {
+        self.positional_identities
+    }
+    fn requires_unselected_text_authentication(&self, value: &str) -> bool {
+        let (scheme, token) = authorization(value);
+        !scheme.is_empty()
+            || value.starts_with("AWS4-HMAC-SHA256 ")
+            || token.starts_with("eyJ") && jwt_candidate(token)
+            || self
+                .matcher
+                .as_ref()
+                .is_some_and(|matcher| matcher.may_recognize_value(value))
     }
 
     fn compare_unselected_text(
@@ -92,6 +124,7 @@ struct VerifiedToken {
     header: serde_json::Value,
     stable_claims: serde_json::Value,
     time_claims: serde_json::Value,
+    token_id: Option<serde_json::Value>,
 }
 
 impl Matcher {
@@ -191,14 +224,29 @@ impl Matcher {
             contract::NumericDateMode::Format,
         )
         .ok()?;
-        Some(LeafObservations {
+        let mut observations = LeafObservations {
             time_validations: dates.time_validations,
             identities: vec![traffic_contract::identity::IdentityPair {
+                position: None,
                 source: serde_json::to_string(source).expect("string serialization"),
                 target: serde_json::to_string(target).expect("string serialization"),
             }],
             ..Default::default()
-        })
+        };
+        match (&a.token_id, &b.token_id) {
+            (Some(source), Some(target)) => {
+                observations
+                    .identities
+                    .push(traffic_contract::identity::IdentityPair {
+                        position: None,
+                        source: source.to_string(),
+                        target: target.to_string(),
+                    });
+            }
+            (None, None) => {}
+            _ => return None,
+        }
+        Some(observations)
     }
 }
 
@@ -239,11 +287,23 @@ impl Keyring {
             .into_iter()
             .filter_map(|name| claims.remove(name).map(|value| (name.to_owned(), value)))
             .collect();
+        // JWT ID has protocol-defined identity semantics. Keep application
+        // claims and unrecognized ID formats in the strict claim comparison.
+        let token_id = if claims
+            .get("jti")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| DynamicClaim::Legacy("/jti".into()).accepts(id))
+        {
+            claims.remove("jti")
+        } else {
+            None
+        };
         Some(Arc::new(VerifiedToken {
             profile,
             header: token.header,
             stable_claims: token.claims,
             time_claims: serde_json::Value::Object(time_claims),
+            token_id,
         }))
     }
 }

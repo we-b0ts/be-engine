@@ -90,7 +90,13 @@ JSON-valued columns are recognized automatically; native MySQL time types use
 protocol metadata. Declare otherwise explicit scalar formats under
 `mysql.tables.<name>.fields` with a physical `pattern`. Identity correspondence
 is maintained internally from complete typed Source values; rules describe
-formats only. `redis.keys` combines scalar formats, key formats, ordered
+formats only. Decoded JSON and Protobuf use the same automatic timestamp and
+identifier policies. Replay recognizes standard timestamp text, including
+RFC3339 and AMZ Date. It interprets numeric epochs as seconds, milliseconds,
+microseconds, or nanoseconds when exactly one unit places the value within
+90 days of the Source event. Adjust that window with `time.epoch_window_days`
+in `policy.yaml`. Use a path override for an exception, including
+`kind: exact` for strict equality. `redis.keys` combines scalar formats, key formats, ordered
 commands and supported key-local state permissions without resource/database
 selectors. `http.headers` retains strict presence/count/order; missing SDK
 headers are not waivable. `localcache.requests` identifies finite initialization
@@ -98,7 +104,8 @@ reads; `process_dependencies.tasks.<actual-Source-task-name>.requests` groups
 real process work across protocols. HTTP lifetime entries require a host.
 Named root `signatures` profiles centralize algorithms and private startup key
 references. Global `kind: jwt` verifies HMAC signatures/NumericDates and retains
-complete-token correspondence. The old authored identity `formats: [jwt]` is
+complete-token correspondence. Trusted JWT profiles participate in automatic
+authentication comparison by default. The old authored identity `formats: [jwt]` is
 rejected; there is no keyless JWT policy mode. `api` positions explicitly declare
 input re-signing and extra response nonce/expiry checks. Global JSON templates
 share complete typed identities across embedded URL slots. `http.requests` owns

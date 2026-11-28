@@ -6,6 +6,7 @@ mod custom_policy;
 
 fn pair(source: &str, target: &str) -> IdentityPair {
     IdentityPair {
+        position: None,
         source: serde_json::to_string(source).unwrap(),
         target: serde_json::to_string(target).unwrap(),
     }
@@ -212,6 +213,7 @@ fn read_delivery_uses_known_renaming_and_fixes_unknown_historical_entities() {
             .validate(&decision(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: "12".into(),
                     target: "1012".into()
                 }]
@@ -224,6 +226,7 @@ fn read_delivery_uses_known_renaming_and_fixes_unknown_historical_entities() {
             .validate(&decision(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: "12".into(),
                     target: "1012".into()
                 }]
@@ -433,6 +436,7 @@ fn malformed_or_untyped_private_pairs_are_rejected() {
             IdentityDecision::prepare(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: source.into(),
                     target: target.into()
                 }]

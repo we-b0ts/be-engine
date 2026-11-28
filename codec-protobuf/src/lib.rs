@@ -1,5 +1,9 @@
 //! Typed Protobuf decoding and lossless wire reconstruction behind an open codec.
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use anyhow::{Result, ensure};
 use traffic_value::{
@@ -147,6 +151,7 @@ impl ValueCodec for Prepared {
             wire,
             value: serde_json::from_value(logical)?,
             original: bytes.to_vec(),
+            positions: OnceLock::new(),
         }))
     }
 }
@@ -155,6 +160,7 @@ struct Document {
     wire: wire_document::Document,
     value: Value,
     original: Vec<u8>,
+    positions: OnceLock<BTreeMap<String, String>>,
 }
 
 impl ValueDocument for Document {
@@ -175,10 +181,26 @@ impl ValueDocument for Document {
         }
         let mut logical =
             serde_json::to_value(&self.value).expect("decoded Protobuf is serializable");
-        wire_document::prepare_comparison(&mut logical, "", selected);
+        wire_document::prepare_comparison(&mut logical, "", selected, false);
         Cow::Owned(
             serde_json::from_value(logical).expect("decoded Protobuf retains its value categories"),
         )
+    }
+
+    fn positional_comparison_view<'a>(&'a self, _: &[String]) -> Cow<'a, Value> {
+        let mut logical =
+            serde_json::to_value(&self.value).expect("decoded Protobuf is serializable");
+        wire_document::prepare_comparison(&mut logical, "", &[], true);
+        Cow::Owned(
+            serde_json::from_value(logical).expect("decoded Protobuf retains its value categories"),
+        )
+    }
+
+    fn position_path(&self, pointer: &str) -> Option<&str> {
+        self.positions
+            .get_or_init(|| self.wire.positions())
+            .get(pointer)
+            .map(String::as_str)
     }
 
     fn encode(&self, logical: &Value, allowed: &[String]) -> Result<Vec<u8>> {

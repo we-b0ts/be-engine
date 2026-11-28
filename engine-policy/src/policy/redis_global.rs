@@ -69,8 +69,8 @@ impl RedisPolicy {
         for (index, (pattern, field)) in identities.iter().enumerate() {
             traffic_policy_document::authoring::redis_keys::key_format::affixes(pattern)?;
             ensure!(
-                matches!(field, GlobalField::Identity { .. }),
-                "standalone Redis key_format requires an identity format"
+                matches!(field, GlobalField::Identity { .. } | GlobalField::Exact),
+                "standalone Redis key_format requires identity or exact comparison"
             );
             field.validate()?;
             for (other, _) in &identities[index + 1..] {

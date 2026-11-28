@@ -79,5 +79,8 @@ pub trait RequestRuleRuntime: Debug + Clone + Send + Sync + 'static {
         &self,
     ) -> Option<crate::policy_evidence::hypotheses::JournalManifest>;
     fn pre_match_reports(&self) -> Vec<traffic_contract::hypothesis::Candidate>;
+    fn policy_inferences(&self) -> traffic_contract::compare::InferenceTrace {
+        Default::default()
+    }
     fn await_hypotheses_durable(&self) -> NativeFuture<'_, ()>;
 }

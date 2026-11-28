@@ -22,10 +22,7 @@ pub(super) fn control(
                 .map(|pairs| serde_json::from_value(serde_json::to_value(pairs)?))
                 .transpose()?
                 .unwrap_or_default();
-            ensure!(
-                pairs.len() <= crate::value_contract::response_constraints::MAX_PAIRS,
-                "response identity constraint bound exceeded"
-            );
+            crate::value_contract::response_constraints::validate_pair_count(&pairs)?;
             owner.validate_response_identity_formats(&pairs)?;
             owner.commit_identity(owner.preview_identity_pairs(case, &pairs)?)?;
             Ok(Some(serde_json::json!({"ok":true})))

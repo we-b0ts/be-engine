@@ -366,6 +366,7 @@ impl<'a> RootIdentityFields<'a> {
                     fields
                         .anchors
                         .push(crate::value_contract::identities::IdentityPair {
+                            position: None,
                             source: encoded.clone(),
                             target: encoded,
                         });

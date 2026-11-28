@@ -2,13 +2,13 @@
 use super::*;
 
 #[test]
-fn mysql_global_json_composes_identity_time_and_unordered_fields_without_capture_rules() {
+fn mysql_global_json_composes_identity_time_and_exact_fields_without_capture_rules() {
     for scenario in ["valid", "business", "identity", "time", "shape"] {
         let fixture = Fixture::new();
         write(
             &fixture.proposal,
             json!({"format":"traffic-policy/v3","json":{"fields":{
-                "/members":{"kind":"unordered"},
+                "/members":{"kind":"exact"},
                 "/blocks/*/id":{"kind":"identity","formats":["uuid"]},
                 "/blocks/*/timestamp":{"kind":"time","formats":["unix_seconds"]}
             }}}),

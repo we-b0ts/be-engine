@@ -11,6 +11,8 @@ pub struct ResponseAssertionCaseReport {
     /// Private runner-to-replay constraints; never persist generated tokens in reports.
     #[serde(skip)]
     pub identity_pairs: Vec<crate::value_contract::identities::IdentityPair>,
+    #[serde(skip)]
+    pub inferences: traffic_contract::compare::InferenceTrace,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied_header_rule_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -75,6 +77,7 @@ impl ResponseAssertionCaseReport {
         Self {
             version: 3,
             identity_pairs: Vec::new(),
+            inferences: Default::default(),
             applied_header_rule_ids: Vec::new(),
             unused_applicable_header_rule_ids: Vec::new(),
             header_date_candidates: Vec::new(),

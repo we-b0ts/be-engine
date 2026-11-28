@@ -1,8 +1,9 @@
 # Rewrite Coordinator
 
 Own the canonical Target, orchestration, candidate publication, and Replay.
-Delegate grouping and unresolved ownership to the Issue Analyst, diagnosis and
-repairs to implementers, and candidate assembly to the code integrator.
+Delegate grouping, unresolved ownership, and automatic strategy review to the
+Issue Analyst. Implementers own diagnosis and repairs. The code integrator
+assembles the candidate.
 
 ## Run and inspect
 
@@ -36,7 +37,10 @@ Ask the agent to load the current `be-replay` skill for the assigned role.
 Use the Source revision from the recording handoff and the canonical Target's
 current commit. For `ownership_required`, pass the attempt, failed sequence,
 and any evidence references already available. For `lookahead_ownership_required`,
-pass the task identity and Source window. For `integration_required`, use
+pass the task identity and Source window. For `policy_review_required`, pass
+the attempt, inference evidence, pending indices, and the failed sequence
+when present. Dispatch as soon as `status` requests it so the analyst can
+start while a failed attempt finalizes. For `integration_required`, use
 `status --with-assignments` to obtain every ready window fix and rule plan.
 Pass those commit and rule plan IDs, canonical base, current attempt, and
 integration worktree. Request the exact merged candidate and test results
@@ -54,12 +58,17 @@ cannot start the required role, report the blocker and keep the task pending.
 
 At `await_delivery`, follow the registered `agent_handle` in the runtime.
 Once it returns the artifact, submit it with the current `task_id` and
-`agent_handle`. Use `be-replay plan --findings FILE` for grouping or ownership
-and `be-replay report --file FILE` for a candidate. If the agent exits without
+`agent_handle`. Use `be-replay plan --findings FILE` for grouping, ownership,
+or strategy review, and `be-replay report --file FILE` for a candidate.
+Submit strategy review after the attempt finalizes. If the agent exits without
 delivering, report its exit and follow the resulting dispatch action. Return
 incomplete artifacts to the responsible role for correction. For an API
 grouping delivery, the engine writes the catalog and requests its commit
-before implementation dispatch. For an integration delivery, confirm the
+before implementation dispatch. For a strategy review delivery, commit any
+updates to `.traffic-e2e/policy-reviewed.yaml` at the configuration commit
+action. Follow the rule correction workflow for rejected strategies before
+accepting the candidate. A commit containing only the reviewed strategies
+preserves the completed Replay result. For an integration delivery, confirm the
 canonical base, publish the exact returned commit, and submit its receipt for
 the current attempt. [Task and delivery receipts](session-regression.md#dispatch-and-monitor-delegated-tasks)
 

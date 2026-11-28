@@ -12,6 +12,12 @@ pub struct ProjectedMessage {
     pub values: BTreeMap<String, ProjectedValue>,
 }
 
+/// The first cache key in a request and its protocol-defined namespace.
+pub struct CacheKeySlot {
+    pub location: String,
+    pub namespace: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarEncoding {
     Utf8,
@@ -94,6 +100,30 @@ pub trait ProtocolMessage: Send + Sync {
     }
 
     fn project(&self) -> Result<ProjectedMessage>;
+
+    /// Bound positions where the host may use shared document policies.
+    /// A protocol can keep keys, metadata and other operands byte-exact.
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        Ok(None)
+    }
+
+    fn cache_key_slot(&self) -> Result<Option<CacheKeySlot>> {
+        Ok(None)
+    }
+
+    /// Stable carrier scope for relationships between equivalent positions.
+    fn position_kind(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
+    fn position_operation(&self) -> &str {
+        ""
+    }
+
+    fn position_context(&self, _projected: &ProjectedMessage) -> Result<String> {
+        Ok(String::new())
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>>;
     fn evidence(&self, query: &Value) -> Result<Value>;
 }

@@ -14,11 +14,10 @@ pub(crate) use dependency_evidence::report_has_case_dirty_events;
 
 pub(crate) use model::*;
 pub(crate) use success::{SUCCESS_DETAIL_LIMIT, SUCCESS_DETAIL_SCOPE};
+pub(super) use writer::attach_policy_inference;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use writer::write_report_snapshot;
 pub(crate) use writer::{clear_report_artifacts, write_final_report_value};
 
-#[cfg(test)]
-pub(crate) use dependency_evidence::build_dependency_evidence;
 #[cfg(test)]
 pub(crate) use dependency_evidence::read_dependency_evidence;

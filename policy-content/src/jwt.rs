@@ -166,6 +166,7 @@ pub fn identity_pair(
         .map(|value| [&value.tokens[0], &value.tokens[1]])
         .unwrap_or([source, target]);
     Ok(traffic_contract::identity::IdentityPair {
+        position: None,
         source: serde_json::to_string(source).map_err(|_| ResponseDifferenceKind::JwtInvalid)?,
         target: serde_json::to_string(target).map_err(|_| ResponseDifferenceKind::JwtInvalid)?,
     })

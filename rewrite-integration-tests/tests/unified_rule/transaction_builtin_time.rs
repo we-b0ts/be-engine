@@ -8,7 +8,7 @@ fn fixture(target_at: &str) -> Fixture {
             "body":body(json!({"members":[1,2],"created":"2026-10-16T00:00:30Z"}))}),
         json!({"version":1,"status":200,"request_sent_at":"2026-10-16T00:01:00Z",
             "response_completed_at":"2026-10-16T00:02:30Z",
-            "body":body(json!({"members":[2,1],"created":target_at}))}),
+            "body":body(json!({"members":[1,2],"created":target_at}))}),
     );
     fixture.confirm();
     fixture
@@ -49,7 +49,7 @@ fn builtin_time_is_not_positive_source_proof_for_an_unobserved_authored_field() 
     write(
         &fixture.proposal,
         json!({"format":"traffic-policy/v3","json":{"fields":{
-            "/not_observed":{"kind":"unordered"}
+            "/not_observed":{"kind":"exact"}
         }}}),
     );
     let error = format!("{:#}", fixture.plan().unwrap_err());

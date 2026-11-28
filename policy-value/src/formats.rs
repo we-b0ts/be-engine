@@ -256,6 +256,9 @@ pub trait FormatHost: Send + Sync {
     fn auth_matcher(&self) -> Option<crate::auth::Matcher> {
         None
     }
+    fn infers_positional_identities(&self) -> bool {
+        false
+    }
     fn compare_document(
         &self,
         source: &serde_json::Value,

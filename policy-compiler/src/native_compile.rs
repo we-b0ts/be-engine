@@ -303,9 +303,7 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 "structured response accepts at most 128 fields"
             );
             for field in &effect.fields {
-                proven(field, |field| {
-                    validate_body_field(effect.codec, field, context)
-                })?;
+                proven(field, |field| validate_body_field(effect.codec, field))?;
             }
             effect.value_codec(context.codecs)?;
             Ok(())

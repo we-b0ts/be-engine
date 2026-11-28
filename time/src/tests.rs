@@ -9,6 +9,36 @@ fn clocks() -> ClockPair {
 }
 
 #[test]
+fn observed_epoch_inference_has_a_unique_unit_and_inclusive_window() {
+    use declaration::{DEFAULT_EPOCH_WINDOW_DAYS, TimestampFormat as Format};
+    let recognize_epoch =
+        |value, observed| declaration::recognize_epoch(value, observed, DEFAULT_EPOCH_WINDOW_DAYS);
+    let source = 1_700_000_000_i128;
+    let observed = source * NANOS_PER_SECOND;
+    let days = 90 * 86_400;
+    for (scale, expected) in [
+        (1, Format::UnixSeconds),
+        (1_000, Format::UnixMilliseconds),
+        (1_000_000, Format::UnixMicroseconds),
+        (1_000_000_000, Format::UnixNanoseconds),
+    ] {
+        for offset in [-days, 0, days] {
+            assert_eq!(
+                recognize_epoch((source + offset) * scale, observed)
+                    .unwrap()
+                    .format,
+                expected
+            );
+        }
+        assert!(recognize_epoch((source + days + 1) * scale, observed).is_none());
+    }
+    assert!(recognize_epoch(1, 0).is_none());
+    assert!(recognize_epoch(100, observed).is_none());
+    assert!(declaration::recognize_epoch(source + 86_400, observed, 0).is_none());
+    assert!(declaration::recognize_epoch(source + 86_400, observed, 1).is_some());
+}
+
+#[test]
 fn elapsed_timestamp_budget_adds_clock_error_and_keeps_fractional_boundaries() {
     let starts = clocks();
     let source = starts.source.unwrap();

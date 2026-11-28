@@ -33,6 +33,8 @@ pub struct CompiledJsonPolicy {
     selectors: Arc<traffic_policy_value::fields::FieldSelectors>,
     #[serde(skip)]
     auth_inference_disabled: bool,
+    #[serde(skip)]
+    positional_identities: bool,
 }
 
 impl PartialEq for CompiledJsonPolicy {
@@ -42,6 +44,7 @@ impl PartialEq for CompiledJsonPolicy {
             && self.fingerprint == other.fingerprint
             && self.signatures == other.signatures
             && self.auth_inference_disabled == other.auth_inference_disabled
+            && self.positional_identities == other.positional_identities
     }
 }
 
@@ -94,6 +97,7 @@ impl JsonPolicy {
                     .collect(),
             )?,
             auth_inference_disabled: false,
+            positional_identities: false,
         })
     }
 }
@@ -124,6 +128,14 @@ impl GlobalFieldRuntime for GlobalField {
 }
 
 impl CompiledJsonPolicy {
+    pub fn infers_positional_identities(&self) -> bool {
+        self.positional_identities && !self.auth_inference_disabled
+    }
+
+    pub fn enable_positional_identities(&mut self) {
+        self.positional_identities = true;
+    }
+
     pub fn auth_matcher(&self) -> Option<traffic_policy_value::auth::Matcher> {
         if self.auth_inference_disabled {
             None
@@ -146,6 +158,7 @@ impl CompiledJsonPolicy {
             signatures: self.signatures.clone(),
             selectors: self.selectors.clone(),
             auth_inference_disabled: self.auth_inference_disabled,
+            positional_identities: self.positional_identities,
         }
     }
 
@@ -153,13 +166,14 @@ impl CompiledJsonPolicy {
         &self.selectors
     }
 
-    fn plan(&self) -> traffic_policy_value::fields::FieldPlan<'_> {
+    pub(crate) fn plan(&self) -> traffic_policy_value::fields::FieldPlan<'_> {
         traffic_policy_value::fields::FieldPlan::new(
             &self.fields,
             &self.time,
             traffic_extensions::policies(),
         )
         .with_selectors(Some(self.compiled_selectors()))
+        .with_text_time_inference(self.auth_inference_disabled)
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn fields(&self, source: &Value) -> Result<Vec<(String, FieldContract)>> {

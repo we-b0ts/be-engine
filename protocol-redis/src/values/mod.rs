@@ -40,13 +40,24 @@ pub fn redis_field_values<'a>(
     if let Some(response) = response {
         return self::response::values(command, args, response);
     }
+    request_field_values(command, args)
+}
+
+pub(crate) fn request_field_values<'a>(
+    command: &str,
+    args: &'a [impl AsRef<[u8]>],
+) -> Result<Vec<RedisFieldValue<'a>>> {
+    ensure!(
+        args.len() <= 16_384,
+        "Redis value carrier argument bound exceeded"
+    );
     let mut values = Vec::new();
     let mut push = |container, key: usize, field: Option<usize>, index: usize| {
         values.push(RedisFieldValue {
             container,
-            key: &args[key],
-            hash_field: field.map(|index| args[index].as_slice()),
-            payload: Some(&args[index]),
+            key: args[key].as_ref(),
+            hash_field: field.map(|index| args[index].as_ref()),
+            payload: Some(args[index].as_ref()),
             stored: true,
             argument: Some(index),
             response: None,
@@ -95,7 +106,7 @@ pub fn redis_field_values<'a>(
         }
         "EVAL" | "EVALSHA" => {
             ensure!(args.len() >= 2, "{command} requires script and key count");
-            let keys = std::str::from_utf8(&args[1])
+            let keys = std::str::from_utf8(args[1].as_ref())
                 .context("Redis script key count is not UTF-8")?
                 .parse::<usize>()
                 .context("Redis script key count is invalid")?;
@@ -109,9 +120,9 @@ pub fn redis_field_values<'a>(
             for index in start..args.len() {
                 values.push(RedisFieldValue {
                     container: String,
-                    key: if keys == 0 { &[] } else { &args[2] },
+                    key: if keys == 0 { &[] } else { args[2].as_ref() },
                     hash_field: None,
-                    payload: Some(&args[index]),
+                    payload: Some(args[index].as_ref()),
                     stored: false,
                     argument: Some(index),
                     response: None,

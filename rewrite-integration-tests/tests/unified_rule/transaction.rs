@@ -80,7 +80,7 @@ fn global_format_proposals_preserve_source_revision_and_policy_stale_guards() {
         let plan = fixture.plan().unwrap();
         assert_eq!(
             plan.traffic_e2e_report["json"]["fields"]["/members"]["kind"],
-            "unordered"
+            "exact"
         );
         assert_eq!(plan.traffic_e2e_report["rule_ids"], json!(["global.json"]));
         assert_eq!(plan.traffic_e2e_report["verified"], false);
@@ -247,7 +247,7 @@ impl Fixture {
             let actual = latest.join(format!("reports/{id}.json"));
             write(
                 &actual,
-                json!({"version":1,"status":200,"body":body(json!({"members":[2,1],"business":"exact"})),"request_sent_at":now}),
+                json!({"version":1,"status":200,"body":body(json!({"members":[1,2],"business":"exact"})),"request_sent_at":now}),
             );
             let detail = latest.join(format!("reports/{id}-assertion-detail.json"));
             write(
@@ -422,25 +422,9 @@ fn unknown_binary_bytes_cannot_be_granted_json_rewrite_permission() {
 }
 
 #[test]
-fn public_discover_plan_apply_keeps_issue_and_requires_real_replay() {
+fn public_plan_apply_keeps_issue_and_requires_real_replay() {
     let fixture = Fixture::new();
     fixture.confirm();
-    let evidence = fixture.evidence();
-    assert_eq!(
-        evidence.facts["candidates"][0]["draft_policy"]["json"]["fields"]["/members"]["kind"],
-        "unordered"
-    );
-    assert!(
-        evidence.facts["candidates"][0]["draft_policy"]
-            .get("rules")
-            .is_none()
-    );
-    assert!(
-        evidence
-            .rule_hints
-            .iter()
-            .any(|h| h.capability == "unified_value_contract")
-    );
     let original = fs::read(fixture.policy()).unwrap();
     let plan = fixture.plan().unwrap();
     assert_eq!(fs::read(fixture.policy()).unwrap(), original);
@@ -490,7 +474,7 @@ fn incomplete_source_inventory_and_changed_actual_bytes_cannot_plan() {
                 .join("00000000-0000-4000-8000-000000000001.json");
             write(
                 &actual,
-                json!({"status":200,"body":body(json!({"members":[2,1],"business":"changed"}))}),
+                json!({"status":200,"body":body(json!({"members":[1,2],"business":"changed"}))}),
             );
         }
         assert!(fixture.plan().is_err());

@@ -17,6 +17,7 @@ use crate::{
     round::{self, Recording, Repository, Round},
 };
 
+use super::policy_review::{PendingReview, REVIEWED_POLICY_PATH};
 use super::workflow::{
     current_attempt, needs_round_sync, require_round, round_recording, sync_round,
 };
@@ -118,6 +119,30 @@ pub(super) fn attempt_action(
     use E2eEventSessionState::{Failed, Interrupted, NotStarted, Passed, Running};
 
     let mut state_label = json!(state);
+    if let Some(attempt) = attempt {
+        let seq = mismatch_sequence(attempt);
+        if (state == Passed || matches!(state, Running | Failed) && seq.is_some())
+            && round.workflow.rejected_policy_strategies(attempt) == 0
+            && let Some(review) = PendingReview::load(&repo.root, attempt, state == Running)?
+        {
+            let task = Task::policy_review(
+                &round.run_key,
+                &attempt.attempt_id,
+                seq,
+                json!({
+                    "evidence": review.evidence(),
+                    "inference_file": review.inference_file(),
+                    "reviewed_policy": repo.root.join(REVIEWED_POLICY_PATH),
+                    "pending_count": review.count(),
+                    "pending_indices": review.indices(),
+                    "truncated": review.truncated(),
+                    "ownership_required": round.ungrouped_apis() == 0
+                        && seq.is_some_and(|seq| round.workflow.failure_owner(seq).is_none()),
+                }),
+            );
+            return Ok(delegated_action(round, task, detail, state_label));
+        }
+    }
     if state != Running && round.ungrouped_apis() > 0 {
         let task = Task::grouping(
             &round.recording_id,
@@ -184,7 +209,7 @@ pub(super) fn attempt_action(
             } else if let Some(ready) = round.workflow.ready_integration(None) {
                 let task = Task::integration(&round.run_key, &last.attempt_id, ready, None);
                 return Ok(delegated_action(round, task, detail, state_label));
-            } else if last.target_commit.as_deref() != Some(&repo.head)
+            } else if !same_reviewed_candidate(repo, last)?
                 || !last.target_inputs.as_deref().is_some_and(|inputs| {
                     execution_identity::repository_fingerprint(&repo.root)
                         .is_ok_and(|current| current == inputs)
@@ -192,6 +217,13 @@ pub(super) fn attempt_action(
             {
                 state_label = json!("candidate_changed");
                 run_action("Verify the current Target revision and inputs.")
+            } else if round.workflow.rejected_policy_strategies(last) > 0 {
+                json!({
+                    "kind":"policy_correction_required",
+                    "summary":"Correct the rejected automatic strategies and verify the candidate again.",
+                    "details":{"rejected_count":round.workflow.rejected_policy_strategies(last)},
+                    "command":["status"]
+                })
             } else if round.workflow.pending_api_work() {
                 round.workflow.implementation_action()
             } else {
@@ -212,6 +244,13 @@ pub(super) fn attempt_action(
         output: action,
         task: None,
     })
+}
+
+fn same_reviewed_candidate(repo: &Repository, attempt: &E2eEventSessionResult) -> Result<bool> {
+    let Some(commit) = attempt.target_commit.as_deref() else {
+        return Ok(false);
+    };
+    execution_identity::reviewed_policy_only_between(&repo.root, commit, &repo.head)
 }
 
 fn delegated_action(
@@ -484,7 +523,10 @@ mod tests {
 
     use super::*;
 
-    fn attempt(phase: E2eEventSessionPhase, failure: Option<Value>) -> E2eEventSessionResult {
+    pub(super) fn attempt(
+        phase: E2eEventSessionPhase,
+        failure: Option<Value>,
+    ) -> E2eEventSessionResult {
         E2eEventSessionResult {
             run_key: "fixture".into(),
             attempt_id: Uuid::from_u128(1).simple().to_string(),
@@ -548,3 +590,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod policy_review_tests;

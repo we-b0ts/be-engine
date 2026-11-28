@@ -118,7 +118,11 @@ impl RequestRuleRuntime {
         }
         Ok(pairs
             .into_iter()
-            .map(|(source, target)| IdentityPair { source, target })
+            .map(|(source, target)| IdentityPair {
+                position: None,
+                source,
+                target,
+            })
             .collect())
     }
 }

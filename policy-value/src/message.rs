@@ -16,6 +16,7 @@ use traffic_value::codec::CodecRegistry;
 
 use crate::host::NativeRequestFallback;
 
+mod cache_key;
 mod delivery;
 pub use delivery::{
     PrefetchedMessage, PreparedDeliveryGuard, PreparedDocumentDelivery, RenderedMessage,
@@ -51,6 +52,9 @@ pub trait DocumentPolicy: Send + Sync {
     fn paths(&self, source: &traffic_value::Value) -> Result<Vec<String>>;
     /// Retain recognized documents whose unselected values may use built-in comparison.
     fn may_compare_unclaimed(&self) -> bool {
+        false
+    }
+    fn infers_positional_identities(&self) -> bool {
         false
     }
 
@@ -157,15 +161,20 @@ struct BoundValue {
     prepared_comparison: Option<Box<dyn PreparedDocumentComparison>>,
     prepared_delivery: Option<Box<dyn PreparedDocumentDelivery>>,
     compare_unclaimed_only: bool,
+    document_slot: bool,
 }
 
 /// Prepared once per immutable Source message. Each attempted candidate keeps
 /// its own comparison proposals until request admission commits them.
 pub struct PreparedMessage {
+    position_kind: &'static str,
+    position_operation: String,
+    position_context: String,
     projection: ProjectedMessage,
     values: BTreeMap<String, BoundValue>,
     policy: Option<Arc<dyn DocumentPolicy>>,
     request_fallback: Option<Box<dyn NativeRequestFallback>>,
+    cache_key: Option<Box<cache_key::PreparedKey>>,
 }
 
 fn json_heap_bytes(value: &Value) -> usize {
@@ -199,6 +208,23 @@ impl PreparedMessage {
         self
     }
 
+    pub fn with_cache_key(
+        mut self,
+        message: &dyn ProtocolMessage,
+        endpoint: &traffic_protocol::connection::Endpoint,
+    ) -> Result<Self> {
+        if let Some(slot) = message.cache_key_slot()?
+            && !self.has_value_rules(&slot.location)
+        {
+            ensure!(
+                self.projection.values.contains_key(&slot.location),
+                "cache key slot is absent from the projected request"
+            );
+            self.cache_key = Some(Box::new(cache_key::PreparedKey::new(slot, endpoint)?));
+        }
+        Ok(self)
+    }
+
     pub fn structure(&self) -> &Value {
         &self.projection.structure
     }
@@ -230,6 +256,18 @@ impl PreparedMessage {
         codecs: &CodecRegistry,
     ) -> Result<Self> {
         let projection = native.project()?;
+        let document_slots = if policy.is_some() {
+            native
+                .document_slots()?
+                .map(|slots| slots.into_iter().collect::<std::collections::BTreeSet<_>>())
+        } else {
+            None
+        };
+        let document_slot = |location: &str| {
+            document_slots
+                .as_ref()
+                .is_none_or(|slots| slots.contains(location))
+        };
         let mut values = BTreeMap::<String, BoundValue>::new();
         let mut rules = BTreeMap::<&str, &FieldContract>::new();
         for binding in bindings {
@@ -261,6 +299,7 @@ impl PreparedMessage {
                             prepared_comparison: None,
                             prepared_delivery: None,
                             compare_unclaimed_only: false,
+                            document_slot: document_slot(&location),
                         },
                     );
                 }
@@ -279,7 +318,7 @@ impl PreparedMessage {
         if let Some(policy) = &policy {
             let mut recognition_metadata = None;
             for (location, value) in &projection.values {
-                if values.contains_key(location) {
+                if !document_slot(location) || values.contains_key(location) {
                     continue;
                 }
                 let metadata: &mut traffic_value::Value = match &mut recognition_metadata {
@@ -292,13 +331,25 @@ impl PreparedMessage {
                     .pointer_mut("/native/location")
                     .expect("recognition metadata contains a native location") =
                     traffic_value::Value::String(location.clone());
-                let Some((plan, decoded)) =
+                let Some((mut plan, decoded)) =
                     CodecPlan::try_recognize_source(&value.bytes, metadata, codecs)?
                 else {
                     continue;
                 };
-                let codec = plan.declaration()?;
+                let mut codec = plan.declaration()?;
                 let source = match decoded {
+                    Some(decoded)
+                        if codec == Codec::Scalar
+                            && value.scalar_encoding == ScalarEncoding::Utf8
+                            && decoded.logical.is_number()
+                            && policy.paths(decoded.value())?.iter().any(String::is_empty) =>
+                    {
+                        // Decimal native text is an epoch only at a recognized clock position.
+                        // Its JSON scalar codec preserves the unquoted native wire spelling.
+                        codec = Codec::Json;
+                        plan = CodecPlan::compile(&codec, codecs)?;
+                        decoded
+                    }
                     Some(decoded)
                         if codec != Codec::Scalar
                             || value.scalar_encoding != ScalarEncoding::Utf8 =>
@@ -308,7 +359,9 @@ impl PreparedMessage {
                     _ => decode(&plan, &codec, value)?,
                 };
                 let prepared = prepare_document(policy.as_ref(), &codec, &source)?;
-                let compare_unclaimed_only = prepared.paths.is_empty();
+                let positional = policy.infers_positional_identities()
+                    && !matches!(source.value(), traffic_value::Value::Bytes(_));
+                let compare_unclaimed_only = prepared.paths.is_empty() && !positional;
                 let compare_unclaimed = policy.may_compare_unclaimed()
                     && (source.logical.is_array() || source.logical.is_object());
                 if compare_unclaimed_only && !compare_unclaimed {
@@ -326,20 +379,37 @@ impl PreparedMessage {
                         prepared_comparison: prepared.comparison,
                         prepared_delivery: None,
                         compare_unclaimed_only,
+                        document_slot: true,
                     },
                 );
             }
-            for value in values.values_mut().filter(|value| !value.fields.is_empty()) {
+            for value in values
+                .values_mut()
+                .filter(|value| value.document_slot && !value.fields.is_empty())
+            {
                 let prepared = prepare_document(policy.as_ref(), &value.codec, &value.source)?;
                 value.pointers.extend(prepared.paths);
                 value.prepared_comparison = prepared.comparison;
             }
         }
+        let position_context = if values.is_empty()
+            || !policy
+                .as_ref()
+                .is_some_and(|policy| policy.infers_positional_identities())
+        {
+            String::new()
+        } else {
+            native.position_context(&projection)?
+        };
         Ok(Self {
+            position_kind: native.position_kind(),
+            position_operation: native.position_operation().to_ascii_uppercase(),
+            position_context,
             projection,
             values,
             policy,
             request_fallback: None,
+            cache_key: None,
         })
     }
 
@@ -361,6 +431,10 @@ impl PreparedMessage {
     /// Include projected values whose bytes can be independent of the encoder.
     pub fn prefetch_retained_bytes(&self) -> Option<usize> {
         let mut bytes = std::mem::size_of::<Self>() + json_heap_bytes(&self.projection.structure);
+        bytes += self
+            .cache_key
+            .as_deref()
+            .map_or(0, cache_key::PreparedKey::retained_bytes);
         for (location, value) in &self.projection.values {
             bytes += 128 + location.capacity() + value.retained_bytes();
         }
@@ -415,8 +489,21 @@ impl PreparedMessage {
             ));
             return result;
         }
+        if let Some(key) = &self.cache_key {
+            result = key.compare(self.position_kind, &self.projection, actual);
+            if !result.passed() {
+                return result;
+            }
+        }
         let mut unmatched = Vec::new();
         for (location, source) in &self.projection.values {
+            if self
+                .cache_key
+                .as_ref()
+                .is_some_and(|key| key.location() == location)
+            {
+                continue;
+            }
             let stored = delivered_by_protocol.contains_key(location);
             let bound = self.values.get(location);
             if stored && bound.is_none_or(|value| value.fields.is_empty()) {
@@ -442,7 +529,7 @@ impl PreparedMessage {
                 continue;
             };
             let decoded_target;
-            let target = if std::ptr::eq(source.bytes.as_ref(), target.bytes.as_ref()) {
+            let target = if source.bytes == target.bytes {
                 &bound.source
             } else {
                 match decode(&bound.plan, &bound.codec, target) {
@@ -462,7 +549,9 @@ impl PreparedMessage {
             let additions = self
                 .policy
                 .as_ref()
-                .filter(|_| !stored && bound.source.retains_unselected_encoding())
+                .filter(|_| {
+                    !stored && bound.document_slot && bound.source.retains_unselected_encoding()
+                })
                 .map(|policy| {
                     policy.authenticated_paths(bound.source.value(), target.value(), clocks)
                 })
@@ -474,8 +563,14 @@ impl PreparedMessage {
                 augmented = bound.pointers.iter().cloned().chain(additions).collect();
                 &augmented
             };
-            let source = bound.source.logical_comparison_view(paths);
-            let target = target.logical_comparison_view(paths);
+            let positional = !stored
+                && bound.document_slot
+                && self
+                    .policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.infers_positional_identities());
+            let source = bound.source.logical_positional_view(paths, positional);
+            let target = target.logical_positional_view(paths, positional);
             let projection = std::ptr::eq(source.as_ref(), bound.source.value())
                 .then(|| bound.source.projection());
             let fields = bound
@@ -488,7 +583,7 @@ impl PreparedMessage {
                 })
                 .collect::<Vec<_>>();
             let mut comparison = match &self.policy {
-                Some(policy) if !stored => {
+                Some(policy) if !stored && bound.document_slot => {
                     let comparison = match projection {
                         Some(projection) => match bound
                             .prepared_comparison
@@ -546,6 +641,16 @@ impl PreparedMessage {
                 continue;
             }
             comparison.scope_observations(location);
+            comparison.scope_codec_positions(&bound.source);
+            comparison.scope_identity_positions(&[
+                self.position_kind,
+                &self.position_operation,
+                &self.position_context,
+                location,
+            ]);
+            comparison
+                .inferences
+                .scope(Some(bound.codec.id()), Some(location), None);
             for difference in &mut comparison.differences {
                 difference.pointer = format!("{location}{}", difference.pointer);
             }

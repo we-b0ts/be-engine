@@ -35,8 +35,8 @@ pub mod rule_document;
 pub mod source_traffic_policy;
 mod unified_policy_path;
 pub mod upstream_routes;
-pub use unified_policy_path::resolve_unified_policy_path;
 pub use unified_policy_path::resolve_unified_policy_root;
+pub use unified_policy_path::{REVIEWED_POLICY_PATH, resolve_unified_policy_path};
 pub use upstream_routes::{KubernetesConfig, UpstreamRouteConfig, UpstreamTransportConfig};
 
 pub use allowed_unused_http::{
