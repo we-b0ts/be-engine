@@ -739,6 +739,40 @@ impl Groups {
         }
     }
 
+    pub(super) fn verify_replayed_gaps(
+        &mut self,
+        through: u64,
+        engine_revision: &str,
+        pending_policy: &BTreeSet<u64>,
+    ) -> BTreeSet<u64> {
+        let mut verified = BTreeMap::<String, BTreeSet<u64>>::new();
+        for reported in &mut self.gaps {
+            if !reported
+                .gap
+                .engine_revision
+                .as_ref()
+                .is_some_and(|prior| prior != engine_revision)
+            {
+                continue;
+            }
+            for &seq in reported.gap.sequences.range(..=through) {
+                if !pending_policy.contains(&seq) && reported.dismissed.insert(seq) {
+                    verified
+                        .entry(reported.gap.group.clone())
+                        .or_default()
+                        .insert(seq);
+                }
+            }
+        }
+        let mut sequences = BTreeSet::new();
+        for (group, mut group_sequences) in verified {
+            group_sequences.retain(|&seq| self.gap_for_sequence(seq).is_none());
+            self.consume_lookahead(&group, &group_sequences);
+            sequences.append(&mut group_sequences);
+        }
+        sequences
+    }
+
     pub(super) fn api_work_for<'a>(
         &'a self,
         commits: &'a BTreeSet<String>,

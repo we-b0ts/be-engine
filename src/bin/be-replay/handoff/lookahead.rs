@@ -29,7 +29,7 @@ pub(super) struct Window {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<WindowCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    replayed_failures_attempt: Option<Uuid>,
+    replayed_issues_attempt: Option<Uuid>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -172,7 +172,7 @@ impl Workflow {
             && self.window.as_ref().is_some_and(|window| {
                 window.coverage.is_some()
                     && super::attempt_uuid(attempt)
-                        .is_ok_and(|id| window.replayed_failures_attempt != Some(id))
+                        .is_ok_and(|id| window.replayed_issues_attempt != Some(id))
             })
     }
 
@@ -192,14 +192,20 @@ impl Workflow {
         // failure after passing it. Window matches still require their receipts.
         let exchanges = &window.exchanges;
         let owners = &self.owners;
-        window
-            .coverage
-            .as_mut()
-            .expect("active window coverage")
-            .mark_replayed_failures(through, |seq| {
-                !exchanges.contains_key(&seq) && !owners.contains_key(&seq.to_string())
-            });
-        window.replayed_failures_attempt = Some(super::attempt_uuid(attempt)?);
+        let coverage = window.coverage.as_mut().expect("active window coverage");
+        coverage.mark_replayed_failures(through, |seq| {
+            !exchanges.contains_key(&seq) && !owners.contains_key(&seq.to_string())
+        });
+        if let Some(revision) = &attempt.engine_revision {
+            // A later failure does not invalidate earlier events matched on
+            // the upgraded engine. Use that prefix as the gap's verification.
+            coverage.mark_applied(self.groups.verify_replayed_gaps(
+                through,
+                revision,
+                &self.policy_findings.pending_sequences(),
+            ));
+        }
+        window.replayed_issues_attempt = Some(super::attempt_uuid(attempt)?);
         Ok(true)
     }
 
@@ -254,7 +260,7 @@ impl Workflow {
             through_seq: dispatch.through_seq,
             attempt_id: Some(attempt_id),
             coverage: Some(coverage),
-            replayed_failures_attempt: None,
+            replayed_issues_attempt: None,
             exchanges: dispatch
                 .matches
                 .iter()

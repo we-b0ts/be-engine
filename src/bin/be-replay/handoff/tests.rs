@@ -603,6 +603,69 @@ fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
 }
 
 #[test]
+fn an_upgraded_replay_retires_only_engine_gaps_in_its_matched_prefix() {
+    let attempt = failed_attempt(1, BASE);
+    let mut workflow = workflow_at_failure(&attempt, 9);
+    workflow
+        .set_owner(owner(9, "startup", "startup"), BASE)
+        .unwrap();
+    workflow
+        .groups
+        .reopen("startup", item("startup", &[15]), BASE);
+    workflow
+        .window
+        .as_mut()
+        .unwrap()
+        .coverage
+        .as_mut()
+        .unwrap()
+        .reopen(15);
+    workflow.reserve_worktrees(|| Ok(0)).unwrap();
+    let lease = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", lease);
+    workflow
+        .groups
+        .accept_gap(Gap {
+            group: "startup".into(),
+            assignment_id: lease,
+            sequences: [9, 15].into(),
+            evidence: "Source requests failed to receive their recorded responses".into(),
+            engine_revision: Some("old".into()),
+        })
+        .unwrap();
+
+    let mut same_engine = failed_attempt(2, BASE);
+    same_engine.engine_revision = Some("old".into());
+    same_engine.events.last_sequence = Some(11);
+    assert!(workflow.check_replayed_failures(&same_engine, 12).unwrap());
+    assert!(workflow.groups.gap_for_sequence(9).is_some());
+
+    let mut upgraded = failed_attempt(3, BASE);
+    upgraded.engine_revision = Some("upgraded".into());
+    upgraded.events.last_sequence = Some(11);
+    workflow
+        .reuse_window(
+            BASE,
+            attempt_uuid(&upgraded).unwrap(),
+            12,
+            Some(traffic_e2e::session::WindowOwner {
+                scope: "job:refresh".into(),
+                group: Some("refresh".into()),
+            }),
+        )
+        .unwrap();
+    assert!(workflow.check_replayed_failures(&upgraded, 12).unwrap());
+    assert!(workflow.groups.gap_for_sequence(9).is_none());
+    assert!(!workflow.groups.pending("startup", 9));
+    assert!(workflow.groups.gap_for_sequence(15).is_some());
+    assert_eq!(workflow.pending_confirmation().unwrap(), [12, 15].into());
+    assert_eq!(
+        workflow.repair_action(workflow.failure_owner(12).unwrap())["kind"],
+        "implementation_required"
+    );
+}
+
+#[test]
 fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
     use traffic_e2e::session::{DispatchWindow, WindowMatch, WindowMatchKind, WindowOwner};
 
