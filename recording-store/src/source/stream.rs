@@ -154,6 +154,27 @@ impl RecordStream {
         Ok(Some((sequence, location)))
     }
 
+    pub(crate) fn next_filtered_session_value(
+        &mut self,
+        mut include: impl FnMut(&[u8]) -> Result<bool>,
+    ) -> Result<Option<Value>> {
+        ensure!(
+            matches!(&self.reader, Input::Session(_)),
+            "expected Session dependency stream"
+        );
+        while self.next_row(false)?.is_some() {
+            if include(&self.buffer)? {
+                return self
+                    .compact
+                    .as_ref()
+                    .context("Session compact reader is missing")?
+                    .read(&self.buffer)
+                    .map(Some);
+            }
+        }
+        Ok(None)
+    }
+
     fn next_row(&mut self, record_digest: bool) -> Result<Option<RecordLocation>> {
         self.buffer.clear();
         if let Some(locations) = &self.source.locations {

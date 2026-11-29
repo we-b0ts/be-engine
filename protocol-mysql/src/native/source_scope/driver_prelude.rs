@@ -60,6 +60,7 @@ pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, D
                 excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
             }
         }
+        let mut tail = command_count;
         if command_count == STARTUP_COMMANDS.len()
             && let Some([(_, _, probe), (sequence, position, cleanup)]) =
                 wire.get(command_count..command_count + 2)
@@ -67,13 +68,36 @@ pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, D
             && idle_metadata_rollback(&probe.exchange, &cleanup.exchange)
         {
             excluded.insert(*position, DriverPrelude::MysqlIdleMetadataRollback);
+            if probe.complete && cleanup.complete {
+                tail += 2;
+            }
         }
-        prove_checkouts(
-            &wire[command_count..],
-            &wire[command_count - 1].2.exchange,
-            &mut excluded,
-        );
+        prove_checkouts(&wire[tail..], &wire[tail - 1].2.exchange, &mut excluded);
     }
+    excluded
+}
+
+pub(super) fn continue_after_metadata_rollback(
+    records: &BTreeMap<usize, ScopeRecord>,
+    anchor: usize,
+) -> BTreeMap<usize, DriverPrelude> {
+    let mut excluded = BTreeMap::new();
+    let Some(rollback) = records.get(&anchor).filter(|record| {
+        record.complete
+            && record.exchange.query_sequence == Some(STARTUP_COMMANDS.len() as u64 + 2)
+            && matches_command(&record.exchange, 11, "rollback", None)
+    }) else {
+        return excluded;
+    };
+    let mut wire: Vec<_> = records
+        .range((
+            std::ops::Bound::Excluded(anchor),
+            std::ops::Bound::Unbounded,
+        ))
+        .filter_map(|(&position, record)| Some((record.exchange.query_sequence?, position, record)))
+        .collect();
+    wire.sort_unstable_by_key(|(sequence, _, _)| *sequence);
+    prove_checkouts(&wire, &rollback.exchange, &mut excluded);
     excluded
 }
 

@@ -198,6 +198,54 @@ fn pooled_connection_proves_repeated_idle_checkout_pairs() {
 }
 
 #[test]
+fn metadata_error_and_verified_rollback_allow_later_checkout_proof() -> Result<()> {
+    use traffic_protocol::evidence::EvidenceAdapter;
+    let mut rows = startup();
+    rows[12]["sql"] = json!("DESCRIBE `schema`.`migration_table`");
+    rows[12]["response"] =
+        json!({"status":"error","error_code":1146,"error_message":"table is absent"});
+    rows[13]["server_status_before"] = Value::Null;
+    let mode = rows[4].clone();
+    let commit = rows[5].clone();
+    rows.extend([mode, commit]);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let query = index as u64 + 1;
+        row["query_sequence"] = json!(query);
+        row["capture_complete"] = json!(true);
+        row["capture"]["sequence"] = json!(query * 4);
+        row["capture"]["protocol_ref"] =
+            json!(ProtocolRef::connection("mysql", Uuid::nil(), query));
+    }
+    let exclusions = proven(&rows);
+    assert_eq!(exclusions[&13], DriverPrelude::MysqlIdleMetadataRollback);
+    assert!(!exclusions.contains_key(&12));
+    for position in [14, 15] {
+        assert_eq!(exclusions[&position], DriverPrelude::MysqlSqlalchemyPymysql);
+    }
+
+    // Older schedules carry the rollback proof but not these later exclusions.
+    let mut facts = crate::evidence::NativeEvidence
+        .session_prelude_continuation(DriverPrelude::MysqlIdleMetadataRollback, 56)
+        .unwrap();
+    for row in &rows[13..] {
+        facts.observe(row)?;
+    }
+    let continued = facts
+        .finish()?
+        .into_iter()
+        .map(|decision| {
+            assert!(decision.step.is_none());
+            (decision.sequence, decision.driver_prelude.unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        continued,
+        [60, 64].map(|sequence| (sequence, DriverPrelude::MysqlSqlalchemyPymysql))
+    );
+    Ok(())
+}
+
+#[test]
 fn event_session_keeps_a_missing_table_error_as_a_matchable_application_event() {
     use traffic_protocol::connection::ReplaySessionStep;
     let mut rows = startup();

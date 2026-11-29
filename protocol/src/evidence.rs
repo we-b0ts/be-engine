@@ -59,6 +59,14 @@ pub trait EvidenceAdapter: Send + Sync {
     fn session_scope_facts(&self) -> Option<Box<dyn SessionScopeFacts>> {
         None
     }
+    /// Recheck Source operations after a sealed driver-prelude boundary.
+    fn session_prelude_continuation(
+        &self,
+        _proof: crate::connection::DriverPrelude,
+        _sequence: u64,
+    ) -> Option<Box<dyn SessionScopeFacts>> {
+        None
+    }
     fn proof_selector(&self, event: &Value) -> Value {
         serde_json::json!({"event_type":event["event_type"], "capture":event["capture"], "capture_complete":event["capture_complete"]})
     }
@@ -195,6 +203,16 @@ impl EvidenceRegistry {
             .iter()
             .filter_map(|entry| Some((entry.name.clone(), entry.adapter.session_scope_facts()?)))
             .collect()
+    }
+
+    pub fn session_prelude_continuation(
+        &self,
+        proof: crate::connection::DriverPrelude,
+        sequence: u64,
+    ) -> Option<Box<dyn SessionScopeFacts>> {
+        self.registrations
+            .iter()
+            .find_map(|entry| entry.adapter.session_prelude_continuation(proof, sequence))
     }
 
     /// Read-only historical projections never reserve executable event names.

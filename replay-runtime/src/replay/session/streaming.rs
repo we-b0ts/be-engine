@@ -20,12 +20,14 @@ const MAX_ACTIVE_DEPENDENCIES: usize = 16_384;
 
 mod transaction_tail;
 use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
+mod schedule_continuation;
 
 type Tape<T> = Box<dyn Iterator<Item = Result<T>> + Send>;
 
 pub(in crate::replay) struct Source {
     timeline: Tape<SessionTimelineEvent>,
     decisions: Peekable<Tape<SessionDecision>>,
+    supplemental_preludes: BTreeMap<u64, DriverPrelude>,
     descriptor_tape: RecordStream,
     descriptors: Arc<RecordSource>,
     displaced: Locations,
@@ -88,6 +90,7 @@ impl Source {
         let mut source = Self {
             timeline,
             decisions: decisions.peekable(),
+            supplemental_preludes: BTreeMap::new(),
             descriptor_tape,
             descriptors,
             displaced: Default::default(),
@@ -130,7 +133,7 @@ impl Source {
     }
 
     fn decision(&mut self, sequence: u64) -> Result<Option<SessionDecision>> {
-        match self.decisions.peek() {
+        let recorded = match self.decisions.peek() {
             Some(Ok(decision)) if decision.sequence > sequence => Ok(None),
             Some(Ok(decision)) if decision.sequence < sequence => {
                 anyhow::bail!(
@@ -140,7 +143,15 @@ impl Source {
             }
             Some(_) => self.decisions.next().transpose(),
             None => Ok(None),
-        }
+        }?;
+        let supplemental = self.supplemental_preludes.remove(&sequence);
+        Ok(recorded.or_else(|| {
+            supplemental.map(|proof| SessionDecision {
+                sequence,
+                step: None,
+                driver_prelude: Some(proof),
+            })
+        }))
     }
 
     fn validate_anchor(&mut self, event: SourceEvent) -> Result<()> {
@@ -333,7 +344,7 @@ impl Source {
             "Source Session disposition has no matching lifecycle row"
         );
         ensure!(
-            self.decisions.next().transpose()?.is_none(),
+            self.decisions.next().transpose()?.is_none() && self.supplemental_preludes.is_empty(),
             "Source scope decision has no matching admission"
         );
         ensure!(
@@ -438,8 +449,17 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     let anchors = state.timers.stream_session_anchors(TIMER_SCOPE)?;
     let cap = control::input_timing::source_fast_cap(state).map(std::time::Duration::from_millis);
     let runtime = SequenceRuntime::streaming_session(cap, anchors.keys().copied());
+    let providers = state.providers.clone();
     let (source, first) = tokio::task::spawn_blocking(move || {
-        Source::open(&root, summary, mandatory_count, anchors, reader)
+        // Timer gates may refer to the original boundaries of an idle exchange.
+        let supplemental = if anchors.is_empty() {
+            schedule_continuation::collect(&root, &providers)?
+        } else {
+            BTreeMap::new()
+        };
+        let (mut source, first) = Source::open(&root, summary, mandatory_count, anchors, reader)?;
+        source.supplemental_preludes = supplemental;
+        Ok::<_, anyhow::Error>((source, first))
     })
     .await
     .context("Session source opening task failed")??;
