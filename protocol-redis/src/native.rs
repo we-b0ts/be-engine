@@ -17,8 +17,11 @@ use crate::{
 mod evidence;
 pub(crate) mod notification;
 mod recording;
+mod rpc_replay;
 mod server;
 mod subscription;
+
+pub use rpc_replay::RpcBindings;
 
 #[cfg(test)]
 mod tests;

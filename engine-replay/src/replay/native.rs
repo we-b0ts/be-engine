@@ -36,6 +36,7 @@ pub struct Inventory {
     captures: BTreeMap<(String, Uuid), Option<usize>>,
     optional_references: BTreeMap<String, BTreeSet<ProtocolRef>>,
     redis_storage: redis_storage::Storage,
+    redis_rpc_bindings: traffic_protocol_redis::native::RpcBindings,
     prepare_redis_storage: bool,
     pub(crate) event_session: bool,
     streaming_session: bool,
@@ -73,6 +74,7 @@ impl Inventory {
             captures: Default::default(),
             optional_references: Default::default(),
             redis_storage: Default::default(),
+            redis_rpc_bindings: Default::default(),
             prepare_redis_storage: true,
             event_session: false,
             streaming_session: false,
@@ -83,6 +85,22 @@ impl Inventory {
 
     pub fn prepare_event_session(&mut self) {
         self.event_session = true;
+    }
+
+    pub fn bind_callback_request(
+        &mut self,
+        index: usize,
+        target: &dyn traffic_protocol::message::ProtocolMessage,
+    ) -> Result<()> {
+        let exchange = &self.core.exchanges[index];
+        if self.event_session
+            && exchange.protocol.as_str() == "redis"
+            && let Some(source) = exchange.native.request()
+        {
+            self.redis_rpc_bindings
+                .observe_publish(&exchange.native.endpoint, source, target)?;
+        }
+        Ok(())
     }
 
     pub fn configure_event_session_request_projection(

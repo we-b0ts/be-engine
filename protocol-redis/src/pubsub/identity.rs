@@ -171,12 +171,9 @@ impl Correspondences {
 pub fn render_callback(raw: &[u8], actual: &rpc::Identity) -> Result<Vec<u8>> {
     let frame = redis_command(&bytes::Bytes::copy_from_slice(raw))?;
     let mut parts = frame.args;
-    let (_, mut payload) = rpc::callback(parts.last().context("RPC push payload missing")?)?
+    let (_, payload) = rpc::callback(parts.last().context("RPC push payload missing")?)?
         .context("RPC push is not a callback")?;
-    payload["host_id"] = actual.host.clone().into();
-    payload["id"] = actual.id.into();
-    payload["sid"] = actual.sid.clone().into();
-    *parts.last_mut().expect("push payload") = serde_json::to_vec(&payload)?;
+    *parts.last_mut().expect("push payload") = rpc::render_callback(payload, actual)?;
     let name = frame.name.to_ascii_lowercase();
     let mut values = vec![name.as_bytes()];
     values.extend(parts.iter().map(Vec::as_slice));

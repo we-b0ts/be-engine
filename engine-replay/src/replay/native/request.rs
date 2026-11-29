@@ -216,7 +216,7 @@ impl Inventory {
         let scope = self.scope(index);
         let clocks = self.clocks(index, observed, true);
         let storage_values = self.storage_values(index, storage, response)?;
-        let rendered = response.render_delivery_with_prepared_documents(
+        let mut rendered = response.render_delivery_with_prepared_documents(
             clocks,
             self.contracts.metadata(),
             &exchange.delivery,
@@ -245,6 +245,16 @@ impl Inventory {
         } else {
             identity(self.contracts.as_ref(), self, index, &rendered.comparison)?
         };
+        if self.event_session
+            && exchange.protocol.as_str() == "redis"
+            && exchange.native.request().is_none()
+        {
+            self.redis_rpc_bindings.translate_callback(
+                &exchange.native.endpoint,
+                encoder,
+                &mut rendered.values,
+            )?;
+        }
         let response = encoder.output(&rendered.values)?;
         Ok(ResponsePlan {
             output: response,

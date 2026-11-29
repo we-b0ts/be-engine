@@ -268,6 +268,13 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             state.native.core.fail(index, &ticket);
             return Err(error.into());
         }
+        if let Err(error) = state
+            .native
+            .bind_callback_request(index, self.message.as_ref())
+        {
+            state.native.core.fail(index, &ticket);
+            return Err(error.into());
+        }
         if let Some(trace) = session_inferences
             && let Some(session) = &mut state.session_events
         {

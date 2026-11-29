@@ -202,6 +202,12 @@ translation applies only to the validated room/callback SID pair in that RPC
 envelope; it does not authorize arbitrary room or application-field changes.
 The recorded callback result stays unchanged.
 
+Managed Source sessions bind a callback to the admitted PUBLISH on the same
+Redis endpoint and channel using the full publisher, SID, namespace and
+counter tuple. Replay delivers the recorded arguments at the original sequence
+and subscription generation with the Target's live publisher, SID and counter.
+Other notifications retain their existing delivery behavior.
+
 Ordinary callback-null adapter broadcasts share the same process host identity
 with RPC calls. Their room, namespace, event and business data remain strict;
 only a valid UUID-v4 manager host identity is translated.
