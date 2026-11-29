@@ -36,6 +36,16 @@ pub(super) struct Repository {
     pub head: String,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EngineRetryBlocker {
+    MissingAttemptIdentity,
+    CurrentEngine,
+    EngineAlreadyTried,
+    RegisteredCandidate,
+    TargetRevisionChanged,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Round {
     pub branch: String,
@@ -446,20 +456,33 @@ impl Round {
         repo: &Repository,
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
+        Ok(self.engine_retry_blocker(repo, attempt)?.is_none())
+    }
+
+    pub fn engine_retry_blocker(
+        &self,
+        repo: &Repository,
+        attempt: &E2eEventSessionResult,
+    ) -> Result<Option<EngineRetryBlocker>> {
+        use EngineRetryBlocker::*;
+
         let engine = build_info::ENGINE_FINGERPRINT;
-        let Some(previous) = attempt.engine_revision.as_deref() else {
-            return Ok(false);
+        let (Some(previous), Some(commit)) = (
+            attempt.engine_revision.as_deref(),
+            attempt.target_commit.as_deref(),
+        ) else {
+            return Ok(Some(MissingAttemptIdentity));
         };
-        let Some(commit) = attempt.target_commit.as_deref() else {
-            return Ok(false);
-        };
-        if previous == engine
-            || self.attempted_engines.contains(engine)
-            || self.workflow.has_candidate(attempt)
-        {
-            return Ok(false);
-        }
-        execution_identity::configuration_only_between(&repo.root, commit, &repo.head)
+        Ok(if previous == engine {
+            Some(CurrentEngine)
+        } else if self.attempted_engines.contains(engine) {
+            Some(EngineAlreadyTried)
+        } else if self.workflow.has_candidate(attempt) {
+            Some(RegisteredCandidate)
+        } else {
+            (!execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?)
+                .then_some(TargetRevisionChanged)
+        })
     }
 
     pub fn note_engine_attempt(&mut self, previous: Option<&E2eEventSessionResult>) -> bool {

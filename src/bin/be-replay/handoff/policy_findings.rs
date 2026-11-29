@@ -475,10 +475,12 @@ impl Workflow {
             finding.engine_revision.as_deref() == Some(build_info::ENGINE_FINGERPRINT)
         })?;
         Some(json!({
-            "kind": "setup_required",
+            "kind": "engine_update_required",
             "summary": "Resolve the reviewed engine gap and install the updated Replay engine.",
-            "details": { "reason": "policy_engine_gap", "seq": finding.seq },
-            "query": ["status", "--with-assignments"]
+            "details": {
+                "reason": "policy_engine_gap", "seq": finding.seq, "finding_id": finding.id,
+                "reported_engine_revision": finding.engine_revision
+            }
         }))
     }
 

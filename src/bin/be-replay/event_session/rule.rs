@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     handoff::{
-        AssignmentDetail, Registration, read_sequence_file,
+        Registration, read_sequence_file,
         rule_plans::{self, RulePlan, RuleRequest},
     },
     print_json,
@@ -144,13 +144,7 @@ fn apply(root: &Path, id: Option<&str>, args: Apply, pretty: bool) -> Result<()>
         .attempt
         .as_ref()
         .context("policy application requires a Replay attempt")?;
-    let action = status::attempt_action(
-        &repo,
-        &round,
-        current.state,
-        Some(attempt),
-        AssignmentDetail::Summary,
-    )?;
+    let action = status::attempt_action(&repo, &round, current.state, Some(attempt))?;
     ensure!(
         action.output["details"]["task"]["requirement"] == "integration_required",
         "rule application requires the current integration task"

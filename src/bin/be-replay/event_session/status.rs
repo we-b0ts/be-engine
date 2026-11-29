@@ -1,20 +1,20 @@
 //! Compact Replay state and the coordinator's current action.
 
-use std::{fmt::Display, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use traffic_e2e::{
-    E2eEventSessionPhase, E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus,
-    build_info, execution_identity, session, status_e2e_event_session,
+    E2eEventSessionApiProgress, E2eEventSessionPhase, E2eEventSessionResult, E2eEventSessionState,
+    E2eEventSessionStatus, build_info, execution_identity, session, status_e2e_event_session,
 };
 use uuid::Uuid;
 
 use crate::{
     handoff::{AssignmentDetail, Task},
     print_json,
-    round::{self, Recording, Repository, Round},
+    round::{self, EngineRetryBlocker, Recording, Repository, Round},
 };
 
 use super::policy_review::{PendingReview, REVIEWED_POLICY_PATH};
@@ -95,7 +95,7 @@ pub(super) fn round_status(
     } else if needs_switch {
         (json!(status.state), switch_action(&recording.id))
     } else {
-        let action = attempt_action(repo, &round, status.state, status.attempt.as_ref(), detail)?;
+        let action = attempt_action(repo, &round, status.state, status.attempt.as_ref())?;
         (action.state, action.output)
     };
     let mut output = attempt_fields(&status, &recording.root);
@@ -104,7 +104,7 @@ pub(super) fn round_status(
     output["state"] = state;
     output["action"] = action;
     if !needs_switch {
-        round.workflow.attach_handoff(&mut output);
+        round.workflow.attach_handoff(&mut output, detail);
     }
     print_json(&output, pretty)
 }
@@ -120,7 +120,6 @@ pub(super) fn attempt_action(
     round: &Round,
     state: E2eEventSessionState,
     attempt: Option<&E2eEventSessionResult>,
-    detail: AssignmentDetail,
 ) -> Result<AttemptAction> {
     use E2eEventSessionState::{Failed, Interrupted, NotStarted, Passed, Running};
 
@@ -142,6 +141,7 @@ pub(super) fn attempt_action(
                 let mut details = json!({
                     "pending_count": 0,
                     "ownership_required": ownership_required,
+                    "submission_ready": state != Running,
                 });
                 if let Some(review) = review {
                     details["evidence"] = json!(review.evidence());
@@ -158,7 +158,7 @@ pub(super) fn attempt_action(
                     details["http_header_repairs"] = json!(repair);
                 }
                 let task = Task::policy_review(&round.run_key, &attempt.attempt_id, seq, details);
-                return Ok(delegated_action(round, task, detail, state_label));
+                return Ok(delegated_action(round, task, state_label));
             }
         }
     }
@@ -169,62 +169,73 @@ pub(super) fn attempt_action(
             &repo.head,
             round.ungrouped_apis(),
         );
-        return Ok(delegated_action(round, task, detail, state_label));
+        return Ok(delegated_action(round, task, state_label));
     }
     let action = match (state, attempt) {
         (NotStarted, _) => round
             .workflow
             .first_run_action()
             .unwrap_or_else(|| run_action("Run the selected Source recording.")),
-        (Running, Some(_)) => json!({
-            "kind":"wait_required", "summary":"Wait for Replay to finish.",
-            "command":["status"]
-        }),
+        (Running, Some(active)) => wait_for_replay(active.phase),
         (Interrupted, Some(_)) => run_action("Restart the interrupted Replay."),
         (Failed, Some(last)) => {
             if let Some(commit) = round.workflow.candidate_commit(last) {
                 candidate_action(commit, &repo.head)
             } else if is_engine_failure(last) {
-                if round.engine_retry_available(repo, last)? {
-                    engine_retry_action(None)
-                } else {
-                    json!({
-                        "kind":"setup_required",
-                        "summary":"Resolve the Replay engine failure before retrying.",
-                        "details":{"reason":"replay_engine_failure"}
-                    })
+                match round.engine_retry_blocker(repo, last)? {
+                    Some(blocker) => blocked_engine_replay(
+                        repo,
+                        json!({"details":{"reason":"replay_engine_failure"}}),
+                        Some(blocker),
+                    ),
+                    None => engine_retry_action(None),
                 }
             } else if let Some(seq) = mismatch_sequence(last) {
-                if let Some(pending_engine_gaps) = round
+                let pending_engine_gaps = round
                     .workflow
-                    .engine_retry_pending_gaps(last, build_info::ENGINE_FINGERPRINT)
-                    && round.engine_retry_available(repo, last)?
+                    .engine_retry_pending_gaps(last, build_info::ENGINE_FINGERPRINT);
+                let retry_blocker = pending_engine_gaps
+                    .map(|_| round.engine_retry_blocker(repo, last))
+                    .transpose()?
+                    .flatten();
+                if let Some(pending_engine_gaps) = pending_engine_gaps
+                    && retry_blocker.is_none()
                 {
                     engine_retry_action(Some(pending_engine_gaps))
                 } else if let Some(owner) = round.workflow.failure_owner(seq) {
                     if let Some(ready) = round.workflow.ready_integration(Some(owner)) {
                         let task =
                             Task::integration(&round.run_key, &last.attempt_id, ready, Some(seq));
-                        return Ok(delegated_action(round, task, detail, state_label));
+                        return Ok(delegated_action(round, task, state_label));
                     }
                     if round.workflow.can_dispatch_lookahead()
                         && let Some(task) = round
                             .workflow
                             .lookahead_task(&round.run_key, &last.attempt_id)
                     {
-                        return Ok(delegated_action(round, task, detail, state_label));
+                        return Ok(delegated_action(round, task, state_label));
                     }
-                    round.workflow.repair_action(owner)
+                    let repair = round.workflow.repair_action(owner);
+                    if repair["kind"] == "engine_update_required"
+                        && repair["details"]["reported_engine_revision"]
+                            .as_str()
+                            .or(last.engine_revision.as_deref())
+                            .is_some_and(|revision| revision != build_info::ENGINE_FINGERPRINT)
+                    {
+                        blocked_engine_replay(repo, repair, retry_blocker)
+                    } else {
+                        repair
+                    }
                 } else {
                     let task = Task::ownership(&round.run_key, &last.attempt_id, seq);
-                    return Ok(delegated_action(round, task, detail, state_label));
+                    return Ok(delegated_action(round, task, state_label));
                 }
             } else {
                 json!({
                     "kind":"setup_required",
                     "summary":"Resolve the Replay execution error, then retry.",
                     "details":{"reason":"replay_execution_error"},
-                    "command":["run"]
+                    "command_after_resolution":["run"]
                 })
             }
         }
@@ -233,7 +244,7 @@ pub(super) fn attempt_action(
                 candidate_action(commit, &repo.head)
             } else if let Some(ready) = round.workflow.ready_integration(None) {
                 let task = Task::integration(&round.run_key, &last.attempt_id, ready, None);
-                return Ok(delegated_action(round, task, detail, state_label));
+                return Ok(delegated_action(round, task, state_label));
             } else if round.workflow.policy_repairs_pending()
                 || round.workflow.policy_checks_pending()
             {
@@ -259,14 +270,18 @@ pub(super) fn attempt_action(
             } else if round.workflow.pending_api_work() {
                 round.workflow.implementation_action()
             } else {
-                json!({"kind":"complete", "summary":"The current Target passed full Replay and completed the required API work."})
+                json!({"kind":"complete", "summary":"Replay passed for this Target and the required API work is complete. Check final delivery readiness for this revision."})
             }
         }
         _ => unreachable!("only not_started has no attempt"),
     };
     let kind = action["kind"].as_str();
-    let action = if (matches!(kind, Some("advance_required" | "setup_required"))
-        && round.workflow.policy_checks_pending())
+    let action = if (matches!(
+        kind,
+        Some(
+            "advance_required" | "setup_required" | "engine_update_required" | "restore_candidate"
+        )
+    ) && round.workflow.policy_checks_pending())
         || (kind == Some("advance_required") && round.workflow.policy_repairs_pending())
     {
         round.workflow.implementation_action()
@@ -277,18 +292,63 @@ pub(super) fn attempt_action(
     } else {
         action
     };
-    let action = if action["kind"] == "complete" {
-        action
-    } else {
-        round
-            .workflow
-            .with_assignments(action, detail, state == NotStarted)
-    };
     Ok(AttemptAction {
         state: state_label,
-        output: action,
+        output: round.workflow.prioritize_worker_action(action, state),
         task: None,
     })
+}
+
+fn wait_for_replay(phase: E2eEventSessionPhase) -> Value {
+    use E2eEventSessionPhase::*;
+
+    let summary = match phase {
+        PreparingReplay => "Wait for Replay preparation.",
+        Building => "Wait for the Target image build.",
+        StartingTarget => "Wait for Target startup.",
+        Replaying => "Wait for event matching to finish.",
+        Finalizing | Complete => "Wait for Replay results to be published.",
+    };
+    json!({"kind":"wait_required", "summary":summary, "query":["status"]})
+}
+
+fn blocked_engine_replay(
+    repo: &Repository,
+    mut action: Value,
+    blocker: Option<EngineRetryBlocker>,
+) -> Value {
+    use EngineRetryBlocker::*;
+
+    let (kind, summary) = match blocker {
+        Some(CurrentEngine | EngineAlreadyTried) => (
+            "engine_update_required",
+            "Follow up on the engine failure and install the revision that addresses it.",
+        ),
+        Some(TargetRevisionChanged) => (
+            "setup_required",
+            "Resolve the Target revision change before retrying this engine failure.",
+        ),
+        Some(MissingAttemptIdentity) => (
+            "setup_required",
+            "Resolve the missing engine or Target revision in the failed attempt.",
+        ),
+        Some(RegisteredCandidate) => (
+            "setup_required",
+            "Verify the registered Target candidate before retrying this engine failure.",
+        ),
+        None => (
+            "setup_required",
+            "Finish the pending window work before replaying the reported engine gap.",
+        ),
+    };
+    action["kind"] = json!(kind);
+    action["summary"] = json!(summary);
+    action["details"]["retry_blocked_by"] =
+        blocker.map_or_else(|| json!("pending_window_work"), |blocker| json!(blocker));
+    if matches!(blocker, Some(TargetRevisionChanged)) {
+        action["details"]["head"] = json!(repo.head);
+    }
+    action
 }
 
 fn engine_retry_action(pending_engine_gaps: Option<usize>) -> Value {
@@ -311,19 +371,10 @@ fn same_reviewed_candidate(repo: &Repository, attempt: &E2eEventSessionResult) -
     execution_identity::reviewed_policy_only_between(&repo.root, commit, &repo.head)
 }
 
-fn delegated_action(
-    round: &Round,
-    task: Task,
-    detail: AssignmentDetail,
-    state: Value,
-) -> AttemptAction {
-    let mut output = round.workflow.task_action(&task);
-    if !task.is_grouping() {
-        output = round.workflow.with_assignments(output, detail, false);
-    }
+fn delegated_action(round: &Round, task: Task, state: Value) -> AttemptAction {
     AttemptAction {
         state,
-        output,
+        output: round.workflow.task_action(&task),
         task: Some(task),
     }
 }
@@ -336,8 +387,8 @@ fn candidate_action(commit: &str, head: &str) -> Value {
         })
     } else {
         json!({
-            "kind":"setup_required", "summary":"Restore the registered Target candidate, then retry.",
-            "details":{"candidate_commit":commit, "head":head}, "command":["run"]
+            "kind":"restore_candidate", "summary":"Restore the registered Target candidate, then check status.",
+            "details":{"candidate_commit":commit, "head":head}, "query":["status"]
         })
     }
 }
@@ -361,11 +412,11 @@ fn entry_status(
             None => json!({
                 "kind":"select_recording", "summary":"Select a sealed Source recording.",
                 "details":{"recording_ids":round::recordings(&repo.root)?},
-                "command":["status", "--recording-run-id", "<ID>"]
+                "query":["status", "--recording-run-id", "<ID>"]
             }),
             Some(id) if repo.on_base() => json!({
                 "kind":"confirm_regression", "summary":"Ask the user to approve a regression round.",
-                "command":["run", "--user-confirm", "--recording-run-id", id]
+                "command_after_approval":["run", "--user-confirm", "--recording-run-id", id]
             }),
             Some(id) if needs_switch => switch_action(id),
             Some(id) => json!({
@@ -390,7 +441,7 @@ pub(super) fn configuration_action(root: &Path) -> Result<Option<Value>> {
         "kind":"configuration_commit_required",
         "summary":"Review and commit the managed configuration, then check status.",
         "details":{"files":changes.iter().map(|change| change.path.as_str()).collect::<Vec<_>>()},
-        "command":["status"]
+        "query":["status"]
     })))
 }
 
@@ -463,11 +514,18 @@ fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {
 
 #[derive(Serialize)]
 struct StatusProgress {
-    apis: String,
-    cases: String,
-    events: String,
+    last_seq: Option<u64>,
+    end_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    previous_events: Option<String>,
+    previous_last_seq: Option<u64>,
+    apis: E2eEventSessionApiProgress,
+    cases: CaseProgress,
+}
+
+#[derive(Serialize)]
+struct CaseProgress {
+    completed: Option<u64>,
+    total: Option<u64>,
 }
 
 fn status_progress(
@@ -476,38 +534,30 @@ fn status_progress(
     recording: &Path,
 ) -> StatusProgress {
     // A historical or damaged recording may have no readable end sequence.
-    let end = session::recording_end_sequence(recording).ok().flatten();
-    let cases = match attempt.cases.total {
-        Some(total) => ratio(attempt.cases.completed, Some(total)),
-        None => match session::recording_case_total(recording) {
-            Ok(total) => format!("?/{total}"),
-            Err(_) => "?/?".to_owned(),
-        },
-    };
+    let end_seq = session::recording_end_sequence(recording).ok().flatten();
     StatusProgress {
-        apis: ratio(attempt.apis.verified, attempt.apis.total),
-        cases,
-        events: event_ratio(attempt.events.last_sequence, attempt.events.complete, end),
-        previous_events: status
-            .previous_events
-            .map(|previous| event_ratio(previous.last_sequence, previous.complete, end)),
+        last_seq: reached_sequence(
+            attempt.events.last_sequence,
+            attempt.events.complete,
+            end_seq,
+        ),
+        end_seq,
+        previous_last_seq: status.previous_events.and_then(|previous| {
+            reached_sequence(previous.last_sequence, previous.complete, end_seq)
+        }),
+        apis: attempt.apis,
+        cases: CaseProgress {
+            completed: attempt.cases.total.map(|_| attempt.cases.completed),
+            total: attempt
+                .cases
+                .total
+                .or_else(|| session::recording_case_total(recording).ok()),
+        },
     }
 }
 
-fn event_ratio(last_sequence: Option<u64>, complete: bool, end: Option<u64>) -> String {
-    ratio(
-        end.filter(|_| complete)
-            .or(last_sequence)
-            .unwrap_or_default(),
-        end,
-    )
-}
-
-fn ratio<T: Display>(current: T, total: Option<T>) -> String {
-    match total {
-        Some(total) => format!("{current}/{total}"),
-        None => format!("{current}/?"),
-    }
+fn reached_sequence(last_seq: Option<u64>, complete: bool, end_seq: Option<u64>) -> Option<u64> {
+    end_seq.filter(|_| complete).or(last_seq)
 }
 
 #[derive(Serialize)]

@@ -74,7 +74,7 @@ fn action(
     state: E2eEventSessionState,
     attempt: &E2eEventSessionResult,
 ) -> AttemptAction {
-    attempt_action(repo, round, state, Some(attempt), AssignmentDetail::Summary).unwrap()
+    attempt_action(repo, round, state, Some(attempt)).unwrap()
 }
 
 #[test]
@@ -88,8 +88,12 @@ fn engine_failure_requires_engine_recovery_before_target_analysis() {
     attempt.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
     let failed = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
     assert!(failed.task.is_none());
-    assert_eq!(failed.output["kind"], "setup_required");
+    assert_eq!(failed.output["kind"], "engine_update_required");
     assert_eq!(failed.output["details"]["reason"], "replay_engine_failure");
+    assert_eq!(
+        failed.output["details"]["retry_blocked_by"],
+        "current_engine"
+    );
 
     attempt.engine_revision = Some("older-engine".into());
     let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
@@ -110,6 +114,7 @@ fn preview_and_final_trace_share_one_registered_analyst_task() {
     write_trace(&policy_inference_preview_path(&attempt.report), &["/id"]);
     let running = action(&repo, &round, E2eEventSessionState::Running, &attempt);
     assert_eq!(running.output["kind"], "dispatch_task");
+    assert_eq!(running.output["details"]["task"]["submission_ready"], false);
     let task_id = running.task.as_ref().unwrap().id().to_owned();
     let handle = "analyst-1".to_owned();
     let dispatch = serde_json::from_value::<Receipt>(json!({
@@ -136,6 +141,7 @@ fn preview_and_final_trace_share_one_registered_analyst_task() {
     assert_eq!(details["agent_handle"], handle);
     assert_eq!(details["seq"], 10);
     assert_eq!(details["pending_indices"], json!([0, 1]));
+    assert_eq!(details["submission_ready"], true);
     assert_ne!(
         details["evidence"],
         running.output["details"]["task"]["evidence"]
@@ -158,16 +164,14 @@ fn check_assigned_policy(
     attempt: &E2eEventSessionResult,
 ) -> Result<()> {
     round.workflow.reserve_worktrees(|| Ok(1))?;
-    let details = attempt_action(
-        repo,
-        round,
-        E2eEventSessionState::Passed,
-        Some(attempt),
-        AssignmentDetail::Full,
-    )?;
-    assert_eq!(details.output["kind"], "dispatch_required");
-    let assignment = &details.output["details"]["assignments"][0]["assignment_id"];
-    let finding = &details.output["details"]["policy_findings"][0]["id"];
+    let primary = attempt_action(repo, round, E2eEventSessionState::Passed, Some(attempt))?;
+    let mut status = json!({"action":primary.output});
+    round
+        .workflow
+        .attach_handoff(&mut status, AssignmentDetail::Full);
+    assert_eq!(status["action"]["kind"], "dispatch_required");
+    let assignment = &status["handoff"]["assignments"][0]["assignment_id"];
+    let finding = &status["handoff"]["policy_findings"]["items"][0]["id"];
     for receipt in [
         json!({"kind":"implementers","workers":[{
             "assignment_id":assignment,"group":"startup","agent_handle":"fixture","state":"started"
@@ -295,7 +299,12 @@ fn reviewed_engine_gap_blocks_completion_and_stays_open_when_it_recurs() -> Resu
         if expected == "complete" {
             assert_eq!(result.output["kind"], expected);
         } else {
-            assert_eq!(result.output["kind"], "setup_required");
+            let kind = if expected == "policy_engine_gap" {
+                "engine_update_required"
+            } else {
+                "setup_required"
+            };
+            assert_eq!(result.output["kind"], kind);
             assert_eq!(result.output["details"]["reason"], expected);
         }
     }

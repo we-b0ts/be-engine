@@ -35,7 +35,7 @@ pub(super) enum SourceCommand {
         /// Read one attempt by its UUID.
         #[arg(long)]
         attempt_id: Option<uuid::Uuid>,
-        /// Include scopes, sequences and API work in the current assignments.
+        /// Expand the worktree assignments, integration inputs and reported evidence.
         #[arg(long)]
         with_assignments: bool,
     },

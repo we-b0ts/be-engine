@@ -66,19 +66,17 @@ distinguish Replay preparation, Target build, Target startup, event matching,
 and finalization.
 Before the first attempt, `phase` and `progress` are `null`.
 
-`progress.events` shows the last reached Source sequence over the sealed
-recording's final Source sequence, such as `17893/942000`. Source sequence
-numbers can have gaps. The numerator reaches the final sequence when Replay
-completes the timeline. `progress.previous_events` uses the same format for
-the preceding attempt when its snapshot is available. Older rounds can
-populate this field when the next attempt starts.
+`progress.last_seq` is the last reached Source sequence, and `end_seq` is
+the recording's final sequence. Source sequences can have gaps. A new
+attempt has `last_seq: null` before reaching its first sequence.
+`previous_last_seq` gives the preceding attempt's endpoint when available.
 
-`progress.cases` counts completed ingress requests over recorded ingress
+`progress.cases` gives numeric `completed` and `total` counts for ingress
 requests, excluding readiness checks. Matching a recorded cancellation counts
-as completing the exchange. `progress.apis` counts verified API labels over
-recorded labels, such as `0/17`. A label is verified once every recorded primary
+as completing the exchange. `progress.apis` gives `verified` and `total`
+counts for API labels. A label is verified once every recorded primary
 exchange under it has completed or matched its recorded cancellation.
-An unavailable total appears as `?`.
+An unavailable count appears as `null`.
 
 | State | Meaning and action |
 | --- | --- |
@@ -89,30 +87,33 @@ An unavailable total appears as `?`.
 | `passed` | The selected attempt completed full Replay verification. |
 | `candidate_changed` | The latest result covers earlier Target code or inputs. Follow the current action to verify again. |
 
-`action.kind` drives the coordinator's workflow. `action.summary` describes
-the step, and `action.details` carries any scheduling information. When
-present, `action.command` is the argument array for the next `be-replay`
-command, such as `["status"]`. Historical attempts have `action: null`.
+`action.kind` identifies the next step on the path to Replay.
+`action.command` contains the arguments for an available `be-replay`
+invocation. Run `command_after_approval` after caller approval and
+`command_after_resolution` after resolving the stated blocker. `action.query`
+reads supporting state. `parallel_actions` lists independent worker actions
+when present. Historical attempts have `action: null`.
 
 When the current round has an analysis window, `handoff.window` reports its
 Source sequence bounds and confirmation counts. The window persists through
 Target build and Replay. `required_confirmations` counts the whole window's
 confirmation inventory, and `pending_confirmations` counts what remains.
 
-Default `status` shows counts and the current action. Use `action.query`
-when present to obtain supporting detail. `status --with-assignments` gives
-the worktrees, worker states, and ready fixes and rule plans for integration.
-Each item gives a scope and sequence count. Use `sequences`
-to read the full list when the handoff contains only the count.
+`status --with-assignments` expands `handoff.assignments` with worktrees,
+worker states, scopes and sequence counts. Integration inputs appear in
+`handoff.fixes` and `handoff.rule_plans`. Use `sequences` to read the full
+list when an item contains only the count.
 
 | `action.kind` | Coordinator responsibility |
 | --- | --- |
 | `checkout_target_branch` | Check out a named branch. |
 | `select_recording` | Select the exact sealed recording. |
-| `confirm_regression` | Obtain caller approval and use the confirmed `run` command from the pull-request base. |
+| `confirm_regression` | Obtain caller approval and use `action.command_after_approval` from the pull-request base. |
 | `switch_recording` | Run `action.command` to select a different recording on the current branch. |
 | `configuration_commit_required` | Review the paths in `action.details.files`, commit the intended configuration, and check `status` again. |
-| `setup_required` | Resolve the setup error or route a confirmed engine issue to its owner. |
+| `setup_required` | Resolve the reported blocker. Use `command_after_resolution` when supplied. |
+| `engine_update_required` | Follow up on the engine issue and install the revision that addresses it. |
+| `restore_candidate` | Restore the registered Target candidate and check `status` again. |
 | `dispatch_task` | Launch the role named in `action.details.task` and register the returned runtime handle. |
 | `await_delivery` | Follow the registered agent and submit its completed artifact or report its exit. |
 | `dispatch_required` | Launch every assignment without an `agent_handle` in parallel and register the handles. |
@@ -181,10 +182,13 @@ recording, configuration, or launch inputs. `failure.seq` identifies the
 failed Source read or preparation position when available.
 When `failure.origin` is `engine`, route the failure to the Replay engine
 owner. An eligible engine update can be replayed without Target confirmation.
-When `action.details.reason` is `reported_engine_gap`, use `action.details.seq`
-for the blocked window sequence and `reported_engine_revision` for the gap's
-reported version when available. The top-level `engine_revision` describes
-the current CLI. `session.engine_revision` describes the selected attempt.
+For `reported_engine_gap`, `action.details.seq` locates the window blocker,
+`group` identifies the reporting group, and `reported_engine_revision`
+identifies the CLI that registered the report. Use `status --with-assignments`
+for the original `handoff.engine_gap.evidence` when routing the issue.
+The top-level `engine_revision` describes the current CLI.
+`session.engine_revision` describes the selected attempt. When the engine
+is already updated, `retry_blocked_by` identifies any remaining retry gate.
 
 On a mismatch, the engine opens a fixed 60-second window of Source time
 starting at the failed sequence. Every non-push sequence in the window with
@@ -330,8 +334,8 @@ authenticated Target observation. Keep protected values in local evidence.
 The engine writes accepted strategies to `.traffic-e2e/policy-reviewed.yaml`.
 Commit any updates when `configuration_commit_required` lists the file.
 Its tracked descriptors let subsequent attempts skip the same reviews.
-Use `handoff.policy_findings` for open counts and
-`status --with-assignments` for finding IDs, evidence and disposition.
+Use `handoff.policy_findings` for open counts. Its `items` in
+`status --with-assignments` give finding IDs, evidence and disposition.
 The assigned implementer investigates every decision. For an approval or
 engine gap, submit a `policy_checks` receipt.
 Include the applicable IDs in the `policy_findings` array on each
@@ -454,11 +458,13 @@ Redirect output to a file when handling a large assignment. Lookahead uses
 one `api:/case/pattern` scope across methods. First-run `apis` work retains
 its actual method and pattern.
 
-Use `status --with-assignments` to get the full handoffs. The engine counts
-reservations without a registered handle in `action.details.pending_dispatch`.
-Launch one worker for each of them. Use the actual ID returned by the agent
-runtime in `agent_handle`. Submit registrations in one batch or as the launches
-complete with `be-replay report --file /absolute/implementers.json`.
+Follow `dispatch_required` and `worker_status_required` in `action` or
+`parallel_actions`. The action's `details.count` gives the number of workers.
+Use `handoff.assignments` in `status --with-assignments` to identify the exact
+workers. Launch one worker per reservation without a handle and register the
+actual ID returned by the runtime as `agent_handle`. Submit registrations in
+one batch or as the launches complete with
+`be-replay report --file /absolute/implementers.json`.
 
 ```json
 {
@@ -624,8 +630,8 @@ when resolving conflicts. [Rule application](code-integrator.md#apply-selected-r
 
 The candidate must include all required window fixes and applied plans.
 Follow `advance_required` to run the same complete recording against the
-published candidate. For `setup_required`, resolve the execution error or
-engine gap and refresh `status`.
+published candidate. Follow `setup_required` for execution blockers and
+`engine_update_required` for engine updates, then refresh `status`.
 
 Full Replay closes outstanding lookahead work. Required API implementation
 tasks remain open until integrated or confirmed by a review of an existing

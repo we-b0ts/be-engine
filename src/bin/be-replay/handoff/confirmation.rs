@@ -263,11 +263,11 @@ impl Workflow {
         }
         let gap = self.groups.gap_for_sequence(seq)?;
         Some(json!({
-            "kind":"setup_required",
-            "summary":"Route the reported engine gap for the first pending window sequence.",
+            "kind":"engine_update_required",
+            "summary":"Follow up on the reported gap and install the engine revision that addresses it.",
             "details":{
                 "reason":"reported_engine_gap", "seq":seq, "group":gap.group,
-                "reported_engine_revision":gap.engine_revision, "evidence":gap.evidence
+                "reported_engine_revision":gap.engine_revision
             }
         }))
     }

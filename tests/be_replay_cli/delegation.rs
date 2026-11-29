@@ -137,11 +137,8 @@ async fn session_rule_plan_repairs_a_failure(target_subdirectory: &str) {
     successful(report(root, confirmation(worker, "confirmed.seq")));
     let pending = assignments(root);
     assert_dispatch(&pending, "integration_required", "code-integrator");
-    assert_eq!(pending["action"]["details"]["rule_plans"][0]["id"], plan_id);
-    assert_eq!(
-        pending["action"]["details"]["rule_plans"][1]["id"],
-        next_plan_id
-    );
+    assert_eq!(pending["handoff"]["rule_plans"][0]["id"], plan_id);
+    assert_eq!(pending["handoff"]["rule_plans"][1]["id"], next_plan_id);
     let registered = register_task(root, &pending, "fixture-integrator");
     let task = registered["action"]["details"]["task"]["task_id"]
         .as_str()
@@ -309,7 +306,7 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
         reviewed["action"]["details"]["files"],
         json!([".traffic-e2e/apis.yaml"])
     );
-    assert!(reviewed["action"]["details"]["assignments"].is_null());
+    assert!(reviewed["handoff"]["assignments"].is_null());
     assert!(!command(root, &["run"]).status.success());
     assert_eq!(
         successful(command(root, &["status"]))["action"],
@@ -413,10 +410,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     assert_eq!(ownership["seq"], 5);
     assert_eq!(ownership["attempt_id"], initial["attempt_id"]);
     assert_eq!(
-        failed["action"]["details"]["assignments"]
-            .as_array()
-            .unwrap()
-            .len(),
+        failed["handoff"]["assignments"].as_array().unwrap().len(),
         2
     );
     assert_eq!(group(&failed, "users")["items"][0]["sequences"], json!([8]));
@@ -504,15 +498,9 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     let ready = successful(report(root, confirmation(batch_worker, file)));
     assert_dispatch(&ready, "integration_required", "code-integrator");
     assert_eq!(ready["action"]["details"]["task"]["ready_fixes"], 2);
-    assert!(ready["action"]["details"]["fixes"].is_null());
-    assert!(ready["action"]["details"]["assignments"].is_null());
-    assert_eq!(
-        status()["action"]["details"]["fixes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert!(ready["handoff"]["fixes"].is_null());
+    assert!(ready["handoff"]["assignments"].is_null());
+    assert_eq!(status()["handoff"]["fixes"].as_array().unwrap().len(), 2);
     let integrator = register_task(root, &ready, "fixture-integrator");
     git(root, &["merge", "--ff-only", &job_fix]);
     let awaiting_candidate = successful(command(root, &["status"]));
@@ -541,23 +529,14 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     assert_eq!(retry["handoff"]["window"]["from_seq"], 5);
     assert_eq!(retry["handoff"]["window"]["through_seq"], 10);
     assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
-    assert_eq!(
-        retry["action"]["details"]["assignments"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(retry["handoff"]["assignments"].as_array().unwrap().len(), 1);
     assert_eq!(group(&retry, "users")["items"][0]["sequences"], json!([8]));
     register_implementers(root);
     let next_fix = fixture_fix(root, "worker-next", "users-next.txt", &branch);
     successful(report(root, delivery(group(&retry, "users"), &next_fix, 8)));
     let promoted = status();
     assert_dispatch(&promoted, "integration_required", "code-integrator");
-    assert_eq!(
-        promoted["action"]["details"]["fixes"][0]["commit"],
-        next_fix
-    );
+    assert_eq!(promoted["handoff"]["fixes"][0]["commit"], next_fix);
     let new_integrator = register_task(root, &promoted, "next-integrator");
     let obsolete_candidate =
         bind_delivery(candidate(&initial, &job_fix, &[&job_fix]), &new_integrator);
@@ -585,10 +564,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         new_integrator["action"]["details"]["task"]["task_id"]
     );
     let restored = status();
-    assert_eq!(
-        restored["action"]["details"]["fixes"],
-        promoted["action"]["details"]["fixes"]
-    );
+    assert_eq!(restored["handoff"]["fixes"], promoted["handoff"]["fixes"]);
 }
 
 #[tokio::test]

@@ -116,9 +116,11 @@ reviewed repair. `session.attempt_id` identifies the attempt. `session` can
 also include its Target commit and `engine_revision`. The top-level
 `engine_revision` identifies the current CLI. `failure` can give `seq`,
 an `expected` event summary, a `reason`, and a `target_observation_id`.
-`action` contains a `kind` and a short `summary`, with optional `details` and
-`command`. When present, `action.command` is an argument array for
-`be-replay`, such as `["status"]`. Historical attempts have `action: null`.
+`action` contains the next required step. `action.command` gives an available
+`be-replay` invocation. `command_after_approval` requires caller approval,
+and `command_after_resolution` requires resolving the stated blocker.
+`action.query` reads supporting state. `parallel_actions` lists worker actions
+that can run alongside the main action. Historical attempts have `action: null`.
 
 When the current round has an analysis window, `handoff.window` shows its
 Source sequence bounds and confirmation counts. The window persists through
@@ -126,42 +128,48 @@ Target build and Replay. `required_confirmations` is the total number of
 required confirmations in the window. `pending_confirmations` is the number
 that remains.
 
-Default `status` shows counts and the coordinator's next action. Where the
-action needs supporting detail, `action.query` gives the command to fetch it.
-`status --with-assignments` includes worktree reservations, worker runtime
-states, assigned scopes, sequence counts, and ready fixes and rule plans for
-integration. Use `sequences` for the complete lists.
+`status --with-assignments` adds worktree reservations, worker runtime states,
+scopes and sequence counts to `handoff.assignments`. Integration inputs
+appear in `handoff.fixes` and `handoff.rule_plans`. Reported issue evidence
+appears in `handoff.engine_gap` when relevant. Use `sequences` for the complete
+sequence lists.
 
 The top-level `phase` advances through `preparing_replay`, `building`,
 `starting_target`, `replaying`, and `finalizing`, then reaches `complete` after a
 pass. Before the first attempt, `phase` and `progress` are `null`.
 
 ```json
-{"phase":"replaying","progress":{"apis":"0/17","cases":"3/150","events":"17893/942000","previous_events":"4337/942000"}}
+{
+  "phase": "replaying",
+  "progress": {
+    "last_seq": 17893,
+    "end_seq": 942000,
+    "previous_last_seq": 4337,
+    "cases": {"completed": 3, "total": 150},
+    "apis": {"verified": 0, "total": 17}
+  }
+}
 ```
 
-`progress.events` shows the last reached Source sequence over the sealed
-recording's final Source sequence. Source sequence numbers can have gaps.
-The numerator reaches the final sequence when Replay completes the timeline.
-`progress.previous_events` shows the preceding attempt's endpoint in the same
-format when its progress snapshot is available. Older rounds can populate
-this field when the next attempt starts.
-`progress.cases` counts completed ingress requests over recorded ingress
-requests, excluding readiness checks. Matching a recorded cancellation counts
-as completing the exchange.
-`progress.apis` shows verified API labels over the total from the sealed route
-inventory after applying `.traffic-e2e/apis.yaml`. An API label is verified
-once all its recorded primary exchanges have completed or matched their
-recorded cancellation. An unavailable total appears as `?`.
+`progress.last_seq` is the last reached Source sequence. Source sequences can
+have gaps. `last_seq` reaches `end_seq` at completion and is `null` before the
+new attempt reaches its first sequence. `previous_last_seq` gives the prior
+attempt's endpoint when available. `progress.cases` counts ingress requests,
+excluding readiness checks. `progress.apis` counts API labels after applying
+`.traffic-e2e/apis.yaml`. Matching a recorded cancellation counts as completing
+an exchange. An API label is verified once all its recorded primary exchanges
+are complete. An unavailable count appears as `null`.
 
 | `action.kind` | Coordinator action |
 | --- | --- |
 | `checkout_target_branch` | Check out a named branch. |
 | `select_recording` | Obtain the exact ID of a sealed recording. |
 | `switch_recording` | Run `action.command` to select the recording on the current work branch. |
-| `confirm_regression` | Obtain caller approval and use the confirmed `run` command. |
+| `confirm_regression` | Obtain caller approval and use `action.command_after_approval`. |
 | `configuration_commit_required` | Review the paths in `action.details.files`, commit the intended configuration, and check `status` again. |
-| `setup_required` | Resolve the setup error or route a confirmed engine issue to its owner. |
+| `setup_required` | Resolve the blocker and follow `command_after_resolution` when supplied. |
+| `engine_update_required` | Follow up on the engine issue and install the revision that addresses it. |
+| `restore_candidate` | Restore the registered Target candidate and check `status`. |
 | `dispatch_task` | Launch the role in `action.details.task` and register its actual runtime handle. |
 | `await_delivery` | Follow the registered handle, then submit the agent's artifact or report its exit. |
 | `dispatch_required` | Launch one implementer for every assignment without an `agent_handle` and report their handles. |
@@ -178,7 +186,8 @@ publication. Paths in `action.details.files` are relative to the Target root.
 Delegated actions carry the task ID, role, requirement, and task-specific
 context in `action.details.task`. The requirement is
 `api_grouping_required`, `ownership_required`, `lookahead_ownership_required`,
-or `integration_required`.
+`policy_review_required`, or `integration_required`. For a strategy review,
+`task.submission_ready` becomes true when the attempt is finalized.
 At `dispatch_task`, the coordinator starts the named role in the agent runtime
 and asks it to load the `be-replay` skill for its assignment. The coordinator
 registers the returned handle with `be-replay report --file FILE`. The engine
@@ -198,8 +207,9 @@ from an earlier engine. The action includes their count in `pending_engine_gaps`
 If the engine fails while preparing a recorded dependency response, status
 reports `failure.origin: engine` and keeps the failed sequence for diagnosis.
 This failure does not create a Target mismatch window or require a window
-confirmation before an eligible engine retry. If no engine retry is available,
-the coordinator receives `setup_required` with reason `replay_engine_failure`.
+confirmation before an eligible engine retry. If an engine update is required,
+the action is `engine_update_required` with reason `replay_engine_failure`.
+Other retry gates appear in `action.details.retry_blocked_by`.
 
 ```mermaid
 flowchart LR
@@ -215,8 +225,8 @@ flowchart LR
     analysis -->|scope and group for evidenced sequences| work
     replay -->|execution error| setup[Coordinator resolves setup]
     setup -->|execution setup repaired| replay
-    work -->|engine gap blocks confirmation| setup
-    setup -->|window gap resolved| work
+    work -->|engine update required| engine[Coordinator follows up on engine update]
+    engine -->|eligible new revision| replay
     work -->|confirmed sequences and accepted window repairs| integration[Integrator]
     integration -->|candidate with all required window repairs| replay
     replay -->|full pass with API work complete| complete[Complete]
@@ -227,8 +237,9 @@ flowchart LR
 The coordinator handles `setup_required`, including unreadable Source
 artifacts. `failure.seq` identifies the Source position when available. For a
 `reported_engine_gap`, `action.details.seq` locates the window blocker and
-`action.details.reported_engine_revision` identifies its reported engine when
-available. An event failure stops delivery at the first divergence. The engine opens a fixed
+`action.details.reported_engine_revision` identifies the CLI that received the
+report when available. Use `status --with-assignments` to read its evidence.
+An event failure stops delivery at the first divergence. The engine opens a fixed
 60-second window of Source time starting at the failed sequence. Each non-push
 sequence linked to a matching Source exchange requires confirmation. Explicit
 request links and lifecycle evidence establish ownership when available. The

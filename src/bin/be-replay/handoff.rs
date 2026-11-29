@@ -5,7 +5,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use traffic_e2e::{
     E2eEventSessionResult, build_info,
     config::api_catalog::{self, ApiCatalog},
@@ -17,6 +17,7 @@ use uuid::Uuid;
 mod api_backlog;
 mod api_grouping;
 mod confirmation;
+mod coordinator_status;
 mod delegation;
 mod groups;
 mod lookahead;
@@ -29,6 +30,7 @@ mod tests;
 pub(super) use api_backlog::ApiBacklog;
 pub(super) use api_grouping::CatalogUpdate;
 use confirmation::{Confirmation, FormatConclusion};
+pub(super) use coordinator_status::AssignmentDetail;
 pub(super) use delegation::{DispatchState, Registration, Task};
 use groups::{Fix, Gap, Groups, ImplementerUpdate, WorkItem};
 pub(super) use lookahead::WindowFinding;
@@ -40,12 +42,6 @@ pub(super) use sequences::read_receipt;
 pub(crate) use sequences::read_sequence_file;
 
 const DEFAULT_IMPLEMENTERS: usize = 16;
-
-#[derive(Clone, Copy)]
-pub(super) enum AssignmentDetail {
-    Summary,
-    Full,
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -337,130 +333,8 @@ impl Workflow {
         }
     }
 
-    pub fn first_run_action(&self) -> Option<Value> {
-        let queued = self.groups.queued_api_groups();
-        (queued > 0).then(|| json!({
-            "kind":"implementation_required",
-            "summary":"Follow active implementers and report a finished delivery to free a slot for the remaining API groups.",
-            "details":{"role":"api-implementer", "queued_api_groups":queued}
-        }))
-    }
-
-    pub fn attach_handoff(&self, output: &mut Value) {
-        if let Some(window) = self.read_window_progress() {
-            output["handoff"]["window"] = window;
-        }
-        if let Some(findings) = self.policy_findings_summary() {
-            output["handoff"]["policy_findings"] = findings;
-        }
-    }
-
-    pub fn with_assignments(
-        &self,
-        mut action: Value,
-        detail: AssignmentDetail,
-        first_run: bool,
-    ) -> Value {
-        let pending_dispatch = self.groups.pending_dispatch();
-        let pending_worker_status = self.groups.pending_worker_status();
-        if action["details"]["reason"] == "engine_changed" && self.groups.needs_api_dispatch() {
-            action = self
-                .first_run_action()
-                .unwrap_or_else(|| self.implementation_action());
-        }
-        let needs_workers = match action["kind"].as_str() {
-            Some("advance_required") => first_run,
-            Some("implementation_required" | "wait_required") => true,
-            _ => false,
-        };
-        if needs_workers && pending_dispatch > 0 {
-            action = json!({
-                "kind":"dispatch_required",
-                "summary":"Start the unregistered implementers in parallel. Register each handle after the runtime returns it.",
-                "details":{"role":"api-implementer"}
-            });
-        } else if needs_workers && pending_worker_status > 0 {
-            action = json!({
-                "kind":"worker_status_required",
-                "summary":"Check the registered implementers in the agent runtime. Report the observed states.",
-                "details":{"role":"api-implementer"}
-            });
-        }
-        if pending_dispatch > 0 {
-            action["details"]["pending_dispatch"] = json!(pending_dispatch);
-        }
-        if pending_worker_status > 0 {
-            action["details"]["pending_worker_status"] = json!(pending_worker_status);
-        }
-        let integration = action["details"]["task"]["requirement"] == "integration_required";
-        if integration {
-            action["details"]["task"]["ready_fixes"] = json!(self.groups.ready_fixes().count());
-            let plan_count = self.rule_plans.pending().count();
-            if plan_count > 0 {
-                action["details"]["task"]["ready_rule_plans"] = json!(plan_count);
-            }
-        }
-        if pending_dispatch > 0
-            || pending_worker_status > 0
-            || integration
-            || self.has_policy_findings()
-            || action["kind"] == "implementation_required"
-        {
-            action["query"] = json!(["status", "--with-assignments"]);
-        }
-        if matches!(detail, AssignmentDetail::Full) {
-            if self.has_policy_findings() {
-                action["details"]["policy_findings"] = self.policy_findings_detail();
-            }
-            if self.groups.has_active_assignments() {
-                action["details"]["assignments"] = self.groups.assignments();
-            }
-            if integration {
-                action["details"]["fixes"] = json!(
-                    self.groups
-                        .ready_fixes()
-                        .map(fix_summary)
-                        .collect::<Vec<_>>()
-                );
-                let plans = self.rule_plans.summaries();
-                if !plans.is_empty() {
-                    action["details"]["rule_plans"] = json!(plans);
-                }
-            }
-        }
-        action
-    }
-
-    pub fn implementation_action(&self) -> Value {
-        let (kind, summary) = if self.groups.has_active_assignments() {
-            (
-                "implementation_required",
-                "Follow the registered implementers and submit confirmations and completed repairs.",
-            )
-        } else {
-            (
-                "wait_required",
-                "Wait for an available implementer or an updated handoff.",
-            )
-        };
-        json!({
-            "kind":kind, "summary":summary,
-            "details":{"role":"api-implementer"}
-        })
-    }
-
     pub fn failure_owner(&self, seq: u64) -> Option<&Ownership> {
         self.owners.get(&seq.to_string())
-    }
-
-    pub fn repair_action(&self, owner: &Ownership) -> Value {
-        if let Some(blocker) = self.coverage_blocker() {
-            return blocker;
-        }
-        let mut action = self.implementation_action();
-        action["details"]["group"] = json!(owner.group);
-        action["details"]["scope"] = json!(owner.scope);
-        action
     }
 
     pub fn pending_api_work(&self) -> bool {
@@ -807,20 +681,6 @@ impl Workflow {
         self.candidate = Some(candidate);
         Ok(completed)
     }
-}
-
-fn fix_summary(fix: &Fix) -> Value {
-    if fix.sequences.len() <= 32 {
-        return json!(fix);
-    }
-    json!({
-        "group": fix.group,
-        "assignment_id": fix.assignment_id.simple().to_string(),
-        "commit": fix.commit,
-        "sequence_count": fix.sequences.len(),
-        "checks": fix.checks,
-        "policy_findings": fix.policy_findings
-    })
 }
 
 fn attempt_uuid(attempt: &E2eEventSessionResult) -> Result<Uuid> {

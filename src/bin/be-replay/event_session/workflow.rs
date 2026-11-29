@@ -489,7 +489,9 @@ fn print_action(
         None => current_action(repo, round, current)?.output,
     };
     let mut output = json!({"recording_id":recording.id, "action":action});
-    round.workflow.attach_handoff(&mut output);
+    round
+        .workflow
+        .attach_handoff(&mut output, AssignmentDetail::Summary);
     print_json(&output, pretty)
 }
 
@@ -549,13 +551,7 @@ fn current_action(
     round: &Round,
     current: &E2eEventSessionStatus,
 ) -> Result<super::status::AttemptAction> {
-    attempt_action(
-        repo,
-        round,
-        current.state,
-        current.attempt.as_ref(),
-        AssignmentDetail::Summary,
-    )
+    attempt_action(repo, round, current.state, current.attempt.as_ref())
 }
 
 fn publish_result(
@@ -576,12 +572,14 @@ fn publish_result(
     } else {
         E2eEventSessionState::Failed
     };
-    let action = attempt_action(repo, round, state, Some(&result), AssignmentDetail::Summary)?;
+    let action = attempt_action(repo, round, state, Some(&result))?;
     let mut report = json!({
         "recording_id":recording.id, "branch":round.branch, "session":result, "apis":apis,
         "progress_published":progress.as_ref().copied().unwrap_or(false), "action":action.output
     });
-    round.workflow.attach_handoff(&mut report);
+    round
+        .workflow
+        .attach_handoff(&mut report, AssignmentDetail::Summary);
     if let Err(error) = &progress {
         report["progress_publication_error"] = json!(format!("{error:#}"));
     }

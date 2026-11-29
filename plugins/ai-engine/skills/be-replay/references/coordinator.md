@@ -9,22 +9,24 @@ assembles the candidate.
 
 Start or resume with `be-replay status` in the canonical Target. On
 `project.delivery.pr_base`, obtain the caller's approval for this round before
-using the returned command with `--user-confirm`. Use bare `status` on the
-work branch to resume the round. Keep one active Replay per Target.
-`action.kind` selects the coordinator's step. `action.command` gives the
-next coordinator invocation when present, and `action.query` reads
-supporting state. [Source Session status](session-regression.md#inspect-a-replay-attempt)
+using `action.command_after_approval`. Use bare `status` on the work branch
+to resume the round. Keep one active Replay per Target.
+`action.kind` selects the coordinator's next step. Execute `action.command`
+when present, use `action.query` for supporting state, and follow any
+`parallel_actions` while the main action proceeds. [Source Session status](session-regression.md#inspect-a-replay-attempt)
 
 - For missing or incomplete recordings, coordinate with the external owner.
   See the [recording handoff](coordinator-recording.md).
 - For `configuration_commit_required`, review and commit the intended files
   listed in `action.details.files`, then check `status`.
-- For `setup_required`, resolve the reported Replay setup issue or send a
-  confirmed engine gap to its owner. `action.details.reason: reported_engine_gap`
-  identifies a window blocker. Its sequence is in `action.details.seq`.
-  `replay_engine_failure` identifies an engine execution error. Use `failure.seq`
-  and the attempt's engine revision when routing it.
-  Apply proven [startup inputs](coordinator-startup-inputs.md).
+- For `setup_required`, resolve the reported blocker. Apply proven
+  [startup inputs](coordinator-startup-inputs.md) when required. Follow
+  `restore_candidate` to restore the registered commit and refresh `status`.
+- For `engine_update_required`, follow up with the engine owner and use the new
+  engine to inspect `status`. A reported gap gives its sequence and the CLI
+  revision that registered it. If needed, expand `handoff.engine_gap` with
+  `status --with-assignments`. For an engine execution failure, use
+  `failure.seq` and `session.engine_revision` when routing it.
 - For `advance_required`, run Replay on the canonical Target. An
   `engine_changed` reason authorizes one retry on the eligible engine
   revision. If `pending_engine_gaps` is positive, follow the retry while
@@ -66,14 +68,16 @@ At `await_delivery`, follow the registered `agent_handle` in the runtime.
 Once it returns the artifact, submit it with the current `task_id` and
 `agent_handle`. Use `be-replay plan --findings FILE` for grouping, ownership,
 or strategy review, and `be-replay report --file FILE` for a candidate.
-Submit strategy review after the attempt finalizes. If the agent exits without
+Submit strategy review when `task.submission_ready` is true, after the
+attempt finalizes. If the agent exits without
 delivering, report its exit and follow the resulting dispatch action. Return
 incomplete artifacts to the responsible role for correction. For an API
 grouping delivery, the engine writes the catalog and requests its commit
 before implementation dispatch. For a strategy review delivery, commit any
 updates to `.traffic-e2e/policy-reviewed.yaml` at the configuration commit
 action. Use `handoff.policy_findings` to track defects and
-`status --with-assignments` for their evidence and IDs. Send every decision
+`handoff.policy_findings.items` in `status --with-assignments` for their
+evidence and IDs. Send every decision
 to the assigned API or job implementer alongside existing work. For
 approvals and engine gaps, collect an evidence-backed `policy_checks`
 receipt. Route engine findings to the engine owner in parallel. The next
@@ -85,23 +89,23 @@ the current attempt. [Task and delivery receipts](session-regression.md#dispatch
 
 ## Dispatch and follow implementers
 
-Use `status --with-assignments` for engine-issued assignments. Resolve the
-`worktree` against the canonical Target root and prepare it at
+Read `handoff.assignments` in `status --with-assignments` for engine-issued
+assignments. Resolve the `worktree` against the canonical Target root and prepare it at
 `base_commit` if needed. Before reusing a slot for a different assignment,
 coordinate the previous worker's exit and preserve its changes. Give each
 worker its group, `assignment_id`, scopes, applicable API work, window bounds,
 and recording or attempt context. Reuse an active worker and worktree when
 the engine adds to the same group.
 
-At `dispatch_required`, or when `pending_dispatch` appears alongside another
-action, launch assignments without handles in parallel. Tell the implementer
+At `dispatch_required` in `action` or `parallel_actions`, launch assignments
+without handles in parallel. Tell the implementer
 to load the current `be-replay` skill, confirm every assigned sequence,
 implement required Target changes, and run focused tests for the changes.
 Engine `review check` and `cargo clippy` are prohibited in
 implementer assignments and follow-ups during progression. Register the
 handles returned by the runtime with
-`be-replay report --file FILE`. At `worker_status_required`, query the runtime
-and report the observed states.
+`be-replay report --file FILE`. At `worker_status_required` in `action` or
+`parallel_actions`, query the runtime and report the observed states.
 If it confirms a worker exited without delivering, report `state: exited`
 and resume or replace it in the same reservation.
 [Implementer receipts](session-regression.md#plan-implement-and-verify)

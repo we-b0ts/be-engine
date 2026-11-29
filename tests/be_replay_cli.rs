@@ -142,7 +142,7 @@ async fn status_starts_a_new_round_on_approval_and_preserves_attempt_history() {
     let not_started = successful(command(root, &["status"]));
     assert_eq!(not_started["action"]["kind"], "select_recording");
     assert_eq!(
-        not_started["action"]["command"],
+        not_started["action"]["query"],
         json!(["status", "--recording-run-id", "<ID>"])
     );
     assert_eq!(
@@ -156,7 +156,7 @@ async fn status_starts_a_new_round_on_approval_and_preserves_attempt_history() {
     assert_eq!(confirm["action"]["kind"], "confirm_regression");
     assert_eq!(confirm["branch"], "dev-migration");
     assert_eq!(
-        confirm["action"]["command"],
+        confirm["action"]["command_after_approval"],
         json!(["run", "--user-confirm", "--recording-run-id", RECORDING_ID]),
     );
     assert!(!traffic_e2e::internal_runtime::root(root).exists());
@@ -574,8 +574,12 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
         .collect::<Vec<_>>();
     files.sort_unstable();
     assert_eq!(files, [apis, project, policy]);
-    assert_eq!(current["progress"]["events"], "4/9");
-    assert_eq!(current["progress"]["cases"], "1/6");
+    assert_eq!(current["progress"]["last_seq"], 4);
+    assert_eq!(current["progress"]["end_seq"], 9);
+    assert_eq!(
+        current["progress"]["cases"],
+        json!({"completed":1,"total":6})
+    );
     for args in [
         &["run"][..],
         &plan,
@@ -603,7 +607,7 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
         Path::new(first["progress"].as_str().unwrap()).with_file_name("event-result.json");
     let old_result: Value = serde_json::from_slice(&fs::read(old_result).unwrap()).unwrap();
     assert_eq!(old_result["engine_revision"], old_engine);
-    assert_eq!(status()["progress"]["previous_events"], "4/9");
+    assert_eq!(status()["progress"]["previous_last_seq"], 4);
 
     publish_mismatch(next.clone(), 7);
     let current = status();
@@ -614,7 +618,11 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
     );
     assert_eq!(
         current["progress"],
-        json!({"apis":"1/3","cases":"1/6","events":"6/9","previous_events":"4/9"})
+        json!({
+            "apis":{"verified":1,"total":3},
+            "cases":{"completed":1,"total":6},
+            "last_seq":6,"end_seq":9,"previous_last_seq":4
+        })
     );
     let blocked = successful(command(root, &["run"]));
     assert_eq!(blocked["session"]["attempt_id"], next["attempt_id"]);
@@ -644,7 +652,7 @@ fn report(root: &Path, value: Value) -> Output {
 }
 
 fn group<'a>(state: &'a Value, group: &str) -> &'a Value {
-    state["action"]["details"]["assignments"]
+    state["handoff"]["assignments"]
         .as_array()
         .unwrap()
         .iter()
@@ -700,10 +708,18 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     assert!(!report(root, gap(5)).status.success());
     register_implementers(root);
     let reported = successful(report(root, gap(5)));
-    assert_eq!(reported["action"]["kind"], "setup_required");
+    assert_eq!(reported["action"]["kind"], "engine_update_required");
     let status = || successful(command(root, &["status"]));
     assert_eq!(status()["action"], reported["action"]);
     assert_eq!(status()["handoff"]["window"], reported["handoff"]["window"]);
+    assert!(reported["action"]["details"].get("evidence").is_none());
+    assert!(reported["handoff"].get("engine_gap").is_none());
+    let expanded = assignments(root);
+    assert_eq!(
+        expanded["handoff"]["engine_gap"]["evidence"],
+        gap(5)["evidence"]
+    );
+    assert!(expanded["action"].get("query").is_none());
     assert_eq!(
         reported["action"]["details"]["reason"],
         "reported_engine_gap"
@@ -748,6 +764,20 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
         .unwrap()
         .remove("engine_revision");
     fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
+
+    fs::write(root.join("target-code.rs"), "fn changed() {}\n").unwrap();
+    git(root, &["add", "target-code.rs"]);
+    git(root, &["commit", "-qm", "change Target code"]);
+    let changed = status();
+    assert_eq!(changed["action"]["kind"], "setup_required");
+    assert_eq!(
+        changed["action"]["details"]["retry_blocked_by"],
+        "target_revision_changed"
+    );
+    assert!(changed["action"].get("command").is_none());
+    assert!(!command(root, &["run"]).status.success());
+    git(root, &["revert", "--no-edit", "HEAD"]);
+
     let retry = status();
     assert_eq!(retry["action"]["kind"], "advance_required");
     assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);

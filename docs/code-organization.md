@@ -1661,6 +1661,8 @@ files follow the same responsibility and 1000-line requirements as the root
   API grouping coverage and catalog publication, grouped dispatch, runtime
   reports, and candidate admission. `handoff/delegation` owns specialist
   task identities, runtime handle registration, and delivery binding.
+  `handoff/coordinator_status` projects worker actions and on-demand handoff
+  details for the coordinator.
   Round persistence owns the branch API backlog, per-recording assignments,
   and reservation of fixed Target worktree slots.
 - `bin/backend-rewrite-admin/` owns explicit administrator repair CLI bootstrap
