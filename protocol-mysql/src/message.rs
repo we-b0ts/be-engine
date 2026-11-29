@@ -5,7 +5,11 @@ use anyhow::{Result, ensure};
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use traffic_protocol::message::{ProjectedMessage, ProjectedValue, ProtocolMessage};
+use traffic_model::recording::ProtocolRef;
+use traffic_protocol::{
+    connection::DriverPrelude,
+    message::{ProjectedMessage, ProjectedValue, ProtocolMessage},
+};
 
 use crate::{model::MysqlValue, sql::Token};
 
@@ -35,6 +39,17 @@ pub enum RequestLocation {
     },
 }
 
+pub(crate) fn next_read_committed(sql: &str) -> bool {
+    sql.trim_start()
+        .get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("set"))
+        && crate::isolation::setting(sql)
+            == Some((
+                crate::isolation::Scope::Next,
+                crate::isolation::Level::ReadCommitted,
+            ))
+}
+
 impl ProtocolMessage for RequestMessage {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -45,6 +60,30 @@ impl ProtocolMessage for RequestMessage {
             .as_any()
             .and_then(|other| other.downcast_ref::<Self>())
             .is_some_and(|other| self.database == other.database && self.username == other.username)
+    }
+
+    fn local_control_prelude(
+        &self,
+        next_source: &ProtocolRef,
+    ) -> Option<(ProtocolRef, DriverPrelude)> {
+        #[derive(Deserialize)]
+        struct ConnectionPosition {
+            connection_id: uuid::Uuid,
+            sequence: u64,
+        }
+        if next_source.protocol() != "mysql"
+            || self.command != "COM_QUERY"
+            || self.params.is_some()
+            || !self.sql.as_deref().is_some_and(next_read_committed)
+        {
+            return None;
+        }
+        let position: ConnectionPosition = next_source.identity().ok()?;
+        let previous = position.sequence.checked_sub(1)?;
+        Some((
+            ProtocolRef::connection("mysql", position.connection_id, previous),
+            DriverPrelude::MysqlSqlalchemyPymysql,
+        ))
     }
 
     fn matches_statement_template(&self, source: &dyn ProtocolMessage) -> bool {

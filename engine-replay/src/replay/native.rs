@@ -40,6 +40,7 @@ pub struct Inventory {
     pub(crate) event_session: bool,
     streaming_session: bool,
     event_session_exclusions: BTreeMap<u64, DriverPreludeExclusion>,
+    event_session_preludes: BTreeMap<ProtocolRef, DriverPrelude>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -76,6 +77,7 @@ impl Inventory {
             event_session: false,
             streaming_session: false,
             event_session_exclusions: BTreeMap::new(),
+            event_session_preludes: BTreeMap::new(),
         }
     }
 
@@ -111,6 +113,10 @@ impl Inventory {
         &self.event_session_exclusions
     }
 
+    pub fn has_driver_prelude(&self, reference: &ProtocolRef, proof: DriverPrelude) -> bool {
+        self.event_session_preludes.get(reference) == Some(&proof)
+    }
+
     pub fn exclude_driver_prelude(&mut self, event: &Value, proof: DriverPrelude) -> Result<()> {
         let capture: CaptureMetadata = serde_json::from_value(event["capture"].clone())?;
         ensure!(
@@ -122,6 +128,8 @@ impl Inventory {
             reference: capture.protocol_ref,
             proof,
         };
+        self.event_session_preludes
+            .insert(exclusion.reference.clone(), proof);
         ensure!(
             self.event_session_exclusions
                 .insert(exclusion.sequence, exclusion)

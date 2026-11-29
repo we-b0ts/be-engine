@@ -246,6 +246,38 @@ fn metadata_error_and_verified_rollback_allow_later_checkout_proof() -> Result<(
 }
 
 #[test]
+fn only_the_equivalent_next_transaction_isolation_can_use_a_driver_prelude() {
+    use traffic_protocol::message::ProtocolMessage;
+    let connection = Uuid::from_u128(1);
+    let next = ProtocolRef::connection("mysql", connection, 78);
+    for (sql, eligible) in [
+        ("SET TRANSACTION ISOLATION LEVEL READ COMMITTED", true),
+        (
+            "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            false,
+        ),
+        ("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED", false),
+        ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", false),
+        ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", false),
+    ] {
+        let request = crate::message::RequestMessage {
+            command: "COM_QUERY".into(),
+            sql: Some(sql.into()),
+            params: None,
+            database: None,
+            username: None,
+        };
+        let expected = eligible.then(|| {
+            (
+                ProtocolRef::connection("mysql", connection, 77),
+                DriverPrelude::MysqlSqlalchemyPymysql,
+            )
+        });
+        assert_eq!(request.local_control_prelude(&next), expected);
+    }
+}
+
+#[test]
 fn event_session_keeps_a_missing_table_error_as_a_matchable_application_event() {
     use traffic_protocol::connection::ReplaySessionStep;
     let mut rows = startup();

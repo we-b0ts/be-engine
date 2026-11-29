@@ -23,6 +23,7 @@ pub enum RequestAdmission {
     LegacyControl,
     DriverObservation,
     SessionControl,
+    ProvenSessionControl,
     AutocommitCompletion,
 }
 
@@ -62,6 +63,7 @@ pub struct Rejected {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RejectionKind {
     NoMatch,
+    LocalControl,
     UnverifiedSession,
     Other,
 }

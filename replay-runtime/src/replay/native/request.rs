@@ -12,7 +12,10 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         (self.admission != RequestAdmission::LegacyControl).then_some(self.bytes)
     }
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {
-        if error.kind == RejectionKind::UnverifiedSession {
+        if matches!(
+            error.kind,
+            RejectionKind::UnverifiedSession | RejectionKind::LocalControl
+        ) {
             return false;
         }
         let Some(session) = &state.session_events else {
@@ -167,6 +170,28 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 });
             }
             Selection::NotFound => {
+                if self.admission == RequestAdmission::ProvenSessionControl
+                    && let Some(session) = self.request_session.as_ref()
+                    && let Some(next) = native.core.expected_request(
+                        self.protocol,
+                        &self.endpoint,
+                        observation.case.as_deref(),
+                        session,
+                    )
+                    && next
+                        .native
+                        .request()
+                        .is_some_and(|source| self.message.same_session_identity(source))
+                    && let Some((prior, proof)) =
+                        self.message.local_control_prelude(&next.native.reference)
+                    && native.has_driver_prelude(&prior, proof)
+                {
+                    return Err(Rejected {
+                        reason: "native driver control covered by its Source prelude".into(),
+                        blocker: None,
+                        kind: RejectionKind::LocalControl,
+                    });
+                }
                 return Err(Rejected {
                     reason: if state.session_events.is_some() {
                         "no recorded native request matched the expected Source session event"
@@ -295,7 +320,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         observation: &admission::RequestAdmission,
         error: &Rejected,
     ) {
-        if self.admission.allows_local_response() && error.kind == RejectionKind::NoMatch {
+        if error.kind == RejectionKind::LocalControl
+            || self.admission.allows_local_response() && error.kind == RejectionKind::NoMatch
+        {
             return;
         }
         let request_mismatch = error.kind == RejectionKind::NoMatch

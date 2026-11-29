@@ -99,6 +99,17 @@ pub trait ProtocolMessage: Send + Sync {
         false
     }
 
+    /// Identify the sealed prior operation that can cover a local driver control.
+    fn local_control_prelude(
+        &self,
+        _next_source: &traffic_model::recording::ProtocolRef,
+    ) -> Option<(
+        traffic_model::recording::ProtocolRef,
+        crate::connection::DriverPrelude,
+    )> {
+        None
+    }
+
     /// A protocol may provide an equivalent wire representation for exact matching.
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         None

@@ -140,6 +140,14 @@ pub trait RequestHost: Send + Sync {
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(async { Ok(None) })
     }
+    /// A local response is available only after an equivalent sealed prelude.
+    fn try_execute_proven_session_control(
+        &self,
+        request: Arc<dyn ProtocolMessage>,
+        session: RequestSession,
+    ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
+        Box::pin(async move { self.execute_in_session(request, session).await.map(Some) })
+    }
     /// Authorize a provisional native start without consuming a Source event.
     fn can_defer_transaction_start<'a>(
         &'a self,

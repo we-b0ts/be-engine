@@ -245,6 +245,12 @@ impl ServerSession for Server {
                     requires_active: false,
                     prepared_columns,
                 };
+                let proven_control = host.event_session()
+                    && command.command_name == "COM_QUERY"
+                    && status & TRANSACTION_STATUS == 0
+                    && predecessor.is_none()
+                    && !implicit_start_pending
+                    && crate::message::next_read_committed(sql);
                 let control = (command.command_name == "COM_QUERY")
                     .then(|| {
                         safe_control(
@@ -254,7 +260,8 @@ impl ServerSession for Server {
                             predecessor.is_some(),
                         )
                     })
-                    .flatten();
+                    .flatten()
+                    .or_else(|| proven_control.then_some(status));
                 let database = identity.database.as_deref().filter(|_| {
                     host.event_session()
                         && !implicit_start_pending
@@ -281,6 +288,10 @@ impl ServerSession for Server {
                         && host.can_defer_transaction_start(request.as_ref()).await?;
                     let delivery = if defer_begin {
                         None
+                    } else if proven_control {
+                        target_session.can_start = true;
+                        host.try_execute_proven_session_control(request, target_session)
+                            .await?
                     } else {
                         host.try_execute_session_control(request, target_session)
                             .await?

@@ -221,6 +221,20 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         Box::pin(self.execute_request(message, None, Some(session), admission, None))
     }
 
+    fn try_execute_proven_session_control(
+        &self,
+        message: Arc<dyn ProtocolMessage>,
+        session: RequestSession,
+    ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
+        Box::pin(self.execute_request(
+            message,
+            None,
+            Some(session),
+            request::RequestAdmission::ProvenSessionControl,
+            None,
+        ))
+    }
+
     fn complete_autocommit(
         &self,
         request: Arc<dyn ProtocolMessage>,
@@ -617,8 +631,9 @@ impl<P: ReplayProtocolSet> Host<P> {
         let matched = match matched {
             Ok(matched) => matched,
             Err(error)
-                if admission.allows_local_response()
-                    && error.kind == request::RejectionKind::NoMatch =>
+                if error.kind == request::RejectionKind::LocalControl
+                    || admission.allows_local_response()
+                        && error.kind == request::RejectionKind::NoMatch =>
             {
                 return Ok(None);
             }
