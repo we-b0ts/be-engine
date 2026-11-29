@@ -34,3 +34,6 @@ url = { workspace = true }
 
 futures-util = { workspace = true, features = ["sink"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

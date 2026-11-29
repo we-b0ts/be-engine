@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use traffic_protocol::output::{OutputBoundary, OutputStream};
 
@@ -144,9 +144,7 @@ impl<'a> Cursor<'a> {
             OutputBoundary::TargetStop => return sequence.wait_target_stop().await,
             OutputBoundary::ClientTermination => return sequence.wait_client_termination().await,
         };
-        sequence
-            .wait_delivery(Instant::now() + Duration::from_secs(30))
-            .await?;
+        sequence.wait_ordered_delivery().await?;
         ensure!(
             sequence.reserved_kind() == Some(expected),
             "native output differs from its recorded boundary"

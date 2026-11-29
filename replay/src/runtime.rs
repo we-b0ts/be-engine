@@ -618,10 +618,9 @@ impl SequenceClaim {
     pub async fn wait_delivery(&self, deadline: Instant) -> Result<()> {
         self.wait_output(Some(deadline), false, None).await
     }
-    pub(crate) async fn wait_initial_delivery(&self) -> Result<()> {
-        let deadline =
-            (!self.0.runtime.is_session_trace()).then(|| Instant::now() + Duration::from_secs(30));
-        self.wait_output(deadline, false, None).await
+    pub(crate) async fn wait_ordered_delivery(&self) -> Result<()> {
+        self.wait_output(self.case_output_deadline(), false, None)
+            .await
     }
     pub(crate) async fn wait_target_stop(&self) -> Result<()> {
         ensure!(
@@ -666,6 +665,18 @@ impl SequenceClaim {
         after: Option<u64>,
     ) -> Result<()> {
         self.wait_output(Some(deadline), true, after).await
+    }
+
+    /// Wait for the next body boundary under the configured Replay mode.
+    pub async fn wait_next_body_delivery(&self, after: Option<u64>) -> Result<()> {
+        self.wait_output(self.case_output_deadline(), true, after)
+            .await
+    }
+
+    fn case_output_deadline(&self) -> Option<Instant> {
+        // The managed Session driver owns the progress deadline across all
+        // connections. A body can wait while other recorded events proceed.
+        (!self.0.runtime.is_session_trace()).then(|| Instant::now() + Duration::from_secs(30))
     }
 
     async fn wait_output(

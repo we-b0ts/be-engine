@@ -104,7 +104,7 @@ impl ClaimTicket {
     }
     pub async fn wait_sequence_delivery(&self) -> anyhow::Result<()> {
         if let Some(sequence) = &self.sequence {
-            sequence.wait_initial_delivery().await?;
+            sequence.wait_ordered_delivery().await?;
         }
         Ok(())
     }

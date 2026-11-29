@@ -2,7 +2,10 @@ use super::*;
 use http_body_util::Empty;
 use hyper_util::rt::TokioIo;
 use std::collections::VecDeque;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::{Duration, Instant, timeout},
+};
 use traffic_replay::{EventKind, SequencePlan, SequenceRuntime, SourceEvent};
 
 struct Chunks(VecDeque<Bytes>);
@@ -18,6 +21,49 @@ impl Body for Chunks {
     fn is_end_stream(&self) -> bool {
         self.0.is_empty()
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_body_wait_preserves_progress_past_the_case_output_deadline() {
+    let plan = SequencePlan::compile(
+        [
+            (1, 1, EventKind::Request),
+            (2, 1, EventKind::ResponseHeaders),
+            (3, 3, EventKind::Request),
+            (4, 3, EventKind::ResponseEnd),
+            (5, 5, EventKind::Request),
+            (6, 5, EventKind::ResponseEnd),
+            (7, 7, EventKind::Request),
+            (8, 7, EventKind::ResponseEnd),
+            (9, 9, EventKind::Request),
+            (10, 9, EventKind::ResponseEnd),
+            (11, 1, EventKind::ResponseEnd),
+        ]
+        .into_iter()
+        .map(|(sequence, dependency_sequence, kind)| SourceEvent {
+            sequence,
+            dependency_sequence,
+            kind,
+            offset_micros: sequence,
+        }),
+    )
+    .unwrap();
+    let runtime = SequenceRuntime::with_session_timing(plan, Some(Duration::ZERO), []);
+    let stream = runtime.admit(1).unwrap();
+    stream.wait_delivery(Instant::now()).await.unwrap();
+    stream.publish().unwrap();
+    let mut body = Observer::Replay(stream.clone()).gate(None).unwrap();
+
+    for dependency in [3, 5, 7, 9] {
+        assert!(timeout(Duration::from_secs(10), &mut body).await.is_err());
+        let interleaved = runtime.admit(dependency).unwrap();
+        interleaved.wait_delivery(Instant::now()).await.unwrap();
+        interleaved.publish().unwrap();
+    }
+
+    body.await.unwrap();
+    stream.publish().unwrap();
+    assert!(runtime.complete());
 }
 
 #[tokio::test]

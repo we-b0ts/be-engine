@@ -64,6 +64,9 @@ the headers and chunks with successful flush receipts. A downstream reset, or
 a downstream write-half EOF corroborated by a failed write, supplies the
 cancellation boundary. Replay delivers that prefix and observes the Target
 client close before advancing.
+Dependency outputs can wait for their recorded position while other events
+advance. The Session uses `project.replay.case_no_progress_timeout_ms` for
+stalls in the global sequence.
 A server notification stays available as capture evidence if its peer connection
 closes before any bytes are written. Replay schedules only delivered
 notifications. A partial notification write leaves the capture incomplete.
