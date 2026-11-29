@@ -28,15 +28,25 @@ struct Fixture {
     sequence: u64,
 }
 
+const SEQUENCE: u64 = 7;
+
 impl Fixture {
     async fn new(source_uri: &str, source_body: Option<&str>) -> Result<Self> {
+        Self::with_exchange(
+            http_exchange(SEQUENCE, source_uri, source_body),
+            source_body.is_some(),
+        )
+        .await
+    }
+
+    async fn with_exchange(exchange: Value, use_policy: bool) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
         let case = root.join("case");
         std::fs::create_dir(&case)?;
         std::fs::write(case.join("dependencies.jsonl"), "")?;
         write_test_recording_network_manifest(root);
-        let policy_path = source_body.map(|_| root.join("policy.yaml"));
+        let policy_path = use_policy.then(|| root.join("policy.yaml"));
         if let Some(path) = &policy_path {
             std::fs::write(path, "format: traffic-policy/v3\n")?;
             std::fs::write(
@@ -76,7 +86,7 @@ impl Fixture {
             address,
         )
         .await?;
-        let sequence = 7;
+        let sequence = SEQUENCE;
         let timeline = SequenceRuntime::with_session_timing(
             SequencePlan::compile(
                 [EventKind::Request, EventKind::ResponseEnd]
@@ -99,7 +109,7 @@ impl Fixture {
             state.active_case_id = None;
             state.native.prepare_event_session();
             state.native.register(
-                &http_exchange(sequence, source_uri, source_body),
+                &exchange,
                 ReplaySource::Startup,
                 None,
                 0,
@@ -145,6 +155,23 @@ impl Fixture {
         tag: &str,
         body: Option<&str>,
     ) -> Result<(String, Result<()>)> {
+        let payload = match body {
+            Some(body) => format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            None => "\r\n".into(),
+        };
+        self.send(
+            endpoint,
+            &format!(
+                "{method} {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: {tag}\r\n{payload}"
+            ),
+        )
+        .await
+    }
+
+    async fn send(&self, endpoint: &str, request: &str) -> Result<(String, Result<()>)> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let mut client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
         let (server, _) = listener.accept().await?;
@@ -155,21 +182,7 @@ impl Fixture {
             protocol: ReplayProtocol::new(traffic_protocol::ProtocolId::new("http")),
         };
         let task = tokio::spawn(serve_native(server, target, self.runtime.state.clone()));
-        let payload = match body {
-            Some(body) => format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            ),
-            None => "\r\n".into(),
-        };
-        client
-            .write_all(
-                format!(
-                    "{method} {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: {tag}\r\n{payload}"
-                )
-                .as_bytes(),
-            )
-            .await?;
+        client.write_all(request.as_bytes()).await?;
         let mut delivered = String::new();
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -178,6 +191,35 @@ impl Fixture {
         .await??;
         Ok((delivered, task.await?))
     }
+}
+
+#[tokio::test]
+async fn managed_websocket_refusal_merges_alternate_and_relaxed_request_candidates() -> Result<()> {
+    let mut source = http_exchange(SEQUENCE, "/connect?room=one", None);
+    source["response_status"] = json!(400);
+    source["request_headers"] = json!({
+        "host":["api.test"], "connection":["Upgrade"], "upgrade":["websocket"],
+        "sec-websocket-version":["13"], "sec-websocket-key":["dGhlIHNhbXBsZSBub25jZQ=="],
+        "user-agent":["recorded-client/1"],
+    });
+    let fixture = Fixture::with_exchange(source, false).await?;
+    let (response, served) = fixture
+        .send(
+            "api.test",
+            concat!(
+                "GET /connect?room=one HTTP/1.1\r\nHost: api.test\r\nConnection: Upgrade\r\n",
+                "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n",
+                "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\nAccept: */*\r\n",
+                "User-Agent: recorded-client/1\r\n\r\n",
+            ),
+        )
+        .await?;
+    served?;
+    assert!(response.starts_with("HTTP/1.1 400"));
+    assert!(response.ends_with("recorded body"));
+    let status = fixture.control("session_status").await?;
+    assert_eq!(status["session_events"]["complete"], true);
+    Ok(())
 }
 
 #[tokio::test]

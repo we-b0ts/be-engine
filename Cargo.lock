@@ -3846,6 +3846,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "smallvec",
  "tokio",
  "traffic-model",
  "traffic-protocol",

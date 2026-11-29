@@ -1,5 +1,8 @@
 //! Immutable candidate postings and independent physical lane constraints.
 use std::sync::Arc;
+
+use smallvec::{SmallVec, smallvec};
+
 mod candidate;
 mod lane;
 pub use candidate::CandidateIndex;
@@ -7,16 +10,25 @@ mod postings;
 pub use lane::{LaneIndex, LaneKey, LaneOwner};
 pub use postings::Postings;
 
-/// The two posting lists are merged by original inventory position. Exact and
-/// rule-compatible candidates must never establish a different Source order.
+/// Merge posting lists lazily by original inventory position, deduplicating
+/// candidates found by more than one request shape.
 #[derive(Debug, Clone)]
 pub struct CandidateCursor {
-    first: Arc<[usize]>,
-    second: Option<Arc<[usize]>>,
-    first_position: usize,
-    second_position: usize,
-    third: Option<Arc<[usize]>>,
-    third_position: usize,
+    // A primary and an alternate shape can each contribute a strict and a
+    // relaxed lookup without allocating storage for the merge.
+    postings: SmallVec<[PostingCursor; 4]>,
+}
+
+#[derive(Debug, Clone)]
+struct PostingCursor {
+    indices: Arc<[usize]>,
+    position: usize,
+}
+
+impl PostingCursor {
+    fn peek(&self) -> Option<usize> {
+        self.indices.get(self.position).copied()
+    }
 }
 
 impl CandidateCursor {
@@ -25,29 +37,23 @@ impl CandidateCursor {
     }
     pub fn new(indices: Arc<[usize]>) -> Self {
         Self {
-            first: indices,
-            second: None,
-            first_position: 0,
-            second_position: 0,
-            third: None,
-            third_position: 0,
+            postings: smallvec![PostingCursor {
+                indices,
+                position: 0,
+            }],
         }
     }
 
-    pub fn merge(self, other: Self) -> Self {
-        assert!(self.second.is_none() && self.third.is_none() && other.third.is_none());
-        assert_eq!(self.first_position, 0);
-        assert_eq!(other.first_position, 0);
-        Self {
-            second: Some(other.first),
-            third: other.second,
-            ..self
-        }
+    pub fn merge(mut self, other: Self) -> Self {
+        self.postings.extend(other.postings);
+        self
     }
 
-    pub fn into_indices(self) -> Arc<[usize]> {
-        assert!(self.second.is_none());
-        self.first
+    pub fn into_indices(mut self) -> Arc<[usize]> {
+        if self.postings.len() == 1 {
+            return self.postings.pop().expect("single posting list").indices;
+        }
+        self.collect::<Vec<_>>().into()
     }
 }
 
@@ -55,29 +61,15 @@ impl Iterator for CandidateCursor {
     type Item = usize;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let first = self.first.get(self.first_position).copied();
-        let second = self
-            .second
-            .as_ref()
-            .and_then(|indices| indices.get(self.second_position))
-            .copied();
-        let selected = match (first, second) {
-            (Some(first), Some(second)) => first.min(second),
-            (Some(index), None) | (None, Some(index)) => index,
-            (None, None) => usize::MAX,
-        };
-        let third = self
-            .third
-            .as_ref()
-            .and_then(|indices| indices.get(self.third_position))
-            .copied();
-        let selected = third.map_or(selected, |third| selected.min(third));
-        if selected == usize::MAX {
-            return None;
+        if let [posting] = self.postings.as_mut_slice() {
+            let selected = posting.peek()?;
+            posting.position += 1;
+            return Some(selected);
         }
-        self.first_position += usize::from(first == Some(selected));
-        self.second_position += usize::from(second == Some(selected));
-        self.third_position += usize::from(third == Some(selected));
+        let selected = self.postings.iter().filter_map(PostingCursor::peek).min()?;
+        for posting in &mut self.postings {
+            posting.position += usize::from(posting.peek() == Some(selected));
+        }
         Some(selected)
     }
 }
@@ -86,3 +78,17 @@ mod membership;
 pub use membership::CaseMembership;
 mod scope;
 pub use scope::ScopePartition;
+
+#[cfg(test)]
+mod tests {
+    use super::CandidateCursor;
+
+    #[test]
+    fn merged_request_shapes_deduplicate_in_source_order() {
+        let cursor = |indices: &[usize]| CandidateCursor::new(indices.into());
+        let primary = cursor(&[2, 5, 9]).merge(cursor(&[1, 2, 8]));
+        let alternate = cursor(&[3, 8]).merge(cursor(&[0, 3, 9, 10]));
+        let candidates = primary.merge(alternate).collect::<Vec<_>>();
+        assert_eq!(candidates, [0, 1, 2, 3, 5, 8, 9, 10]);
+    }
+}
