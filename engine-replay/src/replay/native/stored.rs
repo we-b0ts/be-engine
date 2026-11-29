@@ -256,7 +256,7 @@ impl FrozenSource {
         };
         let identity = self.contracts.preview_identity_pairs(
             scope,
-            &rendered.comparison.identity_pairs(),
+            &rendered.comparison.dependency_delivery_identity_pairs(),
             false,
         )?;
         if self.contracts.prefetch_delivery_revision(scope) != Some(revision) {

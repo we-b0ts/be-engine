@@ -26,6 +26,10 @@ impl NativeProtocol for Native {
         true
     }
 
+    fn proves_legacy_autocommit_pair(&self, write: &Value, commit: &Value) -> bool {
+        source_scope::proves_legacy_autocommit_pair(write, commit)
+    }
+
     fn prepare_replay_scope(
         &self,
         scope: traffic_model::attribution::DependencyScope,

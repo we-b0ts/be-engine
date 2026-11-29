@@ -67,6 +67,13 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     ) -> Option<Arc<dyn crate::DocumentPolicy>> {
         self.document_policy(clocks)
     }
+    fn native_request_document_policy(
+        &self,
+        _protocol: &str,
+        clocks: AnchorClocks,
+    ) -> Option<Arc<dyn crate::DocumentPolicy>> {
+        self.document_policy(clocks)
+    }
     /// Bind an exact, protocol-owned request shape with strict comparison of
     /// its remaining values. Other requests use the normal policy bindings.
     fn native_request_bindings(

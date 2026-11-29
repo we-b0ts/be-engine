@@ -223,6 +223,7 @@ impl EvaluationHost for PolicyHost<'_, '_> {
         Ok(serde_json::from_value(serde_json::json!({
             "clocks":self.comparator.clocks.observations(),
             "binding":{"id":self.rule_id,"pattern":self.pattern},
+            "time_precision_tolerance":self.comparator.rule_metadata.uses_time_precision_tolerance(),
         }))?)
     }
     fn has_descendant_rules(&self) -> bool {

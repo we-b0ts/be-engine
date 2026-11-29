@@ -113,6 +113,20 @@ impl SequenceBinding {
         run.position(runtime, dependency)
     }
 
+    pub(crate) fn concurrent_request_tail(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        self.session_run()
+            .into_iter()
+            .filter(|(_, runtime)| runtime.is_streaming())
+            .flat_map(|(run, runtime)| {
+                runtime.concurrent_request_tail().into_iter().filter_map(
+                    move |(dependency, crossed_output)| {
+                        run.position(runtime, dependency)
+                            .map(|index| (index, crossed_output))
+                    },
+                )
+            })
+    }
+
     fn position(&self, runtime: &SequenceRuntime, dependency: u64) -> Option<usize> {
         if runtime.is_streaming() {
             usize::try_from(dependency).ok()

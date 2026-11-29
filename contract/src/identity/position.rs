@@ -67,18 +67,29 @@ impl PositionalIdentities {
     }
 
     pub(crate) fn pairs(&self) -> impl Iterator<Item = IdentityPair> + '_ {
-        self.0.iter().map(|(pair, pointer)| {
-            let mut pair = pair.clone();
-            if let Some(position) = pointer {
-                let mut digest = Sha256::new();
-                match position {
-                    Position::Value(pointer) => digest.update(pointer.as_bytes()),
-                    Position::Member(_) => position.frame(&mut digest, &|_| None),
+        self.selected_pairs(false)
+    }
+
+    pub(crate) fn changed_pairs(&self) -> impl Iterator<Item = IdentityPair> + '_ {
+        self.selected_pairs(true)
+    }
+
+    fn selected_pairs(&self, changed_only: bool) -> impl Iterator<Item = IdentityPair> + '_ {
+        self.0
+            .iter()
+            .filter(move |(pair, _)| !changed_only || pair.source != pair.target)
+            .map(|(pair, pointer)| {
+                let mut pair = pair.clone();
+                if let Some(position) = pointer {
+                    let mut digest = Sha256::new();
+                    match position {
+                        Position::Value(pointer) => digest.update(pointer.as_bytes()),
+                        Position::Member(_) => position.frame(&mut digest, &|_| None),
+                    }
+                    pair.position = Some(format!("{:x}", digest.finalize()));
                 }
-                pair.position = Some(format!("{:x}", digest.finalize()));
-            }
-            pair
-        })
+                pair
+            })
     }
 
     pub(crate) fn merge(&mut self, other: Self) {

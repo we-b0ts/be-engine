@@ -472,23 +472,26 @@ impl Inventory {
             .for_protocol(exchange.reference.protocol());
         let http = matches!(exchange.reference.protocol(), "http" | "https");
         let managed_http_request = http && self.event_session;
-        let (request_bindings, request_policy, infer_unclaimed) =
-            match contracts.native_request_bindings(exchange)? {
-                Some(bindings) => (bindings, None, false),
-                None => {
-                    let mut bindings = rules.request;
-                    if let Some(request) = exchange.request() {
-                        bindings.extend(contracts.additional_request_bindings(request)?);
-                        bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
-                    }
-                    let document = if managed_http_request {
-                        contracts.managed_http_request_document_policy(clocks)
-                    } else {
-                        contracts.document_policy(clocks)
-                    };
-                    (bindings, document, true)
+        let (request_bindings, request_policy, infer_unclaimed) = match contracts
+            .native_request_bindings(exchange)?
+        {
+            Some(bindings) => (bindings, None, false),
+            None => {
+                let mut bindings = rules.request;
+                if let Some(request) = exchange.request() {
+                    bindings.extend(contracts.additional_request_bindings(request)?);
+                    bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
                 }
-            };
+                let document = if managed_http_request {
+                    contracts.managed_http_request_document_policy(clocks)
+                } else if self.event_session {
+                    contracts.native_request_document_policy(exchange.reference.protocol(), clocks)
+                } else {
+                    contracts.document_policy(clocks)
+                };
+                (bindings, document, true)
+            }
+        };
         let response = exchange
             .response
             .stored()

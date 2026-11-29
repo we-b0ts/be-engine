@@ -18,6 +18,9 @@ const BATCH_EVENTS: usize = 128;
 const BATCH_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ACTIVE_DEPENDENCIES: usize = 16_384;
 
+mod transaction_tail;
+use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
+
 type Tape<T> = Box<dyn Iterator<Item = Result<T>> + Send>;
 
 pub(in crate::replay) struct Source {
@@ -47,6 +50,7 @@ struct Admission {
     step: Option<ReplaySessionStep>,
     prelude: Option<DriverPrelude>,
     emission: bool,
+    isolated_start: bool,
 }
 
 struct Entry {
@@ -57,6 +61,7 @@ struct Entry {
 struct Batch {
     entries: Vec<Entry>,
     end: Option<Result<(), (Option<u64>, anyhow::Error)>>,
+    possible_commits: Vec<(usize, usize)>,
 }
 
 impl Source {
@@ -186,6 +191,7 @@ impl Source {
                     step,
                     prelude,
                     emission,
+                    isolated_start: self.active.is_empty(),
                 });
                 if prelude.is_some() {
                     return Ok(Some(Entry {
@@ -346,35 +352,41 @@ impl Source {
     fn read_batch(&mut self, runtime: &SequenceRuntime) -> Batch {
         let mut entries = Vec::with_capacity(BATCH_EVENTS);
         let mut bytes = 0;
-        while entries.len() < BATCH_EVENTS && bytes < BATCH_BYTES {
+        let mut tail = TransactionTail::default();
+        let mut end = None;
+        while (entries.len() < BATCH_EVENTS
+            || entries.len() < BATCH_EVENTS + MAX_TAIL_EVENTS && tail.is_open())
+            && bytes < BATCH_BYTES
+        {
             match self.next(runtime) {
                 Ok(Some(entry)) => {
                     bytes += entry
                         .admission
                         .as_ref()
                         .map_or(0, |admission| admission.reference.location.length);
+                    tail.observe(entries.len(), &entry, runtime);
                     entries.push(entry);
                 }
                 Ok(None) => {
-                    return Batch {
-                        entries,
-                        end: Some(Ok(())),
-                    };
+                    end = Some(Ok(()));
+                    break;
                 }
                 Err(error) => {
-                    return Batch {
-                        entries,
-                        end: Some(Err((self.at, error))),
-                    };
+                    end = Some(Err((self.at, error)));
+                    break;
                 }
             }
         }
-        Batch { entries, end: None }
+        Batch {
+            entries,
+            end,
+            possible_commits: tail.possible_commits,
+        }
     }
 
     #[cfg(test)]
     pub(super) fn append_test_window(&mut self, runtime: &SequenceRuntime) -> Result<()> {
-        let Batch { entries, end } = self.read_batch(runtime);
+        let Batch { entries, end, .. } = self.read_batch(runtime);
         let complete = end
             .context("fixture exceeds one Source window")?
             .map_err(|(_, error)| error);
@@ -462,12 +474,17 @@ pub(in crate::replay) async fn start<P: ReplayProtocolSet>(
             )
         })
         .collect();
+    let providers = locked.providers.clone();
     let session = locked.session_events.as_mut().expect("streaming Session");
     let runtime = session.runtime.clone();
     let state = Arc::downgrade(state);
     let prefetch = session.prefetch.clone().expect("rolling prefetch");
-    session.stream_task =
-        Some(tokio::spawn(produce(source, runtime, state, targets, prefetch)).abort_handle());
+    session.stream_task = Some(
+        tokio::spawn(produce(
+            source, runtime, state, targets, prefetch, providers,
+        ))
+        .abort_handle(),
+    );
 }
 
 async fn produce<P: ReplayProtocolSet>(
@@ -476,6 +493,7 @@ async fn produce<P: ReplayProtocolSet>(
     state: std::sync::Weak<Mutex<RuntimeState<P>>>,
     mut targets: BTreeMap<TargetKey, ReplayTarget>,
     prefetch: Arc<super::prefetch::Responses>,
+    providers: Arc<traffic_engine_replay::protocols::DependencyProviders>,
 ) {
     let mut changed = runtime.subscribe();
     while runtime.progress().matched == 0 && !runtime.failed() {
@@ -491,8 +509,15 @@ async fn produce<P: ReplayProtocolSet>(
             continue;
         }
         let prepare = runtime.clone();
+        let providers = providers.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let batch = source.read_batch(&prepare);
+            let mut batch = source.read_batch(&prepare);
+            if let Err(error) =
+                transaction_tail::refine(&providers, &mut batch.entries, &batch.possible_commits)
+            {
+                batch.end = Some(Err((source.at, error)));
+                batch.entries.clear();
+            }
             (source, batch)
         })
         .await;
@@ -504,7 +529,9 @@ async fn produce<P: ReplayProtocolSet>(
             }
         };
         source = next;
-        let Batch { entries, mut end } = batch;
+        let Batch {
+            entries, mut end, ..
+        } = batch;
         let mut events = Vec::with_capacity(entries.len());
         let mut responses = Vec::new();
         let released = {

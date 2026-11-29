@@ -25,8 +25,12 @@ struct SessionFixture {
 
 impl SessionFixture {
     async fn new(statements: &[(&str, u16, u16)]) -> Result<Self> {
+        Self::with_schedule(statements, false).await
+    }
+
+    async fn with_schedule(statements: &[(&str, u16, u16)], legacy: bool) -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let stop = seal(directory.path(), statements).await?;
+        let stop = seal(directory.path(), statements, legacy).await?;
         let address = "127.0.0.1:0".parse().unwrap();
         let runtime = ReplayRuntime::load_session_for_test(MysqlReplayConfig {
             case_dir: directory.path().into(),
@@ -85,7 +89,7 @@ impl SessionFixture {
     }
 }
 
-async fn seal(root: &Path, statements: &[(&str, u16, u16)]) -> Result<u64> {
+async fn seal(root: &Path, statements: &[(&str, u16, u16)], legacy: bool) -> Result<u64> {
     let epoch = Uuid::new_v4();
     let connection = Uuid::new_v4();
     let owner = DependencyOwner::Startup {
@@ -197,9 +201,20 @@ async fn seal(root: &Path, statements: &[(&str, u16, u16)]) -> Result<u64> {
     ledger
         .append_event(&mut files, &recorded(stop + 2, CaptureEvent::Sealed))
         .await?;
-    let files = ledger
-        .seal_with_schedule(&mut files, facts.finish()?)
-        .await?;
+    let mut decisions = facts.finish()?;
+    if legacy {
+        use traffic_protocol::connection::ReplaySessionStep;
+        for decision in &mut decisions {
+            decision.step = match decision.step.take() {
+                Some(ReplaySessionStep::AutocommitWrite) => Some(ReplaySessionStep::Start),
+                Some(ReplaySessionStep::AutocommitCommit { after }) => {
+                    Some(ReplaySessionStep::Continue { after, end: true })
+                }
+                step => step,
+            };
+        }
+    }
+    let files = ledger.seal_with_schedule(&mut files, decisions).await?;
     let count = statements.len() as u64;
     let manifest = RecordingManifest {
         schema: SESSION_RECORDING_SCHEMA.into(),
@@ -396,6 +411,60 @@ async fn semantic_session_matches_one_committed_update_in_either_target_mode() -
 }
 
 #[tokio::test]
+async fn semantic_session_autocommits_a_proven_update_tail_after_a_detached_read() -> Result<()> {
+    for legacy in [false, true] {
+        let fixture = SessionFixture::with_schedule(
+            &[
+                (READ, 0, 1),
+                (READ, 1, 1),
+                (WRITE, 1, 1),
+                ("COMMIT", 1, 0),
+                (READ, 0, 0),
+            ],
+            legacy,
+        )
+        .await?;
+        let (mut read_client, read_task) = connect_mysql(&fixture.runtime).await;
+        let (mut write_client, write_task) = connect_mysql(&fixture.runtime).await;
+        assert_eq!(select_status(&mut read_client, READ).await & 3, 2);
+        assert_eq!(select_status(&mut read_client, READ).await & 3, 2);
+        assert_eq!(update_status(&mut write_client).await & 3, 2);
+        assert_eq!(select_status(&mut read_client, READ).await & 3, 2);
+        fixture.finish().await;
+        drop((read_client, write_client));
+        read_task.await??;
+        write_task.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn semantic_session_keeps_a_read_after_update_inside_the_transaction() -> Result<()> {
+    let fixture = SessionFixture::new(&[
+        (READ, 0, 1),
+        (READ, 1, 1),
+        (WRITE, 1, 1),
+        (READ_AFTER_WRITE, 1, 1),
+        ("COMMIT", 1, 0),
+    ])
+    .await?;
+    let (mut replica, replica_task) = connect_mysql(&fixture.runtime).await;
+    let (mut primary, primary_task) = connect_mysql(&fixture.runtime).await;
+    for _ in 0..2 {
+        assert_eq!(select_status(&mut replica, READ).await & 3, 2);
+    }
+    assert_eq!(ok_status(&mut primary, "BEGIN").await & 3, 3);
+    assert_eq!(update_status(&mut primary).await & 3, 3);
+    assert_eq!(select_status(&mut primary, READ_AFTER_WRITE).await & 3, 3);
+    assert_eq!(ok_status(&mut primary, "COMMIT").await & 3, 2);
+    fixture.finish().await;
+    drop((primary, replica));
+    primary_task.await??;
+    replica_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn semantic_session_requires_commit_after_explicit_single_update() -> Result<()> {
     let fixture = SessionFixture::new(&[("BEGIN", 2, 3), (WRITE, 3, 3), ("COMMIT", 3, 2)]).await?;
     let (mut client, task) = connect_mysql(&fixture.runtime).await;
@@ -426,6 +495,13 @@ async fn semantic_session_rejects_autocommitting_an_update_that_source_rolled_ba
     assert!(task.await?.is_err());
     let response = fixture.control("session_status", 0).await;
     assert_eq!(response["session_events"]["expected"]["sequence"], 7);
-    assert!(!response["session_events"]["failure"].is_null());
+    assert!(
+        response["session_events"]["failure"]["reason"]
+            .as_str()
+            .is_some_and(
+                |reason| reason.contains("Target sent the matching statement in autocommit")
+            ),
+        "{response}"
+    );
     Ok(())
 }

@@ -20,6 +20,7 @@ mod confirmation;
 mod delegation;
 mod groups;
 mod lookahead;
+mod policy_findings;
 pub(crate) mod rule_plans;
 mod sequences;
 #[cfg(test)]
@@ -32,6 +33,8 @@ pub(super) use delegation::{DispatchState, Registration, Task};
 use groups::{Fix, Gap, Groups, ImplementerUpdate, WorkItem};
 pub(super) use lookahead::WindowFinding;
 use lookahead::{Claim, Window, api_scope_path};
+use policy_findings::PolicyFindings;
+pub(crate) use policy_findings::{PolicyDisposition, PolicyFinding, PolicyOwner};
 use rule_plans::RulePlans;
 pub(super) use sequences::read_receipt;
 pub(crate) use sequences::read_sequence_file;
@@ -57,8 +60,8 @@ pub(super) struct Workflow {
     rule_plans: RulePlans,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_registration: Option<Registration>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rejected_policy_review: Option<RejectedPolicyReview>,
+    #[serde(skip_serializing_if = "PolicyFindings::is_empty")]
+    policy_findings: PolicyFindings,
 }
 
 impl Default for Workflow {
@@ -72,7 +75,7 @@ impl Default for Workflow {
             candidate: None,
             rule_plans: RulePlans::default(),
             task_registration: None,
-            rejected_policy_review: None,
+            policy_findings: PolicyFindings::default(),
         }
     }
 }
@@ -81,12 +84,6 @@ impl Default for Workflow {
 struct Failure {
     attempt_id: Uuid,
     seq: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct RejectedPolicyReview {
-    attempt_id: String,
-    count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +156,12 @@ pub(super) enum Receipt {
     Fixes {
         fixes: Vec<Fix>,
     },
+    PolicyChecks {
+        group: String,
+        assignment_id: Uuid,
+        findings: BTreeSet<String>,
+        checks: Vec<String>,
+    },
     Review {
         group: String,
         assignment_id: Uuid,
@@ -199,20 +202,6 @@ impl Workflow {
 
     pub fn require_task_delivery(&self, task: &Task, binding: &Registration) -> Result<()> {
         task.require_delivery(self.registration(task), binding)
-    }
-
-    pub fn rejected_policy_strategies(&self, attempt: &E2eEventSessionResult) -> usize {
-        self.rejected_policy_review
-            .as_ref()
-            .filter(|review| review.attempt_id == attempt.attempt_id)
-            .map_or(0, |review| review.count)
-    }
-
-    pub fn record_policy_review(&mut self, attempt: &E2eEventSessionResult, rejected: usize) {
-        self.rejected_policy_review = (rejected != 0).then(|| RejectedPolicyReview {
-            attempt_id: attempt.attempt_id.clone(),
-            count: rejected,
-        });
     }
 
     fn registration(&self, task: &Task) -> Option<&Registration> {
@@ -359,7 +348,10 @@ impl Workflow {
 
     pub fn attach_handoff(&self, output: &mut Value) {
         if let Some(window) = self.read_window_progress() {
-            output["handoff"] = json!({"window": window});
+            output["handoff"]["window"] = window;
+        }
+        if let Some(findings) = self.policy_findings_summary() {
+            output["handoff"]["policy_findings"] = findings;
         }
     }
 
@@ -411,11 +403,15 @@ impl Workflow {
         if pending_dispatch > 0
             || pending_worker_status > 0
             || integration
+            || self.has_policy_findings()
             || action["kind"] == "implementation_required"
         {
             action["query"] = json!(["status", "--with-assignments"]);
         }
         if matches!(detail, AssignmentDetail::Full) {
+            if self.has_policy_findings() {
+                action["details"]["policy_findings"] = self.policy_findings_detail();
+            }
             if self.groups.has_active_assignments() {
                 action["details"]["assignments"] = self.groups.assignments();
             }
@@ -473,13 +469,16 @@ impl Workflow {
 
     pub fn has_lookahead_work(&self) -> bool {
         self.window.is_some()
-            || self.groups.has_lookahead_work()
+            || self
+                .groups
+                .has_lookahead_work(&self.policy_findings.pending_sequences())
             || self.rule_plans.pending().next().is_some()
     }
 
     pub fn retire_lookahead_work(&mut self) {
         self.window = None;
-        self.groups.retire_lookahead_work();
+        self.groups
+            .retire_lookahead_work(&self.policy_findings.pending_sequences());
         self.rule_plans.retire_pending();
     }
 
@@ -499,10 +498,20 @@ impl Workflow {
 
     pub fn ready_integration(&self, owner: Option<&Ownership>) -> Option<usize> {
         let ready = self.groups.ready_fixes().count() + self.rule_plans.pending().count();
-        (ready > 0 && (owner.is_none() || self.window_ready())).then_some(ready)
+        (ready > 0
+            && (owner.is_none() || self.window_ready())
+            && !self.policy_checks_pending()
+            && self
+                .policy_findings
+                .uncovered(self.groups.ready_fixes())
+                .is_none())
+        .then_some(ready)
     }
 
     pub fn candidate_commit(&self, attempt: &E2eEventSessionResult) -> Option<&str> {
+        if self.policy_repairs_pending() || self.policy_checks_pending() {
+            return None;
+        }
         let commit = self.previous_candidate(attempt)?;
         if self
             .failure
@@ -591,6 +600,7 @@ impl Workflow {
                 sequences,
                 format,
             } => {
+                self.policy_findings.require_finding_delivery(&sequences)?;
                 self.confirm(Confirmation {
                     group,
                     assignment_id,
@@ -600,7 +610,21 @@ impl Workflow {
                 Ok(Vec::new())
             }
             Receipt::Fixes { fixes } => {
+                for fix in &fixes {
+                    if !self.groups.accepted(fix) {
+                        self.policy_findings.validate_fix(fix)?;
+                    }
+                }
                 self.groups.accept_fixes(root, fixes)?;
+                Ok(Vec::new())
+            }
+            Receipt::PolicyChecks {
+                group,
+                assignment_id,
+                findings,
+                checks,
+            } => {
+                self.complete_policy_checks(&group, assignment_id, findings, &checks, seq)?;
                 Ok(Vec::new())
             }
             Receipt::Review {
@@ -610,6 +634,7 @@ impl Workflow {
                 checks,
                 confirms_apis,
             } => {
+                self.policy_findings.require_finding_delivery(&sequences)?;
                 ensure!(
                     seq.is_none_or(|seq| !sequences.contains(&seq)),
                     "the current failed sequence requires a repair or an engine gap"
@@ -629,6 +654,7 @@ impl Workflow {
                 sequences,
                 evidence,
             } => {
+                self.policy_findings.require_finding_delivery(&sequences)?;
                 self.groups.accept_gap(Gap {
                     group,
                     assignment_id,
@@ -734,6 +760,15 @@ impl Workflow {
             !ready.is_empty() || !candidate.included_rule_plans.is_empty(),
             "candidate must include an accepted delivery"
         );
+        if let Some(seq) = self.policy_findings.uncovered(ready.iter().copied()) {
+            anyhow::bail!(
+                "candidate must include the reviewed Target repair for Source sequence {seq}"
+            );
+        }
+        ensure!(
+            !self.policy_checks_pending(),
+            "complete the assigned policy_checks before publishing a candidate"
+        );
         if !candidate.included_rule_plans.is_empty() {
             let policy = self
                 .rule_plans
@@ -768,6 +803,7 @@ impl Workflow {
                 coverage.mark_applied(sequences);
             }
         }
+        self.policy_findings.register_candidate(&candidate.commit);
         self.candidate = Some(candidate);
         Ok(completed)
     }
@@ -782,7 +818,8 @@ fn fix_summary(fix: &Fix) -> Value {
         "assignment_id": fix.assignment_id.simple().to_string(),
         "commit": fix.commit,
         "sequence_count": fix.sequences.len(),
-        "checks": fix.checks
+        "checks": fix.checks,
+        "policy_findings": fix.policy_findings
     })
 }
 

@@ -78,6 +78,18 @@ impl InferenceTrace {
                 .any(|entry| matches!(entry.rule.as_str(), "builtin.identity" | "builtin.time"))
     }
 
+    pub fn inferred_identity_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.rule.as_str(),
+                    "builtin.identity" | "builtin.cache_key"
+                )
+            })
+            .count()
+    }
+
     pub fn record(&mut self, rule: &str, pointer: &str) {
         self.record_with_format(rule, pointer, None);
     }

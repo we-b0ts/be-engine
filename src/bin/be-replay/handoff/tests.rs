@@ -120,6 +120,7 @@ fn fix(group: &str, assignment_id: Uuid, commit: &str, sequences: &[u64]) -> Rec
             commit: commit.to_owned(),
             sequences: sequences.iter().copied().collect(),
             checks: vec!["fixture implementation checks".to_owned()],
+            policy_findings: BTreeSet::new(),
         }],
     }
 }
@@ -143,6 +144,105 @@ fn candidate(attempt: &E2eEventSessionResult, head: &str, delivered: &[&str]) ->
         included_rule_plans: BTreeSet::new(),
         checks: vec!["fixture integration checks".to_owned()],
     }
+}
+
+#[test]
+fn a_reviewed_target_defect_requires_its_own_fix_even_after_a_pass() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    git(root, &["init", "-q"]);
+    let base = commit(root, "base");
+    let mut attempt = failed_attempt(1, &base);
+    attempt.passed = true;
+    let mut workflow = Workflow::default();
+    let finding_id = "fixed-config-value";
+    workflow.record_policy_findings(
+        root,
+        &base,
+        &attempt,
+        vec![PolicyFinding::new(
+            finding_id.into(),
+            7,
+            json!({"rule":"builtin.identity","pointer":"/setting"}),
+            "Source and Target load different settings".into(),
+            PolicyDisposition::TargetDefect {
+                scope: "job:startup".into(),
+                group: "gateway".into(),
+            },
+        )?],
+    )?;
+    workflow
+        .groups
+        .enqueue("other", item("job:other", &[23]), &base);
+    workflow.retire_lookahead_work();
+    assert!(!workflow.has_lookahead_work());
+    workflow
+        .groups
+        .reopen("other", item("job:other", &[23]), &base);
+    let mut slot = 0;
+    workflow.reserve_worktrees(|| {
+        slot += 1;
+        Ok(slot)
+    })?;
+    let gateway = assignment_id(&workflow, "gateway");
+    let other = assignment_id(&workflow, "other");
+    start_worker(&mut workflow, "gateway", gateway);
+    start_worker(&mut workflow, "other", other);
+    let changed = commit(root, "unrelated fix");
+    workflow.report(
+        root,
+        &changed,
+        Some(&attempt),
+        None,
+        None,
+        fix("other", other, &changed, &[23]),
+    )?;
+    assert!(workflow.ready_integration(None).is_none());
+    let report = workflow.report(
+        root,
+        &changed,
+        Some(&attempt),
+        None,
+        None,
+        Receipt::Confirmed {
+            group: "gateway".into(),
+            assignment_id: gateway,
+            sequences: [7].into(),
+            format: FormatConclusion::Matches,
+        },
+    );
+    assert!(
+        report
+            .unwrap_err()
+            .to_string()
+            .contains("reviewed policy fix")
+    );
+    let repaired = commit(root, "correct the gateway setting");
+    let mut delivery = fix("gateway", gateway, &repaired, &[7]);
+    let Receipt::Fixes { fixes } = &mut delivery else {
+        unreachable!()
+    };
+    fixes[0].policy_findings.insert(finding_id.into());
+    workflow.report(root, &repaired, Some(&attempt), None, None, delivery)?;
+    let mut candidate = Candidate {
+        attempt_id: attempt_uuid(&attempt)?,
+        commit: repaired.clone(),
+        included_fixes: [changed].into(),
+        included_rule_plans: BTreeSet::new(),
+        checks: Vec::new(),
+    };
+    assert!(
+        workflow
+            .accept_candidate(root, &repaired, &attempt, None, candidate.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("reviewed Target repair")
+    );
+    candidate.included_fixes.insert(repaired.clone());
+    workflow.accept_candidate(root, &repaired, &attempt, None, candidate)?;
+    assert_eq!(workflow.candidate_commit(&attempt), Some(repaired.as_str()));
+    assert!(workflow.has_policy_findings());
+    Ok(())
 }
 
 #[test]

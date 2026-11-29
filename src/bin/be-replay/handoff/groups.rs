@@ -121,6 +121,8 @@ pub(crate) struct Fix {
     pub commit: String,
     pub sequences: BTreeSet<u64>,
     pub checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub policy_findings: BTreeSet<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -635,11 +637,15 @@ impl Groups {
         Ok(())
     }
 
-    pub(super) fn ready_fixes(&self) -> impl Iterator<Item = &Fix> {
+    pub(super) fn ready_fixes(&self) -> impl Iterator<Item = &Fix> + Clone {
         self.fixes
             .iter()
             .filter(|accepted| !accepted.integrated)
             .map(|accepted| &accepted.fix)
+    }
+
+    pub(super) fn accepted(&self, fix: &Fix) -> bool {
+        self.fixes.iter().any(|accepted| accepted.fix == *fix)
     }
 
     pub(super) fn integrated_sequences<'a>(
@@ -701,34 +707,35 @@ impl Groups {
                 .any(|fix| !fix.integrated && !fix.apis.is_empty())
     }
 
-    pub(super) fn has_lookahead_work(&self) -> bool {
-        self.work
-            .values()
-            .any(|work| work.items.iter().any(|item| item.apis.is_empty()))
-            || self
-                .fixes
+    pub(super) fn has_lookahead_work(&self, retained: &BTreeSet<u64>) -> bool {
+        self.work.values().any(|work| {
+            work.items
                 .iter()
-                .any(|fix| !fix.integrated && fix.apis.is_empty())
-            || self.gaps.iter().any(|reported| {
-                reported
-                    .gap
-                    .sequences
-                    .iter()
-                    .any(|seq| !reported.dismissed.contains(seq))
-            })
+                .any(|item| item.apis.is_empty() && !item.sequences.is_subset(retained))
+        }) || self.fixes.iter().any(|fix| {
+            !fix.integrated && fix.apis.is_empty() && fix.fix.sequences.is_disjoint(retained)
+        }) || self.gaps.iter().any(|reported| {
+            reported
+                .gap
+                .sequences
+                .iter()
+                .any(|seq| !reported.dismissed.contains(seq))
+        })
     }
 
-    pub(super) fn retire_lookahead_work(&mut self) {
-        self.fixes
-            .retain(|fix| fix.integrated || !fix.apis.is_empty());
+    pub(super) fn retire_lookahead_work(&mut self, retained: &BTreeSet<u64>) {
+        self.fixes.retain(|fix| {
+            fix.integrated || !fix.apis.is_empty() || !fix.fix.sequences.is_disjoint(retained)
+        });
         for work in self.work.values_mut() {
-            work.items.retain(|item| {
+            work.items.retain_mut(|item| {
                 if item.apis.is_empty() {
                     work.reviewed
                         .entry(item.scope.clone())
                         .or_default()
-                        .extend(&item.sequences);
-                    false
+                        .extend(item.sequences.difference(retained));
+                    item.sequences.retain(|seq| retained.contains(seq));
+                    !item.sequences.is_empty()
                 } else {
                     true
                 }

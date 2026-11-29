@@ -74,8 +74,8 @@ pub(super) async fn replay(
         "complete the current delegated task before Replay; inspect status"
     );
     ensure!(
-        kind != Some("policy_correction_required"),
-        "correct the rejected Replay strategies before verifying the candidate again"
+        !round.workflow.has_policy_findings() || kind == Some("advance_required"),
+        "complete the reviewed policy handoff before Replay; inspect status"
     );
     if let Some(candidate) = current
         .attempt
@@ -182,9 +182,11 @@ pub(super) fn plan(
             .attempt
             .as_ref()
             .context("policy review has no Replay attempt")?;
-        let pending = PendingReview::load(&repo.root, attempt, false)?
-            .context("no new automatic strategies remain to review")?;
-        let reviewed = pending.prepare(&submission)?;
+        let pending = PendingReview::load(&repo.root, attempt, false, |key| {
+            round.workflow.policy_decided(key)
+        })?
+        .context("no new automatic strategies remain to review")?;
+        let mut reviewed = pending.prepare(&submission)?;
         if let Some(mut owner) = plan.ownership {
             ensure!(
                 round.ungrouped_apis() == 0 && failed_sequence(&current) == Some(owner.seq),
@@ -192,12 +194,15 @@ pub(super) fn plan(
             );
             owner.resolve_api(&repo.root)?;
             round.workflow.set_owner(owner, &repo.head)?;
-            repo.reserve_worktrees(&lock, &mut round)?;
         }
-        round
-            .workflow
-            .record_policy_review(attempt, reviewed.rejected_count());
-        // Persist rejected strategies before publishing reusable approvals.
+        round.workflow.record_policy_findings(
+            &repo.root,
+            &repo.head,
+            attempt,
+            std::mem::take(&mut reviewed.findings),
+        )?;
+        repo.reserve_worktrees(&lock, &mut round)?;
+        // Persist repair work before publishing reusable approvals.
         let round = repo.save_round(&lock, round)?;
         repo.check_checkout(&lock)?;
         reviewed.publish(&repo.root)?;
@@ -224,7 +229,10 @@ pub(super) fn plan(
                     if task.is_policy_review()
                         && attempt.events.first_deferred_sequence().is_some() =>
                 {
-                    PendingReview::load(&repo.root, attempt, false)?.is_none()
+                    PendingReview::load(&repo.root, attempt, false, |key| {
+                        round.workflow.policy_decided(key)
+                    })?
+                    .is_none()
                 }
                 _ => false,
             };
@@ -379,6 +387,13 @@ pub(super) fn needs_round_sync(round: &Round, current: &E2eEventSessionStatus, h
         return false;
     }
     round.needs_api_inventory(head)
+        || (matches!(
+            current.state,
+            E2eEventSessionState::Failed | E2eEventSessionState::Passed
+        ) && current
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| round.workflow.policy_findings_need_check(attempt)))
         || (round.ungrouped_apis() == 0
             && ((current.state == E2eEventSessionState::Passed
                 && round.workflow.has_lookahead_work())
@@ -419,6 +434,17 @@ fn update_round(
     if round.ungrouped_apis() > 0 {
         return Ok(inventory_changed);
     }
+    let findings_checked = if matches!(
+        current.state,
+        E2eEventSessionState::Failed | E2eEventSessionState::Passed
+    ) && let Some(attempt) = &current.attempt
+    {
+        round
+            .workflow
+            .check_policy_findings(&repo.root, &repo.head, attempt)?
+    } else {
+        false
+    };
     let retired =
         current.state == E2eEventSessionState::Passed && round.workflow.has_lookahead_work();
     if retired {
@@ -440,7 +466,7 @@ fn update_round(
             return Ok(true);
         }
     }
-    Ok(inventory_changed || retired)
+    Ok(inventory_changed || retired || findings_checked)
 }
 
 fn failed_sequence(current: &E2eEventSessionStatus) -> Option<u64> {

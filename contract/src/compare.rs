@@ -127,6 +127,15 @@ impl Comparison {
             .collect()
     }
 
+    /// A synthesized dependency response's equal values are not Target
+    /// observations. Keep explicit relationships and actual replacements.
+    pub fn dependency_delivery_identity_pairs(&self) -> Vec<crate::identity::IdentityPair> {
+        self.identities
+            .pairs()
+            .chain(self.positional_identities.changed_pairs())
+            .collect()
+    }
+
     pub fn scope_identity_positions(&mut self, segments: &[&str]) {
         self.positional_identities.scope(segments);
     }

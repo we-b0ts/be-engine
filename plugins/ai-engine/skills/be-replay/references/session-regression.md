@@ -118,7 +118,6 @@ to read the full list when the handoff contains only the count.
 | `dispatch_required` | Launch every assignment without an `agent_handle` in parallel and register the handles. |
 | `worker_status_required` | Query the agent runtime for the registered handles and report their actual state. |
 | `implementation_required` | Follow the registered implementers and submit sequence confirmations, fixes, and rule plans as they arrive. |
-| `policy_correction_required` | Correct the Target behavior or apply an explicit policy for rejected automatic strategies, then run Replay again. |
 | `advance_required` | Start a full Replay with `action.command`. |
 | `wait_required` | Follow the active Replay or outstanding assignments and refresh `status`. |
 | `complete` | The candidate passed full Replay and required API work is complete. [Pre-final validation and Replay](coordinator.md#pre-final-validation-and-replay) |
@@ -293,8 +292,13 @@ After the attempt finalizes, refresh `status` and submit the findings with
 `be-replay plan --findings FILE`. If the evidence changes during
 finalization, have the analyst confirm the entries in the finalized file.
 Copy the current digest into `policy_review.evidence`. Supply each pending
-zero-based index once, as an entry in `approved` or an index in
-`rejected`. For an approved ID you can attach `patterns` as a single
+zero-based index once, as an entry in `approved` or `findings`. Each
+finding needs evidence and either a `target_defect` disposition with an
+owner scope and group or an `engine_gap` disposition. Replay binds the
+finding to the Source sample sequence from the inference file.
+Supply an `owner` object with `scope` and `group` on an approval or inside
+an engine-gap disposition when Source evidence requires an explicit owner.
+For an approved ID you can attach `patterns` as a single
 whole-value regular expression or a list of alternatives. Copy an actual
 paired occurrence into `example.source` and `example.target` when the values
 are suitable for Git. Use the Source event and its corresponding
@@ -307,7 +311,18 @@ authenticated Target observation. Keep protected values in local evidence.
   "policy_review": {
     "evidence": "digest-from-status",
     "approved": [{"index": 0, "patterns": "msg_[0-9]+"}],
-    "rejected": [1]
+    "findings": [
+      {
+        "index": 1,
+        "evidence": "The Source request and Target observation show different fixed channel settings. The Target reads the wrong configuration field.",
+        "disposition": {"kind": "target_defect", "scope": "startup", "group": "startup"}
+      },
+      {
+        "index": 2,
+        "evidence": "Both sets have the same keys, but Replay paired concurrent requests by arrival order.",
+        "disposition": {"kind": "engine_gap"}
+      }
+    ]
   }
 }
 ```
@@ -315,6 +330,25 @@ authenticated Target observation. Keep protected values in local evidence.
 The engine writes accepted strategies to `.traffic-e2e/policy-reviewed.yaml`.
 Commit any updates when `configuration_commit_required` lists the file.
 Its tracked descriptors let subsequent attempts skip the same reviews.
+Use `handoff.policy_findings` for open counts and
+`status --with-assignments` for finding IDs, evidence and disposition.
+The assigned implementer investigates every decision. For an approval or
+engine gap, submit a `policy_checks` receipt.
+Include the applicable IDs in the `policy_findings` array on each
+implementer fix for a Target defect. The engine requires those fixes in the candidate. An
+engine gap requires an updated engine. A repeated inference stays with the
+open finding. A fresh attempt verifies it once Replay reaches the Source
+sample and the finalized, complete inference trace shows the difference is gone.
+
+```json
+{
+  "kind": "policy_checks",
+  "group": "startup",
+  "assignment_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "findings": ["sha256:policy-finding-id-from-status"],
+  "checks": ["Compared the matching Source and Target requests and verified that each channel used its paired credentials."]
+}
+```
 For a decoded document field, review identity uses the rule, codec, field
 pointer, and format when present. A URL query member adds its own path inside
 that field. The outer location and sample sequence stay in the inference

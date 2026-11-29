@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::message::{MessageEncoder, ProjectedMessage, ProjectedValue};
 mod emissions;
+mod request_order;
 
 const PROTOCOL: ProtocolId = ProtocolId::new("external-protocol");
 struct Message(&'static str);

@@ -103,6 +103,11 @@ impl Window {
         self.unmatched.contains_key(&seq) || self.is_unresolved(seq)
     }
 
+    pub(super) fn resolve_ownership(&mut self, seq: u64) {
+        self.unmatched.remove(&seq);
+        self.unresolved.remove(&seq);
+    }
+
     pub(super) fn handoff(&self) -> Value {
         json!({
             "from_seq": self.from_seq,
@@ -227,12 +232,14 @@ impl Workflow {
             proof.sequences.retain(|event| bounds.contains(event));
             !proof.sequences.is_empty()
         });
+        let policy_repairs = self.policy_findings.pending_sequences();
         self.groups.retain_lookahead(|event| {
-            (event == seq || dispatch.matches.contains_key(&event))
-                && !window
-                    .coverage
-                    .as_ref()
-                    .is_some_and(|coverage| coverage.is_applied(event))
+            policy_repairs.contains(&event)
+                || ((event == seq || dispatch.matches.contains_key(&event))
+                    && !window
+                        .coverage
+                        .as_ref()
+                        .is_some_and(|coverage| coverage.is_applied(event)))
         });
         let ready: BTreeSet<_> = self
             .groups

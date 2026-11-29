@@ -14,3 +14,6 @@ serde = { workspace = true, features = ["derive"] }
 uuid = { workspace = true, features = ["v4"] }
 futures-util = { workspace = true }
 smallvec = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

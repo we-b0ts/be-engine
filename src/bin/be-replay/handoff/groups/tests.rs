@@ -200,9 +200,10 @@ fn passing_replay_retires_window_work_but_keeps_required_apis() {
         .unwrap();
     let lease = groups.work["things"].assignment.as_ref().unwrap().id;
 
-    assert!(groups.has_lookahead_work());
-    groups.retire_lookahead_work();
-    assert!(!groups.has_lookahead_work());
+    let retained = BTreeSet::new();
+    assert!(groups.has_lookahead_work(&retained));
+    groups.retire_lookahead_work(&retained);
+    assert!(!groups.has_lookahead_work(&retained));
     assert!(groups.has_pending_api_work());
     assert!(groups.pending("things", 11));
     assert!(!groups.pending("things", 13));

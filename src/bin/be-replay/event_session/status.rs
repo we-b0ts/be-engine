@@ -127,10 +127,10 @@ pub(super) fn attempt_action(
     let mut state_label = json!(state);
     if let Some(attempt) = attempt {
         let seq = mismatch_sequence(attempt);
-        if (state == Passed || matches!(state, Running | Failed) && seq.is_some())
-            && round.workflow.rejected_policy_strategies(attempt) == 0
-        {
-            let review = PendingReview::load(&repo.root, attempt, state == Running)?;
+        if state == Passed || matches!(state, Running | Failed) && seq.is_some() {
+            let review = PendingReview::load(&repo.root, attempt, state == Running, |key| {
+                round.workflow.policy_decided(key)
+            })?;
             let response_repairs = attempt.events.deferred_findings.as_ref();
             let http_header_repairs = attempt.events.deferred_http_header_findings.as_ref();
             let ownership_required = round.ungrouped_apis() == 0
@@ -234,6 +234,12 @@ pub(super) fn attempt_action(
             } else if let Some(ready) = round.workflow.ready_integration(None) {
                 let task = Task::integration(&round.run_key, &last.attempt_id, ready, None);
                 return Ok(delegated_action(round, task, detail, state_label));
+            } else if round.workflow.policy_repairs_pending()
+                || round.workflow.policy_checks_pending()
+            {
+                round.workflow.implementation_action()
+            } else if let Some(blocker) = round.workflow.policy_engine_revision_blocker() {
+                blocker
             } else if !same_reviewed_candidate(repo, last)?
                 || !last.target_inputs.as_deref().is_some_and(|inputs| {
                     execution_identity::repository_fingerprint(&repo.root)
@@ -242,12 +248,13 @@ pub(super) fn attempt_action(
             {
                 state_label = json!("candidate_changed");
                 run_action("Verify the current Target revision and inputs.")
-            } else if round.workflow.rejected_policy_strategies(last) > 0 {
+            } else if round.workflow.policy_engine_retry_needed(last) {
+                engine_retry_action(None)
+            } else if round.workflow.has_policy_findings() {
                 json!({
-                    "kind":"policy_correction_required",
-                    "summary":"Correct the rejected automatic strategies and verify the candidate again.",
-                    "details":{"rejected_count":round.workflow.rejected_policy_strategies(last)},
-                    "command":["status"]
+                    "kind":"setup_required",
+                    "summary":"Recover complete Replay inference evidence for the reviewed findings.",
+                    "details":{"reason":"policy_verification_incomplete"}
                 })
             } else if round.workflow.pending_api_work() {
                 round.workflow.implementation_action()
@@ -256,6 +263,19 @@ pub(super) fn attempt_action(
             }
         }
         _ => unreachable!("only not_started has no attempt"),
+    };
+    let kind = action["kind"].as_str();
+    let action = if (matches!(kind, Some("advance_required" | "setup_required"))
+        && round.workflow.policy_checks_pending())
+        || (kind == Some("advance_required") && round.workflow.policy_repairs_pending())
+    {
+        round.workflow.implementation_action()
+    } else if action["kind"] == "advance_required"
+        && let Some(blocker) = round.workflow.policy_engine_revision_blocker()
+    {
+        blocker
+    } else {
+        action
     };
     let action = if action["kind"] == "complete" {
         action

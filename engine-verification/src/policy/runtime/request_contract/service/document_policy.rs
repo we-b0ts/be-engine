@@ -23,12 +23,15 @@ mod delivery_tests;
 #[cfg(test)]
 mod http_request_tests;
 #[cfg(test)]
+mod mysql_request_tests;
+#[cfg(test)]
 mod redis_request_tests;
 
 pub(super) struct GlobalDocumentPolicy {
     owner: Arc<RequestContracts>,
     clocks: AnchorClocks,
     http_request: bool,
+    time_precision_tolerance: bool,
 }
 
 impl GlobalDocumentPolicy {
@@ -37,11 +40,17 @@ impl GlobalDocumentPolicy {
             owner: Arc::new(owner),
             clocks,
             http_request: false,
+            time_precision_tolerance: false,
         }
     }
 
     pub(super) fn for_http_request(mut self) -> Self {
         self.http_request = true;
+        self
+    }
+
+    pub(super) fn with_time_precision_tolerance(mut self, enabled: bool) -> Self {
+        self.time_precision_tolerance = enabled;
         self
     }
 
@@ -159,7 +168,7 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         let mut selected = plan.field_plan().select_projected_fields(source, clocks)?;
         self.filter_implicit_fields(source.logical(), &mut selected);
         compare_projected(
-            self.http_request,
+            self.comparison_metadata(),
             source,
             target,
             plan,
@@ -171,6 +180,13 @@ impl DocumentPolicy for GlobalDocumentPolicy {
 }
 
 impl GlobalDocumentPolicy {
+    fn comparison_metadata(&self) -> CompareMetadata {
+        CompareMetadata {
+            http_request: self.http_request,
+            time_precision_tolerance: self.time_precision_tolerance,
+        }
+    }
+
     fn bind_fields(
         &self,
         prepared: traffic_policy_execution::global::PreparedGlobalFields,
@@ -192,7 +208,7 @@ impl GlobalDocumentPolicy {
                 clock_independent: prepared.clock_independent,
                 json,
                 bytes,
-                http_request: self.http_request,
+                metadata: self.comparison_metadata(),
             }) as Box<dyn PreparedDocumentComparison>
         });
         DocumentPolicyPreparation {
@@ -230,7 +246,7 @@ struct PreparedFields {
     clock_independent: bool,
     json: Option<PreparedJson>,
     bytes: usize,
-    http_request: bool,
+    metadata: CompareMetadata,
 }
 
 impl PreparedDocumentComparison for PreparedFields {
@@ -274,7 +290,8 @@ impl PreparedDocumentComparison for PreparedFields {
             let base = crate::value_contract::execution_context();
             let auth =
                 traffic_policy_value::auth::Metadata::for_plan(base.metadata, policy(&self.owner))
-                    .with_empty_string_presence(self.http_request);
+                    .with_empty_string_presence(self.metadata.http_request)
+                    .with_time_precision_tolerance(self.metadata.time_precision_tolerance);
             let context = traffic_policy_execution::ExecutionContext {
                 metadata: auth.rules(),
                 ..base
@@ -290,7 +307,7 @@ impl PreparedDocumentComparison for PreparedFields {
             ));
         }
         compare_projected(
-            self.http_request,
+            self.metadata,
             source,
             target,
             policy(&self.owner),
@@ -311,8 +328,14 @@ fn policy(owner: &RequestContracts) -> &crate::policy::CompiledJsonPolicy {
         .expect("prepared global document policy")
 }
 
-fn compare_projected(
+#[derive(Clone, Copy)]
+struct CompareMetadata {
     http_request: bool,
+    time_precision_tolerance: bool,
+}
+
+fn compare_projected(
+    metadata: CompareMetadata,
     source: &LogicalProjection<'_>,
     target: &Value,
     plan: &crate::policy::CompiledJsonPolicy,
@@ -322,7 +345,8 @@ fn compare_projected(
 ) -> Result<Comparison> {
     let base = crate::value_contract::execution_context();
     let auth = traffic_policy_value::auth::Metadata::new(base.metadata, None)
-        .with_empty_string_presence(http_request);
+        .with_empty_string_presence(metadata.http_request)
+        .with_time_precision_tolerance(metadata.time_precision_tolerance);
     let context = traffic_policy_execution::ExecutionContext {
         metadata: auth.rules(),
         ..base

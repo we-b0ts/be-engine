@@ -59,8 +59,16 @@ impl Fixture {
     }
 
     fn pending(&self, live: bool) -> Result<PendingReview> {
-        PendingReview::load(self.root(), &self.attempt, live)?
+        PendingReview::load_unreviewed(self.root(), &self.attempt, live)?
             .context("test expects pending strategies")
+    }
+}
+
+fn finding(index: usize) -> FindingDecision {
+    FindingDecision {
+        index,
+        evidence: "a fixed field was aligned to another request".into(),
+        disposition: PolicyDisposition::EngineGap { owner: None },
     }
 }
 
@@ -88,11 +96,11 @@ fn reviewed_strategies_deduplicate_across_observations() -> Result<()> {
     assert!(review.truncated());
     let submission = ReviewSubmission {
         evidence: review.evidence().to_owned(),
-        rejected: BTreeSet::from([1]),
+        findings: vec![finding(1)],
         approved: vec![Approval::without_patterns(0)],
     };
     let prepared = review.prepare(&submission)?;
-    assert_eq!(prepared.rejected_count(), 1);
+    assert_eq!(prepared.findings.len(), 2);
     assert!(prepared.publish(fixture.root())?);
     let reviewed: Value =
         serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
@@ -104,7 +112,7 @@ fn reviewed_strategies_deduplicate_across_observations() -> Result<()> {
     fixture.write_trace(false, &[identity(16), timestamp(21)], false)?;
     assert_eq!(fixture.pending(false)?.indices(), [1]);
     fixture.write_trace(false, &[identity(23)], false)?;
-    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    assert!(PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 
@@ -126,7 +134,7 @@ fn document_fields_share_a_review_across_carriers_and_keep_their_codec() -> Resu
     let submission = ReviewSubmission {
         evidence: review.evidence().to_owned(),
         approved: vec![Approval::without_patterns(0)],
-        rejected: BTreeSet::from([2]),
+        findings: vec![finding(2)],
     };
     assert!(review.prepare(&submission)?.publish(fixture.root())?);
     let reviewed: Value =
@@ -137,7 +145,7 @@ fn document_fields_share_a_review_across_carriers_and_keep_their_codec() -> Resu
     );
 
     fixture.write_trace(false, &[redis], false)?;
-    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    assert!(PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 
@@ -159,6 +167,7 @@ fn earlier_field_approvals_reuse_the_pointer_and_root_approvals_keep_the_locatio
     field["location"] = json!("/body");
     let mut other_root = root.clone();
     other_root["location"] = json!("/args/4");
+    other_root["sequence"] = json!(23);
     let entries = [field, root, other_root];
     fixture.write_trace(false, &entries, false)?;
     let review = fixture.pending(false)?;
@@ -166,7 +175,7 @@ fn earlier_field_approvals_reuse_the_pointer_and_root_approvals_keep_the_locatio
     let submission = ReviewSubmission {
         evidence: review.evidence().to_owned(),
         approved: vec![Approval::without_patterns(2)],
-        rejected: BTreeSet::new(),
+        findings: vec![],
     };
     assert!(review.prepare(&submission)?.publish(fixture.root())?);
     let reviewed: Value =
@@ -182,7 +191,7 @@ fn earlier_field_approvals_reuse_the_pointer_and_root_approvals_keep_the_locatio
             ],
         })
     );
-    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    assert!(PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 
@@ -196,7 +205,7 @@ fn different_time_formats_share_the_field_in_the_grouped_policy() -> Result<()> 
     let submission = ReviewSubmission {
         evidence: review.evidence().to_owned(),
         approved: vec![Approval::without_patterns(0), Approval::without_patterns(1)],
-        rejected: BTreeSet::new(),
+        findings: vec![],
     };
     assert!(review.prepare(&submission)?.publish(fixture.root())?);
     let reviewed: Value =
@@ -208,7 +217,7 @@ fn different_time_formats_share_the_field_in_the_grouped_policy() -> Result<()> 
             {"kind": "time", "format": "custom_iso"},
         ])
     );
-    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    assert!(PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 
@@ -223,8 +232,12 @@ fn standard_time_and_the_legacy_signing_date_skip_review() -> Result<()> {
         "rule": "builtin.http.x-amz-date", "pointer": "", "codec": "string",
         "location": "/headers/x-amz-date/0", "sequence": 13,
     });
-    fixture.write_trace(false, &[unix, amz, header], false)?;
-    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    let mut sql_datetime = timestamp(14);
+    sql_datetime["format"] = json!("sql_datetime");
+    let mut sql_date = timestamp(15);
+    sql_date["format"] = json!("calendar_date");
+    fixture.write_trace(false, &[unix, amz, header, sql_datetime, sql_date], false)?;
+    assert!(PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 
@@ -244,7 +257,7 @@ fn redis_positions_and_url_members_keep_their_own_reusable_reviews() -> Result<(
     other_argv["review_position"] = json!(format!("redis/{script}/argv/2"));
     let url = json!({
         "rule": "builtin.identity", "codec": "json", "pointer": "/link",
-        "member": "url.query:/id", "location": "/body",
+        "member": "url.query:/id", "location": "/body", "sequence": 12,
     });
     let mut same_query = url.clone();
     same_query["location"] = json!("/args/3");
@@ -271,7 +284,10 @@ fn redis_positions_and_url_members_keep_their_own_reusable_reviews() -> Result<(
             {"index": 0, "example": {"source": "source-id", "target": "target-id"}},
             {"index": 3, "example": {"source": "link-source", "target": "link-target"}}
         ],
-        "rejected": [2, 5],
+        "findings": [
+            {"index":2, "evidence":"Source and Target requests arrived in different orders", "disposition":{"kind":"engine_gap"}},
+            {"index":5, "evidence":"Source and Target requests arrived in different orders", "disposition":{"kind":"engine_gap"}}
+        ],
     }))?;
     assert!(review.prepare(&submission)?.publish(fixture.root())?);
     let reviewed = fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?;
@@ -284,7 +300,7 @@ fn redis_positions_and_url_members_keep_their_own_reusable_reviews() -> Result<(
     assert_eq!(field["member"].as_str(), Some("url.query:/id"));
     assert_eq!(field["example"]["target"].as_str(), Some("link-target"));
     fixture.write_trace(false, &[same_argv, same_query], false)?;
-    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    assert!(PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 
@@ -299,25 +315,33 @@ fn review_requires_current_evidence_and_pending_indices() -> Result<()> {
         }))
         .is_err()
     );
+    assert!(
+        serde_json::from_value::<ReviewSubmission>(json!({
+            "evidence": preview.evidence(),
+            "approved": [],
+            "rejected": [0]
+        }))
+        .is_err()
+    );
     assert_eq!(
         preview.inference_file(),
         policy_inference_preview_path(&fixture.attempt.report)
     );
     let mut submission = ReviewSubmission {
         evidence: preview.evidence().to_owned(),
-        rejected: BTreeSet::from([0]),
+        findings: vec![finding(0)],
         approved: vec![],
     };
 
     let failed = fixture.pending(false)?;
     assert_eq!(failed.evidence(), preview.evidence());
     let prepared = failed.prepare(&submission)?;
-    assert_eq!(prepared.rejected_count(), 1);
+    assert_eq!(prepared.findings.len(), 1);
     assert!(!prepared.publish(fixture.root())?);
 
     let mut passed = fixture.attempt.clone();
     passed.passed = true;
-    assert!(PendingReview::load(fixture.root(), &passed, false)?.is_none());
+    assert!(PendingReview::load_unreviewed(fixture.root(), &passed, false)?.is_none());
     fixture.write_trace(false, &[identity(5)], false)?;
     let final_review = fixture.pending(false)?;
     assert_eq!(
@@ -327,7 +351,7 @@ fn review_requires_current_evidence_and_pending_indices() -> Result<()> {
     assert!(final_review.prepare(&submission).is_err());
     let final_review = fixture.pending(false)?;
     submission.evidence = final_review.evidence().to_owned();
-    submission.rejected = BTreeSet::from([1]);
+    submission.findings = vec![finding(1)];
     assert!(final_review.prepare(&submission).is_err());
     Ok(())
 }
@@ -339,7 +363,7 @@ fn publishing_checks_for_competing_reviewed_policy_edits() -> Result<()> {
     let review = fixture.pending(false)?;
     let submission = ReviewSubmission {
         evidence: review.evidence().to_owned(),
-        rejected: BTreeSet::new(),
+        findings: vec![],
         approved: vec![Approval::without_patterns(0)],
     };
     let prepared = review.prepare(&submission)?;
@@ -356,21 +380,21 @@ fn each_new_strategy_requires_a_decision_and_only_ids_accept_patterns() -> Resul
     let fixture = Fixture::new()?;
     fixture.write_trace(false, &[identity(4), timestamp(11)], false)?;
     let evidence = fixture.pending(false)?.evidence().to_owned();
-    let prepare = |approved: Value, rejected: Value| -> Result<PreparedReview> {
+    let prepare = |approved: Value, indices: &[usize]| -> Result<PreparedReview> {
         let submission = serde_json::from_value(json!({
             "evidence": evidence,
             "approved": approved,
-            "rejected": rejected,
+            "findings": indices.iter().map(|index| json!({"index":index,"evidence":"a fixed field was aligned to another request","disposition":{"kind":"engine_gap"}})).collect::<Vec<_>>(),
         }))?;
         fixture.pending(false)?.prepare(&submission)
     };
-    assert!(prepare(json!([]), json!([])).is_err());
-    assert!(prepare(json!([{"index": 0}]), json!([0, 1])).is_err());
-    assert!(prepare(json!([{"index": 1, "patterns": "x"}]), json!([0])).is_err());
-    assert!(prepare(json!([{"index": 0, "patterns": "["}]), json!([1])).is_err());
+    assert!(prepare(json!([]), &[]).is_err());
+    assert!(prepare(json!([{"index": 0}]), &[0, 1]).is_err());
+    assert!(prepare(json!([{"index": 1, "patterns": "x"}]), &[0]).is_err());
+    assert!(prepare(json!([{"index": 0, "patterns": "["}]), &[1]).is_err());
     let prepared = prepare(
         json!([{"index": 0, "patterns": ["msg_[0-9]+", "thinking-[0-9]+"]}]),
-        json!([1]),
+        &[1],
     )?;
     assert!(prepared.publish(fixture.root())?);
     let reviewed: Value =
@@ -380,7 +404,7 @@ fn each_new_strategy_requires_a_decision_and_only_ids_accept_patterns() -> Resul
         json!(["msg_[0-9]+", "thinking-[0-9]+"])
     );
     fixture.write_trace(false, &[identity(12)], false)?;
-    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    assert!(PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 
@@ -393,7 +417,7 @@ fn inference_artifact_cannot_link_into_another_attempt() -> Result<()> {
     fs::write(outside.join(path.file_name().unwrap()), "{}")?;
     fs::remove_dir(path.parent().unwrap())?;
     symlink(outside, path.parent().unwrap())?;
-    let error = PendingReview::load(fixture.root(), &fixture.attempt, false)
+    let error = PendingReview::load_unreviewed(fixture.root(), &fixture.attempt, false)
         .err()
         .context("expected path validation error")?;
     assert!(

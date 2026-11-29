@@ -234,7 +234,15 @@ impl Inventory {
                     .translate_delivery_document(&scope, source, delivered, clocks)
             },
         )?;
-        let proposed = identity(self.contracts.as_ref(), self, index, &rendered.comparison)?;
+        let proposed = if self.event_session {
+            self.contracts.preview_identity_pairs(
+                &scope,
+                &rendered.comparison.dependency_delivery_identity_pairs(),
+                exchange.source.source == ReplaySource::Case,
+            )?
+        } else {
+            identity(self.contracts.as_ref(), self, index, &rendered.comparison)?
+        };
         let response = encoder.output(&rendered.values)?;
         Ok(ResponsePlan {
             output: response,

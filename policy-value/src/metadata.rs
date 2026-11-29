@@ -13,6 +13,7 @@ pub struct Metadata<'a> {
     positional_identities: bool,
     opaque_response_values: bool,
     preserve_empty_string_presence: bool,
+    time_precision_tolerance: bool,
     time: Option<&'a TimePolicy>,
 }
 
@@ -24,6 +25,7 @@ impl<'a> Metadata<'a> {
             positional_identities: false,
             opaque_response_values: false,
             preserve_empty_string_presence: false,
+            time_precision_tolerance: false,
             time: None,
         }
     }
@@ -38,6 +40,7 @@ impl<'a> Metadata<'a> {
             positional_identities,
             opaque_response_values: plan.uses_opaque_response_values(),
             preserve_empty_string_presence: false,
+            time_precision_tolerance: false,
             time: Some(plan.time()),
         }
     }
@@ -52,10 +55,16 @@ impl<'a> Metadata<'a> {
         self
     }
 
+    pub fn with_time_precision_tolerance(mut self, enabled: bool) -> Self {
+        self.time_precision_tolerance = enabled;
+        self
+    }
+
     pub fn rules(&self) -> &dyn RuleMetadata {
         if self.matcher.is_some()
             || self.positional_identities
             || self.preserve_empty_string_presence
+            || self.time_precision_tolerance
         {
             self
         } else {
@@ -73,6 +82,9 @@ impl RuleMetadata for Metadata<'_> {
     }
     fn accepts_exact_time(&self, rule: &str) -> bool {
         self.base.accepts_exact_time(rule)
+    }
+    fn uses_time_precision_tolerance(&self) -> bool {
+        self.time_precision_tolerance || self.base.uses_time_precision_tolerance()
     }
     fn infers_positional_identities(&self) -> bool {
         self.positional_identities
@@ -112,6 +124,7 @@ impl RuleMetadata for Metadata<'_> {
             positional_identities: true,
             opaque_response_values: self.opaque_response_values,
             preserve_empty_string_presence: true,
+            time_precision_tolerance: self.time_precision_tolerance,
             matcher: None,
             time: None,
         };

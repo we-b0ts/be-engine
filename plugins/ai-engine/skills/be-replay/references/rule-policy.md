@@ -17,6 +17,9 @@ window. Relative timestamp comparisons retain the existing elapsed-time
 allowance and two seconds of clock tolerance. Successful standard time
 comparisons pass automatically. Set `time.epoch_window_days` in the project
 policy to adjust the recognition window.
+MySQL request literals use the shared scalar and document codecs. Known
+timestamps preserve their offset to the request clock with a two-second
+tolerance. A date-only value has one day of tolerance at calendar precision.
 
 ```yaml
 time:
@@ -53,11 +56,13 @@ The Replay report's `policy_inference` points to a bounded local JSON file with
 the inferred rule, codec, path, and a sample sequence when available. The
 coordinator receives the new entries for review at the first mismatch or
 after a full pass. The analyst uses each sample sequence to inspect Source and
-available Target evidence. Review each difference for a generated value or a
-fixed business value. After approval, the engine writes the reviewed
+available Target evidence. Approve legitimate dynamic values. Describe fixed
+value mismatches as Target defects or engine gaps with supporting evidence.
+After approval, the engine writes the reviewed
 descriptors to `.traffic-e2e/policy-reviewed.yaml` and requests a Git commit.
-The coordinator reuses the recorded approvals across attempts. Run evidence
-stays local.
+The coordinator reuses the recorded approvals across attempts. Open findings
+stay with the recording's round and are verified against a fresh Replay after
+the repair or engine update. Run evidence stays local.
 [Strategy review workflow](session-regression.md#review-automatic-strategies)
 
 Use `{kind: exact}` in the checked-in `policy.yaml` for any path that must

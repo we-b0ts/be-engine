@@ -110,6 +110,17 @@ impl ValueRuleHost for RequestContracts {
             ) as Arc<dyn traffic_policy_value::DocumentPolicy>
         })
     }
+    fn native_request_document_policy(
+        &self,
+        protocol: &str,
+        clocks: AnchorClocks,
+    ) -> Option<Arc<dyn traffic_policy_value::DocumentPolicy>> {
+        self.global_json().map(|_| {
+            let policy = document_policy::GlobalDocumentPolicy::new(self.clone(), clocks);
+            Arc::new(policy.with_time_precision_tolerance(protocol == "mysql"))
+                as Arc<dyn traffic_policy_value::DocumentPolicy>
+        })
+    }
     fn native_request_bindings(
         &self,
         exchange: &traffic_protocol::connection::RecordedExchange,

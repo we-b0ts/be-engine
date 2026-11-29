@@ -51,14 +51,22 @@ If the list is marked `truncated`, describe the evidence limit in your
 findings. The task requests only the supplied indices.
 
 Return `policy_review` with the exact `evidence` value supplied in the task
-and one decision for every pending index. Return accepted entries under
-`approved` and rejected indices under `rejected`. An approved ID can
+and one decision for every pending index. Put legitimate dynamic values in
+`approved`. For every other difference, add a `findings` entry with the
+index, the Source and Target evidence that establishes the cause, and a
+disposition. Use `target_defect` with `scope` and `group` when the Target
+must change. Use `engine_gap` when evidence shows incorrect Replay behavior.
+Each approval and engine gap can include an `owner` object with the scope
+and group. Supply it when the Source evidence requires API or job ownership
+beyond the engine's existing assignment.
+For parallel requests, compare complete requests and related values as a
+group before attributing a positional mismatch. An approved ID can
 include `patterns` to record its reviewed format in
 `.traffic-e2e/policy-reviewed.yaml`. Fill `example.source` and `example.target`
 with values from the same Source event and its corresponding authenticated
-Target observation when the pair is suitable for Git. Explain rejections
-and relevant Source evidence to the coordinator so the implementer can
-correct the Target or propose an explicit path rule. When the task also
+Target observation when the pair is suitable for Git. Keep credentials and
+other protected values in local evidence and refer to observation IDs or
+sequences in the finding. When the task also
 requests ownership, include an `ownership` finding for its failed sequence.
 The coordinator submits the findings after Replay finalizes.
 [Strategy review receipt](session-regression.md#review-automatic-strategies)

@@ -9,7 +9,7 @@ pub use representation::validate as validate_representation;
 pub const NANOS_PER_SECOND: i128 = 1_000_000_000;
 pub const DEFAULT_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(5);
 pub const TOLERANCE_NANOS: u128 = DEFAULT_TOLERANCE.as_nanos();
-const TIMESTAMP_CLOCK_ERROR_NANOS: u128 = 2_000_000_000;
+pub const TIMESTAMP_CLOCK_ERROR_NANOS: u128 = 2_000_000_000;
 const RELATIONSHIP_TOLERANCE_NANOS: u128 = 1000;
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]

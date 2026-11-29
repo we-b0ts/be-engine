@@ -72,8 +72,13 @@ incomplete artifacts to the responsible role for correction. For an API
 grouping delivery, the engine writes the catalog and requests its commit
 before implementation dispatch. For a strategy review delivery, commit any
 updates to `.traffic-e2e/policy-reviewed.yaml` at the configuration commit
-action. Follow the rule correction workflow for rejected strategies before
-accepting the candidate. A commit containing only the reviewed strategies
+action. Use `handoff.policy_findings` to track defects and
+`status --with-assignments` for their evidence and IDs. Send every decision
+to the assigned API or job implementer alongside existing work. For
+approvals and engine gaps, collect an evidence-backed `policy_checks`
+receipt. Route engine findings to the engine owner in parallel. The next
+Replay requires those checks, a candidate containing each Target repair,
+and an updated engine for any open engine gaps. A commit containing only the reviewed strategies
 preserves the completed Replay result. For an integration delivery, confirm the
 canonical base, publish the exact returned commit, and submit its receipt for
 the current attempt. [Task and delivery receipts](session-regression.md#dispatch-and-monitor-delegated-tasks)

@@ -13,6 +13,9 @@ pub trait RuleMetadata {
     fn accepts_exact_time(&self, _rule: &str) -> bool {
         false
     }
+    fn uses_time_precision_tolerance(&self) -> bool {
+        false
+    }
     fn infers_positional_identities(&self) -> bool {
         false
     }

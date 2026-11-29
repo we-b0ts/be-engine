@@ -20,6 +20,8 @@ use traffic_e2e::{
     replay::report::writer::{policy_inference_path, policy_inference_preview_path},
 };
 
+use crate::handoff::{PolicyDisposition, PolicyFinding, PolicyOwner};
+
 pub(crate) use traffic_e2e::execution_identity::REVIEWED_POLICY_PATH;
 
 const MAX_EVIDENCE_BYTES: u64 = 16 * 1024 * 1024;
@@ -76,6 +78,13 @@ impl Strategy {
             location = None;
         }
         (rule, pointer, [format, codec, location, position, member])
+    }
+
+    fn review_id(&self) -> Result<String> {
+        Ok(policy_evidence::digest(&serde_json::to_vec(&(
+            "traffic-policy-review-strategy/v1",
+            self.review_key(),
+        ))?))
     }
 
     fn is_identity(&self) -> bool {
@@ -250,85 +259,138 @@ impl PendingReview {
         root: &Path,
         attempt: &E2eEventSessionResult,
         live: bool,
+        decided: impl Fn(&str) -> bool,
     ) -> Result<Option<Self>> {
-        let preview = policy_inference_preview_path(&attempt.report);
-        let selected = if live {
-            read_inference(root, attempt, &preview)?.map(|raw| (preview, raw))
-        } else {
-            let finalized = policy_inference_path(&attempt.report);
-            match read_inference(root, attempt, &finalized)? {
-                Some(raw) => Some((finalized, raw)),
-                // Failed Replay can publish a preview even if report
-                // finalization fails during cleanup.
-                None if !attempt.passed => {
-                    read_inference(root, attempt, &preview)?.map(|raw| (preview, raw))
-                }
-                None => None,
-            }
-        };
-        let Some((inference_file, raw)) = selected else {
+        let Some((inference_file, trace)) = load_trace(root, attempt, live, true)? else {
             return Ok(None);
         };
-        let trace: Trace = serde_json::from_slice(&raw).with_context(|| {
-            format!(
-                "parse policy inference evidence {}",
-                inference_file.display()
-            )
-        })?;
-        ensure!(
-            trace.entries.len() <= MAX_EVIDENCE_ENTRIES,
-            "too many policy inference strategies in {}",
-            inference_file.display()
-        );
-        let entries: Vec<_> = trace
-            .entries
-            .into_iter()
-            .enumerate()
-            .map(|(index, observation)| observation.with_index(index))
-            .collect();
-        let mut unique = BTreeSet::new();
-        ensure!(
-            entries
-                .iter()
-                .all(|entry| entry.strategy.valid() && unique.insert(entry.strategy.key())),
-            "invalid policy inference strategies in {}",
-            inference_file.display()
-        );
         let (ledger, original) = Ledger::load(root)?;
-        let pending_indices = {
-            let mut known: BTreeSet<_> =
-                ledger.strategies.iter().map(Strategy::review_key).collect();
-            entries
-                .iter()
-                .filter(|entry| {
-                    entry.strategy.requires_review() && known.insert(entry.strategy.review_key())
-                })
-                .map(|entry| entry.index)
-                .collect::<BTreeSet<_>>()
-        };
-        let pending: Vec<_> = entries
-            .into_iter()
-            .filter(|entry| pending_indices.contains(&entry.index))
-            .collect();
+        let mut known: BTreeSet<_> = ledger.strategies.iter().map(Strategy::review_key).collect();
+        let mut pending = Vec::new();
+        for entry in &trace.entries {
+            if entry.strategy.requires_review()
+                && known.insert(entry.strategy.review_key())
+                && !decided(&entry.strategy.review_id()?)
+            {
+                pending.push(entry);
+            }
+        }
         if pending.is_empty() {
             return Ok(None);
         }
         let evidence = policy_evidence::digest(&serde_json::to_vec(&(
-            "traffic-policy-review/v1",
+            "traffic-policy-review/v2",
             &attempt.attempt_id,
             &pending,
             trace.truncated,
         ))?);
+        let indices: BTreeSet<_> = pending.into_iter().map(|entry| entry.index).collect();
         Ok(Some(Self {
             evidence,
             inference_file,
-            pending,
+            pending: trace
+                .entries
+                .into_iter()
+                .filter(|entry| indices.contains(&entry.index))
+                .collect(),
             truncated: trace.truncated,
             ledger,
             original,
         }))
     }
 
+    #[cfg(test)]
+    fn load_unreviewed(
+        root: &Path,
+        attempt: &E2eEventSessionResult,
+        live: bool,
+    ) -> Result<Option<Self>> {
+        Self::load(root, attempt, live, |_| false)
+    }
+}
+
+pub(crate) struct ReviewTrace {
+    entries: Vec<PendingObservation>,
+    pub(crate) truncated: bool,
+}
+
+impl ReviewTrace {
+    pub(crate) fn finalized(root: &Path, attempt: &E2eEventSessionResult) -> Result<Option<Self>> {
+        Ok(load_trace(root, attempt, false, false)?.map(|(_, trace)| trace))
+    }
+
+    pub(crate) fn observations(&self) -> Result<std::collections::BTreeMap<String, Option<u64>>> {
+        let mut observations = std::collections::BTreeMap::new();
+        for entry in &self.entries {
+            if entry.strategy.requires_review() {
+                observations
+                    .entry(entry.strategy.review_id()?)
+                    .or_insert(entry.sequence);
+            }
+        }
+        Ok(observations)
+    }
+}
+
+fn load_trace(
+    root: &Path,
+    attempt: &E2eEventSessionResult,
+    live: bool,
+    allow_preview: bool,
+) -> Result<Option<(PathBuf, ReviewTrace)>> {
+    let preview = policy_inference_preview_path(&attempt.report);
+    let selected = if live {
+        read_inference(root, attempt, &preview)?.map(|raw| (preview, raw))
+    } else {
+        let finalized = policy_inference_path(&attempt.report);
+        match read_inference(root, attempt, &finalized)? {
+            Some(raw) => Some((finalized, raw)),
+            // Failed Replay can publish a preview even if report
+            // finalization fails during cleanup.
+            None if allow_preview && !attempt.passed => {
+                read_inference(root, attempt, &preview)?.map(|raw| (preview, raw))
+            }
+            None => None,
+        }
+    };
+    let Some((inference_file, raw)) = selected else {
+        return Ok(None);
+    };
+    let trace: Trace = serde_json::from_slice(&raw).with_context(|| {
+        format!(
+            "parse policy inference evidence {}",
+            inference_file.display()
+        )
+    })?;
+    ensure!(
+        trace.entries.len() <= MAX_EVIDENCE_ENTRIES,
+        "too many policy inference strategies in {}",
+        inference_file.display()
+    );
+    let entries: Vec<_> = trace
+        .entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, observation)| observation.with_index(index))
+        .collect();
+    let mut unique = BTreeSet::new();
+    ensure!(
+        entries
+            .iter()
+            .all(|entry| entry.strategy.valid() && unique.insert(entry.strategy.key())),
+        "invalid policy inference strategies in {}",
+        inference_file.display()
+    );
+    Ok(Some((
+        inference_file,
+        ReviewTrace {
+            entries,
+            truncated: trace.truncated,
+        },
+    )))
+}
+
+impl PendingReview {
     pub(crate) fn evidence(&self) -> &str {
         &self.evidence
     }
@@ -359,7 +421,39 @@ impl PendingReview {
             .iter()
             .map(|entry| entry.index)
             .collect::<BTreeSet<_>>();
-        let mut decided = submission.rejected.clone();
+        let mut decided = BTreeSet::new();
+        let mut findings = Vec::new();
+        for decision in &submission.findings {
+            ensure!(
+                !matches!(decision.disposition, PolicyDisposition::Approved { .. }),
+                "submit approved strategies in approved"
+            );
+            ensure!(
+                decided.insert(decision.index),
+                "each pending strategy needs exactly one review decision"
+            );
+            let entry = self
+                .pending
+                .binary_search_by_key(&decision.index, |entry| entry.index)
+                .ok()
+                .map(|offset| &self.pending[offset])
+                .context("finding must refer to a pending strategy index")?;
+            let sequence = entry
+                .sequence
+                .context("finding requires a Source sample sequence")?;
+            ensure!(
+                (1..=2048).contains(&decision.evidence.trim().len())
+                    && !decision.evidence.chars().any(char::is_control),
+                "finding requires short, single-line evidence explaining the cause"
+            );
+            findings.push(PolicyFinding::new(
+                entry.strategy.review_id()?,
+                sequence,
+                serde_json::to_value(&entry.strategy)?,
+                decision.evidence.clone(),
+                decision.disposition.clone(),
+            )?);
+        }
         for entry in &submission.approved {
             ensure!(
                 decided.insert(entry.index),
@@ -376,7 +470,22 @@ impl PendingReview {
                 .pending
                 .binary_search_by_key(&approval.index, |entry| entry.index)
                 .expect("review decision was matched to a pending index");
-            let strategy = &mut self.pending[index].strategy;
+            let entry = &mut self.pending[index];
+            let strategy = &mut entry.strategy;
+            findings.push(PolicyFinding::new(
+                strategy.review_id()?,
+                entry
+                    .sequence
+                    .context("approval requires a Source sample sequence")?,
+                serde_json::to_value(&*strategy)?,
+                format!(
+                    "Check the analyst's approval against the Source and Target evidence in {}.",
+                    self.evidence
+                ),
+                PolicyDisposition::Approved {
+                    owner: approval.owner.clone(),
+                },
+            )?);
             if let Some(patterns) = &approval.patterns {
                 ensure!(
                     strategy.is_identity(),
@@ -394,12 +503,16 @@ impl PendingReview {
             strategy.patterns = approval.patterns.clone();
             strategy.example = approval.example.clone();
         }
-        let rejected = submission.rejected.len();
-        let changed = !submission.approved.is_empty();
+        let approved: BTreeSet<_> = submission
+            .approved
+            .iter()
+            .map(|entry| entry.index)
+            .collect();
+        let changed = !approved.is_empty();
         self.ledger.strategies.extend(
             self.pending
                 .into_iter()
-                .filter(|entry| !submission.rejected.contains(&entry.index))
+                .filter(|entry| approved.contains(&entry.index))
                 .map(|entry| entry.strategy),
         );
         ensure!(
@@ -415,7 +528,7 @@ impl PendingReview {
         Ok(PreparedReview {
             original: self.original,
             yaml,
-            rejected,
+            findings,
         })
     }
 }
@@ -424,14 +537,25 @@ impl PendingReview {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReviewSubmission {
     pub(crate) evidence: String,
-    pub(crate) rejected: BTreeSet<usize>,
+    #[serde(default)]
+    pub(crate) findings: Vec<FindingDecision>,
     pub(crate) approved: Vec<Approval>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FindingDecision {
+    index: usize,
+    evidence: String,
+    disposition: PolicyDisposition,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Approval {
     pub(crate) index: usize,
+    #[serde(default)]
+    owner: Option<PolicyOwner>,
     #[serde(default)]
     patterns: Option<IdentityPatterns>,
     #[serde(default)]
@@ -443,6 +567,7 @@ impl Approval {
     pub(super) fn without_patterns(index: usize) -> Self {
         Self {
             index,
+            owner: None,
             patterns: None,
             example: None,
         }
@@ -452,14 +577,10 @@ impl Approval {
 pub(crate) struct PreparedReview {
     original: Option<Vec<u8>>,
     yaml: Option<String>,
-    rejected: usize,
+    pub(crate) findings: Vec<PolicyFinding>,
 }
 
 impl PreparedReview {
-    pub(crate) fn rejected_count(&self) -> usize {
-        self.rejected
-    }
-
     pub(crate) fn publish(self, root: &Path) -> Result<bool> {
         let path = ledger_path(root)?;
         ensure!(

@@ -54,6 +54,10 @@ impl WindowCoverage {
         self.applied.contains(&seq)
     }
 
+    pub fn required_subset(&self, sequences: &BTreeSet<u64>) -> BTreeSet<u64> {
+        self.required.intersection(sequences).copied().collect()
+    }
+
     pub fn reopen(&mut self, seq: u64) {
         self.required.insert(seq);
         self.applied.remove(&seq);
@@ -61,6 +65,12 @@ impl WindowCoverage {
             confirmation.sequences.remove(&seq);
             !confirmation.sequences.is_empty()
         });
+    }
+
+    pub fn reopen_if_required(&mut self, seq: u64) {
+        if self.required.contains(&seq) {
+            self.reopen(seq);
+        }
     }
 
     fn acknowledged(&self, seq: u64) -> bool {

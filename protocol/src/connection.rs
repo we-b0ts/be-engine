@@ -530,6 +530,11 @@ pub trait NativeProtocol: Send + Sync {
     fn has_replay_scope(&self) -> bool {
         false
     }
+    /// Refine a sealed start and terminal continuation with no competing
+    /// requests across the write and its completion.
+    fn proves_legacy_autocommit_pair(&self, _write: &Value, _commit: &Value) -> bool {
+        false
+    }
     fn decode_evidence(
         &self,
         _event: &Value,

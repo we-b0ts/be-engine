@@ -1,6 +1,7 @@
 use super::*;
 use traffic_engine_replay::replay::native::diagnosis;
 pub(super) use traffic_engine_replay::replay::native::request::*;
+use traffic_protocol::connection::{ReplaySessionStep, RequestSession};
 use traffic_replay::exchange::{MatchContext, Selection};
 impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeState<P>>
     for Request
@@ -297,16 +298,53 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         if self.admission.allows_local_response() && error.kind == RejectionKind::NoMatch {
             return;
         }
+        let request_mismatch = error.kind == RejectionKind::NoMatch
+            || error.reason == "next recorded dependency request timed out";
+        let session_mismatch = self
+            .request_session
+            .as_ref()
+            .filter(|_| request_mismatch)
+            .and_then(|request| {
+                let step = state.native.core.session_step_mismatch(
+                    self.protocol,
+                    &self.endpoint,
+                    self.message.as_ref(),
+                    request,
+                )?;
+                Some(session_mismatch_reason(step, request))
+            });
+        let reason = session_mismatch.as_deref().unwrap_or(&error.reason);
         if let Some(session) = &mut state.session_events {
-            session.fail(None, observation.observation_id, &error.reason);
+            session.fail(None, observation.observation_id, reason);
         }
         state.native.record_failure(
             self.protocol,
             &self.endpoint,
             observation.case.clone(),
             (observation.event_index, observation.observation_id),
-            &error.reason,
+            reason,
             self.diagnostics.clone(),
         );
     }
+}
+
+fn session_mismatch_reason(step: &ReplaySessionStep, target: &RequestSession) -> String {
+    let detail = match step {
+        ReplaySessionStep::Start | ReplaySessionStep::InTransaction if target.autocommit => {
+            "Source requires an open transaction; Target sent the matching statement in autocommit".into()
+        }
+        ReplaySessionStep::Continue { after, .. }
+        | ReplaySessionStep::ReadOnlyEnd { after }
+        | ReplaySessionStep::AutocommitCommit { after } => {
+            format!("Source requires the preceding transaction exchange {after:?} on the same connection; Target predecessor was {:?}", target.after)
+        }
+        ReplaySessionStep::ImplicitStart => {
+            "Source requires this statement to open an implicit transaction; Target connection has a different transaction state".into()
+        }
+        _ => format!(
+            "Source requires session step {step:?}; Target transaction state was autocommit={}, can_start={}, has_predecessor={}",
+            target.autocommit, target.can_start, target.after.is_some(),
+        ),
+    };
+    format!("native request structure matched, but the transaction did not: {detail}")
 }

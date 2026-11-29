@@ -310,8 +310,11 @@ impl Configuration {
             TimeRelation::RequestWindow => TimeMode::RequestWindow,
             TimeRelation::PreserveOffset => TimeMode::PreserveRelative,
         };
+        let precision = self.tolerance == Tolerance::Observed
+            && mode == TimeMode::PreserveRelative
+            && facts.pointer("/time_precision_tolerance") == Some(&Value::Bool(true));
         if self.config.format == TimestampFormat::CalendarDate {
-            return traffic_time::calendar::compare(
+            return traffic_time::calendar::compare_with_day_tolerance(
                 source,
                 target,
                 self.config
@@ -320,9 +323,11 @@ impl Configuration {
                     .ok_or(TimeError::InvalidValue)?,
                 mode,
                 clocks,
+                u64::from(precision),
             );
         }
         let tolerance = match self.tolerance {
+            Tolerance::Observed if precision => traffic_time::TIMESTAMP_CLOCK_ERROR_NANOS,
             Tolerance::Observed => {
                 traffic_time::timestamp_tolerance_nanos(clock(facts, "case")?, clocks)
             }

@@ -123,7 +123,13 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
                 result = Err(adapter.interrupted(reason));
                 break;
             }
-            if !changed {
+            // The frontier can enter response delivery without waking request
+            // waiters. A grace deadline for the previous request is then stale.
+            if !changed
+                && waiter
+                    .deadline(deadline)
+                    .is_some_and(|current| current <= Instant::now())
+            {
                 state.record_missing(&observation, waiter);
                 result = Err(adapter.interrupted("next recorded dependency request timed out"));
                 break;

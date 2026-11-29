@@ -15,6 +15,7 @@ mod idle_cleanup;
 mod semantic;
 pub(crate) use facts::ScopeFacts;
 use facts::ScopeRecord;
+pub(super) use semantic::proves_legacy_autocommit_pair;
 
 pub(super) fn prepare_event_session(
     records: &[(usize, &Value)],

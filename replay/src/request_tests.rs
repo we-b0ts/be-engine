@@ -1,5 +1,7 @@
 use super::*;
+use crate::{EventKind, SequencePlan, SequenceRuntime, SourceEvent};
 use tokio::sync::oneshot;
+use tokio::time::Duration;
 
 #[derive(Default)]
 struct State {
@@ -7,9 +9,11 @@ struct State {
     epoch: u64,
     ready: bool,
     finalized: bool,
+    sequence: Option<Arc<SequenceRuntime>>,
     observations: usize,
     commits: usize,
     rejections: usize,
+    missing: usize,
 }
 
 impl ExecutionState for State {
@@ -23,12 +27,18 @@ impl ExecutionState for State {
         (self.epoch != *observation).then_some("request scope changed")
     }
 
-    fn sequence_wait(&self, _bytes: usize) -> Option<RequestWait> {
-        None
+    fn sequence_wait(&self, bytes: usize) -> Option<RequestWait> {
+        RequestWait::new(
+            self.sequence
+                .iter()
+                .cloned()
+                .map(|sequence| (false, sequence)),
+            bytes,
+        )
     }
 
     fn record_missing(&mut self, _observation: &u64, _waiter: &RequestWait) {
-        panic!("this fixture has no Source sequence")
+        self.missing += 1;
     }
 }
 
@@ -39,6 +49,10 @@ struct Request {
 impl RequestAdapter<State> for Request {
     type Matched = u64;
     type Error = &'static str;
+
+    fn sequence_request_bytes(&self) -> Option<usize> {
+        Some(1)
+    }
 
     fn observe_once(&mut self, state: &mut State) -> u64 {
         state.observations += 1;
@@ -146,4 +160,46 @@ async fn cancellation_and_finalization_retain_the_framework_boundary() {
     .await;
     assert_eq!(result, Err("Replay session is finalized"));
     assert_eq!(state.lock().await.observations, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn earlier_request_grace_does_not_time_out_pending_response_delivery() {
+    let plan = SequencePlan::compile(
+        [
+            (1, 1, EventKind::Request),
+            (2, 1, EventKind::ResponseEnd),
+            (3, 3, EventKind::Request),
+            (4, 3, EventKind::ResponseEnd),
+        ]
+        .map(|(sequence, dependency_sequence, kind)| SourceEvent {
+            sequence,
+            dependency_sequence,
+            offset_micros: sequence,
+            kind,
+        }),
+    )
+    .unwrap();
+    let sequence = SequenceRuntime::new(plan);
+    let state = Arc::new(Mutex::new(State {
+        sequence: Some(sequence.clone()),
+        ..State::default()
+    }));
+    let mut request = Request { observed: None };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let execution = execute(&state, &mut request, deadline);
+    tokio::pin!(execution);
+    assert!(futures_util::poll!(&mut execution).is_pending());
+
+    let response = sequence.admit(1).unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(futures_util::poll!(&mut execution).is_pending());
+
+    state.lock().await.ready = true;
+    response.wait_delivery(deadline).await.unwrap();
+    response.publish().unwrap();
+    assert_eq!(execution.await, Ok(0));
+    let state = state.lock().await;
+    assert_eq!(state.observations, 1);
+    assert_eq!(state.commits, 1);
+    assert_eq!(state.missing, 0);
 }

@@ -1,0 +1,509 @@
+//! Carry reviewed differences through repair delivery and Replay verification.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use traffic_e2e::{
+    E2eEventSessionResult, build_info,
+    config::api_catalog,
+    replay::report::writer::{policy_inference_path, policy_inference_preview_path},
+};
+
+use super::{Fix, Ownership, WorkItem, Workflow, is_ancestor, validate_scope};
+use crate::event_session::policy_review::ReviewTrace;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum PolicyDisposition {
+    Approved { owner: Option<PolicyOwner> },
+    TargetDefect { scope: String, group: String },
+    EngineGap { owner: Option<PolicyOwner> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PolicyOwner {
+    scope: String,
+    group: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct PolicyFinding {
+    id: String,
+    seq: u64,
+    strategy: Value,
+    evidence: String,
+    disposition: PolicyDisposition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<Ownership>,
+    #[serde(default)]
+    implementer_checked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation: Option<Observation>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Observation {
+    attempt_id: String,
+    seq: u64,
+    inference_file: PathBuf,
+}
+
+impl Observation {
+    fn new(attempt: &E2eEventSessionResult, seq: u64) -> Self {
+        let finalized = policy_inference_path(&attempt.report);
+        let inference_file = if finalized.is_file() {
+            finalized
+        } else {
+            policy_inference_preview_path(&attempt.report)
+        };
+        Self {
+            attempt_id: attempt.attempt_id.clone(),
+            seq,
+            inference_file,
+        }
+    }
+}
+
+impl PolicyFinding {
+    pub(crate) fn new(
+        id: String,
+        seq: u64,
+        strategy: Value,
+        evidence: String,
+        disposition: PolicyDisposition,
+    ) -> Result<Self> {
+        ensure!(
+            seq > 0,
+            "policy finding requires a valid Source sample sequence"
+        );
+        let scope = match &disposition {
+            PolicyDisposition::Approved { owner } | PolicyDisposition::EngineGap { owner } => {
+                owner.as_ref().map(|owner| (&owner.scope, &owner.group))
+            }
+            PolicyDisposition::TargetDefect { scope, group } => Some((scope, group)),
+        };
+        let owner = scope.map(|(scope, group)| Ownership {
+            seq,
+            scope: scope.clone(),
+            group: group.clone(),
+        });
+        Ok(Self {
+            id,
+            seq,
+            strategy,
+            evidence,
+            disposition,
+            owner,
+            implementer_checked: false,
+            candidate: None,
+            engine_revision: None,
+            observation: None,
+        })
+    }
+
+    fn is_pending_check(&self) -> bool {
+        !matches!(self.disposition, PolicyDisposition::TargetDefect { .. })
+            && !self.implementer_checked
+    }
+
+    fn is_pending_fix(&self) -> bool {
+        matches!(self.disposition, PolicyDisposition::TargetDefect { .. })
+            && self.candidate.is_none()
+    }
+
+    fn covered_by(&self, fix: &Fix) -> bool {
+        self.assigned_to(fix) && fix.policy_findings.contains(&self.id)
+    }
+
+    fn assigned_to(&self, fix: &Fix) -> bool {
+        matches!(&self.disposition, PolicyDisposition::TargetDefect { group, .. } if *group == fix.group)
+            && fix.sequences.contains(&self.seq)
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct PolicyFindings {
+    #[serde(default)]
+    open: BTreeMap<String, PolicyFinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_attempt: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    checked_findings: BTreeSet<String>,
+}
+
+impl PolicyFindings {
+    pub(super) fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    pub(super) fn pending_sequences(&self) -> BTreeSet<u64> {
+        self.open
+            .values()
+            .filter(|finding| finding.is_pending_fix() || finding.is_pending_check())
+            .map(|finding| finding.seq)
+            .collect()
+    }
+
+    pub(super) fn require_finding_delivery(&self, sequences: &BTreeSet<u64>) -> Result<()> {
+        if let Some(finding) = self.open.values().find(|finding| {
+            (finding.is_pending_fix() || finding.is_pending_check())
+                && sequences.contains(&finding.seq)
+        }) {
+            anyhow::bail!(
+                "Source sequence {} requires a reviewed policy fix or policy_checks receipt",
+                finding.seq
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn uncovered<'a>(
+        &self,
+        fixes: impl Iterator<Item = &'a Fix> + Clone,
+    ) -> Option<u64> {
+        self.open
+            .values()
+            .filter(|finding| finding.is_pending_fix())
+            .find(|finding| !fixes.clone().any(|fix| finding.covered_by(fix)))
+            .map(|finding| finding.seq)
+    }
+
+    pub(super) fn validate_fix(&self, fix: &Fix) -> Result<()> {
+        ensure!(
+            !self
+                .open
+                .values()
+                .any(|finding| finding.is_pending_check() && fix.sequences.contains(&finding.seq)),
+            "submit policy_checks before delivering a fix for the same sequence"
+        );
+        ensure!(
+            fix.policy_findings
+                .iter()
+                .all(|id| self.open.get(id).is_some_and(|finding| {
+                    finding.is_pending_fix() && finding.assigned_to(fix)
+                })),
+            "fix must reference pending policy findings assigned to its group and sequences"
+        );
+        ensure!(
+            self.open
+                .values()
+                .filter(|finding| finding.is_pending_fix() && finding.assigned_to(fix))
+                .all(|finding| finding.covered_by(fix)),
+            "fix must list all assigned policy finding IDs for its sequences"
+        );
+        Ok(())
+    }
+
+    pub(super) fn register_candidate(&mut self, commit: &str) {
+        for finding in self
+            .open
+            .values_mut()
+            .filter(|finding| finding.is_pending_fix())
+        {
+            finding.candidate = Some(commit.to_owned());
+        }
+    }
+}
+
+impl Workflow {
+    pub fn has_policy_findings(&self) -> bool {
+        !self.policy_findings.is_empty()
+    }
+
+    pub fn policy_decided(&self, strategy: &str) -> bool {
+        self.policy_findings
+            .open
+            .get(strategy)
+            .is_some_and(|finding| {
+                !matches!(finding.disposition, PolicyDisposition::Approved { .. })
+            })
+    }
+
+    pub fn record_policy_findings(
+        &mut self,
+        root: &Path,
+        base: &str,
+        attempt: &E2eEventSessionResult,
+        findings: Vec<PolicyFinding>,
+    ) -> Result<()> {
+        for mut finding in findings {
+            let mut owner = if let Some(owner) = finding
+                .owner
+                .take()
+                .or_else(|| self.failure_owner(finding.seq).cloned())
+            {
+                owner
+            } else {
+                traffic_e2e::session::failed_event_owner(
+                    root,
+                    &attempt.recording_root,
+                    finding.seq,
+                )?
+                .and_then(|owner| {
+                    Some(Ownership {
+                        seq: finding.seq,
+                        scope: owner.scope,
+                        group: owner.group?,
+                    })
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "supply an API or job owner for Source sequence {}",
+                        finding.seq
+                    )
+                })?
+            };
+            owner.resolve_api(root)?;
+            api_catalog::validate_group(&owner.group)?;
+            validate_scope(&owner.scope)?;
+            ensure!(
+                self.failure_owner(owner.seq)
+                    .is_none_or(|prior| prior == &owner),
+                "reviewed policy decision must use the existing owner for Source sequence {}",
+                owner.seq
+            );
+            self.enqueue_policy_work(&owner, base);
+            finding.owner = Some(owner);
+            if matches!(finding.disposition, PolicyDisposition::EngineGap { .. }) {
+                finding.engine_revision = Some(
+                    attempt
+                        .engine_revision
+                        .clone()
+                        .unwrap_or_else(|| build_info::ENGINE_FINGERPRINT.to_owned()),
+                );
+            }
+            finding.observation = Some(Observation::new(attempt, finding.seq));
+            self.policy_findings.checked_findings.remove(&finding.id);
+            self.policy_findings
+                .open
+                .insert(finding.id.clone(), finding);
+        }
+        self.policy_findings.checked_attempt = Some(attempt.attempt_id.clone());
+        Ok(())
+    }
+
+    fn enqueue_policy_work(&mut self, owner: &Ownership, base: &str) {
+        // Reopen even if an ordinary comparison previously confirmed the event.
+        // Keep the window bounds and the other confirmations intact.
+        if let Some(window) = self.window.as_mut() {
+            window.resolve_ownership(owner.seq);
+            if let Some(coverage) = window.coverage.as_mut() {
+                coverage.reopen_if_required(owner.seq);
+            }
+        }
+        self.owners.insert(owner.seq.to_string(), owner.clone());
+        self.groups.reopen(
+            &owner.group,
+            WorkItem {
+                scope: owner.scope.clone(),
+                sequences: [owner.seq].into(),
+                apis: Vec::new(),
+            },
+            base,
+        );
+    }
+
+    pub fn policy_findings_need_check(&self, attempt: &E2eEventSessionResult) -> bool {
+        self.has_policy_findings()
+            && self.policy_findings.checked_attempt.as_deref() != Some(&attempt.attempt_id)
+    }
+
+    pub fn check_policy_findings(
+        &mut self,
+        root: &Path,
+        base: &str,
+        attempt: &E2eEventSessionResult,
+    ) -> Result<bool> {
+        if !self.policy_findings_need_check(attempt) {
+            return Ok(false);
+        }
+        let Some(trace) = ReviewTrace::finalized(root, attempt)? else {
+            return Ok(false);
+        };
+        let observed = trace.observations()?;
+        let mut verified = Vec::new();
+        let mut reopen = Vec::new();
+        let mut candidates = BTreeMap::new();
+        for (id, finding) in &mut self.policy_findings.open {
+            let reached = attempt
+                .events
+                .last_sequence
+                .is_some_and(|seq| seq >= finding.seq);
+            let changed = match &finding.disposition {
+                PolicyDisposition::Approved { .. } => continue,
+                PolicyDisposition::TargetDefect { .. } => {
+                    match (&finding.candidate, &attempt.target_commit) {
+                        (Some(commit), Some(actual)) if commit == actual => true,
+                        (Some(commit), Some(actual)) => {
+                            if let Some(&contains) = candidates.get(commit) {
+                                contains
+                            } else {
+                                let contains = is_ancestor(root, commit, actual)?;
+                                candidates.insert(commit.clone(), contains);
+                                contains
+                            }
+                        }
+                        _ => false,
+                    }
+                }
+                PolicyDisposition::EngineGap { .. } => {
+                    finding.implementer_checked
+                        && attempt.engine_revision.as_ref().is_some_and(|revision| {
+                            Some(revision) != finding.engine_revision.as_ref()
+                        })
+                }
+            };
+            if let Some(sample) = observed.get(id) {
+                finding.observation =
+                    Some(Observation::new(attempt, sample.unwrap_or(finding.seq)));
+                if reached && changed {
+                    if matches!(finding.disposition, PolicyDisposition::TargetDefect { .. })
+                        && let Some(owner) = &finding.owner
+                    {
+                        finding.candidate = None;
+                        reopen.push(owner.clone());
+                    } else {
+                        finding.engine_revision.clone_from(&attempt.engine_revision);
+                    }
+                }
+            } else if reached && changed && !trace.truncated {
+                verified.push(id.clone());
+            }
+        }
+        for id in verified {
+            self.policy_findings.open.remove(&id);
+        }
+        for owner in reopen {
+            self.enqueue_policy_work(&owner, base);
+        }
+        self.policy_findings.checked_attempt = Some(attempt.attempt_id.clone());
+        Ok(true)
+    }
+
+    pub fn policy_repairs_pending(&self) -> bool {
+        self.policy_findings
+            .open
+            .values()
+            .any(PolicyFinding::is_pending_fix)
+    }
+
+    pub fn policy_checks_pending(&self) -> bool {
+        self.policy_findings
+            .open
+            .values()
+            .any(PolicyFinding::is_pending_check)
+    }
+
+    pub(super) fn complete_policy_checks(
+        &mut self,
+        group: &str,
+        assignment_id: uuid::Uuid,
+        findings: BTreeSet<String>,
+        checks: &[String],
+        failed_sequence: Option<u64>,
+    ) -> Result<()> {
+        super::validate_checks(checks)?;
+        ensure!(
+            !findings.is_empty(),
+            "provide the policy finding IDs checked by the implementer"
+        );
+        let mut sequences = BTreeSet::new();
+        for id in findings.difference(&self.policy_findings.checked_findings) {
+            let finding = self
+                .policy_findings
+                .open
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("unknown policy finding {id}"))?;
+            ensure!(
+                finding.is_pending_check()
+                    && finding
+                        .owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.group == group),
+                "policy check must cover a pending finding assigned to {group}"
+            );
+            sequences.insert(finding.seq);
+        }
+        if sequences.is_empty() {
+            return Ok(());
+        }
+        self.groups
+            .validate_delivery_sequences(group, assignment_id, &sequences)?;
+        for id in findings {
+            if let Some(finding) = self.policy_findings.open.get_mut(&id) {
+                if matches!(finding.disposition, PolicyDisposition::Approved { .. }) {
+                    self.policy_findings.open.remove(&id);
+                } else {
+                    finding.implementer_checked = true;
+                }
+            }
+            self.policy_findings.checked_findings.insert(id);
+        }
+        let pending = self.policy_findings.pending_sequences();
+        sequences.retain(|seq| Some(*seq) != failed_sequence && !pending.contains(seq));
+        let window_sequences = self
+            .window
+            .as_ref()
+            .and_then(|window| window.coverage.as_ref())
+            .map(|coverage| coverage.required_subset(&sequences))
+            .unwrap_or_default();
+        if !window_sequences.is_empty() {
+            self.confirm(super::Confirmation {
+                group: group.to_owned(),
+                assignment_id,
+                sequences: window_sequences.clone(),
+                format: super::FormatConclusion::Matches,
+            })?;
+        }
+        let external_sequences = sequences.difference(&window_sequences).copied().collect();
+        self.groups.consume_lookahead(group, &external_sequences);
+        Ok(())
+    }
+
+    pub fn policy_engine_revision_blocker(&self) -> Option<Value> {
+        let finding = self.policy_findings.open.values().find(|finding| {
+            finding.engine_revision.as_deref() == Some(build_info::ENGINE_FINGERPRINT)
+        })?;
+        Some(json!({
+            "kind": "setup_required",
+            "summary": "Resolve the reviewed engine gap and install the updated Replay engine.",
+            "details": { "reason": "policy_engine_gap", "seq": finding.seq },
+            "query": ["status", "--with-assignments"]
+        }))
+    }
+
+    pub fn policy_engine_retry_needed(&self, attempt: &E2eEventSessionResult) -> bool {
+        attempt.engine_revision.as_deref() != Some(build_info::ENGINE_FINGERPRINT)
+            && self
+                .policy_findings
+                .open
+                .values()
+                .any(|finding| finding.engine_revision.is_some())
+    }
+
+    pub(super) fn policy_findings_summary(&self) -> Option<Value> {
+        let findings = &self.policy_findings.open;
+        let first = findings.values().map(|finding| finding.seq).min()?;
+        Some(json!({
+            "count": findings.len(),
+            "first_seq": first,
+            "target_repairs_pending": findings.values().filter(|finding| finding.is_pending_fix()).count(),
+            "implementer_checks_pending": findings.values().filter(|finding| finding.is_pending_check()).count(),
+            "engine_gaps": findings.values().filter(|finding| finding.engine_revision.is_some()).count()
+        }))
+    }
+
+    pub(super) fn policy_findings_detail(&self) -> Value {
+        json!(self.policy_findings.open.values().collect::<Vec<_>>())
+    }
+}

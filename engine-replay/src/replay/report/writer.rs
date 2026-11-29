@@ -46,7 +46,8 @@ pub async fn attach_policy_inference(
     report: &mut Value,
     trace: &traffic_contract::compare::InferenceTrace,
 ) -> Result<()> {
-    if !trace.is_empty() {
+    // An empty finalized Session trace is required to verify repaired findings.
+    if !trace.is_empty() || report.get("session_events").is_some_and(Value::is_object) {
         let path = policy_inference_path(report_path);
         write_report_value(&path, trace).await?;
         report["policy_inference"] = path

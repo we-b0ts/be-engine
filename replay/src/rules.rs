@@ -39,6 +39,9 @@ pub trait RuleRuntime: Send + Sync + 'static {
     fn has_deferred_findings(_prepared: &Self::Prepared, _comparison: &Self::Comparison) -> bool {
         false
     }
+    fn inferred_identity_count(_comparison: &Self::Comparison) -> usize {
+        0
+    }
 }
 
 /// The default execution port checks exact native facts and projected bytes.

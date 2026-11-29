@@ -101,6 +101,9 @@ impl RuleRuntime for ValueRules {
             || prepared.uses_deferred_request_matching()
                 && comparison.inferences.used_ordinary_value_inference()
     }
+    fn inferred_identity_count(comparison: &Comparison) -> usize {
+        comparison.inferences.inferred_identity_count()
+    }
 }
 
 pub fn prepare_message(

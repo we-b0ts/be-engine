@@ -36,13 +36,26 @@ pub fn compare(
     mode: TimeMode,
     clocks: ClockPair,
 ) -> Result<(i128, i128), TimeError> {
+    compare_with_day_tolerance(source, target, offset, mode, clocks, 0)
+}
+
+pub fn compare_with_day_tolerance(
+    source: &Value,
+    target: &Value,
+    offset: FixedOffset,
+    mode: TimeMode,
+    clocks: ClockPair,
+    tolerance_days: u64,
+) -> Result<(i128, i128), TimeError> {
     let source = parse(source)?;
     let target = parse(target)?;
     let (source_anchor, target_anchor) = clocks.require()?;
     let source_days = source.signed_duration_since(local_date(source_anchor, offset)?);
     let target_days = target.signed_duration_since(local_date(target_anchor, offset)?);
     match mode {
-        TimeMode::PreserveRelative if source_days != target_days => {
+        TimeMode::PreserveRelative
+            if source_days.num_days().abs_diff(target_days.num_days()) > tolerance_days =>
+        {
             return Err(TimeError::CalendarDayMismatch);
         }
         TimeMode::RequestWindow if !source_days.is_zero() || !target_days.is_zero() => {

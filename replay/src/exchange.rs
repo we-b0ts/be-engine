@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 mod session_admission;
 use session_admission::accepts_session;
+mod request_order;
+use request_order::compare_request;
 mod sessions;
 pub use sessions::SessionBindings;
 mod stream;
@@ -257,27 +259,6 @@ impl<'a> RequestForms<'a> {
                 .then_some(self.primary.message),
         )
     }
-}
-
-fn compare_request<R: RuleRuntime>(
-    exchange: &PreparedExchange<R>,
-    prepared: &R::Prepared,
-    actual: &dyn ProtocolMessage,
-    context: &MatchContext<'_, R>,
-    clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
-    session_trace: bool,
-) -> Result<R::Comparison> {
-    let comparison = R::compare(prepared, actual, clocks(exchange), context.metadata)?;
-    if session_trace
-        && !R::passed(&comparison)
-        && let Some(source) = exchange.native.request()
-        && actual.exact_request_reordering_of(source)
-    {
-        // The protocol proved that reordering the Target's unchanged values
-        // reconstructs the Source view. Keep physical value-rule locations.
-        return R::compare(prepared, source, clocks(exchange), context.metadata);
-    }
-    Ok(comparison)
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
@@ -809,13 +790,26 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return Err(error);
         }
         Ok(match selected {
-            PreferredMatch::Matched(index) => Selection::Matched(Box::new(SelectedExchange {
-                index,
-                comparison: previews
+            PreferredMatch::Matched(index) => {
+                let comparison = previews
                     .into_inner()
                     .remove(&index)
-                    .context("selected native comparison absent")?,
-            })),
+                    .context("selected native comparison absent")?;
+                if session_trace
+                    && self.has_closer_concurrent_request(
+                        &self.exchanges[index],
+                        &forms,
+                        &context,
+                        &comparison,
+                        &clocks,
+                        &validate,
+                    )?
+                {
+                    Selection::NotFound
+                } else {
+                    Selection::Matched(Box::new(SelectedExchange { index, comparison }))
+                }
+            }
             PreferredMatch::LaneBlocked { candidate, blocker } => {
                 Selection::LaneBlocked { candidate, blocker }
             }

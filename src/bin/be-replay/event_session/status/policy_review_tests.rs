@@ -152,11 +152,44 @@ fn preview_and_final_trace_share_one_registered_analyst_task() {
         .unwrap();
 }
 
-#[test]
-fn successful_replay_requires_review_and_accepts_the_ledger_commit() {
-    use crate::event_session::policy_review::{Approval, ReviewSubmission};
+fn check_assigned_policy(
+    repo: &Repository,
+    round: &mut Round,
+    attempt: &E2eEventSessionResult,
+) -> Result<()> {
+    round.workflow.reserve_worktrees(|| Ok(1))?;
+    let details = attempt_action(
+        repo,
+        round,
+        E2eEventSessionState::Passed,
+        Some(attempt),
+        AssignmentDetail::Full,
+    )?;
+    assert_eq!(details.output["kind"], "dispatch_required");
+    let assignment = &details.output["details"]["assignments"][0]["assignment_id"];
+    let finding = &details.output["details"]["policy_findings"][0]["id"];
+    for receipt in [
+        json!({"kind":"implementers","workers":[{
+            "assignment_id":assignment,"group":"startup","agent_handle":"fixture","state":"started"
+        }]}),
+        json!({"kind":"policy_checks","assignment_id":assignment,"group":"startup",
+            "findings":[finding],"checks":["Checked the complete Source and Target requests."]}),
+    ] {
+        round.workflow.report(
+            &repo.root,
+            &repo.head,
+            Some(attempt),
+            None,
+            None,
+            serde_json::from_value(receipt)?,
+        )?;
+    }
+    Ok(())
+}
 
-    let target = tempfile::tempdir().unwrap();
+#[test]
+fn successful_replay_requires_review_and_assigned_check_after_the_ledger_commit() -> Result<()> {
+    let target = tempfile::tempdir()?;
     let (mut repo, mut round, attempt) = fixture(target.path(), true);
     write_trace(&policy_inference_path(&attempt.report), &["/id"]);
     let review = action(&repo, &round, E2eEventSessionState::Passed, &attempt);
@@ -164,26 +197,19 @@ fn successful_replay_requires_review_and_accepts_the_ledger_commit() {
         review.output["details"]["task"]["requirement"],
         "policy_review_required"
     );
-    round.workflow.record_policy_review(&attempt, 1);
-    assert_eq!(
-        action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["kind"],
-        "policy_correction_required"
-    );
-    round.workflow.record_policy_review(&attempt, 0);
-
-    let pending = PendingReview::load(&repo.root, &attempt, false)
-        .unwrap()
-        .unwrap();
-    let submission = ReviewSubmission {
-        evidence: pending.evidence().to_owned(),
-        rejected: Default::default(),
-        approved: vec![Approval::without_patterns(0)],
-    };
-    pending
-        .prepare(&submission)
-        .unwrap()
-        .publish(&repo.root)
-        .unwrap();
+    let pending = PendingReview::load(&repo.root, &attempt, false, |_| false)?.unwrap();
+    let submission = serde_json::from_value(json!({
+        "evidence":pending.evidence(),
+        "approved":[{"index":0,"owner":{"scope":"startup","group":"startup"}}]
+    }))?;
+    let mut prepared = pending.prepare(&submission)?;
+    round.workflow.record_policy_findings(
+        &repo.root,
+        &repo.head,
+        &attempt,
+        std::mem::take(&mut prepared.findings),
+    )?;
+    prepared.publish(&repo.root)?;
     assert_eq!(
         configuration_action(&repo.root).unwrap().unwrap()["kind"],
         "configuration_commit_required"
@@ -195,10 +221,85 @@ fn successful_replay_requires_review_and_accepts_the_ledger_commit() {
     );
     repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
     assert!(configuration_action(&repo.root).unwrap().is_none());
+    check_assigned_policy(&repo, &mut round, &attempt)?;
     assert_eq!(
         action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["kind"],
         "complete"
     );
+    Ok(())
+}
+
+#[test]
+fn reviewed_engine_gap_blocks_completion_and_stays_open_when_it_recurs() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut attempt) = fixture(target.path(), true);
+    attempt.engine_revision = Some("before-engine-update".into());
+    attempt.events.last_sequence = Some(12);
+    write_trace(&policy_inference_path(&attempt.report), &["/id"]);
+    let review = PendingReview::load(&repo.root, &attempt, false, |_| false)?.unwrap();
+    let submission = serde_json::from_value(json!({
+        "evidence": review.evidence(),
+        "approved": [],
+        "findings": [{
+            "index": 0,
+            "evidence": "Matching requests arrived in a different concurrent order.",
+            "disposition": {"kind": "engine_gap", "owner":{"scope":"startup","group":"startup"}}
+        }]
+    }))?;
+    round.workflow.record_policy_findings(
+        &repo.root,
+        &repo.head,
+        &attempt,
+        review.prepare(&submission)?.findings,
+    )?;
+    check_assigned_policy(&repo, &mut round, &attempt)?;
+    let retry = action(&repo, &round, E2eEventSessionState::Passed, &attempt);
+    assert!(retry.task.is_none());
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+
+    for (id, pointers, reached, truncated, expected) in [
+        (2, &[][..], 6, false, "policy_verification_incomplete"),
+        (3, &[][..], 12, true, "policy_verification_incomplete"),
+        (4, &["/id"][..], 12, false, "policy_engine_gap"),
+        (5, &[][..], 12, false, "complete"),
+    ] {
+        attempt.attempt_id = uuid::Uuid::from_u128(id).simple().to_string();
+        let directory = traffic_e2e::internal_runtime::root(&repo.root).join(&attempt.attempt_id);
+        fs::create_dir_all(&directory)?;
+        attempt.report = directory.join("replay-report.json");
+        attempt.progress = directory.join("event-progress.json");
+        // The fifth attempt uses another engine after the fourth reproduced the gap.
+        attempt.engine_revision = Some(
+            if id == 5 {
+                "later-engine"
+            } else {
+                build_info::ENGINE_FINGERPRINT
+            }
+            .into(),
+        );
+        attempt.events.last_sequence = Some(reached);
+        let trace = policy_inference_path(&attempt.report);
+        write_trace(&trace, pointers);
+        if truncated {
+            let mut contents: Value = serde_json::from_slice(&fs::read(&trace)?)?;
+            contents["truncated"] = json!(true);
+            fs::write(&trace, serde_json::to_vec(&contents)?)?;
+        }
+        assert!(
+            round
+                .workflow
+                .check_policy_findings(&repo.root, &repo.head, &attempt)?
+        );
+        let result = action(&repo, &round, E2eEventSessionState::Passed, &attempt);
+        assert!(result.task.is_none());
+        if expected == "complete" {
+            assert_eq!(result.output["kind"], expected);
+        } else {
+            assert_eq!(result.output["kind"], "setup_required");
+            assert_eq!(result.output["details"]["reason"], expected);
+        }
+    }
+    Ok(())
 }
 
 #[test]

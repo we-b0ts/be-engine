@@ -305,6 +305,54 @@ impl SequenceRuntime {
         })
     }
 
+    /// Preview overlapping requests without crossing a driver or timer barrier.
+    pub(crate) fn concurrent_request_tail(&self) -> Vec<(u64, bool)> {
+        const MAX_EVENTS: usize = 64;
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        let scheduler = &state.scheduler;
+        let Some(head) = scheduler
+            .expected()
+            .filter(|event| event.kind == EventKind::Request)
+        else {
+            return Vec::new();
+        };
+        let mut outstanding: smallvec::SmallVec<[u64; 16]> =
+            smallvec::smallvec![head.dependency_sequence];
+        let mut candidates = Vec::new();
+        let mut crossed_output = false;
+        for offset in 1..MAX_EVENTS {
+            let Some(event) = scheduler
+                .event_at(scheduler.cursor + offset)
+                .map(|event| event.source)
+            else {
+                break;
+            };
+            if scheduler.event_is_gated(event.sequence) {
+                break;
+            }
+            match event.kind {
+                EventKind::Request => {
+                    outstanding.push(event.dependency_sequence);
+                    candidates.push((event.dependency_sequence, crossed_output));
+                }
+                EventKind::ResponseEnd => {
+                    crossed_output = true;
+                    outstanding.retain(|seq| *seq != event.dependency_sequence);
+                    if outstanding.is_empty() {
+                        break;
+                    }
+                }
+                EventKind::ResponseHeaders
+                | EventKind::ResponsePart
+                | EventKind::ResponseHeadersStarted
+                | EventKind::ResponsePartStarted
+                | EventKind::ResponseEndStarted => crossed_output = true,
+                _ => break,
+            }
+        }
+        candidates
+    }
+
     pub(crate) fn admissible_message(&self) -> Option<SourceEvent> {
         let state = self.state.lock().expect("sequence runtime poisoned");
         if state.message_batch_reserved || state.scheduler.failed() {

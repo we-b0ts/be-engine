@@ -17,6 +17,37 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                         .is_some_and(|request| control.same_session_identity(request))
             })
     }
+
+    /// Explain a request that reached the Source statement shape but did not
+    /// qualify for its transaction step. This runs only on a terminal failure.
+    pub fn session_step_mismatch(
+        &self,
+        protocol: ProtocolId,
+        endpoint: &Endpoint,
+        message: &dyn ProtocolMessage,
+        session: &RequestSession,
+    ) -> Option<&ReplaySessionStep> {
+        let expected = self.lifecycle.sequence.expected_in(ReplaySource::Startup)?;
+        let [index] = expected.as_ref() else {
+            return None;
+        };
+        let exchange = self.exchanges.get(*index)?;
+        let step = exchange.session_step.as_ref()?;
+        if exchange.protocol != protocol
+            || &exchange.native.endpoint != endpoint
+            || matches!(
+                step,
+                ReplaySessionStep::Optional | ReplaySessionStep::Unverified
+            )
+            || accepts_session(Some(step), Some(session))
+        {
+            return None;
+        }
+        let prepared = exchange.request.as_ref()?;
+        let forms = RequestForms::new(message, Some(session)).ok()?;
+        forms.matching(prepared, exchange).ok().flatten()?;
+        Some(step)
+    }
 }
 
 pub(super) fn accepts_session(
