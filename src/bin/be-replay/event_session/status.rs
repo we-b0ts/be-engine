@@ -625,6 +625,12 @@ fn is_engine_failure(attempt: &E2eEventSessionResult) -> bool {
                 // Older Session writers could expire an output while the
                 // driver was still waiting for other events at the frontier.
                 reason == "recorded output sequence wait timed out"
+                    // Older Session requests could also expire before their
+                    // turn while Replay still owed an earlier event.
+                    || (reason == "next recorded dependency request timed out"
+                        && failure["expected"]["kind"]
+                            .as_str()
+                            .is_some_and(|kind| kind != "request"))
                     // Older engines could also exhaust the comparison budget
                     // while materializing a recorded MySQL response.
                     || (reason.starts_with("derived response violates its time contracts:")

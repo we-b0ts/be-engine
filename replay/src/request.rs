@@ -1,5 +1,5 @@
 //! Observe, select, wait and commit requests through a shared execution flow.
-use crate::request_wait::RequestWait;
+use crate::request_wait::{RequestWait, RequestWakeup};
 use crate::{Barrier, Lifecycle, WaitOutcome, WaitRegistration};
 use std::sync::Arc;
 use tokio::{sync::Mutex, time::Instant};
@@ -128,7 +128,7 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
             if !changed
                 && waiter
                     .deadline(deadline)
-                    .is_some_and(|current| current <= Instant::now())
+                    .is_some_and(RequestWakeup::expired)
             {
                 state.record_missing(&observation, waiter);
                 result = Err(adapter.interrupted("next recorded dependency request timed out"));

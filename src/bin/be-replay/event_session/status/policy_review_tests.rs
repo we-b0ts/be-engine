@@ -125,6 +125,28 @@ fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
 }
 
 #[test]
+fn legacy_early_request_timeout_retries_when_the_frontier_was_a_push() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    attempt.events.failure = Some(json!({
+        "expected":{"sequence":10, "kind":"message", "dependency_sequence":10},
+        "reason":"next recorded dependency request timed out",
+    }));
+    attempt.engine_revision = Some("older-engine".into());
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+    assert_eq!(mismatch_sequence(&attempt), None);
+
+    attempt.events.failure.as_mut().unwrap()["expected"]["kind"] = json!("request");
+    assert_eq!(mismatch_sequence(&attempt), Some(10));
+    assert_eq!(
+        action(&repo, &round, E2eEventSessionState::Failed, &attempt).output["kind"],
+        "dispatch_task"
+    );
+}
+
+#[test]
 fn preview_and_final_trace_share_one_registered_analyst_task() {
     let target = tempfile::tempdir().unwrap();
     let (repo, mut round, attempt) = fixture(target.path(), false);

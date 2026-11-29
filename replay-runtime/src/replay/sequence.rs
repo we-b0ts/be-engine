@@ -22,11 +22,11 @@ impl<P: super::ReplayProtocolSet> traffic_replay::request::ExecutionState
     }
     fn sequence_wait(&self, bytes: usize) -> Option<traffic_replay::request_wait::RequestWait> {
         if let Some(session) = &self.session_events {
-            return traffic_replay::request_wait::RequestWait::with_grace(
-                [(false, session.runtime.clone())],
+            return Some(traffic_replay::request_wait::RequestWait::for_session(
+                session.runtime.clone(),
                 bytes,
                 session.no_progress_timeout,
-            );
+            ));
         }
         let scopes =
             self.active_sequence

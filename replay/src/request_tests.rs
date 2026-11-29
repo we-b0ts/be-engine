@@ -10,6 +10,7 @@ struct State {
     ready: bool,
     finalized: bool,
     sequence: Option<Arc<SequenceRuntime>>,
+    session_grace: Option<Duration>,
     observations: usize,
     commits: usize,
     rejections: usize,
@@ -28,6 +29,13 @@ impl ExecutionState for State {
     }
 
     fn sequence_wait(&self, bytes: usize) -> Option<RequestWait> {
+        if let Some(grace) = self.session_grace {
+            return Some(RequestWait::for_session(
+                self.sequence.as_ref()?.clone(),
+                bytes,
+                grace,
+            ));
+        }
         RequestWait::new(
             self.sequence
                 .iter()
@@ -202,4 +210,63 @@ async fn earlier_request_grace_does_not_time_out_pending_response_delivery() {
     assert_eq!(state.observations, 1);
     assert_eq!(state.commits, 1);
     assert_eq!(state.missing, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_session_request_waits_for_progressing_pushes_past_its_old_deadline() {
+    let plan = SequencePlan::compile(
+        [
+            (1, 1, EventKind::Request),
+            (2, 1, EventKind::ResponseEnd),
+            (3, 3, EventKind::Message),
+            (4, 3, EventKind::ResponseEnd),
+            (5, 5, EventKind::Message),
+            (6, 5, EventKind::ResponseEnd),
+            (7, 7, EventKind::Message),
+            (8, 7, EventKind::ResponseEnd),
+            (9, 9, EventKind::Request),
+            (10, 9, EventKind::ResponseEnd),
+        ]
+        .map(|(sequence, dependency_sequence, kind)| SourceEvent {
+            sequence,
+            dependency_sequence,
+            offset_micros: sequence,
+            kind,
+        }),
+    )
+    .unwrap();
+    let sequence = SequenceRuntime::with_session_timing(plan, Some(Duration::ZERO), []);
+    let state = Arc::new(Mutex::new(State {
+        sequence: Some(sequence.clone()),
+        session_grace: Some(Duration::from_secs(15)),
+        ..State::default()
+    }));
+    let first = sequence.admit(1).unwrap();
+    let mut request = Request { observed: None };
+    let execution = execute(
+        &state,
+        &mut request,
+        Instant::now() + Duration::from_secs(30),
+    );
+    tokio::pin!(execution);
+    assert!(futures_util::poll!(&mut execution).is_pending());
+
+    let deliver = |claim: crate::SequenceClaim| async move {
+        claim
+            .wait_delivery(Instant::now() + Duration::from_secs(1))
+            .await
+            .unwrap();
+        claim.publish().unwrap();
+    };
+    tokio::time::advance(Duration::from_secs(10)).await;
+    deliver(first).await;
+    for dependency in [3, 5, 7] {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(futures_util::poll!(&mut execution).is_pending());
+        deliver(sequence.admit(dependency).unwrap()).await;
+    }
+
+    state.lock().await.ready = true;
+    assert_eq!(execution.await, Ok(0));
+    assert_eq!(state.lock().await.missing, 0);
 }
