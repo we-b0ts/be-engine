@@ -82,6 +82,7 @@ pub struct Proven<T> {
 pub enum NativeEffect {
     Identity(IdentityEffect),
     RedisSequence(RedisSequenceEffect),
+    ResponseIdentity(ResponseIdentityEffect),
     ResponseJwt(ResponseJwtEffect),
     ResponseHeaderDate(HeaderDateEffect),
     ResponseGenerated(GeneratedEffect),
@@ -233,6 +234,7 @@ impl NativeEffect {
         match self {
             Self::Identity(_) => "identity",
             Self::RedisSequence(_) => "atomic_request_sequence",
+            Self::ResponseIdentity(_) => "response_identity",
             Self::ResponseJwt(_) => "signed_response",
             Self::ResponseHeaderDate(_) => "header_calendar_date",
             Self::ResponseGenerated(_) => "generated_response",

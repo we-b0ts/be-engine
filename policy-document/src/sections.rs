@@ -68,27 +68,16 @@ impl HttpPolicy {
                 name.len() <= 256 && !name.contains('*'),
                 "HTTP header strategy requires a bounded exact header name"
             );
-            let name = hyper::header::HeaderName::from_bytes(name.as_bytes())?
-                .as_str()
-                .to_owned();
+            let name = hyper::header::HeaderName::from_bytes(name.as_bytes())?;
             ensure!(
-                !matches!(
-                    name.as_str(),
-                    "content-length"
-                        | "transfer-encoding"
-                        | "connection"
-                        | "trailer"
-                        | "content-encoding"
-                        | "content-md5"
-                        | "digest"
-                        | "content-digest"
-                        | "repr-digest"
-                        | "signature"
-                        | "signature-input"
-                ),
+                !traffic_protocol_http::header_values::is_framing_or_integrity(&name),
                 "HTTP framing and integrity headers cannot declare value formats"
             );
             field.validate_with_registry(context.compilation.policies)?;
+            ensure!(
+                field.identity_patterns().is_empty(),
+                "identity patterns require a decoded document field"
+            );
             ensure!(
                 matches!(
                     field,
@@ -100,7 +89,9 @@ impl HttpPolicy {
                 "HTTP headers accept registered policies and time, identity or duration formats"
             );
             ensure!(
-                headers.insert(name, field.clone()).is_none(),
+                headers
+                    .insert(name.as_str().to_owned(), field.clone())
+                    .is_none(),
                 "HTTP header declarations repeat a case-insensitive name"
             );
         }

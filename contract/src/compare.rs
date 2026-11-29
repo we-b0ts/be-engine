@@ -24,6 +24,7 @@ mod observations;
 mod pointers;
 mod policy;
 mod positional;
+pub use positional::array_permuted;
 mod walk;
 pub use ValueCopyProof as TimeCopyProof;
 pub use capabilities::{ExplicitRules, RegisteredRules, RuleMetadata, ValueCopyProof};
@@ -113,6 +114,8 @@ pub struct Comparison {
     pub positional_identities: crate::identity::PositionalIdentities,
     #[serde(skip)]
     pub inferences: InferenceTrace,
+    #[serde(skip)]
+    pub deferred_http_request_headers: Vec<String>,
 }
 
 impl Comparison {
@@ -150,6 +153,7 @@ impl Comparison {
     pub fn prefetch_retained_bytes(&self) -> Option<usize> {
         if !self.passed()
             || !self.pre_matches.is_empty()
+            || !self.deferred_http_request_headers.is_empty()
             || !self.observations.is_empty()
             || !self.nonce_relationships.is_empty()
         {
@@ -179,6 +183,8 @@ impl Comparison {
     }
 
     pub fn merge_and_validate(&mut self, other: Comparison) {
+        self.deferred_http_request_headers
+            .extend(other.deferred_http_request_headers);
         self.inferences.merge(other.inferences);
         self.positional_identities
             .merge(other.positional_identities);
@@ -466,6 +472,7 @@ fn compare_inputs(
         identities: decisions.identities,
         positional_identities: decisions.positional_identities,
         inferences: decisions.inferences,
+        deferred_http_request_headers: Vec::new(),
     }
 }
 

@@ -257,6 +257,11 @@ fn authorization_fields(parameters: &str) -> Option<[&str; 3]> {
     Some([credential, signed, signature])
 }
 
+pub(crate) fn signed_header_names(parameters: &str) -> Option<impl Iterator<Item = &str>> {
+    let [_, names, _] = authorization_fields(parameters)?;
+    Some(names.split(';'))
+}
+
 struct SigV4Request {
     projection: ProjectedMessage,
     raw: Arc<dyn ProtocolMessage>,
@@ -285,6 +290,10 @@ impl ProtocolMessage for SigV4Request {
 
     fn position_kind(&self) -> &'static str {
         self.raw.position_kind()
+    }
+
+    fn position_operation(&self) -> &str {
+        self.raw.position_operation()
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {

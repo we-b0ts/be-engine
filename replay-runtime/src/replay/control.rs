@@ -92,7 +92,7 @@ pub(crate) async fn handle_control_request<P: ReplayProtocolSet>(
                         .as_ref()
                         .context("Replay has no Source session")?;
                     anyhow::ensure!(
-                        session.runtime.progress().failed,
+                        session.has_deferred_findings() || session.runtime.progress().failed,
                         "Replay has not encountered a mismatch"
                     );
                     state.policy_inferences()

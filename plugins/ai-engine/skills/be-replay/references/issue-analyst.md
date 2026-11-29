@@ -51,13 +51,21 @@ If the list is marked `truncated`, describe the evidence limit in your
 findings. The task requests only the supplied indices.
 
 Return `policy_review` with the exact `evidence` value supplied in the task
-and the indices of rejected strategies under `rejected`. An empty list
-accepts every pending strategy. Explain rejections and relevant Source
+and one decision for every pending index. Return accepted entries under
+`approved` and rejected indices under `rejected`. An approved ID can
+include `patterns` to record its reviewed format in
+`.traffic-e2e/policy-reviewed.yaml`. Explain rejections and relevant Source
 evidence to the coordinator so the responsible implementer can correct the
 Target or propose an explicit path rule. When the task also requests
 ownership, include an `ownership` finding for its failed sequence. Hand the
 findings back when ready. The coordinator submits them after Replay finalizes.
 [Strategy review receipt](session-regression.md#review-automatic-strategies)
+
+When the task includes `response_repairs` or `http_header_repairs`, use the
+evidence files to locate optional-value and HTTP header differences. Find the
+owning API for the first sequence and group the remaining findings by API where possible. Treat
+these findings as Target defects and report their ownership separately from
+ID and time approval decisions.
 
 ## Lookahead ownership
 

@@ -171,7 +171,14 @@ impl Task {
                 evidence,
             } => {
                 let mut task = evidence.clone();
-                task["requirement"] = json!("policy_review_required");
+                task["requirement"] = if (task["response_repairs"].is_object()
+                    || task["http_header_repairs"].is_object())
+                    && task["pending_count"] == 0
+                {
+                    json!("ownership_required")
+                } else {
+                    json!("policy_review_required")
+                };
                 task["attempt_id"] = json!(attempt_id);
                 if let Some(seq) = seq {
                     task["seq"] = json!(seq);

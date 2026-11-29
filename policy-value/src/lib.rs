@@ -7,7 +7,7 @@ mod message;
 pub use message::{
     BindingRegistry, DocumentPolicy, DocumentPolicyPreparation, MessageSide, PrefetchedMessage,
     PreparedDeliveryGuard, PreparedDocumentComparison, PreparedDocumentDelivery, PreparedMessage,
-    RenderedMessage, RuleBinding, StoredValue, ValueRule,
+    RenderedMessage, RequestIntegrity, RuleBinding, StoredValue, ValueRule,
 };
 
 #[derive(Default)]

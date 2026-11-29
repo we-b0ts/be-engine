@@ -29,6 +29,9 @@ impl traffic_policy_value::formats::FormatHost for crate::policy::CompiledJsonPo
     fn auth_matcher(&self) -> Option<traffic_policy_value::auth::Matcher> {
         self.auth_matcher()
     }
+    fn uses_opaque_response_values(&self) -> bool {
+        self.opaque_response_values()
+    }
     fn infers_positional_identities(&self) -> bool {
         self.infers_positional_identities()
     }

@@ -23,6 +23,8 @@ use traffic_recording_store::{
 
 use super::{EventKind, Instant, SequenceRuntime, plan};
 
+mod http_headers;
+
 #[tokio::test]
 async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
     use super::{
@@ -59,15 +61,19 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
     )
     .await?;
     let timeline = SequenceRuntime::new(SequencePlan::compile(
-        [EventKind::PrimaryResponseEnd, EventKind::PrimaryResponseEnd]
-            .into_iter()
-            .enumerate()
-            .map(|(index, kind)| SourceEvent {
-                sequence: index as u64 + 1,
-                dependency_sequence: 0,
-                offset_micros: index as u64,
-                kind,
-            }),
+        [
+            EventKind::PrimaryResponseHeaders,
+            EventKind::PrimaryResponseEnd,
+            EventKind::PrimaryResponseEnd,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| SourceEvent {
+            sequence: index as u64 + 1,
+            dependency_sequence: 0,
+            offset_micros: index as u64,
+            kind,
+        }),
     )?);
     let contracts = {
         let mut state = runtime.state.lock().await;
@@ -91,12 +97,35 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
                 "command": "session_commit",
                 "sequence": sequence,
                 "identity_pairs": pairs,
+                "deferred_response": sequence == 1,
             }))?;
             Ok::<_, anyhow::Error>(control(&request, state).await)
         }
     };
-    let accepted = commit(1, vec![pair('A', 'B'), pair('D', 'E')]).await?;
+    let preview = || {
+        let state = runtime.state.clone();
+        let report = root.join("replay.json");
+        async move {
+            let request = serde_json::from_value(json!({
+                "command": "session_policy_inference_preview",
+            }))?;
+            let (reply, stopping) =
+                crate::replay::control::handle_control_request(request, state, Some(report), None)
+                    .await;
+            assert!(!stopping);
+            Ok::<_, anyhow::Error>(reply)
+        }
+    };
+    assert_eq!(preview().await?["ok"], false);
+    let headers = commit(1, vec![]).await?;
+    assert_eq!(headers["ok"], true);
+    assert_eq!(headers["session_events"]["first_deferred_response"], 1);
+    assert_eq!(preview().await?["ok"], true);
+    let accepted = commit(2, vec![pair('A', 'B'), pair('D', 'E')]).await?;
     assert_eq!(accepted["ok"], true);
+    assert_eq!(accepted["session_events"]["first_deferred_response"], 1);
+    assert!(accepted["session_events"]["failure"].is_null());
+    assert_eq!(preview().await?["ok"], true);
     assert!(!accepted.to_string().contains("vnc-"));
     assert!(
         contracts
@@ -104,11 +133,12 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
             .is_err()
     );
 
-    let rejected = commit(2, vec![pair('G', 'H'), pair('A', 'C')]).await?;
+    let rejected = commit(3, vec![pair('G', 'H'), pair('A', 'C')]).await?;
     assert_eq!(rejected["ok"], false);
     assert_eq!(rejected["error"], "identity equality relationship changed");
     assert!(!rejected.to_string().contains("vnc-"));
-    assert_eq!(rejected["session_events"]["last_sequence"], 1);
+    assert_eq!(rejected["session_events"]["last_sequence"], 2);
+    assert_eq!(rejected["session_events"]["first_deferred_response"], 1);
     assert!(
         contracts
             .preview_identity_pairs("session", &[pair('G', 'I')], false)

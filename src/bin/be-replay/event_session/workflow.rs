@@ -219,9 +219,18 @@ pub(super) fn plan(
                 failed_sequence(&current) == Some(owner.seq),
                 "ownership must refer to the current failed sequence"
             );
+            let repair_only = match &current.attempt {
+                Some(attempt)
+                    if task.is_policy_review()
+                        && attempt.events.first_deferred_sequence().is_some() =>
+                {
+                    PendingReview::load(&repo.root, attempt, false)?.is_none()
+                }
+                _ => false,
+            };
             ensure!(
-                task.is_ownership(),
-                "the current delegated task does not request event ownership"
+                task.is_ownership() || repair_only,
+                "the current delegated task does not request standalone event ownership"
             );
             owner.resolve_api(&repo.root)?;
             round.workflow.set_owner(owner, &repo.head)?;

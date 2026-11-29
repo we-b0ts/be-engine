@@ -40,6 +40,8 @@ pub struct LeafObservations {
     pub time_validations: usize,
     pub nonces: Vec<NonceIdentity>,
     pub identities: Vec<crate::identity::IdentityPair>,
+    /// The verifier selected this scalar as an opaque, position-scoped ID.
+    pub positional_identity: bool,
 }
 
 pub struct NonceIdentity {
@@ -66,6 +68,9 @@ pub(super) fn verify(
 ) -> Result<(), Difference> {
     let observed =
         (field.verifier)(context).map_err(|error| difference(context.source_pointer, &error))?;
+    if observed.positional_identity {
+        super::positional::observe_declared_identity(context, decisions)?;
+    }
     observe(field.rule_id, context.source_pointer, observed, decisions)
 }
 

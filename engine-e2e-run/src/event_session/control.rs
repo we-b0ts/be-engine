@@ -11,6 +11,7 @@ use tokio::{
 
 use super::E2eEventSessionProgress;
 use crate::{
+    primary_protocol::assertion::OptionalDifference,
     replay::control::MAX_CONTROL_BYTES,
     value_contract::{identities::IdentityPair, response_constraints::validate_pair_count},
 };
@@ -22,6 +23,15 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct ResponseValues {
     pub(super) identities: Vec<IdentityPair>,
     pub(super) inferences: traffic_contract::compare::InferenceTrace,
+    pub(super) deferred_optional_differences: Vec<OptionalDifference>,
+    pub(super) deferred_header_differences: Vec<String>,
+}
+
+impl ResponseValues {
+    pub(super) fn has_deferred_findings(&self) -> bool {
+        !self.deferred_optional_differences.is_empty()
+            || !self.deferred_header_differences.is_empty()
+    }
 }
 
 pub(super) struct SessionControl {
@@ -69,6 +79,9 @@ impl SessionControl {
         }
         if !response.inferences.is_empty() {
             request["policy_inferences"] = serde_json::to_value(&response.inferences)?;
+        }
+        if response.has_deferred_findings() {
+            request["deferred_response"] = true.into();
         }
         self.request(request, Some(COMMAND_TIMEOUT)).await?;
         Ok(())

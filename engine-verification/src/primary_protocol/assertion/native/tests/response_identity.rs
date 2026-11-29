@@ -1,0 +1,319 @@
+use super::*;
+use crate::primary_protocol::assertion::*;
+
+fn fixture() -> (tempfile::TempDir, LoadedReplayPolicy) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("policy.yaml");
+    std::fs::write(
+        &path,
+        r#"format: traffic-policy/v3
+json:
+  fields:
+    /links/*: {kind: exact}
+signatures:
+  default: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: SECRET_KEY}}
+api:
+  GET /example/*:
+    response:
+      json:
+        /links/*: {kind: identity}
+      headers:
+        Location: {kind: identity}
+"#,
+    )
+    .unwrap();
+    let mut loaded = load_replay_policy(&path).unwrap();
+    loaded.enable_positional_identities();
+    let compiled = std::sync::Arc::make_mut(loaded.compiled.as_mut().unwrap());
+    compiled.global_json.as_mut().unwrap().signatures =
+        crate::policy::signatures::SignatureRegistry::for_test(
+            compiled.signatures.clone(),
+            std::collections::BTreeMap::from([("default".into(), b"fixture".to_vec())]),
+        );
+    (directory, loaded)
+}
+
+fn compare_response(
+    loaded: &LoadedReplayPolicy,
+    path: &str,
+    before: (&[&str], Value),
+    after: (&[&str], Value),
+) -> ResponseAssertionCaseReport {
+    let headers = |values: &[&str]| {
+        if values.is_empty() {
+            json!({})
+        } else {
+            json!({"Location": values})
+        }
+    };
+    compare_response_at(
+        loaded,
+        path,
+        (headers(before.0), before.1),
+        (headers(after.0), after.1),
+        ResponseExtent::Complete,
+    )
+}
+
+fn compare_response_at(
+    loaded: &LoadedReplayPolicy,
+    path: &str,
+    before: (Value, Value),
+    after: (Value, Value),
+    extent: ResponseExtent,
+) -> ResponseAssertionCaseReport {
+    let capture =
+        |body: Value| json!({"encoding":"utf8","data":body.to_string(),"truncated":false});
+    let expected = json!({"status":302,"timestamp":"1970-01-01T00:16:40Z","headers":before.0,"body":capture(before.1)});
+    let actual = json!({"version":1,"status":302,"headers":after.0,"request_sent_at":"1970-01-01T00:33:20Z","response_completed_at":"1970-01-01T00:33:20Z","body":capture(after.1)});
+    let directory = loaded.path.parent().unwrap();
+    assert_recorded_response_with_policy_and_time_copies(
+        ResponseAssertionOptions {
+            case_id: "case".into(),
+            request: directory.join("request.json"),
+            expected_response: directory.join("expected.json"),
+            actual_response: directory.join("actual.json"),
+            policy: loaded.path.clone(),
+        },
+        &serde_json::to_vec(&json!({"method":"GET","uri":path,"timestamp":"1970-01-01T00:16:40Z"}))
+            .unwrap(),
+        &serde_json::to_vec(&expected).unwrap(),
+        &serde_json::to_vec(&actual).unwrap(),
+        loaded,
+        &Default::default(),
+        extent,
+    )
+    .unwrap()
+}
+
+const SOURCE: &str = "https://example.test/auth?state=eyJfake.invalid.source";
+const TARGET: &str = "https://example.test/auth?state=eyJfake.invalid.target";
+
+#[test]
+fn scoped_response_identity_observes_opaque_json_and_location_without_authentication() {
+    let (_directory, loaded) = fixture();
+    let compare = |path| {
+        compare_response(
+            &loaded,
+            path,
+            (&[SOURCE], json!({"links": [SOURCE]})),
+            (&[TARGET], json!({"links": [TARGET]})),
+        )
+    };
+    let accepted = compare("/example/7");
+    assert!(accepted.passed, "{:?}", accepted.differences);
+    assert_eq!(accepted.identity_pairs.len(), 2);
+    assert!(
+        accepted
+            .identity_pairs
+            .iter()
+            .all(|pair| pair.position.is_some())
+    );
+    let evidence = serde_json::to_string(&accepted.inferences).unwrap();
+    assert!(evidence.contains("/links/0") && evidence.contains("/location/0"));
+    assert!(evidence.contains("builtin.identity") && !evidence.contains("builtin.auth"));
+    assert!(!evidence.contains(SOURCE) && !evidence.contains(TARGET));
+    assert!(!compare("/other/7").passed);
+}
+
+#[test]
+fn response_identity_preserves_presence_cardinality_and_unowned_values() {
+    let (_directory, loaded) = fixture();
+    let compare = |headers: &[&str], body: Value| {
+        compare_response(
+            &loaded,
+            "/example/7",
+            (&[SOURCE], json!({"links": [SOURCE], "plain": SOURCE})),
+            (headers, body),
+        )
+    };
+    for (headers, body) in [
+        (&[][..], json!({"links": [TARGET], "plain": SOURCE})),
+        (
+            &[TARGET, TARGET][..],
+            json!({"links": [TARGET], "plain": SOURCE}),
+        ),
+        (
+            &[TARGET][..],
+            json!({"links": [TARGET, TARGET], "plain": SOURCE}),
+        ),
+        (&[TARGET][..], json!({"links": [TARGET], "plain": TARGET})),
+        (&[TARGET][..], json!({"links": [{}], "plain": SOURCE})),
+    ] {
+        assert!(!compare(headers, body).passed);
+    }
+}
+
+#[test]
+fn session_response_defaults_to_opaque_identifiers_without_loading_inferred_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("policy.yaml");
+    std::fs::write(
+        &path,
+        "format: traffic-policy/v3\nsignatures:\n  default: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: MISSING_RESPONSE_KEY_FOR_TEST}}\n",
+    )
+    .unwrap();
+    let runtime = ResponseAssertionRuntime::load_for_session(&path).unwrap();
+    let report = compare_response(
+        &runtime.policy,
+        "/implicit",
+        (&[SOURCE], json!({"payload": SOURCE})),
+        (&[TARGET], json!({"payload": TARGET})),
+    );
+    assert!(report.passed, "{:?}", report.differences);
+    assert_eq!(report.identity_pairs.len(), 2);
+    assert!(report.header_jwt_candidates.is_empty());
+    let evidence = serde_json::to_string(&report.inferences).unwrap();
+    assert!(evidence.contains("/payload") && evidence.contains("/location/0"));
+    assert!(!evidence.contains("builtin.auth"));
+}
+
+#[test]
+fn session_response_defers_only_unowned_missing_null_and_empty_values() {
+    let (_directory, mut loaded) = fixture();
+    let comparison = |loaded: &LoadedReplayPolicy, source, target| {
+        compare_response(loaded, "/example/7", (&[], source), (&[], target))
+    };
+    let source = json!({"missing":null,"empty":"","required":"value","links":[null]});
+    let target = json!({"empty":null,"present":"","required":"value","links":[null]});
+    assert!(!comparison(&loaded, source.clone(), target.clone()).passed);
+    loaded.use_opaque_response_values();
+    let report = comparison(&loaded, source.clone(), target.clone());
+    assert!(report.passed, "{:?}", report.differences);
+    assert_eq!(report.deferred_optional_differences.len(), 3);
+
+    let unowned_nonempty_missing = json!({"empty":null,"present":"","links":[null]});
+    assert!(!comparison(&loaded, source.clone(), unowned_nonempty_missing).passed);
+    let unowned_nonempty_empty = json!({"empty":null,"present":"","required":"","links":[null]});
+    assert!(!comparison(&loaded, source.clone(), unowned_nonempty_empty).passed);
+    let protected = json!({"empty":null,"present":"","required":"value","links":[""]});
+    let report = comparison(&loaded, source, protected);
+    assert!(!report.passed);
+    assert!(
+        report
+            .deferred_optional_differences
+            .iter()
+            .all(|finding| finding.pointer != "/links/0")
+    );
+}
+
+#[test]
+fn session_response_keeps_meaningful_values_distinct_from_optional_states() {
+    let (_directory, mut loaded) = fixture();
+    loaded.use_opaque_response_values();
+    let compare =
+        |source, target| compare_response(&loaded, "/example/7", (&[], source), (&[], target));
+    let optional = [
+        (json!({}), OptionalState::Missing),
+        (json!({"keya": null}), OptionalState::Null),
+        (json!({"keya": ""}), OptionalState::EmptyString),
+    ];
+    let meaningful = json!({"keya": "abc"});
+
+    for (source, source_state) in &optional {
+        for (target, target_state) in &optional {
+            let report = compare(source.clone(), target.clone());
+            assert!(report.passed, "{:?}", report.differences);
+            if source_state == target_state {
+                assert!(report.deferred_optional_differences.is_empty());
+            } else {
+                assert_eq!(
+                    report.deferred_optional_differences,
+                    [OptionalDifference {
+                        pointer: "/keya".into(),
+                        source: *source_state,
+                        target: *target_state,
+                    }]
+                );
+            }
+        }
+        for (before, after) in [
+            (meaningful.clone(), source.clone()),
+            (source.clone(), meaningful.clone()),
+        ] {
+            let report = compare(before, after);
+            assert!(!report.passed);
+            assert!(report.deferred_optional_differences.is_empty());
+            assert!(
+                report
+                    .differences
+                    .iter()
+                    .any(|difference| difference.pointer == "/keya")
+            );
+        }
+    }
+}
+
+#[test]
+fn session_response_defers_ordinary_header_findings_at_head_and_completion() {
+    let (_directory, mut loaded) = fixture();
+    let source = json!({
+        "cache-control": ["no-cache"],
+        "content-disposition": ["attachment; filename=report-2026-11-27.docx"],
+        "location": [SOURCE],
+    });
+    let target = json!({
+        "content-disposition": ["attachment; filename=report-2026-11-28.docx"],
+        "location": [TARGET, TARGET],
+        "vary": ["accept-language"],
+    });
+    let compare = |loaded: &LoadedReplayPolicy, extent| {
+        compare_response_at(
+            loaded,
+            "/implicit",
+            (source.clone(), json!({})),
+            (target.clone(), json!({})),
+            extent,
+        )
+    };
+    assert!(!compare(&loaded, ResponseExtent::Complete).passed);
+    loaded.use_opaque_response_values();
+    for extent in [ResponseExtent::Headers, ResponseExtent::Complete] {
+        let report = compare(&loaded, extent);
+        assert!(report.passed, "{:?}", report.differences);
+        assert_eq!(
+            report.deferred_header_differences,
+            ["cache-control", "content-disposition", "location", "vary"]
+        );
+    }
+}
+
+#[test]
+fn session_response_keeps_stream_and_explicit_header_failures_blocking() {
+    let (_directory, mut loaded) = fixture();
+    loaded.use_opaque_response_values();
+    let report = compare_response_at(
+        &loaded,
+        "/example/7",
+        (
+            json!({
+                "content-type": ["text/event-stream"],
+                "sec-websocket-protocol": ["graphql-transport-ws"],
+                "location": [SOURCE],
+            }),
+            json!({}),
+        ),
+        (
+            json!({
+                "content-type": ["application/json"],
+                "sec-websocket-protocol": ["graphql-ws"],
+            }),
+            json!({}),
+        ),
+        ResponseExtent::Headers,
+    );
+    assert!(!report.passed);
+    assert!(report.deferred_header_differences.is_empty());
+    for pointer in [
+        "$headers/content-type",
+        "$headers/sec-websocket-protocol",
+        "$headers/location",
+    ] {
+        assert!(
+            report
+                .differences
+                .iter()
+                .any(|difference| difference.pointer == pointer)
+        );
+    }
+}

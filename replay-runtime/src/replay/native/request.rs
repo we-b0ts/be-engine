@@ -187,11 +187,22 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             }
         };
         let index = selected.index;
-        selected.comparison.inferences.scope(
-            None,
-            Some(self.protocol.as_str()),
-            native.recorded_sequence(index),
-        );
+        let recorded_sequence = native.recorded_sequence(index);
+        selected
+            .comparison
+            .inferences
+            .scope(None, Some(self.protocol.as_str()), recorded_sequence);
+        // A managed Session can run without an authored replay policy. Its
+        // strict native value host commits correspondences but has no audit store.
+        let session_inferences = (state.session_events.is_some() && state.replay_policy.is_none())
+            .then(|| std::mem::take(&mut selected.comparison.inferences));
+        let deferred_headers =
+            std::mem::take(&mut selected.comparison.deferred_http_request_headers);
+        let deferred_sequence = if deferred_headers.is_empty() {
+            None
+        } else {
+            Some(recorded_sequence.context("deferred HTTP headers require a Source sequence")?)
+        };
         let request_identity = identity(
             native.contracts.as_ref(),
             native,
@@ -212,6 +223,29 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         {
             state.native.core.fail(index, &ticket);
             return Err(error.into());
+        }
+        if let Some(sequence) = deferred_sequence
+            && let Err(error) = state
+                .session_events
+                .as_mut()
+                .context("deferred HTTP headers require a managed Source session")
+                .and_then(|session| {
+                    session.record_http_header_findings(
+                        sequence,
+                        &deferred_headers,
+                        observation
+                            .observation_id
+                            .filter(|_| observation.observation_retained),
+                    )
+                })
+        {
+            state.native.core.fail(index, &ticket);
+            return Err(error.into());
+        }
+        if let Some(trace) = session_inferences
+            && let Some(session) = &mut state.session_events
+        {
+            session.policy_inferences.merge(trace);
         }
         Ok(Matched {
             index,

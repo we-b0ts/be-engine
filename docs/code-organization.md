@@ -185,6 +185,9 @@ implementations and compatibility adapters.
 format comparison and entity key projection. The shared value comparator stages
 position-scoped scalar observations. Codec and protocol adapters supply the
 position, and the correspondence store validates complete candidate commits.
+`traffic-policy-value` compiles string identity patterns and projects their
+named captures through the same correspondence contract. Delivery applies
+those correspondences to the original string through the shared value path.
 `traffic-extensions` is the
 application extension catalog, with feature-selected installations in one file.
 Framework crates depend on the extension contracts and receive their execution

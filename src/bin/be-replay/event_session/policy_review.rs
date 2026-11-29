@@ -1,6 +1,7 @@
 //! Review observed inference strategies and publish reusable approvals.
 
 use std::{
+    cmp::Ordering,
     collections::BTreeSet,
     fs::{self, OpenOptions},
     io::{self, Read},
@@ -25,7 +26,7 @@ const MAX_EVIDENCE_ENTRIES: usize = 2048;
 const MAX_LEDGER_ENTRIES: usize = 16_384;
 const MAX_LABEL_BYTES: usize = 512;
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Strategy {
     rule: String,
@@ -36,11 +37,31 @@ struct Strategy {
     codec: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patterns: Option<IdentityPatterns>,
 }
 
 impl Strategy {
+    fn key(&self) -> (&str, &str, Option<&str>, Option<&str>, Option<&str>) {
+        (
+            &self.rule,
+            &self.pointer,
+            self.format.as_deref(),
+            self.codec.as_deref(),
+            self.location.as_deref(),
+        )
+    }
+
+    fn is_identity(&self) -> bool {
+        matches!(self.rule.as_str(), "builtin.identity" | "builtin.cache_key")
+    }
+
     fn valid(&self) -> bool {
         self.rule.starts_with("builtin.")
+            && self
+                .patterns
+                .as_ref()
+                .is_none_or(|patterns| self.is_identity() && patterns.is_bounded())
             && [
                 Some(self.rule.as_str()),
                 Some(self.pointer.as_str()),
@@ -51,6 +72,56 @@ impl Strategy {
             .into_iter()
             .flatten()
             .all(|label| label.len() <= MAX_LABEL_BYTES && !label.chars().any(char::is_control))
+    }
+}
+
+// Pattern annotations do not affect which strategies have already been reviewed.
+impl PartialEq for Strategy {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for Strategy {}
+
+impl PartialOrd for Strategy {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Strategy {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum IdentityPatterns {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl IdentityPatterns {
+    fn is_bounded(&self) -> bool {
+        let patterns = match self {
+            Self::One(pattern) => std::slice::from_ref(pattern),
+            Self::Many(patterns) => patterns,
+        };
+        (1..=16).contains(&patterns.len())
+            && patterns
+                .iter()
+                .all(|pattern| (1..=2048).contains(&pattern.len()))
+    }
+
+    fn validate(&self) -> Result<()> {
+        serde_json::from_value::<traffic_e2e::policy::GlobalField>(serde_json::json!({
+            "kind": "identity",
+            "patterns": self,
+        }))
+        .context("invalid reviewed ID patterns")?;
+        Ok(())
     }
 }
 
@@ -76,6 +147,7 @@ impl Observation {
                 format: self.format,
                 codec: self.codec,
                 location: self.location,
+                patterns: None,
             },
         }
     }
@@ -235,15 +307,40 @@ impl PendingReview {
             submission.evidence == self.evidence,
             "policy review evidence changed; inspect the current task"
         );
+        let pending = self
+            .pending
+            .iter()
+            .map(|entry| entry.index)
+            .collect::<BTreeSet<_>>();
+        let mut decided = submission.rejected.clone();
+        for entry in &submission.approved {
+            ensure!(
+                decided.insert(entry.index),
+                "each pending strategy needs exactly one review decision"
+            );
+        }
         ensure!(
-            submission.rejected.iter().all(|index| self
-                .pending
-                .binary_search_by_key(index, |entry| entry.index)
-                .is_ok()),
-            "policy review can reject only pending inference indexes"
+            decided == pending,
+            "submit one review decision for each pending strategy"
         );
+
+        for approval in &submission.approved {
+            let index = self
+                .pending
+                .binary_search_by_key(&approval.index, |entry| entry.index)
+                .expect("review decision was matched to a pending index");
+            let strategy = &mut self.pending[index].strategy;
+            if let Some(patterns) = &approval.patterns {
+                ensure!(
+                    strategy.is_identity(),
+                    "only an ID strategy can have reviewed patterns"
+                );
+                patterns.validate()?;
+            }
+            strategy.patterns = approval.patterns.clone();
+        }
         let rejected = submission.rejected.len();
-        let changed = self.pending.len() != rejected;
+        let changed = !submission.approved.is_empty();
         self.ledger.strategies.extend(
             self.pending
                 .into_iter()
@@ -275,6 +372,25 @@ impl PendingReview {
 pub(crate) struct ReviewSubmission {
     pub(crate) evidence: String,
     pub(crate) rejected: BTreeSet<usize>,
+    pub(crate) approved: Vec<Approval>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Approval {
+    pub(crate) index: usize,
+    #[serde(default)]
+    patterns: Option<IdentityPatterns>,
+}
+
+impl Approval {
+    #[cfg(test)]
+    pub(super) fn without_patterns(index: usize) -> Self {
+        Self {
+            index,
+            patterns: None,
+        }
+    }
 }
 
 pub(crate) struct PreparedReview {

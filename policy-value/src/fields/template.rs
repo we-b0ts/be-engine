@@ -27,6 +27,7 @@ impl GlobalTemplateFormat {
         for format in self.fields.values() {
             GlobalField::Identity {
                 formats: vec![format.clone()],
+                patterns: Vec::new(),
             }
             .validate_with_registry(policies)?;
         }

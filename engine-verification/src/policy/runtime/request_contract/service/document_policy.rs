@@ -9,7 +9,7 @@ use traffic_contract::{
 use traffic_policy_value::{
     DocumentPolicy, DocumentPolicyPreparation, PreparedDocumentComparison,
     PreparedDocumentDelivery,
-    fields::{MatchedFormatField, SelectedGlobalField},
+    fields::{FieldOrigin, MatchedFormatField, SelectedGlobalField},
     formats::{self, FormatChecks, FormatHost},
 };
 use traffic_value::Value;
@@ -20,10 +20,13 @@ use crate::value_contract::global;
 mod delivery;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod http_request_tests;
 
 pub(super) struct GlobalDocumentPolicy {
     owner: Arc<RequestContracts>,
     clocks: AnchorClocks,
+    http_request: bool,
 }
 
 impl GlobalDocumentPolicy {
@@ -31,6 +34,18 @@ impl GlobalDocumentPolicy {
         Self {
             owner: Arc::new(owner),
             clocks,
+            http_request: false,
+        }
+    }
+
+    pub(super) fn for_http_request(mut self) -> Self {
+        self.http_request = true;
+        self
+    }
+
+    fn filter_implicit_fields(&self, source: &Value, selected: &mut Vec<SelectedGlobalField>) {
+        if self.http_request && !matches!(source, Value::Object(_) | Value::Array(_)) {
+            selected.retain(|field| field.origin == FieldOrigin::Declared);
         }
     }
 }
@@ -43,6 +58,11 @@ impl DocumentPolicy for GlobalDocumentPolicy {
 
     fn infers_positional_identities(&self) -> bool {
         policy(&self.owner).infers_positional_identities()
+    }
+
+    fn infers_positional_identities_at(&self, source: &Value) -> bool {
+        self.infers_positional_identities()
+            && (!self.http_request || matches!(source, Value::Object(_) | Value::Array(_)))
     }
 
     fn authenticated_paths(
@@ -64,6 +84,9 @@ impl DocumentPolicy for GlobalDocumentPolicy {
     }
 
     fn paths(&self, source: &Value) -> Result<Vec<String>> {
+        if self.http_request {
+            return Ok(self.prepare_source(source)?.paths);
+        }
         global::policy_paths(source, policy(&self.owner), self.clocks)
     }
 
@@ -75,7 +98,15 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         &self,
         source: &LogicalProjection<'_>,
     ) -> Result<DocumentPolicyPreparation> {
-        let prepared = global::prepare_projected_fields(source, policy(&self.owner), self.clocks)?;
+        use traffic_policy_execution::global::bind_prepared_fields;
+
+        let plan = policy(&self.owner);
+        let mut selected = plan
+            .field_plan()
+            .select_projected_fields(source, self.clocks)?;
+        self.filter_implicit_fields(source.logical(), &mut selected);
+        let native = formats::checks(plan, source.json())?;
+        let prepared = bind_prepared_fields(selected, &native);
         Ok(self.bind_fields(prepared, None))
     }
 
@@ -83,9 +114,10 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         &self,
         source: &LogicalProjection<'_>,
     ) -> Result<DocumentPolicyPreparation> {
-        let selected = policy(&self.owner)
+        let mut selected = policy(&self.owner)
             .field_plan()
             .prepare_json_fields(source.logical(), self.clocks)?;
+        self.filter_implicit_fields(source.logical(), &mut selected.comparison);
         let checks = formats::checks_at_matches(
             self.owner.clone(),
             |owner: &Arc<RequestContracts>| policy(owner) as &dyn FormatHost,
@@ -111,7 +143,7 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         fields: &[Field<'_>],
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
-        global::compare_fields(source, target, policy(&self.owner), fields, clocks)
+        self.compare_projected(&LogicalProjection::new(source)?, target, fields, clocks)
     }
 
     fn compare_projected(
@@ -121,7 +153,18 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         fields: &[Field<'_>],
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
-        global::compare_projected_fields(source, target, policy(&self.owner), fields, None, clocks)
+        let plan = policy(&self.owner);
+        let mut selected = plan.field_plan().select_projected_fields(source, clocks)?;
+        self.filter_implicit_fields(source.logical(), &mut selected);
+        compare_projected(
+            self.http_request,
+            source,
+            target,
+            plan,
+            fields,
+            &selected,
+            clocks,
+        )
     }
 }
 
@@ -147,6 +190,7 @@ impl GlobalDocumentPolicy {
                 clock_independent: prepared.clock_independent,
                 json,
                 bytes,
+                http_request: self.http_request,
             }) as Box<dyn PreparedDocumentComparison>
         });
         DocumentPolicyPreparation {
@@ -184,6 +228,7 @@ struct PreparedFields {
     clock_independent: bool,
     json: Option<PreparedJson>,
     bytes: usize,
+    http_request: bool,
 }
 
 impl PreparedDocumentComparison for PreparedFields {
@@ -213,22 +258,7 @@ impl PreparedDocumentComparison for PreparedFields {
         fields: &[Field<'_>],
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
-        if self.json.is_some() {
-            return self.compare_projected(
-                &LogicalProjection::new(source)?,
-                target,
-                fields,
-                clocks,
-            );
-        }
-        global::compare_prepared_fields(
-            source,
-            target,
-            policy(&self.owner),
-            fields,
-            &self.fields,
-            clocks,
-        )
+        self.compare_projected(&LogicalProjection::new(source)?, target, fields, clocks)
     }
 
     fn compare_projected(
@@ -241,7 +271,8 @@ impl PreparedDocumentComparison for PreparedFields {
         if let Some(json) = &self.json {
             let base = crate::value_contract::execution_context();
             let auth =
-                traffic_policy_value::auth::Metadata::for_plan(base.metadata, policy(&self.owner));
+                traffic_policy_value::auth::Metadata::for_plan(base.metadata, policy(&self.owner))
+                    .with_empty_string_presence(self.http_request);
             let context = traffic_policy_execution::ExecutionContext {
                 metadata: auth.rules(),
                 ..base
@@ -256,12 +287,13 @@ impl PreparedDocumentComparison for PreparedFields {
                 clocks,
             ));
         }
-        global::compare_projected_fields(
+        compare_projected(
+            self.http_request,
             source,
             target,
             policy(&self.owner),
             fields,
-            Some(&self.fields),
+            &self.fields,
             clocks,
         )
     }
@@ -275,6 +307,33 @@ fn policy(owner: &RequestContracts) -> &crate::policy::CompiledJsonPolicy {
     owner
         .global_json()
         .expect("prepared global document policy")
+}
+
+fn compare_projected(
+    http_request: bool,
+    source: &LogicalProjection<'_>,
+    target: &Value,
+    plan: &crate::policy::CompiledJsonPolicy,
+    fields: &[Field<'_>],
+    selected: &[SelectedGlobalField],
+    clocks: AnchorClocks,
+) -> Result<Comparison> {
+    let base = crate::value_contract::execution_context();
+    let auth = traffic_policy_value::auth::Metadata::new(base.metadata, None)
+        .with_empty_string_presence(http_request);
+    let context = traffic_policy_execution::ExecutionContext {
+        metadata: auth.rules(),
+        ..base
+    };
+    traffic_policy_execution::global::compare_projected_fields(
+        &context,
+        source,
+        target,
+        plan,
+        fields,
+        Some(selected),
+        clocks,
+    )
 }
 
 fn retained_fields(fields: &[SelectedGlobalField], capacity: usize) -> Option<usize> {

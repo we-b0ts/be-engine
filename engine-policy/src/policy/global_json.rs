@@ -35,6 +35,8 @@ pub struct CompiledJsonPolicy {
     auth_inference_disabled: bool,
     #[serde(skip)]
     positional_identities: bool,
+    #[serde(skip)]
+    opaque_response_values: bool,
 }
 
 impl PartialEq for CompiledJsonPolicy {
@@ -45,6 +47,7 @@ impl PartialEq for CompiledJsonPolicy {
             && self.signatures == other.signatures
             && self.auth_inference_disabled == other.auth_inference_disabled
             && self.positional_identities == other.positional_identities
+            && self.opaque_response_values == other.opaque_response_values
     }
 }
 
@@ -98,6 +101,7 @@ impl JsonPolicy {
             )?,
             auth_inference_disabled: false,
             positional_identities: false,
+            opaque_response_values: false,
         })
     }
 }
@@ -136,8 +140,21 @@ impl CompiledJsonPolicy {
         self.positional_identities = true;
     }
 
+    pub fn use_opaque_response_values(&mut self) {
+        self.opaque_response_values = true;
+        self.signatures
+            .retain_explicit(self.fields.values().filter_map(|field| match field {
+                GlobalField::Jwt { signature } => Some(signature.as_str()),
+                _ => None,
+            }));
+    }
+
+    pub fn opaque_response_values(&self) -> bool {
+        self.opaque_response_values
+    }
+
     pub fn auth_matcher(&self) -> Option<traffic_policy_value::auth::Matcher> {
-        if self.auth_inference_disabled {
+        if self.auth_inference_disabled || self.opaque_response_values {
             None
         } else {
             self.signatures.auth_matcher()
@@ -159,6 +176,7 @@ impl CompiledJsonPolicy {
             selectors: self.selectors.clone(),
             auth_inference_disabled: self.auth_inference_disabled,
             positional_identities: self.positional_identities,
+            opaque_response_values: self.opaque_response_values,
         }
     }
 

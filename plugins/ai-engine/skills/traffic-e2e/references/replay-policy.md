@@ -139,6 +139,40 @@ in order. Use `brz-collections` in Target code to preserve Source iteration
 order. Native signature, derivation and causal contracts retain their own
 proof, scope and finite consumption.
 
+An explicit string identity may supply `patterns` as one regular expression
+or a list of alternatives. Each expression matches the entire string,
+including when that string is a URL. Replay applies the same Source-selected
+expression to the Target. Named captures participate as individual string IDs
+and can reuse known correspondences during delivery. Leave captures unnamed
+when they only constrain the shape.
+
+Use `{kind: identity}` under `api.<selector>.response.json` or
+`api.<selector>.response.headers` for an opaque output ID scoped to a
+recorded API. Replay compares the complete value. A signed token inside that
+value belongs to the Target's output verification. Incoming credential
+renewal retains its request signing declaration.
+
+Managed primary responses use positional IDs for unowned scalar outputs,
+including complete signed-looking strings. An explicitly authored response
+signature remains an assertion. In managed JSON responses, differences
+among missing fields, nulls and empty strings are collected as mandatory
+repair findings as the session continues. Their evidence identifies the
+first affected sequence and the individual locations for repair.
+Ordinary primary HTTP response headers and outgoing HTTP dependency request
+headers can also defer to repair. Managed outbound HTTP prefers exact matches.
+The normalized host, port, and HTTP method must match. Replay can infer
+strategies for changed path segments and query values when slash boundaries,
+query names, and repeated parameter counts match. Decoded request bodies can
+also infer strategies for changed values at aligned positions. Body structure,
+transport framing, and known signature checks still apply. These strategies
+go to Target review alongside the other inferred time and ID comparisons.
+
+Managed HTTP responses recognize DOCX from the Word package itself. Replay
+compares the decompressed parts and treats a changed standard RFC3339
+`dcterms:created` in `docProps/core.xml` as a relative time comparison.
+The accepted time strategy appears in the ordinary inference review. A
+declared response codec still selects its own comparison.
+
 ## Stateful And Source Effects
 
 Use root `http.headers` for explicit global header formats. Replay recognizes

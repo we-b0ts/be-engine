@@ -3,6 +3,8 @@ use crate::policy::native::*;
 use crate::policy::{Proof, TimeAnchor, TimeRelation, TimestampFormat};
 use serde_json::json;
 mod automatic;
+mod docx;
+mod response_identity;
 
 fn clocks() -> AnchorClocks {
     AnchorClocks {
@@ -53,6 +55,7 @@ fn repeated_complete_signed_tokens_cannot_split_even_when_each_signature_and_tim
     };
     let context = NativeResponseContext {
         header_jwt: vec![],
+        identities: Default::default(),
         generated: vec![],
         codec: Some(crate::policy::Codec::Json),
         codec_ids: vec![],
@@ -104,6 +107,7 @@ fn signed_native_tokens_compose_in_ordered_items_and_reject_reordering() {
     };
     let context = NativeResponseContext {
         header_jwt: vec![],
+        identities: Default::default(),
         generated: vec![],
         codec: Some(crate::policy::Codec::Json),
         codec_ids: vec![],
@@ -175,6 +179,7 @@ fn global_expiry_formats_compose_with_signed_jwt_companion_proofs() {
     };
     let context = NativeResponseContext {
         header_jwt: vec![],
+        identities: Default::default(),
         generated: vec![],
         codec: Some(crate::policy::Codec::Json),
         codec_ids: vec![],

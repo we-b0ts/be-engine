@@ -32,6 +32,10 @@ impl GlobalField {
         if matches!(self, Self::Exact) {
             return Ok(FieldContract::Exact);
         }
+        ensure!(
+            self.identity_patterns().is_empty(),
+            "identity patterns require a decoded document field"
+        );
         if let Self::Policy(definition) = self {
             let applies = match prepared {
                 Some(PreparedFieldFormat::Policy(policy)) => policy.applies(source, facts)?,
@@ -192,7 +196,7 @@ fn format_contracts(field: &GlobalField) -> Option<Vec<FieldContract>> {
         GlobalField::Time { formats } => {
             Some(formats.iter().map(GlobalTimeFormat::contract).collect())
         }
-        GlobalField::Identity { formats } => Some(
+        GlobalField::Identity { formats, patterns } if patterns.is_empty() => Some(
             formats
                 .iter()
                 .map(|format| FieldContract::Identity {

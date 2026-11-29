@@ -62,15 +62,26 @@ impl InferenceTrace {
         self.entries.is_empty() && !self.truncated
     }
 
+    pub fn used_ordinary_value_inference(&self) -> bool {
+        self.truncated
+            || self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.rule.as_str(), "builtin.identity" | "builtin.time"))
+    }
+
     pub fn record(&mut self, rule: &str, pointer: &str) {
         self.record_with_format(rule, pointer, None);
     }
 
-    pub(super) fn record_with_format(&mut self, rule: &str, pointer: &str, format: Option<String>) {
+    pub fn record_with_format(&mut self, rule: &str, pointer: &str, format: Option<String>) {
         if !rule.starts_with("builtin.") {
             return;
         }
-        if !label_valid(rule) || !label_valid(pointer) {
+        if !label_valid(rule)
+            || !label_valid(pointer)
+            || format.as_deref().is_some_and(|value| !label_valid(value))
+        {
             self.truncated = true;
             return;
         }

@@ -93,7 +93,7 @@ impl PreparedPair {
         let mut representation = None;
         for encoded in [&pair.source, &pair.target] {
             ensure!(
-                encoded.len() <= 64 * 1024 * 6 + 2,
+                encoded.len() <= super::MAX_STRING_BYTES * 6 + 2,
                 "identity scalar exceeds its bounded representation"
             );
             let value: Value = serde_json::from_str(encoded)
@@ -463,6 +463,17 @@ impl IdentityStore {
             .is_some_and(|(target, _)| target == pair.target))
     }
 
+    /// Read the complete Target representation of an already observed value.
+    pub fn observed_target<'a>(
+        &'a self,
+        scope: &IdentityScope,
+        source: &PreparedIdentityLookup,
+        preview: Option<&'a IdentityPreview>,
+    ) -> Option<&'a str> {
+        self.target(scope, &source.0, preview)
+            .map(|(_, encoded)| encoded)
+    }
+
     /// Recheck a previously validated delivery proposal against committed Session
     /// state. The producer has already validated the pairs as one proposal.
     pub fn prefetched_session_identity_is_current(&self, decision: &IdentityDecision) -> bool {
@@ -651,6 +662,21 @@ impl CommittedSessionDelivery {
                 scope: IdentityScope::Session,
                 pairs,
             },
+        ))
+    }
+}
+
+/// A complete string key prepared without imposing a legacy identity format.
+pub struct PreparedIdentityLookup(Fingerprint);
+
+impl PreparedIdentityLookup {
+    pub fn string(source: &str) -> Result<Self> {
+        ensure!(
+            source.len() <= super::MAX_STRING_BYTES,
+            "identity scalar exceeds its bounded representation"
+        );
+        Ok(Self(
+            Sha256::digest(serde_json::to_string(source)?.as_bytes()).into(),
         ))
     }
 }

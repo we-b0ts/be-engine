@@ -95,18 +95,20 @@ impl ApiProgress {
         }
     }
 
-    pub(super) fn finish(&mut self, exchange: Uuid) -> Result<()> {
+    pub(super) fn finish(&mut self, exchange: Uuid, verified: bool) -> Result<()> {
         if let Some(index) = self.in_flight.remove(&exchange) {
             let counts = &mut self.apis[index].1;
-            ensure!(
-                counts.verified < counts.recorded,
-                "matched more primary exchanges than were recorded"
-            );
-            counts.verified += 1;
-            self.cases_completed += 1;
-            if counts.verified == counts.recorded {
-                self.verified += 1;
+            if verified {
+                ensure!(
+                    counts.verified < counts.recorded,
+                    "matched more primary exchanges than were recorded"
+                );
+                counts.verified += 1;
+                if counts.verified == counts.recorded {
+                    self.verified += 1;
+                }
             }
+            self.cases_completed += 1;
         }
         Ok(())
     }
@@ -159,7 +161,7 @@ mod tests {
         let probe_id = progress
             .identify(&json!({"method":"GET", "uri":"/api/ready", "_session_probe":true}))?;
         progress.start(probe, probe_id);
-        progress.finish(probe)?;
+        progress.finish(probe, true)?;
         assert_eq!(progress.status().verified, 0);
         assert_eq!(progress.case_status().completed, 0);
 
@@ -174,14 +176,17 @@ mod tests {
             let api = progress.identify(&json!({"method":"GET", "uri":uri}))?;
             progress.start(id, api);
         }
-        progress.finish(second)?;
+        progress.finish(second, true)?;
         assert_eq!(progress.status().verified, 0);
         assert_eq!(progress.case_status().completed, 1);
-        progress.finish(second)?;
+        progress.finish(second, true)?;
         assert_eq!(progress.case_status().completed, 1);
-        progress.finish(first)?;
+        progress.finish(first, true)?;
         assert_eq!(progress.status().verified, 1);
         assert_eq!(progress.case_status().completed, 2);
+        progress.finish(current, false)?;
+        assert_eq!(progress.status().verified, 1);
+        assert_eq!(progress.case_status().completed, 3);
         let counts = progress.into_counts();
         assert_eq!(counts["GET /api/items/*"].recorded, 2);
         assert_eq!(counts["GET /api/items/*"].verified, 2);

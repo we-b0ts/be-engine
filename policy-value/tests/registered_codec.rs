@@ -215,6 +215,7 @@ fn scalar_formats_delegate_source_decoding_and_delivery_to_a_registered_codec() 
             prefix: "id_".into(),
             format: IdentityFormat::Decimal,
         }],
+        patterns: Vec::new(),
     };
     let source = scalar::decode_field(b"fixture=id_42", &field, &context)
         .unwrap()
@@ -282,6 +283,7 @@ fn scalar_codec_rendering_retains_original_tokens_and_numeric_identity_interpret
             prefix: String::new(),
             format: IdentityFormat::Hex(8),
         }],
+        patterns: Vec::new(),
     };
     let source = scalar::decode_field(b"12345678", &field, &context)
         .unwrap()

@@ -195,6 +195,10 @@ impl ProtocolMessage for MetadataRequest {
         self.raw.position_kind()
     }
 
+    fn position_operation(&self) -> &str {
+        self.raw.position_operation()
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
         let mut locations = self.raw.locate(selector)?;
         locations.retain(|location| self.projection.values.contains_key(location));
@@ -254,6 +258,10 @@ impl ProtocolMessage for TlsRequest {
 
     fn position_kind(&self) -> &'static str {
         self.raw.position_kind()
+    }
+
+    fn position_operation(&self) -> &str {
+        self.raw.position_operation()
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {

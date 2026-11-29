@@ -123,24 +123,37 @@ pub(super) fn attempt_action(
         let seq = mismatch_sequence(attempt);
         if (state == Passed || matches!(state, Running | Failed) && seq.is_some())
             && round.workflow.rejected_policy_strategies(attempt) == 0
-            && let Some(review) = PendingReview::load(&repo.root, attempt, state == Running)?
         {
-            let task = Task::policy_review(
-                &round.run_key,
-                &attempt.attempt_id,
-                seq,
-                json!({
-                    "evidence": review.evidence(),
-                    "inference_file": review.inference_file(),
-                    "reviewed_policy": repo.root.join(REVIEWED_POLICY_PATH),
-                    "pending_count": review.count(),
-                    "pending_indices": review.indices(),
-                    "truncated": review.truncated(),
-                    "ownership_required": round.ungrouped_apis() == 0
-                        && seq.is_some_and(|seq| round.workflow.failure_owner(seq).is_none()),
-                }),
-            );
-            return Ok(delegated_action(round, task, detail, state_label));
+            let review = PendingReview::load(&repo.root, attempt, state == Running)?;
+            let response_repairs = attempt.events.deferred_findings.as_ref();
+            let http_header_repairs = attempt.events.deferred_http_header_findings.as_ref();
+            let ownership_required = round.ungrouped_apis() == 0
+                && seq.is_some_and(|seq| round.workflow.failure_owner(seq).is_none());
+            if review.is_some()
+                || ownership_required
+                    && (response_repairs.is_some() || http_header_repairs.is_some())
+            {
+                let mut details = json!({
+                    "pending_count": 0,
+                    "ownership_required": ownership_required,
+                });
+                if let Some(review) = review {
+                    details["evidence"] = json!(review.evidence());
+                    details["inference_file"] = json!(review.inference_file());
+                    details["reviewed_policy"] = json!(repo.root.join(REVIEWED_POLICY_PATH));
+                    details["pending_count"] = json!(review.count());
+                    details["pending_indices"] = json!(review.indices());
+                    details["truncated"] = json!(review.truncated());
+                }
+                if let Some(repair) = response_repairs {
+                    details["response_repairs"] = json!(repair);
+                }
+                if let Some(repair) = http_header_repairs {
+                    details["http_header_repairs"] = json!(repair);
+                }
+                let task = Task::policy_review(&round.run_key, &attempt.attempt_id, seq, details);
+                return Ok(delegated_action(round, task, detail, state_label));
+            }
         }
     }
     if state != Running && round.ungrouped_apis() > 0 {
@@ -387,6 +400,14 @@ fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {
     if let Some(failure) = attempt.and_then(failure_view) {
         fields["failure"] = json!(failure);
     }
+    if let Some(repairs) = attempt.and_then(|attempt| attempt.events.deferred_findings.as_ref()) {
+        fields["response_repairs"] = json!(repairs);
+    }
+    if let Some(repairs) =
+        attempt.and_then(|attempt| attempt.events.deferred_http_header_findings.as_ref())
+    {
+        fields["http_header_repairs"] = json!(repairs);
+    }
     fields
 }
 
@@ -460,7 +481,10 @@ struct Expected<'a> {
 }
 
 pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {
-    mismatch(attempt).map(|(_, seq)| seq)
+    attempt
+        .events
+        .first_deferred_sequence()
+        .or_else(|| mismatch(attempt).map(|(_, seq)| seq))
 }
 
 fn mismatch(attempt: &E2eEventSessionResult) -> Option<(&Value, u64)> {

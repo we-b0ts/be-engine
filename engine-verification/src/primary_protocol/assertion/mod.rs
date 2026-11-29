@@ -7,7 +7,9 @@ pub mod native;
 mod unified;
 pub use headers::date::ResponseHeaderDateCandidate;
 mod interaction;
+mod json_optional;
 pub mod jwt;
+pub use json_optional::{OptionalDifference, OptionalState};
 mod model;
 pub mod time;
 pub use time::RequestTimes;
@@ -58,7 +60,16 @@ impl ResponseAssertionRuntime {
             .is_some()
     }
     pub fn load(policy: &Path) -> Result<Self> {
+        Self::from_policy(load_replay_policy(policy)?)
+    }
+
+    pub fn load_for_session(policy: &Path) -> Result<Self> {
         let mut policy = load_replay_policy(policy)?;
+        policy.use_opaque_response_values();
+        Self::from_policy(policy)
+    }
+
+    fn from_policy(mut policy: LoadedReplayPolicy) -> Result<Self> {
         policy.enable_positional_identities();
         policy.prepare_signatures()?;
         Ok(Self { policy })

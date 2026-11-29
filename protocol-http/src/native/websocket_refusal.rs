@@ -93,6 +93,10 @@ impl ProtocolMessage for WebSocketOffer {
         self.request.position_kind()
     }
 
+    fn position_operation(&self) -> &str {
+        self.request.position_operation()
+    }
+
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         self.alternative
             .as_deref()

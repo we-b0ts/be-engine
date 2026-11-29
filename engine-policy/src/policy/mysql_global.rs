@@ -42,6 +42,10 @@ impl MysqlPolicy {
                 );
                 field.validate()?;
                 ensure!(
+                    field.identity_patterns().is_empty(),
+                    "identity patterns require a decoded document field"
+                );
+                ensure!(
                     matches!(
                         field,
                         GlobalField::Policy(_)

@@ -6,7 +6,9 @@ use super::model::{ResponseAssertionCaseReport, ResponseDifference, ResponseDiff
 use crate::http::response_headers::{STANDARD_RESPONSE_HEADERS, X_REQUEST_ID};
 use crate::protocols::recording::events::HeaderMapSnapshot;
 pub mod date;
+mod deferred;
 mod global;
+pub(super) use deferred::defer_ordinary;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeaderJwtCandidate {
@@ -23,9 +25,17 @@ pub(super) fn compare_with_rules(
     rules: &crate::policy::runtime::response_headers::ResponseHeaderRules,
     global: Option<&crate::policy::HttpPolicy>,
     clocks: crate::value_contract::json::AnchorClocks,
+    is_opaque: impl Fn(&str) -> bool,
     report: &mut ResponseAssertionCaseReport,
 ) -> Result<()> {
-    compare_standard_headers(expected, actual, expected_request, actual_request, report)?;
+    compare_standard_headers_with_opaque(
+        expected,
+        actual,
+        expected_request,
+        actual_request,
+        is_opaque,
+        report,
+    )?;
     if let Some(global) = global {
         self::global::compare(expected, actual, global, clocks, report)?;
     }
@@ -77,11 +87,30 @@ pub(super) fn compare_with_rules(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn compare_standard_headers(
     expected: Option<&HeaderMapSnapshot>,
     actual: Option<&HeaderMapSnapshot>,
     expected_request: Option<&HeaderMapSnapshot>,
     actual_request: Option<&HeaderMapSnapshot>,
+    report: &mut ResponseAssertionCaseReport,
+) -> Result<()> {
+    compare_standard_headers_with_opaque(
+        expected,
+        actual,
+        expected_request,
+        actual_request,
+        |_| false,
+        report,
+    )
+}
+
+fn compare_standard_headers_with_opaque(
+    expected: Option<&HeaderMapSnapshot>,
+    actual: Option<&HeaderMapSnapshot>,
+    expected_request: Option<&HeaderMapSnapshot>,
+    actual_request: Option<&HeaderMapSnapshot>,
+    is_opaque: impl Fn(&str) -> bool,
     report: &mut ResponseAssertionCaseReport,
 ) -> Result<()> {
     let (Some(expected), Some(actual)) = (expected, actual) else {
@@ -117,19 +146,21 @@ pub(super) fn compare_standard_headers(
                 ensure_values_available(name, expected, "expected")?;
                 ensure_values_available(name, actual, "actual")?;
                 if canonical_values(name, expected) != canonical_values(name, actual) {
-                    if expected
-                        .iter()
-                        .chain(actual)
-                        .any(|value| crate::ResponseJwtRule::is_candidate(value))
-                    {
-                        report.header_jwt_candidates.push(HeaderJwtCandidate {
-                            header: name.into(),
-                            jwt_candidate: true,
-                        });
+                    if !is_opaque(name) {
+                        if expected
+                            .iter()
+                            .chain(actual)
+                            .any(|value| crate::ResponseJwtRule::is_candidate(value))
+                        {
+                            report.header_jwt_candidates.push(HeaderJwtCandidate {
+                                header: name.into(),
+                                jwt_candidate: true,
+                            });
+                        }
+                        report
+                            .header_date_candidates
+                            .extend(date::candidates(name, expected, actual));
                     }
-                    report
-                        .header_date_candidates
-                        .extend(date::candidates(name, expected, actual));
                     report.differences.push(ResponseDifference::header(
                         name,
                         ResponseDifferenceKind::HeaderValueMismatch,

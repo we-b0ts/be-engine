@@ -3639,6 +3639,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2",

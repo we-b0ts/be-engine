@@ -6,7 +6,14 @@ use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use traffic_protocol::message::{ProjectedMessage, ProjectedValue, ProtocolMessage};
+mod request_alignment;
+mod request_integrity;
 mod response;
+pub use request_alignment::{align_managed_request, managed_request_candidate_structure};
+pub(crate) use request_integrity::is_request_integrity_header;
+pub use request_integrity::{
+    has_presigned_query_marker, header_signature_covers_uri, request_integrity,
+};
 pub use response::ResponseMessage;
 pub(crate) use response::{CHUNKED_HEADER, StreamResponse};
 
@@ -154,6 +161,10 @@ impl ProtocolMessage for RequestMessage {
 
     fn position_kind(&self) -> &'static str {
         "http.request"
+    }
+
+    fn position_operation(&self) -> &str {
+        &self.method
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {

@@ -1,4 +1,5 @@
 //! One frozen timeline for dependency providers and the primary input driver.
+mod http_header_findings;
 mod locations;
 pub(super) mod prefetch;
 pub(super) mod streaming;
@@ -26,6 +27,8 @@ pub(super) struct Session {
     pub(super) prefetch: Option<Arc<prefetch::Responses>>,
     pub(super) stream_task: Option<tokio::task::AbortHandle>,
     first_failure: Option<Failure>,
+    first_deferred_response: Option<u64>,
+    http_header_findings: Option<http_header_findings::Findings>,
     pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
 }
 
@@ -42,6 +45,10 @@ pub(super) struct Report {
     #[serde(flatten)]
     progress: SequenceProgress,
     failure: Option<Failure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_deferred_response: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deferred_http_header_findings: Option<http_header_findings::Summary>,
 }
 
 impl Report {
@@ -62,8 +69,35 @@ impl Session {
             prefetch: None,
             stream_task: None,
             first_failure: None,
+            first_deferred_response: None,
+            http_header_findings: None,
             policy_inferences: Default::default(),
         }
+    }
+
+    pub(super) async fn prepare_http_header_findings(&mut self, report: &Path) -> Result<()> {
+        self.http_header_findings = Some(http_header_findings::Findings::prepare(report).await?);
+        Ok(())
+    }
+
+    pub(super) fn record_http_header_findings(
+        &mut self,
+        sequence: u64,
+        headers: &[String],
+        target_observation_id: Option<Uuid>,
+    ) -> Result<()> {
+        self.http_header_findings
+            .as_mut()
+            .context("HTTP header repair evidence is not initialized")?
+            .record(sequence, headers, target_observation_id)
+    }
+
+    fn http_header_summary(&self) -> Option<&http_header_findings::Summary> {
+        self.http_header_findings.as_ref()?.summary.as_ref()
+    }
+
+    pub(super) fn has_deferred_findings(&self) -> bool {
+        self.first_deferred_response.is_some() || self.http_header_summary().is_some()
     }
 
     pub(super) fn report(&self) -> Report {
@@ -76,7 +110,12 @@ impl Session {
                 reason: "recorded dependency delivery or termination failed".into(),
             })
         });
-        Report { progress, failure }
+        Report {
+            progress,
+            failure,
+            first_deferred_response: self.first_deferred_response,
+            deferred_http_header_findings: self.http_header_summary().cloned(),
+        }
     }
 
     pub(super) fn fail(&mut self, sequence: Option<u64>, observation: Option<Uuid>, reason: &str) {
@@ -279,6 +318,11 @@ async fn control_result<P: ReplayProtocolSet>(
         );
     }
     if request.command == "session_commit" {
+        let deferred = match request.parameters.get("deferred_response") {
+            None => false,
+            Some(traffic_value::Value::Bool(deferred)) => *deferred,
+            _ => anyhow::bail!("deferred_response must be a boolean"),
+        };
         let inferences = request
             .parameters
             .get("policy_inferences")
@@ -295,7 +339,7 @@ async fn control_result<P: ReplayProtocolSet>(
             )
             .transpose()?;
         let pairs = request.parameters.get("identity_pairs");
-        let committed = if pairs.is_some() || inferences.is_some() {
+        let committed = if pairs.is_some() || inferences.is_some() || deferred {
             // The driver already asserted the complete response and its formats.
             let pairs: Vec<IdentityPair> = pairs
                 .map(|pairs| serde_json::from_value(serde_json::to_value(pairs)?))
@@ -304,8 +348,12 @@ async fn control_result<P: ReplayProtocolSet>(
             crate::value_contract::response_constraints::validate_pair_count(&pairs)?;
             session.runtime.commit_driver_with(sequence, |event| {
                 ensure!(
-                    event.kind == EventKind::PrimaryResponseEnd,
-                    "response value observations require a primary response end"
+                    event.kind == EventKind::PrimaryResponseEnd
+                        || (event.kind == EventKind::PrimaryResponseHeaders
+                            && deferred
+                            && pairs.is_empty()
+                            && inferences.is_none()),
+                    "response value observations require a response end or deferred headers"
                 );
                 if !pairs.is_empty() {
                     native.commit_session_response_identities(&pairs)?;
@@ -317,6 +365,9 @@ async fn control_result<P: ReplayProtocolSet>(
         };
         match committed {
             Ok(()) => {
+                if deferred {
+                    session.first_deferred_response.get_or_insert(sequence);
+                }
                 if let Some(mut trace) = inferences {
                     trace.scope(None, Some("primary_response"), Some(sequence));
                     session.policy_inferences.merge(trace);

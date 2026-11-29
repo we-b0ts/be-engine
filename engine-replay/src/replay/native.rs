@@ -470,6 +470,8 @@ impl Inventory {
             .providers
             .bindings()
             .for_protocol(exchange.reference.protocol());
+        let http = matches!(exchange.reference.protocol(), "http" | "https");
+        let managed_http_request = http && self.event_session;
         let (request_bindings, request_policy, infer_unclaimed) =
             match contracts.native_request_bindings(exchange)? {
                 Some(bindings) => (bindings, None, false),
@@ -479,7 +481,12 @@ impl Inventory {
                         bindings.extend(contracts.additional_request_bindings(request)?);
                         bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
                     }
-                    (bindings, contracts.document_policy(clocks), true)
+                    let document = if managed_http_request {
+                        contracts.managed_http_request_document_policy(clocks)
+                    } else {
+                        contracts.document_policy(clocks)
+                    };
+                    (bindings, document, true)
                 }
             };
         let response = exchange
@@ -490,19 +497,48 @@ impl Inventory {
         let prepared_request = exchange
             .request()
             .map(|request| -> Result<_> {
-                let prepared = crate::value_extensions::prepare_message_with_policy(
+                let mut prepared = crate::value_extensions::prepare_message_with_policy(
                     request,
                     &request_bindings,
                     request_policy,
                 )?;
+                if managed_http_request {
+                    use traffic_protocol_http::{
+                        headers::deferred_request_header_name,
+                        message::{
+                            align_managed_request, managed_request_candidate_structure,
+                            request_integrity,
+                        },
+                    };
+                    prepared = prepared
+                        .with_position_scope(
+                            request.position_operation(),
+                            format!("[{}]:{}", exchange.endpoint.host, exchange.endpoint.port),
+                        )
+                        .with_deferred_request_headers(
+                            managed_request_candidate_structure,
+                            deferred_request_header_name,
+                        )
+                        .with_request_location_alignment(align_managed_request)
+                        .with_request_integrity(request_integrity);
+                }
                 if !infer_unclaimed {
                     return Ok(prepared);
                 }
                 let prepared = prepared.with_cache_key(request, &exchange.endpoint)?;
-                if matches!(exchange.reference.protocol(), "http" | "https") {
-                    Ok(prepared.with_request_fallback(http_request_auth::Fallback(
+                if http {
+                    let fallback = http_request_auth::Fallback::new(
                         contracts.native_request_auth().unwrap_or_default(),
-                    )))
+                    );
+                    let fallback = if managed_http_request {
+                        fallback.with_inferred_uri_values(
+                            &exchange.endpoint,
+                            contracts.document_policy(clocks),
+                        )
+                    } else {
+                        fallback
+                    };
+                    Ok(prepared.with_request_fallback(fallback))
                 } else {
                     Ok(prepared)
                 }

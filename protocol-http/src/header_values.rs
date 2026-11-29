@@ -7,6 +7,25 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub type HeaderSnapshot = BTreeMap<String, Vec<String>>;
 
+pub fn is_framing_or_integrity(header: &hyper::header::HeaderName) -> bool {
+    matches!(
+        header.as_str(),
+        "content-length" | "transfer-encoding" | "connection" | "trailer" | "content-encoding"
+    ) || is_integrity_header(header.as_str())
+}
+
+pub(crate) fn is_integrity_header(name: &str) -> bool {
+    matches!(
+        name,
+        "content-md5"
+            | "digest"
+            | "content-digest"
+            | "repr-digest"
+            | "signature"
+            | "signature-input"
+    )
+}
+
 pub fn canonical(headers: &HeaderSnapshot) -> Result<HeaderSnapshot> {
     let mut result = BTreeMap::new();
     for (name, values) in headers {

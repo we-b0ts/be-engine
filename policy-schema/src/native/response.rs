@@ -11,10 +11,18 @@ impl super::NativeEffect {
     pub fn is_response_body(&self) -> bool {
         match self {
             Self::ResponseGenerated(_) | Self::ResponseBody(_) => true,
+            Self::ResponseIdentity(ResponseIdentityEffect::Json { .. }) => true,
             Self::ResponseJwt(effect) => effect.location.is_none(),
             _ => false,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "carrier", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResponseIdentityEffect {
+    Json { pointer: String },
+    Header { header: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

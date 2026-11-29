@@ -4,7 +4,46 @@ use std::{borrow::Cow, collections::BTreeSet};
 use serde_json::Value;
 use traffic_contract::compare::{AnchorClocks, LeafContext, LeafObservations};
 
-use super::Matcher;
+use super::{Matcher, authorization, jwt_candidate};
+
+pub(super) fn signed_query_candidate(raw: &str, has_keys: bool) -> bool {
+    if raw.len() > 16_384 || !has_url_prefix(raw) {
+        return false;
+    }
+    let head = raw.split_once('#').map_or(raw, |(head, _)| head);
+    let Some((_, query)) = head.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|member| {
+        let Some((name, value)) = member.split_once('=') else {
+            return false;
+        };
+        if matches!(name, "X-Amz-Algorithm" | "X-Amz-Signature")
+            || name.contains('%')
+                && decoded_parameter(name).is_some_and(|name| {
+                    matches!(name.as_ref(), "X-Amz-Algorithm" | "X-Amz-Signature")
+                })
+        {
+            return true;
+        }
+        let token_candidate = |value: &str| {
+            let (scheme, token) = authorization(value);
+            !scheme.is_empty()
+                || token.starts_with("eyJ") && token.splitn(3, '.').count() == 3
+                || has_keys && jwt_candidate(token)
+        };
+        token_candidate(value)
+            || value.contains('%')
+                && decoded_parameter(value).is_some_and(|value| token_candidate(&value))
+    })
+}
+
+fn has_url_prefix(raw: &str) -> bool {
+    raw.starts_with('/')
+        || ["http://", "https://", "ws://", "wss://"]
+            .iter()
+            .any(|scheme| raw.starts_with(scheme))
+}
 
 pub(super) fn compare(
     matcher: &Matcher,
@@ -67,7 +106,7 @@ struct Query<'a> {
 impl<'a> Query<'a> {
     fn parse(raw: &'a str) -> Option<Self> {
         if raw.len() > 16_384
-            || !(raw.starts_with('/') || raw.starts_with("http"))
+            || !has_url_prefix(raw)
             || raw.bytes().any(|byte| byte.is_ascii_control())
         {
             return None;
@@ -78,7 +117,7 @@ impl<'a> Query<'a> {
         let (prefix, query) = head.split_once('?')?;
         if !prefix.starts_with('/') || prefix.starts_with("//") {
             let url = ::url::Url::parse(raw).ok()?;
-            if !matches!(url.scheme(), "http" | "https")
+            if !matches!(url.scheme(), "http" | "https" | "ws" | "wss")
                 || url.host().is_none()
                 || !url.username().is_empty()
                 || url.password().is_some()
@@ -152,10 +191,14 @@ fn compare_presigned(
 }
 
 pub(super) fn decoded_parameter(raw: &str) -> Option<Cow<'_, str>> {
+    decode_uri_component(raw, true)
+}
+
+pub fn decode_uri_component(raw: &str, query_parameter: bool) -> Option<Cow<'_, str>> {
     if !raw
         .as_bytes()
         .iter()
-        .any(|byte| matches!(byte, b'+' | b'%'))
+        .any(|&byte| byte == b'%' || query_parameter && byte == b'+')
     {
         return Some(Cow::Borrowed(raw));
     }
@@ -164,7 +207,7 @@ pub(super) fn decoded_parameter(raw: &str) -> Option<Cow<'_, str>> {
     while let Some((&byte, rest)) = remaining.split_first() {
         remaining = rest;
         match byte {
-            b'+' => output.push(b' '),
+            b'+' if query_parameter => output.push(b' '),
             b'%' => {
                 let (encoded, rest) = rest.split_at_checked(2)?;
                 output.push(u8::from_str_radix(std::str::from_utf8(encoded).ok()?, 16).ok()?);

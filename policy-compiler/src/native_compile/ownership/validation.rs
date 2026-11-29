@@ -117,6 +117,9 @@ fn validate_body_codecs(
                 .value_codec(context.codecs)?
                 .map(|codec| (Surface::ApiResponse, codec)),
             crate::NativeEffect::ResponseGenerated(_) => Some((Surface::ApiResponse, Codec::Json)),
+            crate::NativeEffect::ResponseIdentity(ResponseIdentityEffect::Json { .. }) => {
+                Some((Surface::ApiResponse, Codec::Json))
+            }
             crate::NativeEffect::ResponseJwt(effect) if effect.location.is_none() => {
                 Some((Surface::ApiResponse, Codec::Json))
             }

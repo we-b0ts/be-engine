@@ -9,7 +9,10 @@ use std::{
 };
 use traffic_contract::{
     compare::{AnchorClocks, Comparison},
-    identity::{IdentityDecision, IdentityPair, IdentityPreview, IdentityScope, IdentityStore},
+    identity::{
+        IdentityDecision, IdentityPair, IdentityPreview, IdentityScope, IdentityStore,
+        PreparedIdentityLookup,
+    },
     time::ClockPair,
 };
 use traffic_policy_value::identity::IdentityDelivery;
@@ -109,6 +112,32 @@ impl ValueState {
                 pair,
                 self.identity_preview.as_deref(),
             )
+    }
+
+    pub fn observed_strings<'a>(
+        &self,
+        scope: &str,
+        values: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<Option<String>>> {
+        let keys = values
+            .into_iter()
+            .map(PreparedIdentityLookup::string)
+            .collect::<Result<Vec<_>>>()?;
+        let scope = self.identity_scope(scope);
+        let encoded = {
+            let identities = self.identities.lock().expect("identity contracts");
+            keys.iter()
+                .map(|key| {
+                    identities
+                        .observed_target(&scope, key, self.identity_preview.as_deref())
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>()
+        };
+        encoded
+            .into_iter()
+            .map(|value| Ok(value.as_deref().map(serde_json::from_str).transpose()?))
+            .collect()
     }
 
     pub fn commit(&self, decision: IdentityDecision) -> Result<()> {

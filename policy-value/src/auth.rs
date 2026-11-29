@@ -14,6 +14,7 @@ use traffic_jwt::{
 
 mod paths;
 mod url;
+pub use url::decode_uri_component;
 
 pub const RULE_ID: &str = "builtin.auth";
 
@@ -21,6 +22,8 @@ pub struct Metadata<'a> {
     base: &'a dyn RuleMetadata,
     matcher: Option<Matcher>,
     positional_identities: bool,
+    opaque_response_values: bool,
+    preserve_empty_string_presence: bool,
 }
 
 impl<'a> Metadata<'a> {
@@ -29,6 +32,8 @@ impl<'a> Metadata<'a> {
             base,
             matcher,
             positional_identities: false,
+            opaque_response_values: false,
+            preserve_empty_string_presence: false,
         }
     }
 
@@ -37,6 +42,8 @@ impl<'a> Metadata<'a> {
             base,
             matcher: plan.auth_matcher(),
             positional_identities: plan.infers_positional_identities(),
+            opaque_response_values: plan.uses_opaque_response_values(),
+            preserve_empty_string_presence: false,
         }
     }
 
@@ -45,8 +52,16 @@ impl<'a> Metadata<'a> {
         self
     }
 
+    pub fn with_empty_string_presence(mut self, enabled: bool) -> Self {
+        self.preserve_empty_string_presence = enabled;
+        self
+    }
+
     pub fn rules(&self) -> &dyn RuleMetadata {
-        if self.matcher.is_some() || self.positional_identities {
+        if self.matcher.is_some()
+            || self.positional_identities
+            || self.preserve_empty_string_presence
+        {
             self
         } else {
             self.base
@@ -67,15 +82,16 @@ impl RuleMetadata for Metadata<'_> {
     fn infers_positional_identities(&self) -> bool {
         self.positional_identities
     }
+    fn preserves_empty_string_presence(&self) -> bool {
+        self.opaque_response_values
+            || self.preserve_empty_string_presence
+            || self.base.preserves_empty_string_presence()
+    }
     fn requires_unselected_text_authentication(&self, value: &str) -> bool {
-        let (scheme, token) = authorization(value);
-        !scheme.is_empty()
-            || value.starts_with("AWS4-HMAC-SHA256 ")
-            || token.starts_with("eyJ") && jwt_candidate(token)
-            || self
-                .matcher
-                .as_ref()
-                .is_some_and(|matcher| matcher.may_recognize_value(value))
+        if self.opaque_response_values {
+            return false;
+        }
+        authentication_candidate(value, self.matcher.as_ref())
     }
 
     fn compare_unselected_text(
@@ -147,13 +163,11 @@ impl Matcher {
 
     pub fn may_recognize_value(&self, source: &str) -> bool {
         self.jwt.is_some() && jwt_candidate(authorization(source).1)
-            || source.len() <= 16_384
-                && (source.starts_with('/') || source.starts_with("http"))
-                && if self.jwt.is_some() {
-                    source.contains('?')
-                } else {
-                    source.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256")
-                }
+            || url::signed_query_candidate(source, self.jwt.is_some())
+    }
+
+    pub fn requires_authentication(&self, value: &str) -> bool {
+        authentication_candidate(value, Some(self))
     }
 
     pub fn compare(
@@ -188,11 +202,7 @@ impl Matcher {
                         return self.jwt(token, target, clocks);
                     }
                 }
-                if source.len() > 16_384 || !(source.starts_with('/') || source.starts_with("http"))
-                {
-                    return None;
-                }
-                if self.jwt.is_none() && !source.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256") {
+                if !url::signed_query_candidate(source, self.jwt.is_some()) {
                     return None;
                 }
                 url::compare(self, source, target, clocks)
@@ -248,6 +258,17 @@ impl Matcher {
         }
         Some(observations)
     }
+}
+
+fn authentication_candidate(value: &str, matcher: Option<&Matcher>) -> bool {
+    let (scheme, token) = authorization(value);
+    !scheme.is_empty()
+        || value.starts_with("AWS4-HMAC-SHA256 ")
+        || token.starts_with("eyJ") && token.splitn(3, '.').count() == 3
+        || matcher.map_or_else(
+            || url::signed_query_candidate(value, false),
+            |matcher| matcher.may_recognize_value(value),
+        )
 }
 
 impl Keyring {

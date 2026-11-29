@@ -1,5 +1,5 @@
 use super::*;
-use crate::E2eEventSessionProgress;
+use crate::{E2eEventSessionDeferredFindings, E2eEventSessionProgress};
 
 #[test]
 fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
@@ -48,6 +48,12 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
         matched: 2,
         total: Some(3),
         last_sequence: Some(5),
+        deferred_findings: Some(E2eEventSessionDeferredFindings {
+            first_sequence: 4,
+            count: 2,
+            retained: 1,
+            evidence: first_dir.join("deferred-response-findings.jsonl"),
+        }),
         ..Default::default()
     };
     result.phase = E2eEventSessionPhase::Replaying;
@@ -73,7 +79,7 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     );
     assert_eq!(progress.apis, result.apis);
     assert_eq!(progress.cases, result.cases);
-    assert_eq!(current.attempt.unwrap().events.last_sequence, Some(5));
+    assert_eq!(current.attempt.unwrap().events, result.events);
     assert_eq!(
         status_e2e_event_session(&target, &other_recording, Some(run_key), None)?.state,
         E2eEventSessionState::NotStarted
@@ -81,7 +87,12 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
 
     result.error = Some("Target request differed".into());
     finish(&first_dir, &result)?;
-    assert_eq!(status(None)?.state, E2eEventSessionState::Failed);
+    let final_status = status(None)?;
+    assert_eq!(final_status.state, E2eEventSessionState::Failed);
+    assert_eq!(
+        final_status.attempt.unwrap().events.deferred_findings,
+        result.events.deferred_findings
+    );
     drop(running);
     assert_eq!(status(None)?.attempt.unwrap().engine_revision, None);
     store::write_yaml(

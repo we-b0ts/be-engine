@@ -225,6 +225,17 @@ pub fn native_field_claims(rule: &NativeRule) -> Vec<NativeFieldClaim> {
             }
             operation_override.set(None);
         }
+        NativeEffect::ResponseIdentity(effect) => match effect {
+            ResponseIdentityEffect::Json { pointer } => {
+                add(S::ApiResponse, L::Body, json(pointer), false)
+            }
+            ResponseIdentityEffect::Header { header } => add(
+                S::ApiResponse,
+                L::Header(header.to_ascii_lowercase()),
+                OwnedLocation::Scalar,
+                false,
+            ),
+        },
         NativeEffect::ResponseJwt(effect) => {
             if let Some(location) = &effect.location {
                 add(

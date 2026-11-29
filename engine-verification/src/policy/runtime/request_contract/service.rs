@@ -100,6 +100,16 @@ impl ValueRuleHost for RequestContracts {
             )) as Arc<dyn traffic_policy_value::DocumentPolicy>
         })
     }
+    fn managed_http_request_document_policy(
+        &self,
+        clocks: AnchorClocks,
+    ) -> Option<Arc<dyn traffic_policy_value::DocumentPolicy>> {
+        self.global_json().map(|_| {
+            Arc::new(
+                document_policy::GlobalDocumentPolicy::new(self.clone(), clocks).for_http_request(),
+            ) as Arc<dyn traffic_policy_value::DocumentPolicy>
+        })
+    }
     fn native_request_bindings(
         &self,
         exchange: &traffic_protocol::connection::RecordedExchange,

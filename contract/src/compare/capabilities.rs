@@ -16,6 +16,10 @@ pub trait RuleMetadata {
     fn infers_positional_identities(&self) -> bool {
         false
     }
+
+    fn preserves_empty_string_presence(&self) -> bool {
+        false
+    }
     fn requires_unselected_text_authentication(&self, _value: &str) -> bool {
         false
     }

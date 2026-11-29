@@ -193,9 +193,8 @@ impl Response {
         Ok(())
     }
 
-    pub(super) fn verify_headers(&self, verification: Verification<'_>) -> Result<()> {
-        self.assert(verification, true)?;
-        Ok(())
+    pub(super) fn verify_headers(&self, verification: Verification<'_>) -> Result<Vec<String>> {
+        Ok(self.assert(verification, true)?.deferred_header_differences)
     }
 
     pub(super) fn verify(mut self, verification: Verification<'_>) -> Result<ResponseValues> {
@@ -261,6 +260,8 @@ impl Response {
         Ok(ResponseValues {
             identities: proof.identity_pairs,
             inferences: proof.inferences,
+            deferred_optional_differences: proof.deferred_optional_differences,
+            deferred_header_differences: proof.deferred_header_differences,
         })
     }
 }

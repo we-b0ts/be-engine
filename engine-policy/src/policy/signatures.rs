@@ -92,6 +92,16 @@ impl SignatureRegistry {
         self.definitions.is_empty()
     }
 
+    pub(crate) fn retain_explicit<'a>(&mut self, required: impl Iterator<Item = &'a str>) {
+        let required = required.collect::<BTreeSet<_>>();
+        let previous = self.definitions.len();
+        self.definitions
+            .retain(|name, _| required.contains(name.as_str()));
+        if self.definitions.len() != previous {
+            self.prepared = Arc::default();
+        }
+    }
+
     pub fn needs_prepare(&self) -> bool {
         !self.is_empty() && self.prepared.get().is_none()
     }

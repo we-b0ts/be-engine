@@ -21,6 +21,10 @@ time:
   epoch_window_days: 120
 ```
 
+For managed HTTP responses, a recognized DOCX can infer the standard creation
+timestamp from `docProps/core.xml#dcterms:created`. Review that time as a
+separate strategy. Other document content remains exact.
+
 Once explicit rules, time and recognized signatures have been checked, Replay
 records the correspondence for other aligned scalar values, including the
 first observation. JSON uses a concrete JSON Pointer. Typed Protobuf uses
@@ -49,6 +53,43 @@ stays local.
 Use `{kind: exact}` in the checked-in `policy.yaml` for any path that must
 remain equal and submit the correction through `plan` and `apply`. Use an
 explicit declaration for cross-position translation or a custom signature.
+
+For a string that needs a format constraint, including a complete URL, use
+`kind: identity` with a whole-value regular expression in `patterns`. A list
+can describe alternative forms. Only add a named capture when its matched
+substring needs to participate in another ID correspondence. For example:
+
+```yaml
+json:
+  fields:
+    /url:
+      kind: identity
+      patterns: ['wss://example\.test/sessions/(?P<session_id>[^/?]+)']
+```
+
+Replay selects the expression from the Source value, applies the same
+expression to the Target value and observes the complete ID and its named
+captures. Source values outside those forms use ordinary value comparison.
+Signature-specific verification and renewal use their signing profiles.
+
+An API response can declare an opaque output ID at a JSON Pointer or a
+header. Use this when the Target validates the meaning of the output and
+Replay only needs its whole-value correspondence. For example:
+
+```yaml
+api:
+  GET /downloads/*:
+    response:
+      json:
+        /downloadUrl: {kind: identity}
+      headers:
+        location: {kind: identity}
+```
+
+These positions compare the selected response values as complete strings,
+including strings that contain a signed token. Incoming request renewal
+uses the separate request signing declaration. During review, check the
+Target's generation and use of the output ID.
 
 The implementer uses the assigned sequences and [evidence queries](session-regression.md#diagnose-the-first-failure)
 to read the Source event, dependency admission, and authenticated Target

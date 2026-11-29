@@ -68,7 +68,7 @@ impl Selection {
         match self {
             Self::Comparison => true,
             Self::Delivery => !Self::protocol_owned(field),
-            Self::Identity => field.is_identity(),
+            Self::Identity => field.is_identity() && field.identity_patterns().is_empty(),
         }
     }
 
@@ -76,7 +76,7 @@ impl Selection {
         matches!(
             field,
             GlobalField::Url { .. } | GlobalField::Template { .. } | GlobalField::Jwt { .. }
-        )
+        ) || !field.identity_patterns().is_empty()
     }
 }
 
@@ -288,7 +288,10 @@ impl<'a> FieldPlan<'a> {
         matches: impl Iterator<Item = (&'matches str, &'matches str)>,
     ) -> Result<Vec<(String, FieldContract)>> {
         let mut matches = matches
-            .filter(|(pattern, _)| self.fields[*pattern].is_identity())
+            .filter(|(pattern, _)| {
+                let field = &self.fields[*pattern];
+                field.is_identity() && field.identity_patterns().is_empty()
+            })
             .collect::<Vec<_>>();
         // Comparison fields are sorted by concrete pointer. Delivery retains
         // declaration order and numeric position within each wildcard array.
@@ -430,7 +433,13 @@ impl<'a> FieldPlan<'a> {
                 };
                 contract
             } else if Selection::protocol_owned(field) {
-                protocol_owned(pattern, pointer);
+                let patterns = field.identity_patterns();
+                if patterns.is_empty()
+                    || super::IdentityPattern::applies(patterns, value.text())
+                        .with_context(|| format!("global JSON field {pointer:?}"))?
+                {
+                    protocol_owned(pattern, pointer);
+                }
                 return Ok(());
             } else {
                 self.select_field(pattern, field, pointer, value, source_clock, &mut facts)?
@@ -531,11 +540,16 @@ impl<'a> FieldPlan<'a> {
 }
 
 trait FieldValue: SelectorValue {
+    fn text(&self) -> Option<&str>;
     fn logical(&self) -> Result<Cow<'_, LogicalValue>>;
     fn jwt_identity(&self) -> Option<FieldContract>;
 }
 
 impl FieldValue for Value {
+    fn text(&self) -> Option<&str> {
+        self.as_str()
+    }
+
     fn logical(&self) -> Result<Cow<'_, LogicalValue>> {
         Ok(Cow::Owned(LogicalValue::deserialize(self)?))
     }
@@ -555,6 +569,10 @@ impl FieldValue for Value {
 }
 
 impl FieldValue for LogicalValue {
+    fn text(&self) -> Option<&str> {
+        self.as_str()
+    }
+
     fn logical(&self) -> Result<Cow<'_, LogicalValue>> {
         Ok(Cow::Borrowed(self))
     }

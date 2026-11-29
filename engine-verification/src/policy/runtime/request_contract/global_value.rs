@@ -8,6 +8,7 @@ use crate::value_contract::{
 };
 use std::borrow::Cow;
 use traffic_policy_value::fields::{GlobalField, GlobalUrlFormat, MatchedFormatField};
+mod identity_patterns;
 #[cfg(test)]
 mod signature_tests;
 #[cfg(test)]
@@ -329,6 +330,22 @@ impl RequestContracts {
                     .to_mut()
                     .pointer_mut(&pointer)
                     .context("global template delivery field disappeared")? = rebuilt;
+                pointers.push(pointer);
+            }
+        }
+        let patterned = match native {
+            Some(native) => identity_patterns::selected_at_matches(global, source, native)?,
+            None => identity_patterns::selected(global, source)?,
+        };
+        for (pointer, document) in patterned {
+            let preview = self.with_identity_proposals(combined.identity.iter())?;
+            let (value, nested) = identity_patterns::resolve(&preview, case, &document)?;
+            self.merge_identity_decision(&mut combined, nested)?;
+            if logical.pointer(&pointer) != Some(&value) {
+                *logical
+                    .to_mut()
+                    .pointer_mut(&pointer)
+                    .context("global identity pattern delivery field disappeared")? = value;
                 pointers.push(pointer);
             }
         }

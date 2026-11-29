@@ -232,26 +232,30 @@ impl<'a> RequestForms<'a> {
             return Ok(Some(form.message));
         }
         if let Some(form) = &self.exact_alternative
-            && form.projection.structure == *structure
+            && (form.projection.structure == *structure
+                || R::allows_deferred_structure(prepared, &form.projection.structure))
         {
             let source = exchange
                 .native
                 .request()
                 .context("alternate request has no Source request")?
                 .project()?;
-            if source.structure == form.projection.structure
+            let exact = source.structure == form.projection.structure
                 && source.values.len() == form.projection.values.len()
                 && source.values.iter().all(|(path, value)| {
                     form.projection.values.get(path).is_some_and(|actual| {
                         actual.scalar_encoding == value.scalar_encoding
                             && actual.bytes == value.bytes
                     })
-                })
-            {
+                });
+            if exact || R::allows_deferred_alternative(prepared, &source, &form.projection) {
                 return Ok(Some(form.message));
             }
         }
-        Ok(None)
+        Ok(
+            R::allows_deferred_structure(prepared, &self.primary.projection.structure)
+                .then_some(self.primary.message),
+        )
     }
 }
 
@@ -342,7 +346,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             endpoint: native.endpoint.clone(),
             structure: request
                 .as_ref()
-                .map(|request| serde_json::to_vec(R::structure(request)))
+                .map(|request| serde_json::to_vec(R::indexed_structure(request)))
                 .transpose()?
                 .unwrap_or_default(),
         };
@@ -451,12 +455,22 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         forms: &RequestForms<'_>,
     ) -> Result<CandidateCursor> {
         let lookup = |structure: &Value| -> Result<CandidateCursor> {
-            Ok(self.candidates.lookup(&CandidateKey {
-                scope: scope.clone(),
-                protocol: context.protocol,
-                endpoint: context.endpoint.clone(),
-                structure: serde_json::to_vec(structure)?,
-            }))
+            let by_shape = |structure: &Value| -> Result<CandidateCursor> {
+                Ok(self.candidates.lookup(&CandidateKey {
+                    scope: scope.clone(),
+                    protocol: context.protocol,
+                    endpoint: context.endpoint.clone(),
+                    structure: serde_json::to_vec(structure)?,
+                }))
+            };
+            let exact = by_shape(structure)?;
+            if self.lifecycle.sequence.is_session_trace()
+                && let Some(relaxed) = R::deferred_lookup_structure(structure)
+                && &relaxed != structure
+            {
+                return Ok(exact.merge(by_shape(&relaxed)?));
+            }
+            Ok(exact)
         };
         let primary = lookup(&forms.primary.projection.structure)?;
         let read_only = forms
@@ -777,7 +791,18 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     }
                 }
             },
-            |_| true,
+            |exchange| {
+                !R::has_deferred_findings(
+                    exchange
+                        .request
+                        .as_ref()
+                        .expect("compared exchange request"),
+                    previews
+                        .borrow()
+                        .get(&exchange.index)
+                        .expect("compared exchange"),
+                )
+            },
             |index| self.lane_blocker(index),
         );
         if let Some(error) = failed.into_inner() {

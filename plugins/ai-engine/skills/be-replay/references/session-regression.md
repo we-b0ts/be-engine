@@ -276,9 +276,10 @@ failed event's ownership.
 After the attempt finalizes, refresh `status` and submit the findings with
 `be-replay plan --findings FILE`. If the evidence changes during
 finalization, have the analyst confirm the entries in the finalized file.
-Copy the current digest into `policy_review.evidence`. List rejected
-zero-based indices under `rejected`, or send an empty list to approve all
-pending strategies.
+Copy the current digest into `policy_review.evidence`. Supply each pending
+zero-based index once, as an entry in `approved` or an index in
+`rejected`. For an approved ID you can attach `patterns` as a single
+whole-value regular expression or a list of alternatives.
 
 ```json
 {
@@ -286,7 +287,8 @@ pending strategies.
   "agent_handle": "agent-d4e5f6",
   "policy_review": {
     "evidence": "digest-from-status",
-    "rejected": []
+    "approved": [{"index": 0, "patterns": "msg_[0-9]+"}],
+    "rejected": [1]
   }
 }
 ```
@@ -294,8 +296,28 @@ pending strategies.
 The engine writes accepted strategies to `.traffic-e2e/policy-reviewed.yaml`.
 Commit any updates when `configuration_commit_required` lists the file.
 Its tracked descriptors let subsequent attempts skip the same reviews.
-Keep runtime rules and corrections in the policy selected by
+Patterns in this file document the analyst's confirmation. Keep executable
+translation rules and corrections in the policy selected by
 `project.policy`. [Rule corrections](rule-policy.md)
+
+Managed outbound HTTP prefers exact matches and always requires an exact
+normalized host and port and an exact HTTP method. When path segments,
+query parameters, and decoded request bodies align structurally, changed
+values can appear among the pending strategy indices. Confirm each changed
+value at its recorded location, including repeated query occurrences.
+
+For managed JSON responses, differences among a missing field, `null` and
+an empty string can be deferred while Replay consumes the remaining events.
+An empty value paired with a meaningful value still blocks Replay. Ordinary
+HTTP response headers and outgoing dependency request headers also defer to
+repair. The analyst action includes `response_repairs.evidence` and
+`http_header_repairs.evidence` when available. The files list sequences,
+affected header names or JSON pointers and optional-value states.
+Identify the first sequence's API or job owner while
+Replay is running. Use the finalized evidence to group the remaining
+findings. Submit `ownership` after the attempt finishes. A repair-only
+action uses `ownership_required` with a zero `pending_count`. These differences require
+Target repairs even when the attempt consumed every Source event.
 
 ### Lookahead ownership
 

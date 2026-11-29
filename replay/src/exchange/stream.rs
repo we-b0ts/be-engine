@@ -139,7 +139,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     scope: scope.clone(),
                     protocol: exchange.protocol,
                     endpoint: exchange.native.endpoint.clone(),
-                    structure: serde_json::to_vec(R::structure(&request))?,
+                    structure: serde_json::to_vec(R::indexed_structure(&request))?,
                 };
                 self.candidates.discard(&key, index);
             }

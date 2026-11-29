@@ -8,9 +8,11 @@ use traffic_contract::rule::{
     TimestampFormat,
 };
 use traffic_policy::PolicyRegistry;
+mod identity_pattern;
 mod plan;
 mod prepared;
 mod selectors;
+pub use identity_pattern::IdentityPattern;
 pub use plan::{FieldPlan, FieldSelectors, PreparedJsonFields, pointer_pattern};
 mod template;
 pub use template::GlobalTemplateFormat;
@@ -82,6 +84,12 @@ pub enum GlobalField {
             skip_serializing_if = "is_default_identity_formats"
         )]
         formats: Vec<GlobalIdentityFormat>,
+        #[serde(
+            default,
+            deserialize_with = "identity_pattern::deserialize_patterns",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        patterns: Vec<IdentityPattern>,
     },
     Duration {
         formats: Vec<traffic_contract::rule::DurationUnit>,
@@ -261,6 +269,14 @@ impl GlobalField {
     pub fn is_identity(&self) -> bool {
         matches!(self, Self::Identity { .. } | Self::Jwt { .. })
     }
+
+    pub fn identity_patterns(&self) -> &[IdentityPattern] {
+        match self {
+            Self::Identity { patterns, .. } => patterns,
+            _ => &[],
+        }
+    }
+
     pub fn validate_with_registry(&self, policies: &PolicyRegistry) -> Result<()> {
         match self {
             Self::Exact => {}
@@ -297,7 +313,15 @@ impl GlobalField {
                     policies.prepare_definition(&definition)?;
                 }
             }
-            Self::Identity { formats } => {
+            Self::Identity { formats, patterns } => {
+                ensure!(patterns.len() <= 16, "identity accepts at most 16 patterns");
+                if !patterns.is_empty() {
+                    ensure!(
+                        is_default_identity_formats(formats),
+                        "identity patterns cannot be combined with legacy formats"
+                    );
+                    return Ok(());
+                }
                 ensure!(
                     !formats.is_empty() && formats.len() <= 16,
                     "identity requires 1..16 formats"

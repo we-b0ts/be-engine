@@ -47,7 +47,7 @@ impl<'a> Http<'a> {
             config,
             source,
             rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
-            assertions: ResponseAssertionRuntime::load(&config.replay_policy)?,
+            assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
             exchanges: HashMap::new(),
             ready_probe_seen: false,
         })
@@ -113,7 +113,7 @@ impl<'a> Http<'a> {
         Ok(())
     }
 
-    pub(super) async fn headers(&mut self, id: Uuid, expected: Value) -> Result<()> {
+    pub(super) async fn headers(&mut self, id: Uuid, expected: Value) -> Result<Vec<String>> {
         let exchange = self
             .exchanges
             .get_mut(&id)
@@ -136,7 +136,7 @@ impl<'a> Http<'a> {
             self.ready_probe_seen = true;
         }
         let response = Response::begin(expected, response, self.config.target_max_response_bytes)?;
-        response.verify_headers(Verification {
+        let findings = response.verify_headers(Verification {
             id,
             request: &exchange.request,
             request_headers: &exchange.headers,
@@ -146,7 +146,7 @@ impl<'a> Http<'a> {
             assertions: &self.assertions,
         })?;
         exchange.response = Some(response);
-        Ok(())
+        Ok(findings)
     }
 
     pub(super) async fn part(&mut self, id: Uuid, part: u64, expected: &[u8]) -> Result<()> {

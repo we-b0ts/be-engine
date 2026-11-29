@@ -89,6 +89,7 @@ fn reviewed_strategies_deduplicate_across_observations() -> Result<()> {
     let submission = ReviewSubmission {
         evidence: review.evidence().to_owned(),
         rejected: BTreeSet::from([1]),
+        approved: vec![Approval::without_patterns(0)],
     };
     let prepared = review.prepare(&submission)?;
     assert_eq!(prepared.rejected_count(), 1);
@@ -128,6 +129,7 @@ fn review_requires_current_evidence_and_pending_indices() -> Result<()> {
     let mut submission = ReviewSubmission {
         evidence: preview.evidence().to_owned(),
         rejected: BTreeSet::from([0]),
+        approved: vec![],
     };
 
     let failed = fixture.pending(false)?;
@@ -161,6 +163,7 @@ fn publishing_checks_for_competing_reviewed_policy_edits() -> Result<()> {
     let submission = ReviewSubmission {
         evidence: review.evidence().to_owned(),
         rejected: BTreeSet::new(),
+        approved: vec![Approval::without_patterns(0)],
     };
     let prepared = review.prepare(&submission)?;
     let path = fixture.root().join(REVIEWED_POLICY_PATH);
@@ -168,6 +171,39 @@ fn publishing_checks_for_competing_reviewed_policy_edits() -> Result<()> {
     fs::write(&path, prior)?;
     assert!(prepared.publish(fixture.root()).is_err());
     assert_eq!(fs::read(path)?, prior);
+    Ok(())
+}
+
+#[test]
+fn each_new_strategy_requires_a_decision_and_only_ids_accept_patterns() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.write_trace(false, &[identity(4), timestamp(11)], false)?;
+    let evidence = fixture.pending(false)?.evidence().to_owned();
+    let prepare = |approved: Value, rejected: Value| -> Result<PreparedReview> {
+        let submission = serde_json::from_value(json!({
+            "evidence": evidence,
+            "approved": approved,
+            "rejected": rejected,
+        }))?;
+        fixture.pending(false)?.prepare(&submission)
+    };
+    assert!(prepare(json!([]), json!([])).is_err());
+    assert!(prepare(json!([{"index": 0}]), json!([0, 1])).is_err());
+    assert!(prepare(json!([{"index": 1, "patterns": "x"}]), json!([0])).is_err());
+    assert!(prepare(json!([{"index": 0, "patterns": "["}]), json!([1])).is_err());
+    let prepared = prepare(
+        json!([{"index": 0, "patterns": ["msg_[0-9]+", "thinking-[0-9]+"]}]),
+        json!([1]),
+    )?;
+    assert!(prepared.publish(fixture.root())?);
+    let reviewed: Value =
+        serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
+    assert_eq!(
+        reviewed["strategies"][0]["patterns"],
+        json!(["msg_[0-9]+", "thinking-[0-9]+"])
+    );
+    fixture.write_trace(false, &[identity(12)], false)?;
+    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
 

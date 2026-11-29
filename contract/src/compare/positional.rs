@@ -4,9 +4,32 @@ use std::collections::HashMap;
 
 use traffic_value::Value as LogicalValue;
 
-use super::{Comparator, Decisions, Difference, Node, Paths, difference, native};
+use super::{Comparator, Decisions, Difference, LeafContext, Node, Paths, difference, native};
 
 const RULE_ID: &str = "builtin.identity";
+
+pub(super) fn observe_declared_identity(
+    context: LeafContext<'_>,
+    decisions: &mut Decisions,
+) -> Result<(), Difference> {
+    let pointer = context.source_pointer;
+    let invalid = || difference(pointer, "opaque identity requires aligned scalar values");
+    if pointer != context.target_pointer {
+        return Err(invalid());
+    }
+    let before = serde::Deserialize::deserialize(context.source).map_err(|_| invalid())?;
+    let after = serde::Deserialize::deserialize(context.target).map_err(|_| invalid())?;
+    if !decisions
+        .positional_identities
+        .observe(pointer, &before, &after)
+    {
+        return Err(invalid());
+    }
+    if before != after {
+        decisions.inferences.record(RULE_ID, pointer);
+    }
+    Ok(())
+}
 
 impl Comparator<'_> {
     pub(super) fn unselected_scalar(
@@ -27,6 +50,12 @@ impl Comparator<'_> {
         let target_text = target
             .logical
             .map_or_else(|| target.projected.as_str(), LogicalValue::as_str);
+        if !equal
+            && self.rule_metadata.preserves_empty_string_presence()
+            && (source_text == Some("") || target_text == Some(""))
+        {
+            return Some(Err(difference(pointer, "empty string presence changed")));
+        }
         if !equal
             && let Some((source, target)) = source_text.zip(target_text)
             && let Some((rule_id, observed)) =
@@ -76,8 +105,8 @@ impl Comparator<'_> {
 
 /// An exact permutation is evidence of an order change, even on the first
 /// observation of every scalar position in the array.
-pub(super) fn array_permuted(source: &[serde_json::Value], target: &[serde_json::Value]) -> bool {
-    if std::ptr::eq(source, target) {
+pub fn array_permuted(source: &[serde_json::Value], target: &[serde_json::Value]) -> bool {
+    if source.len() != target.len() || std::ptr::eq(source, target) {
         return false;
     }
     let Some(first) = source.iter().zip(target).position(|(a, b)| a != b) else {

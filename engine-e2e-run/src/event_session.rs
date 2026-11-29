@@ -2,6 +2,7 @@
 
 mod api_progress;
 mod control;
+mod deferred_findings;
 mod http;
 mod state;
 mod target;
@@ -30,7 +31,10 @@ use traffic_model::{
 use traffic_recording_store::session::{self, ReplayEvent, ReplayEvents};
 use uuid::Uuid;
 
-use self::{api_progress::ApiProgress, control::SessionControl, http::Http, target::Target};
+use self::{
+    api_progress::ApiProgress, control::SessionControl, deferred_findings::DeferredFindings,
+    http::Http, target::Target,
+};
 use super::{
     E2eEventSessionOptions, E2eEventSessionProgress, E2eEventSessionResult, E2eEventSessionState,
     E2eEventSessionStatus,
@@ -221,10 +225,17 @@ async fn run(
     let live = Mutex::new(DriverProgress {
         phase: E2eEventSessionPhase::StartingTarget,
         apis,
+        deferred: DeferredFindings::new(&layout.run_root),
     });
     let mut outcome = drive(config, layout, &control, &mut target, tape, result, &live).await;
-    let DriverProgress { phase, apis } = live.into_inner().expect("Replay driver progress");
-    if let Ok(progress) = control.status().await {
+    let DriverProgress {
+        phase,
+        apis,
+        deferred,
+    } = live.into_inner().expect("Replay driver progress");
+    if let Ok(mut progress) = control.status().await {
+        progress.deferred_findings = deferred.summary;
+        preview_http_header_findings(&control, &result.events, &progress).await;
         outcome = outcome.and(publish_result_progress(
             progress,
             phase,
@@ -233,6 +244,7 @@ async fn run(
             result,
         ));
     } else {
+        result.events.deferred_findings = deferred.summary;
         result.phase = phase;
         result.apis = apis.status();
         result.cases = apis.case_status();
@@ -244,7 +256,10 @@ async fn run(
     if outcome.is_ok() && !complete {
         outcome = Err(anyhow::anyhow!("recorded event session did not complete"));
     }
-    if outcome.is_ok() && result.apis.total != Some(result.apis.verified) {
+    if outcome.is_ok()
+        && result.events.first_deferred_sequence().is_none()
+        && result.apis.total != Some(result.apis.verified)
+    {
         outcome = Err(anyhow::anyhow!(
             "passing session does not cover every recorded API exchange"
         ));
@@ -255,7 +270,8 @@ async fn run(
             && let Some(sequence) = expected_sequence(&result.events)
         {
             let _ = control.fail(sequence, &short_error(error)).await;
-            if let Ok(progress) = control.status().await {
+            if let Ok(mut progress) = control.status().await {
+                progress.deferred_findings = result.events.deferred_findings.clone();
                 let _ = publish_result_progress(
                     progress,
                     result.phase,
@@ -266,6 +282,7 @@ async fn run(
             }
         }
         if result.events.failure.is_some()
+            && result.events.first_deferred_sequence().is_none()
             && let Err(error) = control.publish_policy_inference_preview().await
         {
             tracing::warn!(%error, "could not publish early Replay policy evidence");
@@ -295,6 +312,14 @@ async fn run(
     }
     if outcome.is_ok() {
         outcome = runtime::wait_for_replay(&mut replay).await;
+    }
+    if outcome.is_ok()
+        && let Some(sequence) = result.events.first_deferred_sequence()
+    {
+        outcome = Err(anyhow::anyhow!(
+            "Replay found {} deferred differences starting at sequence {sequence}",
+            result.events.deferred_finding_count(),
+        ));
     }
     let status = if outcome.is_ok() {
         RunStatus::Successful
@@ -355,12 +380,14 @@ async fn drive(
                 bail!("event regression interrupted");
             }
             _ = tick.tick() => {
-                let progress = control.status().await?;
+                let mut progress = control.status().await?;
                 let failed = progress.failure.is_some();
                 let (phase, apis, cases) = {
                     let live = live.lock().expect("Replay driver progress");
+                    progress.deferred_findings = live.deferred.summary.clone();
                     (live.phase, live.apis.status(), live.apis.case_status())
                 };
+                preview_http_header_findings(control, &result.events, &progress).await;
                 publish_result_progress(progress, phase, apis, cases, result)?;
                 ensure!(!failed, "event regression stopped at its first mismatch");
             }
@@ -368,9 +395,23 @@ async fn drive(
     }
 }
 
+async fn preview_http_header_findings(
+    control: &SessionControl,
+    previous: &E2eEventSessionProgress,
+    progress: &E2eEventSessionProgress,
+) {
+    if progress.deferred_http_header_findings.is_some()
+        && previous.first_deferred_sequence().is_none()
+        && let Err(error) = control.publish_policy_inference_preview().await
+    {
+        tracing::warn!(%error, "could not publish early Replay policy evidence");
+    }
+}
+
 struct DriverProgress<'a> {
     phase: E2eEventSessionPhase,
     apis: &'a mut ApiProgress,
+    deferred: DeferredFindings,
 }
 
 #[derive(Debug)]
@@ -523,7 +564,7 @@ async fn apply(
             return Ok(());
         }
         SessionEvent::PrimaryResponseHeaders { exchange, response } => {
-            http.headers(exchange, response).await?;
+            response_values.deferred_header_differences = http.headers(exchange, response).await?;
             None
         }
         SessionEvent::PrimaryResponsePart { .. } => {
@@ -549,18 +590,35 @@ async fn apply(
                     .lock()
                     .expect("Replay driver progress")
                     .apis
-                    .finish(exchange);
+                    .finish(exchange, true);
             }
             http.cancel(exchange, &reason).await?;
             Some(exchange)
         }
     };
     control.commit_response(sequence, &response_values).await?;
-    if let Some(exchange) = completed {
-        live.lock()
-            .expect("Replay driver progress")
-            .apis
-            .finish(exchange)?;
+    let first_deferred = if completed.is_some() || response_values.has_deferred_findings() {
+        let mut live = live.lock().expect("Replay driver progress");
+        if let Some(exchange) = completed {
+            live.apis
+                .finish(exchange, !response_values.has_deferred_findings())?;
+        }
+        let headers = if completed.is_none() {
+            response_values.deferred_header_differences.as_slice()
+        } else {
+            // Response headers were already recorded at the response head.
+            &[]
+        };
+        live.deferred.record(
+            sequence,
+            &response_values.deferred_optional_differences,
+            headers,
+        )?
+    } else {
+        false
+    };
+    if first_deferred && let Err(error) = control.publish_policy_inference_preview().await {
+        tracing::warn!(%error, "could not publish early Replay policy evidence");
     }
     Ok(())
 }

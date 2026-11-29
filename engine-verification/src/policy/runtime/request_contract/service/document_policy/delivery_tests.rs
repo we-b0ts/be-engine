@@ -22,6 +22,12 @@ json:
           fields:
             session_id: {prefix: id-, hex: 4}
     /url: {kind: url, formats: [url]}
+    /pattern_link:
+      kind: identity
+      patterns: 'wss://example[.]test/session/(?P<session_id>id-[a-f0-9]{4})[?]ticket=[a-z]+'
+    /pattern_whole:
+      kind: identity
+      patterns: 'https://example[.]test/(?P<artifact>[a-z]+)'
 "#,
     )
     .unwrap();
@@ -136,6 +142,59 @@ fn commit_identity(owner: &RequestContracts, source: &str, target: &str) {
         )
         .unwrap();
     owner.commit_identity(decision).unwrap();
+}
+
+#[test]
+fn prefetched_pattern_delivery_reuses_whole_values_and_named_captures() {
+    let owner = owner();
+    commit_identity(&owner, "id-aaaa", "id-bbbb");
+    commit_identity(
+        &owner,
+        "https://example.test/source",
+        "https://example.test/target",
+    );
+    let source_link = "wss://example.test/session/id-aaaa?ticket=old";
+    let target_link = "wss://example.test/session/id-bbbb?ticket=old";
+    let message = prepare(
+        &owner,
+        br#"{ "pattern_link": "wss://example.test/session/id-aaaa?ticket=old", "pattern_whole": "https://example.test/source" }"#,
+    );
+    let mut comparison = message.compare_source(clock(1000), owner.metadata());
+    assert!(comparison.passed(), "{:?}", comparison.differences);
+    let prefetched = message
+        .prefetch_delivery("session", clock(1000), owner.metadata(), &mut comparison)
+        .unwrap()
+        .unwrap();
+    assert!(prefetched.guards.iter().all(|guard| guard.is_current()));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&prefetched.rendered.values["payload"]).unwrap(),
+        json!({"pattern_link": target_link, "pattern_whole": "https://example.test/target"}),
+    );
+    assert!(
+        !owner
+            .knows_identity_value("session", &json!(source_link), &json!(target_link))
+            .unwrap()
+    );
+    let observed = prefetched.rendered.comparison.identity_pairs();
+    for (source, target) in [(source_link, target_link), ("source", "target")] {
+        assert!(observed.iter().any(|pair| {
+            pair.source == json!(source).to_string() && pair.target == json!(target).to_string()
+        }));
+    }
+}
+
+#[test]
+fn pattern_delivery_uses_the_complete_identity_bound() {
+    let owner = owner();
+    let source_id = format!("https://example.test/{}", "a".repeat(2048));
+    let target_id = format!("https://example.test/{}", "b".repeat(2048));
+    commit_identity(&owner, &source_id, &target_id);
+    let source = json!({"pattern_whole": source_id});
+    let mut delivered = source.clone();
+    owner
+        .translate_global_identity_logical("session", &source, &mut delivered)
+        .unwrap();
+    assert_eq!(delivered, json!({"pattern_whole": target_id}));
 }
 
 #[test]

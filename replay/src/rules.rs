@@ -13,6 +13,22 @@ pub trait RuleRuntime: Send + Sync + 'static {
 
     fn prepare(message: &dyn ProtocolMessage, bindings: &Self::Bindings) -> Result<Self::Prepared>;
     fn structure(prepared: &Self::Prepared) -> &Value;
+    fn indexed_structure(prepared: &Self::Prepared) -> &Value {
+        Self::structure(prepared)
+    }
+    fn deferred_lookup_structure(_structure: &Value) -> Option<Value> {
+        None
+    }
+    fn allows_deferred_structure(_prepared: &Self::Prepared, _actual: &Value) -> bool {
+        false
+    }
+    fn allows_deferred_alternative(
+        _prepared: &Self::Prepared,
+        _source: &ProjectedMessage,
+        _actual: &ProjectedMessage,
+    ) -> bool {
+        false
+    }
     fn compare(
         prepared: &Self::Prepared,
         actual: &dyn ProtocolMessage,
@@ -20,6 +36,9 @@ pub trait RuleRuntime: Send + Sync + 'static {
         metadata: &Self::Metadata,
     ) -> Result<Self::Comparison>;
     fn passed(comparison: &Self::Comparison) -> bool;
+    fn has_deferred_findings(_prepared: &Self::Prepared, _comparison: &Self::Comparison) -> bool {
+        false
+    }
 }
 
 /// The default execution port checks exact native facts and projected bytes.

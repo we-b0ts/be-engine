@@ -228,6 +228,7 @@ pub fn native_kind_owner(effect: &NativeEffect) -> (RuleKind, ExecutionOwner) {
     match effect {
         E::Identity(_) => (K::Identity, O::IdentityState),
         E::RedisSequence(_) => (K::RedisSequence, O::RedisState),
+        E::ResponseIdentity(_) => (K::ResponseIdentity, O::ResponseDelivery),
         E::ResponseJwt(_) => (K::ResponseJwt, O::ResponseDelivery),
         E::ResponseHeaderDate(_) => (K::ResponseHeaderDate, O::ResponseDelivery),
         E::ResponseGenerated(_) => (K::ResponseGenerated, O::ResponseDelivery),

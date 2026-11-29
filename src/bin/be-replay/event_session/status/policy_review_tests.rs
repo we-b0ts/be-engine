@@ -132,7 +132,7 @@ fn preview_and_final_trace_share_one_registered_analyst_task() {
 
 #[test]
 fn successful_replay_requires_review_and_accepts_the_ledger_commit() {
-    use crate::event_session::policy_review::ReviewSubmission;
+    use crate::event_session::policy_review::{Approval, ReviewSubmission};
 
     let target = tempfile::tempdir().unwrap();
     let (mut repo, mut round, attempt) = fixture(target.path(), true);
@@ -155,6 +155,7 @@ fn successful_replay_requires_review_and_accepts_the_ledger_commit() {
     let submission = ReviewSubmission {
         evidence: pending.evidence().to_owned(),
         rejected: Default::default(),
+        approved: vec![Approval::without_patterns(0)],
     };
     pending
         .prepare(&submission)
@@ -176,4 +177,68 @@ fn successful_replay_requires_review_and_accepts_the_ledger_commit() {
         action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["kind"],
         "complete"
     );
+}
+
+#[test]
+fn deferred_response_findings_dispatch_ownership_during_replay() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    attempt.events.failure = None;
+    let evidence = attempt
+        .report
+        .with_file_name("deferred-response-findings.jsonl");
+    attempt.events.deferred_findings = Some(
+        serde_json::from_value(json!({
+            "first_sequence": 7,
+            "count": 3,
+            "retained": 3,
+            "evidence": evidence,
+        }))
+        .unwrap(),
+    );
+
+    let running = action(&repo, &round, E2eEventSessionState::Running, &attempt);
+    let details = &running.output["details"]["task"];
+    assert_eq!(running.output["kind"], "dispatch_task");
+    assert_eq!(details["requirement"], "ownership_required");
+    assert_eq!(details["seq"], 7);
+    assert_eq!(details["pending_count"], 0);
+    assert_eq!(details["ownership_required"], true);
+    assert_eq!(details["response_repairs"]["count"], 3);
+
+    attempt.events.complete = true;
+    let failed = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(failed.task.unwrap().id(), running.task.unwrap().id());
+}
+
+#[test]
+fn outgoing_http_repairs_dispatch_and_keep_the_first_owner_when_response_repairs_follow() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    attempt.events.failure = None;
+    let finding = |sequence, file| {
+        serde_json::from_value(json!({
+            "first_sequence": sequence,
+            "count": 1,
+            "retained": 1,
+            "evidence": attempt.report.with_file_name(file),
+        }))
+        .unwrap()
+    };
+    attempt.events.deferred_http_header_findings = Some(finding(6, "http-headers.jsonl"));
+    let running = action(&repo, &round, E2eEventSessionState::Running, &attempt);
+    let details = &running.output["details"]["task"];
+    assert_eq!(running.output["kind"], "dispatch_task");
+    assert_eq!(details["requirement"], "ownership_required");
+    assert_eq!(details["seq"], 6);
+    assert_eq!(details["http_header_repairs"]["count"], 1);
+
+    attempt.events.deferred_findings = Some(finding(7, "response-findings.jsonl"));
+    attempt.events.complete = true;
+    let failed = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    let details = &failed.output["details"]["task"];
+    assert_eq!(details["seq"], 6);
+    assert_eq!(details["http_header_repairs"]["count"], 1);
+    assert_eq!(details["response_repairs"]["count"], 1);
+    assert_eq!(failed.task.unwrap().id(), running.task.unwrap().id());
 }
