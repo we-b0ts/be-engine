@@ -12,6 +12,22 @@ pub struct ProjectedMessage {
     pub values: BTreeMap<String, ProjectedValue>,
 }
 
+impl ProjectedMessage {
+    pub fn exactly_matches(&self, other: &Self) -> bool {
+        self.structure == other.structure
+            && self.values.len() == other.values.len()
+            && self
+                .values
+                .iter()
+                .zip(&other.values)
+                .all(|((path, value), (other_path, other))| {
+                    path == other_path
+                        && value.scalar_encoding == other.scalar_encoding
+                        && value.bytes == other.bytes
+                })
+    }
+}
+
 /// The first cache key in a request and its protocol-defined namespace.
 pub struct CacheKeySlot {
     pub location: String,

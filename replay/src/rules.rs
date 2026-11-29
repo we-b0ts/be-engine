@@ -13,6 +13,10 @@ pub trait RuleRuntime: Send + Sync + 'static {
 
     fn prepare(message: &dyn ProtocolMessage, bindings: &Self::Bindings) -> Result<Self::Prepared>;
     fn structure(prepared: &Self::Prepared) -> &Value;
+    /// The original prepared values, when available for exact candidate previews.
+    fn projection(_prepared: &Self::Prepared) -> Option<&ProjectedMessage> {
+        None
+    }
     fn indexed_structure(prepared: &Self::Prepared) -> &Value {
         Self::structure(prepared)
     }
@@ -62,19 +66,16 @@ impl RuleRuntime for ExactRules {
     fn structure(prepared: &ProjectedMessage) -> &Value {
         &prepared.structure
     }
+    fn projection(prepared: &ProjectedMessage) -> Option<&ProjectedMessage> {
+        Some(prepared)
+    }
     fn compare(
         prepared: &ProjectedMessage,
         actual: &dyn ProtocolMessage,
         _context: (),
         _metadata: &(),
     ) -> Result<bool> {
-        let actual = actual.project()?;
-        Ok(prepared.structure == actual.structure
-            && prepared.values.keys().eq(actual.values.keys())
-            && prepared.values.iter().all(|(location, source)| {
-                let target = &actual.values[location];
-                source.scalar_encoding == target.scalar_encoding && source.bytes == target.bytes
-            }))
+        Ok(prepared.exactly_matches(&actual.project()?))
     }
     fn passed(comparison: &bool) -> bool {
         *comparison

@@ -21,6 +21,9 @@ impl RuleRuntime for PermissiveValues {
     fn structure(prepared: &ProjectedMessage) -> &Value {
         &prepared.structure
     }
+    fn projection(prepared: &ProjectedMessage) -> Option<&ProjectedMessage> {
+        Some(prepared)
+    }
     fn compare(
         prepared: &ProjectedMessage,
         actual: &dyn ProtocolMessage,
@@ -40,6 +43,87 @@ impl RuleRuntime for PermissiveValues {
     }
 }
 
+fn register_request(
+    inventory: &mut ExchangeInventory<PermissiveValues>,
+    sequence: u64,
+    request: &'static str,
+    lane: Option<&str>,
+    started_at: &str,
+) -> Result<()> {
+    let id = Uuid::new_v4();
+    let epoch = Uuid::new_v4();
+    let reference = ProtocolRef::exchange(PROTOCOL.as_str(), id);
+    inventory.register(
+        PROTOCOL,
+        RecordedExchange {
+            endpoint: endpoint(),
+            reference: reference.clone(),
+            lane: lane.map(str::to_owned),
+            response_delay: std::time::Duration::ZERO,
+            input: traffic_protocol::connection::RecordedInput::Request(Arc::new(Message(request))),
+            response: Arc::new(Message(request)),
+        },
+        SourceContext {
+            source: ReplaySource::Startup,
+            case_id: None,
+            position: sequence,
+            capture: Some(CaptureMetadata {
+                transformations: Vec::new(),
+                exchange_id: id,
+                sequence,
+                process_epoch: epoch,
+                phase: CapturePhase::Startup,
+                observed_case: None,
+                admitted_case: None,
+                started_at: started_at.parse()?,
+                protocol_ref: reference,
+                attribution: DependencyOwner::Startup {
+                    process_epoch: epoch,
+                    initialization_unit: "fixture".into(),
+                },
+                matched_rule_id: None,
+                matched_rule_ids: Vec::new(),
+                effect_index: 0,
+                semantic_required: true,
+            }),
+        },
+        ExchangeRules::default(),
+    )?;
+    Ok(())
+}
+
+fn select_request(
+    inventory: &ExchangeInventory<PermissiveValues>,
+    request: &'static str,
+) -> Result<Selection<usize>> {
+    inventory.select(
+        MatchContext {
+            protocol: PROTOCOL,
+            endpoint: &endpoint(),
+            active_case: None,
+            request: &Message(request),
+            session: None,
+            lane: None,
+            request_session: None,
+            metadata: &(),
+        },
+        |_| (),
+        |_, _| Ok(()),
+    )
+}
+
+fn event(sequence: u64, dependency_sequence: u64, kind: EventKind) -> StreamEvent {
+    StreamEvent {
+        source: SourceEvent {
+            sequence,
+            dependency_sequence,
+            kind,
+            offset_micros: 0,
+        },
+        receipt_start: None,
+    }
+}
+
 #[test]
 fn a_concurrent_exact_request_waits_for_its_source_slot() -> Result<()> {
     for (response_before_second, overlapping_request) in
@@ -54,58 +138,16 @@ fn a_concurrent_exact_request_waits_for_its_source_slot() -> Result<()> {
             .attach_run(SequenceBinding::streaming_session(runtime.clone()));
         let first = 5;
         let second = 8;
-        let epoch = Uuid::new_v4();
         for (sequence, request) in [(first, "a"), (second, "b")] {
-            let id = Uuid::new_v4();
-            let reference = ProtocolRef::exchange(PROTOCOL.as_str(), id);
-            inventory.register(
-                PROTOCOL,
-                RecordedExchange {
-                    endpoint: endpoint(),
-                    reference: reference.clone(),
-                    lane: None,
-                    response_delay: std::time::Duration::ZERO,
-                    input: traffic_protocol::connection::RecordedInput::Request(Arc::new(Message(
-                        request,
-                    ))),
-                    response: Arc::new(Message(request)),
-                },
-                SourceContext {
-                    source: ReplaySource::Startup,
-                    case_id: None,
-                    position: sequence,
-                    capture: Some(CaptureMetadata {
-                        transformations: Vec::new(),
-                        exchange_id: id,
-                        sequence,
-                        process_epoch: epoch,
-                        phase: CapturePhase::Startup,
-                        observed_case: None,
-                        admitted_case: None,
-                        started_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-                        protocol_ref: reference,
-                        attribution: DependencyOwner::Startup {
-                            process_epoch: epoch,
-                            initialization_unit: "fixture".into(),
-                        },
-                        matched_rule_id: None,
-                        matched_rule_ids: Vec::new(),
-                        effect_index: 0,
-                        semantic_required: true,
-                    }),
-                },
-                ExchangeRules::default(),
+            register_request(
+                &mut inventory,
+                sequence,
+                request,
+                None,
+                "2026-01-01T00:00:00Z",
             )?;
         }
-        let event = |sequence, dependency_sequence, kind| StreamEvent {
-            source: SourceEvent {
-                sequence,
-                dependency_sequence,
-                kind,
-                offset_micros: sequence,
-            },
-            receipt_start: None,
-        };
+        inventory.seal();
         let mut stream = vec![event(first, first, EventKind::Request)];
         if overlapping_request {
             stream.push(event(6, 6, EventKind::Request));
@@ -115,22 +157,7 @@ fn a_concurrent_exact_request_waits_for_its_source_slot() -> Result<()> {
         }
         stream.push(event(second, second, EventKind::Request));
         runtime.push_stream(stream, false)?;
-        let select = |request| {
-            inventory.select(
-                MatchContext {
-                    protocol: PROTOCOL,
-                    endpoint: &endpoint(),
-                    active_case: None,
-                    request: &Message(request),
-                    session: None,
-                    lane: None,
-                    request_session: None,
-                    metadata: &(),
-                },
-                |_| (),
-                |_, _| Ok(()),
-            )
-        };
+        let select = |request| select_request(&inventory, request);
         assert!(
             matches!(select("a")?, Selection::Matched(selected) if selected.index == first as usize)
         );
@@ -148,5 +175,76 @@ fn a_concurrent_exact_request_waits_for_its_source_slot() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() -> Result<()> {
+    let mut inventory = ExchangeInventory::<PermissiveValues>::default();
+    inventory.enable_streaming()?;
+    let runtime = SequenceRuntime::streaming_session(None, []);
+    inventory
+        .lifecycle
+        .sequence
+        .attach_run(SequenceBinding::streaming_session(runtime.clone()));
+    for (sequence, request, lane, started_at) in [
+        (5, "a", "first", "2026-01-01T00:00:00Z"),
+        (8, "b", "second", "2026-01-01T00:00:00.056Z"),
+        (10, "same-lane", "first", "2026-01-01T00:00:00.057Z"),
+        (12, "far", "second", "2026-01-01T00:00:01Z"),
+    ] {
+        register_request(&mut inventory, sequence, request, Some(lane), started_at)?;
+    }
+    inventory.seal();
+    runtime.push_stream(
+        vec![
+            event(5, 5, EventKind::Request),
+            event(6, 0, EventKind::PrimaryResponsePart),
+            event(7, 5, EventKind::ResponseEnd),
+            event(8, 8, EventKind::Request),
+            event(9, 8, EventKind::ResponseEnd),
+            event(10, 10, EventKind::Request),
+            event(11, 10, EventKind::ResponseEnd),
+            event(12, 12, EventKind::Request),
+            event(13, 12, EventKind::ResponseEnd),
+        ],
+        true,
+    )?;
+
+    assert!(matches!(
+        select_request(&inventory, "b")?,
+        Selection::NotFound
+    ));
+    assert_eq!(runtime.expected().unwrap().sequence, 5);
+    for value in ["same-lane", "far", "unknown"] {
+        assert!(
+            matches!(select_request(&inventory, value)?, Selection::Matched(selected)
+            if selected.index == 5 && selected.comparison == 1)
+        );
+    }
+    for (sequence, value) in [(5, "a"), (8, "b")] {
+        let Selection::Matched(selected) = select_request(&inventory, value)? else {
+            anyhow::bail!("request {value} did not match its Source slot");
+        };
+        assert_eq!(selected.index, sequence);
+        assert_eq!(selected.comparison, 0);
+        let ticket = inventory.claim(selected.index)?;
+        if sequence == 5 {
+            runtime.commit_driver(6)?;
+        }
+        ticket.wait_sequence_delivery().await?;
+        assert_eq!(
+            inventory.exchanges[sequence]
+                .native
+                .response
+                .project()?
+                .values["value"]
+                .bytes,
+            value
+        );
+        ticket.try_publish_wire()?;
+        inventory.finish(sequence, &ticket, || Ok(()));
+    }
+    assert_eq!(runtime.expected().unwrap().sequence, 10);
     Ok(())
 }

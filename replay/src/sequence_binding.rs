@@ -127,6 +127,11 @@ impl SequenceBinding {
             })
     }
 
+    pub(crate) fn is_streaming_session(&self) -> bool {
+        self.session_run()
+            .is_some_and(|(_, runtime)| runtime.is_streaming())
+    }
+
     fn position(&self, runtime: &SequenceRuntime, dependency: u64) -> Option<usize> {
         if runtime.is_streaming() {
             usize::try_from(dependency).ok()

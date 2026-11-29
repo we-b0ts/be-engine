@@ -219,10 +219,10 @@ impl<'a> RequestForms<'a> {
         &self,
         prepared: &R::Prepared,
         exchange: &PreparedExchange<R>,
-    ) -> Result<Option<&'a dyn ProtocolMessage>> {
+    ) -> Result<Option<&RequestForm<'a>>> {
         let structure = R::structure(prepared);
         if self.primary.projection.structure == *structure {
-            return Ok(Some(self.primary.message));
+            return Ok(Some(&self.primary));
         }
         if let Some(form) = &self.read_only_end_alternative
             && matches!(
@@ -231,7 +231,7 @@ impl<'a> RequestForms<'a> {
             )
             && form.projection.structure == *structure
         {
-            return Ok(Some(form.message));
+            return Ok(Some(form));
         }
         if let Some(form) = &self.exact_alternative
             && (form.projection.structure == *structure
@@ -242,21 +242,14 @@ impl<'a> RequestForms<'a> {
                 .request()
                 .context("alternate request has no Source request")?
                 .project()?;
-            let exact = source.structure == form.projection.structure
-                && source.values.len() == form.projection.values.len()
-                && source.values.iter().all(|(path, value)| {
-                    form.projection.values.get(path).is_some_and(|actual| {
-                        actual.scalar_encoding == value.scalar_encoding
-                            && actual.bytes == value.bytes
-                    })
-                });
+            let exact = source.exactly_matches(&form.projection);
             if exact || R::allows_deferred_alternative(prepared, &source, &form.projection) {
-                return Ok(Some(form.message));
+                return Ok(Some(form));
             }
         }
         Ok(
             R::allows_deferred_structure(prepared, &self.primary.projection.structure)
-                .then_some(self.primary.message),
+                .then_some(&self.primary),
         )
     }
 }
@@ -642,7 +635,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 && R::passed(&compare_request(
                     exchange,
                     prepared,
-                    request,
+                    request.message,
                     context,
                     &clocks,
                     session_trace,
@@ -745,7 +738,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 match compare_request(
                     exchange,
                     prepared,
-                    request,
+                    request.message,
                     &context,
                     &clocks,
                     session_trace,

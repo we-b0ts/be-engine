@@ -49,8 +49,16 @@ impl CandidateCursor {
         self
     }
 
+    pub(crate) fn after(mut self, index: usize) -> Self {
+        for posting in &mut self.postings {
+            posting.position += posting.indices[posting.position..]
+                .partition_point(|&candidate| candidate <= index);
+        }
+        self
+    }
+
     pub fn into_indices(mut self) -> Arc<[usize]> {
-        if self.postings.len() == 1 {
+        if self.postings.len() == 1 && self.postings[0].position == 0 {
             return self.postings.pop().expect("single posting list").indices;
         }
         self.collect::<Vec<_>>().into()

@@ -67,10 +67,10 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(prepared) = &exchange.request else {
                 continue;
             };
-            let Some(message) = forms.matching(prepared, exchange)? else {
+            let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let compared = R::compare(prepared, message, clocks(exchange), context.metadata)?;
+            let compared = R::compare(prepared, form.message, clocks(exchange), context.metadata)?;
             let candidate_inferences = R::inferred_identity_count(&compared);
             // No claim or correspondence is committed here. Keep this Target
             // request parked until its better Source candidate reaches the head.
@@ -82,6 +82,74 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 && validate(exchange, &compared).is_ok()
             {
                 return Ok(true);
+            }
+        }
+        self.has_nearby_exact_request(head, forms, context, clocks, validate)
+    }
+
+    /// The strict schedule can interleave other connections' outputs and driver
+    /// events between requests that race on Target. Search the prepared shape
+    /// index in that case, while keeping admission at the original frontier.
+    fn has_nearby_exact_request(
+        &self,
+        head: &PreparedExchange<R>,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        validate: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
+    ) -> Result<bool> {
+        const MAX_CANDIDATES: usize = 32;
+        const MAX_SOURCE_GAP_MICROS: u64 = 100_000;
+        let (Some(head_lane), Some(head_capture)) =
+            (head.native.lane.as_deref(), head.source.capture.as_ref())
+        else {
+            return Ok(false);
+        };
+        if !self.lifecycle.sequence.is_streaming_session() {
+            return Ok(false);
+        }
+        let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        for index in candidates.after(head.index).take(MAX_CANDIDATES) {
+            let exchange = &self.exchanges[index];
+            let (Some(lane), Some(capture), Some(prepared)) = (
+                exchange.native.lane.as_deref(),
+                exchange.source.capture.as_ref(),
+                exchange.request.as_ref(),
+            ) else {
+                continue;
+            };
+            if lane == head_lane
+                || !capture.semantic_required
+                || capture
+                    .started_at
+                    .signed_duration_since(head_capture.started_at)
+                    .num_microseconds()
+                    .is_none_or(|gap| gap.unsigned_abs() > MAX_SOURCE_GAP_MICROS)
+                || exchange.session_step.is_some()
+                || !self
+                    .lifecycle
+                    .live_status(index, exchange.status)
+                    .is_available()
+                || !self.sessions.accepts(
+                    exchange.protocol,
+                    &exchange.native.endpoint,
+                    Some(lane),
+                    None,
+                )
+            {
+                continue;
+            }
+            let (Some(source), Some(form)) =
+                (R::projection(prepared), forms.matching(prepared, exchange)?)
+            else {
+                continue;
+            };
+            if source.exactly_matches(&form.projection) {
+                let compared =
+                    R::compare(prepared, form.message, clocks(exchange), context.metadata)?;
+                if R::passed(&compared) && validate(exchange, &compared).is_ok() {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

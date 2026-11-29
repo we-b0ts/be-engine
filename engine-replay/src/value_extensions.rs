@@ -69,6 +69,9 @@ impl RuleRuntime for ValueRules {
     fn structure(prepared: &PreparedMessage) -> &serde_json::Value {
         prepared.structure()
     }
+    fn projection(prepared: &PreparedMessage) -> Option<&ProjectedMessage> {
+        Some(prepared.projection())
+    }
     fn indexed_structure(prepared: &PreparedMessage) -> &serde_json::Value {
         prepared.indexed_structure()
     }
