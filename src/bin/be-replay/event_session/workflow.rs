@@ -398,10 +398,10 @@ pub(super) fn needs_round_sync(round: &Round, current: &E2eEventSessionStatus, h
             && ((current.state == E2eEventSessionState::Passed
                 && round.workflow.has_lookahead_work())
                 || failed_sequence(current).is_some_and(|seq| {
-                    current
-                        .attempt
-                        .as_ref()
-                        .is_some_and(|attempt| !round.workflow.failure_observed(attempt, seq))
+                    current.attempt.as_ref().is_some_and(|attempt| {
+                        !round.workflow.failure_observed(attempt, seq)
+                            || round.workflow.replayed_failures_need_check(attempt)
+                    })
                 })))
 }
 
@@ -450,6 +450,7 @@ fn update_round(
     if retired {
         round.workflow.retire_lookahead_work();
     }
+    let mut replayed_failures_checked = false;
     if let Some(seq) = failed_sequence(current) {
         let attempt = current
             .attempt
@@ -463,10 +464,12 @@ fn update_round(
                 attempt,
                 seq,
             )?;
+            round.workflow.check_replayed_failures(attempt, seq)?;
             return Ok(true);
         }
+        replayed_failures_checked = round.workflow.check_replayed_failures(attempt, seq)?;
     }
-    Ok(inventory_changed || retired || findings_checked)
+    Ok(inventory_changed || retired || findings_checked || replayed_failures_checked)
 }
 
 fn failed_sequence(current: &E2eEventSessionStatus) -> Option<u64> {

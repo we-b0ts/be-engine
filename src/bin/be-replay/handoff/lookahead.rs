@@ -28,6 +28,8 @@ pub(super) struct Window {
     pub attempt_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<WindowCoverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replayed_failures_attempt: Option<Uuid>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -162,6 +164,45 @@ pub(crate) struct WindowFinding {
 }
 
 impl Workflow {
+    pub fn replayed_failures_need_check(
+        &self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+    ) -> bool {
+        attempt.events.last_sequence.is_some()
+            && self.window.as_ref().is_some_and(|window| {
+                window.coverage.is_some()
+                    && super::attempt_uuid(attempt)
+                        .is_ok_and(|id| window.replayed_failures_attempt != Some(id))
+            })
+    }
+
+    pub fn check_replayed_failures(
+        &mut self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+        failed_sequence: u64,
+    ) -> Result<bool> {
+        if !self.replayed_failures_need_check(attempt) {
+            return Ok(false);
+        }
+        let window = self.window.as_mut().expect("active window to check");
+        let last_matched = attempt.events.last_sequence.expect("matched Source prefix");
+        let through = last_matched.min(failed_sequence.saturating_sub(1));
+        // A previous frontier can add a sequence to coverage even when it is
+        // outside the Source match inventory. Replay can close that unassigned
+        // failure after passing it. Window matches still require their receipts.
+        let exchanges = &window.exchanges;
+        let owners = &self.owners;
+        window
+            .coverage
+            .as_mut()
+            .expect("active window coverage")
+            .mark_replayed_failures(through, |seq| {
+                !exchanges.contains_key(&seq) && !owners.contains_key(&seq.to_string())
+            });
+        window.replayed_failures_attempt = Some(super::attempt_uuid(attempt)?);
+        Ok(true)
+    }
+
     pub(super) fn reuse_window(
         &mut self,
         base: &str,
@@ -213,6 +254,7 @@ impl Workflow {
             through_seq: dispatch.through_seq,
             attempt_id: Some(attempt_id),
             coverage: Some(coverage),
+            replayed_failures_attempt: None,
             exchanges: dispatch
                 .matches
                 .iter()

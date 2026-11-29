@@ -700,6 +700,57 @@ fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
 }
 
 #[test]
+fn a_fresh_match_closes_only_prior_unassigned_failures_outside_the_window_inventory() {
+    use traffic_e2e::session::{DispatchWindow, WindowMatch, WindowMatchKind};
+
+    let mut workflow = Workflow::default();
+    workflow
+        .observe_window(
+            BASE,
+            Uuid::from_u128(1),
+            5,
+            DispatchWindow {
+                from_seq: 5,
+                through_seq: 20,
+                apis: Vec::new(),
+                matches: [(
+                    8,
+                    WindowMatch {
+                        kind: WindowMatchKind::DependencyRequest,
+                        exchange_sequence: 8,
+                        owner: None,
+                    },
+                )]
+                .into(),
+                failure_owner: None,
+            },
+        )
+        .unwrap();
+    workflow
+        .owners
+        .insert("7".into(), owner(7, "startup", "startup"));
+    for (attempt, seq) in [(2, 7), (3, 15), (4, 12)] {
+        workflow
+            .reuse_window(BASE, Uuid::from_u128(attempt), seq, None)
+            .unwrap();
+    }
+    let mut retry = failed_attempt(4, BASE);
+    retry.events.last_sequence = Some(11);
+    assert_eq!(
+        workflow.pending_confirmation().unwrap(),
+        [5, 7, 8, 12, 15].into()
+    );
+    assert!(workflow.check_replayed_failures(&retry, 12).unwrap());
+    assert_eq!(
+        workflow.pending_confirmation().unwrap(),
+        [7, 8, 12, 15].into()
+    );
+    let mut restored: Workflow =
+        serde_json::from_value(serde_json::to_value(workflow).unwrap()).unwrap();
+    assert!(!restored.check_replayed_failures(&retry, 12).unwrap());
+}
+
+#[test]
 fn migrating_a_legacy_window_reuses_its_candidate_repair_and_awaits_new_confirmations() {
     use traffic_e2e::session::{DispatchWindow, WindowMatch, WindowMatchKind};
 

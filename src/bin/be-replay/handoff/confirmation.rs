@@ -58,6 +58,15 @@ impl WindowCoverage {
         self.required.intersection(sequences).copied().collect()
     }
 
+    pub fn mark_replayed_failures(&mut self, through: u64, is_unassigned: impl Fn(u64) -> bool) {
+        self.applied.extend(
+            self.required
+                .range(..=through)
+                .copied()
+                .filter(|&seq| is_unassigned(seq)),
+        );
+    }
+
     pub fn reopen(&mut self, seq: u64) {
         self.required.insert(seq);
         self.applied.remove(&seq);
