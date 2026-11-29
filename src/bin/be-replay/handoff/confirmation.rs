@@ -159,12 +159,13 @@ impl Workflow {
         attempt: &traffic_e2e::E2eEventSessionResult,
         engine_revision: &str,
     ) -> Option<usize> {
-        if self.failure.as_ref()?.attempt_id != attempt_uuid(attempt).ok()? {
+        let failure = self.failure.as_ref()?;
+        if failure.attempt_id != attempt_uuid(attempt).ok()? || self.window_changes_ready() {
             return None;
         }
         let window = self.window.as_ref()?;
         let pending = self.pending_confirmation()?;
-        let older_gaps_only = pending.iter().all(|&seq| {
+        let has_older_gap = |seq| {
             !window.is_unowned(seq)
                 && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
                     // Snapshots written before gap revisions were recorded
@@ -174,8 +175,22 @@ impl Workflow {
                         .or(attempt.engine_revision.as_deref())
                         .is_some_and(|reported| reported != engine_revision)
                 })
-        });
-        (older_gaps_only && !self.window_changes_ready()).then_some(pending.len())
+        };
+        // A confirmation changes window coverage. Only a fresh Replay can
+        // verify the engine gap at the failed frontier.
+        if has_older_gap(failure.seq) {
+            let later_gaps = pending
+                .iter()
+                .copied()
+                .filter(|&seq| seq != failure.seq && has_older_gap(seq))
+                .count();
+            return Some(1 + later_gaps);
+        }
+        pending
+            .iter()
+            .copied()
+            .all(has_older_gap)
+            .then_some(pending.len())
     }
 
     pub fn window_changes_ready(&self) -> bool {

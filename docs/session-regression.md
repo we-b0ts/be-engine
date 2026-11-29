@@ -200,9 +200,11 @@ task and handle. An exit receipt makes dispatch available again when the agent
 stops without delivering.
 [Delegated task and receipt contract](../plugins/ai-engine/skills/be-replay/references/session-regression.md#dispatch-and-monitor-delegated-tasks)
 
-A round grants one retry for each eligible committed engine revision. When
-all remaining window blockers are reported gaps from an earlier engine, the
-retry can use the current committed Target HEAD. The action gives its
+A round grants one retry for each eligible committed engine revision. A gap
+from an earlier engine at the failed sequence allows a retry with the current
+committed Target HEAD while later confirmations stay pending. The same retry
+is available when all remaining window blockers are gaps from an earlier
+engine. The action gives its
 `target_commit` and the gap count in `pending_engine_gaps`. For other engine
 retries, the Target code must match the failed attempt. Configuration-only
 commits are eligible. Follow the current `status` action for dispatch and

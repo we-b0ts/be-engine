@@ -827,6 +827,68 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
 }
 
 #[tokio::test]
+async fn failed_sequence_engine_gap_retries_with_a_pending_later_confirmation() {
+    let target = tempfile::tempdir().unwrap();
+    let root = target.path();
+    configure(root);
+    seal_events(&recording_dir(root)).await;
+    let mut failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(failed.clone(), 5);
+    let analyst = register_task(root, &assignments(root), "ownership-analyst");
+    successful(plan(
+        root,
+        bind_delivery(
+            json!({"ownership":{"seq":5,"scope":"startup","group":"startup"}}),
+            &analyst,
+        ),
+    ));
+    register_implementers(root);
+    let active = assignments(root);
+    let worker = group(&active, "startup");
+    let gap = successful(report(
+        root,
+        json!({"kind":"engine_gap","group":"startup","sequences":[5],
+            "assignment_id":worker["assignment_id"], "evidence":"Request observation matched the Source shape."}),
+    ));
+    assert_eq!(gap["action"]["kind"], "engine_update_required");
+
+    // An installed engine upgrade must work with the saved handoff, including
+    // a confirmation submitted before the retry while the later work is open.
+    allow_engine_retry(root, &mut failed);
+    let round_file = active_round_file(root);
+    let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
+    round["workflow"]["groups"]["gaps"][0]["gap"]["engine_revision"] =
+        failed["engine_revision"].clone();
+    fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
+    publish_mismatch(failed.clone(), 5);
+    let status = || successful(command(root, &["status"]));
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["details"]["reason"], "engine_changed");
+    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 2);
+
+    successful(report(root, window_confirmation(worker, &[5])));
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["command"], json!(["run"]));
+    assert_eq!(retry["handoff"]["window"]["first_pending_seq"], 7);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
+
+    let next = run_attempt_with_invalid_source(root, &["run"]);
+    assert_ne!(next["attempt_id"], failed["attempt_id"]);
+    assert_eq!(next["engine_revision"], retry["engine_revision"]);
+    publish_mismatch(next, 5);
+    let failed_again = status();
+    assert_eq!(failed_again["failure"]["seq"], 5);
+    assert_ne!(failed_again["action"]["kind"], "advance_required");
+    assert!(!command(root, &["run"]).status.success());
+}
+
+#[tokio::test]
 async fn flat_events_queries_the_recording_without_starting_replay() {
     let target = tempfile::tempdir().unwrap();
     let root = target.path();

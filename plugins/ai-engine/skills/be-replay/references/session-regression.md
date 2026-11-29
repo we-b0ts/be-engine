@@ -128,9 +128,11 @@ the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
 before `run`, `plan`, and candidate publication. Paths in
 `action.details.files` are relative to the Target root.
 
-Each eligible committed engine revision gets one retry per round. When all
-remaining window blockers are reported gaps from an earlier engine, the
-retry can replay the current committed Target HEAD. The action gives
+Each eligible committed engine revision gets one retry per round. A gap from
+an earlier engine at the failed sequence allows a retry with the current
+committed Target HEAD while later confirmations stay pending. The same retry
+is available when all remaining window blockers are gaps from an earlier
+engine. The action gives
 `action.details.target_commit` and `action.details.pending_engine_gaps`.
 For other engine retries, the Target code must match the failed attempt.
 Configuration-only commits are eligible. Follow the current `status` action
