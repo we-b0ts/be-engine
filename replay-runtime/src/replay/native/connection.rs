@@ -197,14 +197,14 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         message: Arc<dyn ProtocolMessage>,
         after: Option<traffic_model::recording::ProtocolRef>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
-        self.execute_required(message, Some(after), None)
+        self.execute_required(message, Some(after), None, None)
     }
     fn execute_in_session(
         &self,
         message: Arc<dyn ProtocolMessage>,
         session: RequestSession,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
-        self.execute_required(message, None, Some(session))
+        self.execute_required(message, None, Some(session), None)
     }
     fn try_execute_session_control(
         &self,
@@ -218,7 +218,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         } else {
             request::RequestAdmission::LegacyControl
         };
-        Box::pin(self.execute_request(message, None, Some(session), admission))
+        Box::pin(self.execute_request(message, None, Some(session), admission, None))
     }
 
     fn complete_autocommit(
@@ -313,6 +313,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
             None,
             Some(session),
             request::RequestAdmission::DriverObservation,
+            None,
         ))
     }
     fn forget_anchor(&self, reference: &traffic_model::recording::ProtocolRef) {
@@ -472,7 +473,15 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &self,
         message: Arc<dyn ProtocolMessage>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
-        self.execute_required(message, None, None)
+        self.execute_required(message, None, None, None)
+    }
+
+    fn execute_observed(
+        &self,
+        message: Arc<dyn ProtocolMessage>,
+        observed: chrono::DateTime<Utc>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        self.execute_required(message, None, None, Some(observed))
     }
 }
 
@@ -529,6 +538,7 @@ impl<P: ReplayProtocolSet> Host<P> {
         message: Arc<dyn ProtocolMessage>,
         binding: Option<Option<traffic_model::recording::ProtocolRef>>,
         request_session: Option<RequestSession>,
+        observed: Option<chrono::DateTime<Utc>>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
         Box::pin(async move {
             self.execute_request(
@@ -536,6 +546,7 @@ impl<P: ReplayProtocolSet> Host<P> {
                 binding,
                 request_session,
                 request::RequestAdmission::Required,
+                observed,
             )
             .await?
             .context("required native delivery missing")
@@ -548,9 +559,10 @@ impl<P: ReplayProtocolSet> Host<P> {
         binding: Option<Option<traffic_model::recording::ProtocolRef>>,
         request_session: Option<RequestSession>,
         admission: request::RequestAdmission,
+        observed: Option<chrono::DateTime<Utc>>,
     ) -> Result<Option<Box<dyn ResponseDelivery>>> {
         let started = tokio::time::Instant::now();
-        let observed = Utc::now();
+        let observed = observed.unwrap_or_else(Utc::now);
         let message = if let Some(policy) = &self.request_projection {
             policy.native_request_projection(self.protocol, &self.endpoint, message, None)?
         } else {

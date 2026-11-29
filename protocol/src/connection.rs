@@ -211,6 +211,16 @@ pub trait RequestHost: Send + Sync {
         &self,
         request: Arc<dyn ProtocolMessage>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>>;
+
+    /// Match using the request arrival observed by the protocol driver, before
+    /// reading its payload or waiting for host admission.
+    fn execute_observed(
+        &self,
+        request: Arc<dyn ProtocolMessage>,
+        _observed: chrono::DateTime<chrono::Utc>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        self.execute(request)
+    }
 }
 
 /// Applies each server message's connection-local protocol framing using the

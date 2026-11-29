@@ -172,16 +172,7 @@ impl Fixture {
     }
 
     async fn send(&self, endpoint: &str, request: &str) -> Result<(String, Result<()>)> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let mut client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
-        let (server, _) = listener.accept().await?;
-        let target = ReplayTarget {
-            host: endpoint.into(),
-            port: 80,
-            fake_ip: "198.18.0.1".parse()?,
-            protocol: ReplayProtocol::new(traffic_protocol::ProtocolId::new("http")),
-        };
-        let task = tokio::spawn(serve_native(server, target, self.runtime.state.clone()));
+        let (mut client, task) = self.connect(endpoint).await?;
         client.write_all(request.as_bytes()).await?;
         let mut delivered = String::new();
         tokio::time::timeout(
@@ -191,6 +182,71 @@ impl Fixture {
         .await??;
         Ok((delivered, task.await?))
     }
+
+    async fn connect(
+        &self,
+        endpoint: &str,
+    ) -> Result<(tokio::net::TcpStream, tokio::task::JoinHandle<Result<()>>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+        let (server, _) = listener.accept().await?;
+        let target = ReplayTarget {
+            host: endpoint.into(),
+            port: 80,
+            fake_ip: "198.18.0.1".parse()?,
+            protocol: ReplayProtocol::new(traffic_protocol::ProtocolId::new("http")),
+        };
+        let task = tokio::spawn(serve_native(server, target, self.runtime.state.clone()));
+        Ok((client, task))
+    }
+}
+
+#[tokio::test]
+async fn signing_date_is_compared_at_request_head_before_body_arrives() -> Result<()> {
+    let authorization = |date: &str| {
+        format!(
+            "AWS4-HMAC-SHA256 Credential=test-key/{date}/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature={}",
+            "a".repeat(64)
+        )
+    };
+    let mut source = http_exchange(SEQUENCE, "/signed", Some("{}"));
+    source["capture"]["started_at"] = json!("2026-11-29T15:18:33Z");
+    source["request_headers"]["x-amz-date"] = json!(["20261129T151833Z"]);
+    source["request_headers"]["authorization"] = json!([authorization("20261129")]);
+    let fixture = Fixture::with_exchange(source, false).await?;
+    let (mut client, task) = fixture.connect("api.test").await?;
+    let signing_time = chrono::Utc::now();
+    let signing_date = signing_time.format("%Y%m%dT%H%M%SZ");
+    let authorization = authorization(&signing_time.format("%Y%m%d").to_string());
+    client
+        .write_all(
+            format!(
+                "POST /signed HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-Test-Tag: private-source\r\nX-Amz-Date: {signing_date}\r\nAuthorization: {authorization}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .native
+            .inputs
+            .has_in_flight()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    client.write_all(b"{}").await?;
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(7), client.read_to_string(&mut response)).await??;
+    task.await??;
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    Ok(())
 }
 
 #[tokio::test]
