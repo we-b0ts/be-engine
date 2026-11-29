@@ -104,6 +104,27 @@ fn engine_failure_requires_engine_recovery_before_target_analysis() {
 }
 
 #[test]
+fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    write_trace(&policy_inference_path(&attempt.report), &["/id"]);
+    attempt.events.failure = Some(json!({
+        "expected":{"sequence":10, "kind":"message", "dependency_sequence":10},
+        "reported_sequence":4,
+        "reason":"recorded output sequence wait timed out",
+    }));
+    attempt.engine_revision = Some("older-engine".into());
+
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+    assert_eq!(retry.output["command"], json!(["run"]));
+    assert!(retry.task.is_none());
+    assert_eq!(mismatch_sequence(&attempt), None);
+    assert_eq!(json!(failure_view(&attempt))["origin"], "engine");
+}
+
+#[test]
 fn preview_and_final_trace_share_one_registered_analyst_task() {
     let target = tempfile::tempdir().unwrap();
     let (repo, mut round, attempt) = fixture(target.path(), false);

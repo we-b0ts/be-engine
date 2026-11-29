@@ -621,11 +621,14 @@ pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> 
 fn is_engine_failure(attempt: &E2eEventSessionResult) -> bool {
     attempt.events.failure.as_ref().is_some_and(|failure| {
         failure["origin"] == "engine"
-            // Older engines could exhaust the comparison budget on a MySQL BLOB
-            // while materializing the Source response.
             || failure["reason"].as_str().is_some_and(|reason| {
-                reason.starts_with("derived response violates its time contracts:")
-                    && reason.contains("contract comparison limit exceeded")
+                // Older Session writers could expire an output while the
+                // driver was still waiting for other events at the frontier.
+                reason == "recorded output sequence wait timed out"
+                    // Older engines could also exhaust the comparison budget
+                    // while materializing a recorded MySQL response.
+                    || (reason.starts_with("derived response violates its time contracts:")
+                        && reason.contains("contract comparison limit exceeded"))
             })
     })
 }
