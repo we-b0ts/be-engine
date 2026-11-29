@@ -197,13 +197,14 @@ task and handle. An exit receipt makes dispatch available again when the agent
 stops without delivering.
 [Delegated task and receipt contract](../plugins/ai-engine/skills/be-replay/references/session-regression.md#dispatch-and-monitor-delegated-tasks)
 
-A retry with an eligible committed engine revision uses the same Target code,
-including any configuration-only commits. Follow the current `status` action
-for API dispatch and window confirmation. When it returns `advance_required`
-with `action.details.reason` set to `engine_changed`, run the fresh attempt.
-The round grants one such retry for each eligible engine revision.
-The retry can proceed when all remaining window blockers are reported gaps
-from an earlier engine. The action includes their count in `pending_engine_gaps`.
+A round grants one retry for each eligible committed engine revision. When
+all remaining window blockers are reported gaps from an earlier engine, the
+retry can use the current committed Target HEAD. The action gives its
+`target_commit` and the gap count in `pending_engine_gaps`. For other engine
+retries, the Target code must match the failed attempt. Configuration-only
+commits are eligible. Follow the current `status` action for dispatch and
+confirmation. Run the fresh attempt when it returns `advance_required` with
+`action.details.reason` set to `engine_changed`.
 Status evaluates this retry before the failed attempt's pending strategy
 review. An eligible retry provides a fresh trace for review. If the window's
 only pending work is an older engine gap and the retry is blocked, status

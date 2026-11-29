@@ -456,13 +456,14 @@ impl Round {
         repo: &Repository,
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
-        Ok(self.engine_retry_blocker(repo, attempt)?.is_none())
+        Ok(self.engine_retry_blocker(repo, attempt, 0)?.is_none())
     }
 
     pub fn engine_retry_blocker(
         &self,
         repo: &Repository,
         attempt: &E2eEventSessionResult,
+        pending_engine_gaps: usize,
     ) -> Result<Option<EngineRetryBlocker>> {
         use EngineRetryBlocker::*;
 
@@ -479,9 +480,12 @@ impl Round {
             Some(EngineAlreadyTried)
         } else if self.workflow.has_candidate(attempt) {
             Some(RegisteredCandidate)
+        } else if pending_engine_gaps == 0
+            && !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
+        {
+            Some(TargetRevisionChanged)
         } else {
-            (!execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?)
-                .then_some(TargetRevisionChanged)
+            None
         })
     }
 

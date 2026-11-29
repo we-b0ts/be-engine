@@ -128,14 +128,14 @@ the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
 before `run`, `plan`, and candidate publication. Paths in
 `action.details.files` are relative to the Target root.
 
-An eligible committed engine revision can qualify for a retry on the same
-Target code, including configuration-only commits. Follow the current
-`status` action for API dispatch and window confirmation. When it returns
-`advance_required` with `action.details.reason: engine_changed`, run the
-fresh attempt. The retry identity follows the committed engine revision.
-An eligible retry can proceed with pending window confirmations when all
-remaining blockers are reported gaps from an earlier engine. The retry
-action reports their count as `action.details.pending_engine_gaps`.
+Each eligible committed engine revision gets one retry per round. When all
+remaining window blockers are reported gaps from an earlier engine, the
+retry can replay the current committed Target HEAD. The action gives
+`action.details.target_commit` and `action.details.pending_engine_gaps`.
+For other engine retries, the Target code must match the failed attempt.
+Configuration-only commits are eligible. Follow the current `status` action
+for API dispatch and window confirmation. When it returns `advance_required`
+with `action.details.reason: engine_changed`, run the fresh attempt.
 Status checks the upgraded engine's retry before pending review from the
 failed attempt. An eligible retry supplies new inference evidence. When only
 older engine gaps remain and the retry is blocked, resolve the gate in

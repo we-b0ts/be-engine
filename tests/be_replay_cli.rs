@@ -595,6 +595,13 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
 
     git(root, &["add", project, apis]);
     git(root, &["commit", "-qm", "review managed configuration"]);
+    fs::write(root.join("target-code.rs"), "fn changed() {}\n").unwrap();
+    git(root, &["add", "target-code.rs"]);
+    git(root, &["commit", "-qm", "change Target code"]);
+    assert_ne!(status()["action"]["kind"], "advance_required");
+    assert!(!command(root, &["run"]).status.success());
+    git(root, &["revert", "--no-edit", "HEAD"]);
+
     let current = status();
     assert_eq!(current["action"]["kind"], "advance_required");
     assert_eq!(current["action"]["details"]["reason"], "engine_changed");
@@ -791,24 +798,19 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     fs::write(root.join("target-code.rs"), "fn changed() {}\n").unwrap();
     git(root, &["add", "target-code.rs"]);
     git(root, &["commit", "-qm", "change Target code"]);
-    let changed = status();
-    assert_eq!(changed["action"]["kind"], "setup_required");
-    assert_eq!(
-        changed["action"]["details"]["retry_blocked_by"],
-        "target_revision_changed"
-    );
-    assert!(changed["action"].get("command").is_none());
-    assert!(!command(root, &["run"]).status.success());
-    git(root, &["revert", "--no-edit", "HEAD"]);
-
+    let head = git(root, &["rev-parse", "HEAD"]);
     let retry = status();
     assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["command"], json!(["run"]));
+    assert_eq!(retry["action"]["details"]["target_commit"], head);
+    assert_ne!(retry["session"]["target_commit"], head);
     assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
     assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
     assert!(retry["action"]["details"].get("window").is_none());
     let next = run_attempt_with_invalid_source(root, &["run"]);
     assert_ne!(next["attempt_id"], run["attempt_id"]);
     assert_eq!(next["engine_revision"], retry["engine_revision"]);
+    assert_eq!(next["target_commit"], head);
     publish_mismatch(next.clone(), 5);
     publish_inference(&next);
     let fresh_review = status();

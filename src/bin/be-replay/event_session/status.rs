@@ -130,7 +130,10 @@ pub(super) fn attempt_action(
             .workflow
             .engine_retry_pending_gaps(failed, build_info::ENGINE_FINGERPRINT)
     {
-        Some((pending_gaps, round.engine_retry_blocker(repo, failed)?))
+        Some((
+            pending_gaps,
+            round.engine_retry_blocker(repo, failed, pending_gaps)?,
+        ))
     } else {
         None
     };
@@ -145,8 +148,7 @@ pub(super) fn attempt_action(
                 1..,
                 Some(
                     EngineRetryBlocker::MissingAttemptIdentity
-                    | EngineRetryBlocker::EngineAlreadyTried
-                    | EngineRetryBlocker::TargetRevisionChanged,
+                    | EngineRetryBlocker::EngineAlreadyTried,
                 ),
             )) => true,
             _ => false,
@@ -211,17 +213,17 @@ pub(super) fn attempt_action(
             if let Some(commit) = round.workflow.candidate_commit(last) {
                 candidate_action(commit, &repo.head)
             } else if is_engine_failure(last) {
-                match round.engine_retry_blocker(repo, last)? {
+                match round.engine_retry_blocker(repo, last, 0)? {
                     Some(blocker) => blocked_engine_replay(
                         repo,
                         json!({"details":{"reason":"replay_engine_failure"}}),
                         Some(blocker),
                     ),
-                    None => engine_retry_action(None),
+                    None => engine_retry_action(&repo.head, None),
                 }
             } else if let Some(seq) = mismatch {
                 if let Some((pending_engine_gaps, None)) = window_retry {
-                    engine_retry_action(Some(pending_engine_gaps))
+                    engine_retry_action(&repo.head, Some(pending_engine_gaps))
                 } else if let Some(owner) = round.workflow.failure_owner(seq) {
                     if let Some(ready) = round.workflow.ready_integration(Some(owner)) {
                         let task =
@@ -284,7 +286,7 @@ pub(super) fn attempt_action(
                 state_label = json!("candidate_changed");
                 run_action("Verify the current Target revision and inputs.")
             } else if round.workflow.policy_engine_retry_needed(last) {
-                engine_retry_action(None)
+                engine_retry_action(&repo.head, None)
             } else if round.workflow.has_policy_findings() {
                 json!({
                     "kind":"setup_required",
@@ -375,11 +377,11 @@ fn blocked_engine_replay(
     action
 }
 
-fn engine_retry_action(pending_engine_gaps: Option<usize>) -> Value {
+fn engine_retry_action(target_commit: &str, pending_engine_gaps: Option<usize>) -> Value {
     let mut action = json!({
         "kind":"advance_required",
-        "summary":"Replay once with the updated engine.",
-        "details":{"reason":"engine_changed"},
+        "summary":"Replay the current Target HEAD once with the updated engine.",
+        "details":{"reason":"engine_changed", "target_commit":target_commit},
         "command":["run"]
     });
     if let Some(count) = pending_engine_gaps {
