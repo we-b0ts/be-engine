@@ -357,6 +357,12 @@ impl Workflow {
         }))
     }
 
+    pub fn attach_handoff(&self, output: &mut Value) {
+        if let Some(window) = self.read_window_progress() {
+            output["handoff"] = json!({"window": window});
+        }
+    }
+
     pub fn with_assignments(
         &self,
         mut action: Value,
@@ -393,9 +399,6 @@ impl Workflow {
         }
         if pending_worker_status > 0 {
             action["details"]["pending_worker_status"] = json!(pending_worker_status);
-        }
-        if let Some(progress) = self.read_window_progress() {
-            action["details"]["window"] = progress;
         }
         let integration = action["details"]["task"]["requirement"] == "integration_required";
         if integration {

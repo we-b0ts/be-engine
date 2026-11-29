@@ -462,10 +462,9 @@ fn print_action(
         Some(action) => action,
         None => current_action(repo, round, current)?.output,
     };
-    print_json(
-        &json!({"recording_id":recording.id, "action":action}),
-        pretty,
-    )
+    let mut output = json!({"recording_id":recording.id, "action":action});
+    round.workflow.attach_handoff(&mut output);
+    print_json(&output, pretty)
 }
 
 pub(super) fn evidence_recording(root: &Path, id: Option<&str>) -> Result<Recording> {
@@ -556,6 +555,7 @@ fn publish_result(
         "recording_id":recording.id, "branch":round.branch, "session":result, "apis":apis,
         "progress_published":progress.as_ref().copied().unwrap_or(false), "action":action.output
     });
+    round.workflow.attach_handoff(&mut report);
     if let Err(error) = &progress {
         report["progress_publication_error"] = json!(format!("{error:#}"));
     }

@@ -703,6 +703,7 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     assert_eq!(reported["action"]["kind"], "setup_required");
     let status = || successful(command(root, &["status"]));
     assert_eq!(status()["action"], reported["action"]);
+    assert_eq!(status()["handoff"]["window"], reported["handoff"]["window"]);
     assert_eq!(
         reported["action"]["details"]["reason"],
         "reported_engine_gap"
@@ -750,10 +751,8 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     let retry = status();
     assert_eq!(retry["action"]["kind"], "advance_required");
     assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
-    assert_eq!(
-        retry["action"]["details"]["window"]["pending_confirmations"],
-        1
-    );
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
+    assert!(retry["action"]["details"].get("window").is_none());
     let next = run_attempt_with_invalid_source(root, &["run"]);
     assert_ne!(next["attempt_id"], run["attempt_id"]);
     assert_eq!(next["engine_revision"], retry["engine_revision"]);

@@ -120,11 +120,17 @@ an `expected` event summary, a `reason`, and a `target_observation_id`.
 `command`. When present, `action.command` is an argument array for
 `be-replay`, such as `["status"]`. Historical attempts have `action: null`.
 
+When the current round has an analysis window, `handoff.window` shows its
+Source sequence bounds and confirmation counts. The window persists through
+Target build and Replay. `required_confirmations` is the total number of
+required confirmations in the window. `pending_confirmations` is the number
+that remains.
+
 Default `status` shows counts and the coordinator's next action. Where the
 action needs supporting detail, `action.query` gives the command to fetch it.
 `status --with-assignments` includes worktree reservations, worker runtime
-states, assigned scopes, sequence counts, the current window bounds, and ready
-fixes and rule plans for integration. Use `sequences` for the complete lists.
+states, assigned scopes, sequence counts, and ready fixes and rule plans for
+integration. Use `sequences` for the complete lists.
 
 The top-level `phase` advances through `preparing_replay`, `building`,
 `starting_target`, `replaying`, and `finalizing`, then reaches `complete` after a

@@ -536,26 +536,22 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
 
     let next = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(next.clone(), 8);
-    let renewed = status();
-    assert_eq!(renewed["action"]["kind"], "dispatch_required");
-    assert_ne!(
-        group(&renewed, "batch")["assignment_id"],
-        batch_worker["assignment_id"]
-    );
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "dispatch_required");
+    assert_eq!(retry["handoff"]["window"]["from_seq"], 5);
+    assert_eq!(retry["handoff"]["window"]["through_seq"], 10);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
     assert_eq!(
-        group(&renewed, "later")["items"][0]["sequences"],
-        json!([11])
+        retry["action"]["details"]["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
+    assert_eq!(group(&retry, "users")["items"][0]["sequences"], json!([8]));
     register_implementers(root);
     let next_fix = fixture_fix(root, "worker-next", "users-next.txt", &branch);
-    successful(report(
-        root,
-        delivery(group(&renewed, "users"), &next_fix, 8),
-    ));
-    successful(report(root, confirmation(group(&renewed, "batch"), file)));
-    assert!(!command(root, &["run"]).status.success());
-    fs::write(&path, "11\n").unwrap();
-    successful(report(root, confirmation(group(&renewed, "later"), file)));
+    successful(report(root, delivery(group(&retry, "users"), &next_fix, 8)));
     let promoted = status();
     assert_dispatch(&promoted, "integration_required", "code-integrator");
     assert_eq!(

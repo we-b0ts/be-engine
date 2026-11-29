@@ -103,6 +103,9 @@ pub(super) fn round_status(
     output["branch"] = json!(round.branch);
     output["state"] = state;
     output["action"] = action;
+    if !needs_switch {
+        round.workflow.attach_handoff(&mut output);
+    }
     print_json(&output, pretty)
 }
 

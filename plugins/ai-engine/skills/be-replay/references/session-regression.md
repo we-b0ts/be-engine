@@ -94,10 +94,15 @@ the step, and `action.details` carries any scheduling information. When
 present, `action.command` is the argument array for the next `be-replay`
 command, such as `["status"]`. Historical attempts have `action: null`.
 
+When the current round has an analysis window, `handoff.window` reports its
+Source sequence bounds and confirmation counts. The window persists through
+Target build and Replay. `required_confirmations` counts the whole window's
+confirmation inventory, and `pending_confirmations` counts what remains.
+
 Default `status` shows counts and the current action. Use `action.query`
 when present to obtain supporting detail. `status --with-assignments` gives
-the worktrees, worker states, window bounds, and ready fixes and rule plans
-for integration. Each item gives a scope and sequence count. Use `sequences`
+the worktrees, worker states, and ready fixes and rule plans for integration.
+Each item gives a scope and sequence count. Use `sequences`
 to read the full list when the handoff contains only the count.
 
 | `action.kind` | Coordinator responsibility |
