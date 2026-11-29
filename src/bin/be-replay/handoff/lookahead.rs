@@ -29,7 +29,7 @@ pub(super) struct Window {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<WindowCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    replayed_issues_attempt: Option<Uuid>,
+    replayed_coverage_attempt: Option<Uuid>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -163,6 +163,43 @@ pub(crate) struct WindowFinding {
     evidence: String,
 }
 
+fn replayed_driver_exclusions(
+    attempt: &traffic_e2e::E2eEventSessionResult,
+    after: u64,
+    through: u64,
+) -> Result<BTreeSet<u64>> {
+    #[derive(Deserialize)]
+    struct Report {
+        #[serde(default)]
+        finalized: bool,
+        #[serde(default)]
+        session_dependency_exclusions: Vec<Exclusion>,
+    }
+    #[derive(Deserialize)]
+    struct Exclusion {
+        sequence: u64,
+        proof: String,
+    }
+    let file = match std::fs::File::open(&attempt.report) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error).context("read Replay driver-exclusion evidence"),
+    };
+    let report: Report = serde_json::from_reader(std::io::BufReader::new(file))
+        .context("decode Replay driver-exclusion evidence")?;
+    Ok(report
+        .session_dependency_exclusions
+        .into_iter()
+        .filter(|exclusion| {
+            report.finalized
+                && !exclusion.proof.is_empty()
+                && after < exclusion.sequence
+                && exclusion.sequence <= through
+        })
+        .map(|exclusion| exclusion.sequence)
+        .collect())
+}
+
 impl Workflow {
     pub fn replayed_failures_need_check(
         &self,
@@ -172,7 +209,7 @@ impl Workflow {
             && self.window.as_ref().is_some_and(|window| {
                 window.coverage.is_some()
                     && super::attempt_uuid(attempt)
-                        .is_ok_and(|id| window.replayed_issues_attempt != Some(id))
+                        .is_ok_and(|id| window.replayed_coverage_attempt != Some(id))
             })
     }
 
@@ -199,13 +236,31 @@ impl Workflow {
         if let Some(revision) = &attempt.engine_revision {
             // A later failure does not invalidate earlier events matched on
             // the upgraded engine. Use that prefix as the gap's verification.
+            let frontier = attempt
+                .events
+                .expected
+                .as_ref()
+                .and_then(|event| event["sequence"].as_u64())
+                .unwrap_or(failed_sequence)
+                .min(failed_sequence);
+            let proven_through = frontier.saturating_sub(1);
+            let exclusions = if proven_through > through
+                && self
+                    .groups
+                    .has_stale_gap_between(through, proven_through, revision)
+            {
+                replayed_driver_exclusions(attempt, through, proven_through)?
+            } else {
+                BTreeSet::new()
+            };
             coverage.mark_applied(self.groups.verify_replayed_gaps(
                 through,
+                &exclusions,
                 revision,
                 &self.policy_findings.pending_sequences(),
             ));
         }
-        window.replayed_issues_attempt = Some(super::attempt_uuid(attempt)?);
+        window.replayed_coverage_attempt = Some(super::attempt_uuid(attempt)?);
         Ok(true)
     }
 
@@ -260,7 +315,7 @@ impl Workflow {
             through_seq: dispatch.through_seq,
             attempt_id: Some(attempt_id),
             coverage: Some(coverage),
-            replayed_issues_attempt: None,
+            replayed_coverage_attempt: None,
             exchanges: dispatch
                 .matches
                 .iter()

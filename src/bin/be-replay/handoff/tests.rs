@@ -666,6 +666,56 @@ fn an_upgraded_replay_retires_only_engine_gaps_in_its_matched_prefix() {
 }
 
 #[test]
+fn a_proven_driver_exclusion_closes_an_old_gap_before_the_new_frontier() -> Result<()> {
+    let attempt = failed_attempt(1, BASE);
+    let mut workflow = workflow_at_failure(&attempt, 9);
+    workflow.set_owner(owner(9, "startup", "startup"), BASE)?;
+    workflow
+        .groups
+        .reopen("startup", item("startup", &[10, 15]), BASE);
+    let coverage = workflow.window.as_mut().unwrap().coverage.as_mut().unwrap();
+    coverage.reopen(10);
+    coverage.reopen(15);
+    workflow.reserve_worktrees(|| Ok(0))?;
+    let lease = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", lease);
+    workflow.groups.accept_gap(Gap {
+        group: "startup".into(),
+        assignment_id: lease,
+        sequences: [9, 10, 15].into(),
+        evidence: "Source driver control was scheduled as business SQL".into(),
+        engine_revision: Some("old".into()),
+    })?;
+
+    let directory = tempfile::tempdir()?;
+    let mut retry = failed_attempt(2, BASE);
+    retry.report = directory.path().join("replay-report.json");
+    retry.engine_revision = Some("new".into());
+    retry.events.last_sequence = Some(8);
+    retry.events.expected = Some(json!({"sequence":12, "kind":"request"}));
+    std::fs::write(
+        &retry.report,
+        serde_json::to_vec(&json!({
+            "finalized":true,
+            "session_dependency_exclusions":[
+                {"sequence":9,"proof":"mysql_sqlalchemy_pymysql"},
+                {"sequence":15,"proof":"mysql_sqlalchemy_pymysql"}
+            ]
+        }))?,
+    )?;
+    workflow.reuse_window(BASE, attempt_uuid(&retry)?, 12, None)?;
+    assert!(workflow.check_replayed_failures(&retry, 12)?);
+    assert!(workflow.groups.gap_for_sequence(9).is_none());
+    assert!(workflow.groups.gap_for_sequence(10).is_some());
+    assert!(workflow.groups.gap_for_sequence(15).is_some());
+    assert_eq!(
+        workflow.pending_confirmation().unwrap(),
+        [10, 12, 15].into()
+    );
+    Ok(())
+}
+
+#[test]
 fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
     use traffic_e2e::session::{DispatchWindow, WindowMatch, WindowMatchKind, WindowOwner};
 

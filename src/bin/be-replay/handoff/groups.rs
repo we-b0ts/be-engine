@@ -742,6 +742,7 @@ impl Groups {
     pub(super) fn verify_replayed_gaps(
         &mut self,
         through: u64,
+        exclusions: &BTreeSet<u64>,
         engine_revision: &str,
         pending_policy: &BTreeSet<u64>,
     ) -> BTreeSet<u64> {
@@ -755,7 +756,12 @@ impl Groups {
             {
                 continue;
             }
-            for &seq in reported.gap.sequences.range(..=through) {
+            for &seq in reported
+                .gap
+                .sequences
+                .range(..=through)
+                .chain(reported.gap.sequences.intersection(exclusions))
+            {
                 if !pending_policy.contains(&seq) && reported.dismissed.insert(seq) {
                     verified
                         .entry(reported.gap.group.clone())
@@ -771,6 +777,24 @@ impl Groups {
             sequences.append(&mut group_sequences);
         }
         sequences
+    }
+
+    pub(super) fn has_stale_gap_between(&self, after: u64, through: u64, revision: &str) -> bool {
+        self.gaps.iter().any(|reported| {
+            reported
+                .gap
+                .engine_revision
+                .as_deref()
+                .is_some_and(|prior| prior != revision)
+                && reported
+                    .gap
+                    .sequences
+                    .range((
+                        std::ops::Bound::Excluded(after),
+                        std::ops::Bound::Included(through),
+                    ))
+                    .any(|seq| !reported.dismissed.contains(seq))
+        })
     }
 
     pub(super) fn api_work_for<'a>(
