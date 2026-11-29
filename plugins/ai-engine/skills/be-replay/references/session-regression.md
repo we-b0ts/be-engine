@@ -136,6 +136,10 @@ fresh attempt. The retry identity follows the committed engine revision.
 An eligible retry can proceed with pending window confirmations when all
 remaining blockers are reported gaps from an earlier engine. The retry
 action reports their count as `action.details.pending_engine_gaps`.
+Status checks the upgraded engine's retry before pending review from the
+failed attempt. An eligible retry supplies new inference evidence. When only
+older engine gaps remain and the retry is blocked, resolve the gate in
+`action.details.retry_blocked_by`.
 
 ## Dispatch and monitor delegated tasks
 

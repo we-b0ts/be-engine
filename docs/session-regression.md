@@ -204,6 +204,10 @@ with `action.details.reason` set to `engine_changed`, run the fresh attempt.
 The round grants one such retry for each eligible engine revision.
 The retry can proceed when all remaining window blockers are reported gaps
 from an earlier engine. The action includes their count in `pending_engine_gaps`.
+Status evaluates this retry before the failed attempt's pending strategy
+review. An eligible retry provides a fresh trace for review. If the window's
+only pending work is an older engine gap and the retry is blocked, status
+shows the retry gate before asking for review.
 If the engine fails while preparing a recorded dependency response, status
 reports `failure.origin: engine` and keeps the failed sequence for diagnosis.
 This failure does not create a Target mismatch window or require a window

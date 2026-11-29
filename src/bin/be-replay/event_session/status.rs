@@ -124,8 +124,37 @@ pub(super) fn attempt_action(
     use E2eEventSessionState::{Failed, Interrupted, NotStarted, Passed, Running};
 
     let mut state_label = json!(state);
-    if let Some(attempt) = attempt {
-        let seq = mismatch_sequence(attempt);
+    let mismatch = attempt.and_then(mismatch_sequence);
+    let window_retry = if let (Failed, Some(failed), Some(_)) = (state, attempt, mismatch)
+        && let Some(pending_gaps) = round
+            .workflow
+            .engine_retry_pending_gaps(failed, build_info::ENGINE_FINGERPRINT)
+    {
+        Some((pending_gaps, round.engine_retry_blocker(repo, failed)?))
+    } else {
+        None
+    };
+    // A fresh attempt yields current policy evidence. An older review should
+    // also leave room to report any gate on that retry of a recorded gap.
+    let review_after_retry = attempt
+        .and_then(|attempt| attempt.engine_revision.as_deref())
+        .is_some_and(|revision| revision != build_info::ENGINE_FINGERPRINT)
+        && match window_retry {
+            Some((_, None)) => true,
+            Some((
+                1..,
+                Some(
+                    EngineRetryBlocker::MissingAttemptIdentity
+                    | EngineRetryBlocker::EngineAlreadyTried
+                    | EngineRetryBlocker::TargetRevisionChanged,
+                ),
+            )) => true,
+            _ => false,
+        };
+    if let Some(attempt) = attempt
+        && !review_after_retry
+    {
+        let seq = mismatch;
         if state == Passed || matches!(state, Running | Failed) && seq.is_some() {
             let review = PendingReview::load(&repo.root, attempt, state == Running, |key| {
                 round.workflow.policy_decided(key)
@@ -190,17 +219,8 @@ pub(super) fn attempt_action(
                     ),
                     None => engine_retry_action(None),
                 }
-            } else if let Some(seq) = mismatch_sequence(last) {
-                let pending_engine_gaps = round
-                    .workflow
-                    .engine_retry_pending_gaps(last, build_info::ENGINE_FINGERPRINT);
-                let retry_blocker = pending_engine_gaps
-                    .map(|_| round.engine_retry_blocker(repo, last))
-                    .transpose()?
-                    .flatten();
-                if let Some(pending_engine_gaps) = pending_engine_gaps
-                    && retry_blocker.is_none()
-                {
+            } else if let Some(seq) = mismatch {
+                if let Some((pending_engine_gaps, None)) = window_retry {
                     engine_retry_action(Some(pending_engine_gaps))
                 } else if let Some(owner) = round.workflow.failure_owner(seq) {
                     if let Some(ready) = round.workflow.ready_integration(Some(owner)) {
@@ -222,7 +242,11 @@ pub(super) fn attempt_action(
                             .or(last.engine_revision.as_deref())
                             .is_some_and(|revision| revision != build_info::ENGINE_FINGERPRINT)
                     {
-                        blocked_engine_replay(repo, repair, retry_blocker)
+                        blocked_engine_replay(
+                            repo,
+                            repair,
+                            window_retry.and_then(|(_, blocker)| blocker),
+                        )
                     } else {
                         repair
                     }

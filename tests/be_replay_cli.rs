@@ -755,6 +755,29 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     );
     assert!(!command(root, &["run"]).status.success());
 
+    let publish_inference = |attempt: &Value| {
+        let report = Path::new(attempt["report"].as_str().unwrap());
+        let trace = traffic_e2e::replay::report::writer::policy_inference_path(report);
+        fs::create_dir_all(trace.parent().unwrap()).unwrap();
+        fs::write(
+            trace,
+            json!({
+                "entries":[{"rule":"builtin.identity","codec":"json","pointer":"/generated","sequence":5}],
+                "truncated":false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    publish_inference(&run);
+    let review = status();
+    assert_dispatch(&review, "policy_review_required", "issue-analyst");
+    let registered = register_task(root, &review, "fixture-policy-analyst");
+    assert_eq!(
+        registered["action"]["details"]["task"]["pending_indices"],
+        json!([0])
+    );
+
     // The current failure remains at 5. Sequence 7 is a gap from the previous
     // engine in the lookahead window, represented by an old saved receipt.
     let round_file = active_round_file(root);
@@ -786,8 +809,18 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     let next = run_attempt_with_invalid_source(root, &["run"]);
     assert_ne!(next["attempt_id"], run["attempt_id"]);
     assert_eq!(next["engine_revision"], retry["engine_revision"]);
-    publish_mismatch(next, 5);
-    assert_ne!(status()["action"]["kind"], "advance_required");
+    publish_mismatch(next.clone(), 5);
+    publish_inference(&next);
+    let fresh_review = status();
+    assert_dispatch(&fresh_review, "policy_review_required", "issue-analyst");
+    assert_eq!(
+        fresh_review["action"]["details"]["task"]["attempt_id"],
+        next["attempt_id"]
+    );
+    assert_ne!(
+        fresh_review["action"]["details"]["task"]["task_id"],
+        registered["action"]["details"]["task"]["task_id"]
+    );
     assert!(!command(root, &["run"]).status.success());
 }
 
