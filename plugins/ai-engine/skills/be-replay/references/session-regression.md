@@ -521,6 +521,13 @@ confirmation or repair for those sequences in the same assignment.
 
 ### Confirm window sequences
 
+When Source evidence contradicts the assigned owner of the current failed
+sequence, submit an `ownership_rejected` receipt with `group`, `assignment_id`,
+`attempt_id`, `seq`, and an `evidence` explanation before submitting a repair.
+The engine reopens `ownership_required`. Follow that action so the analyst can
+return the corrected owner through the regular ownership plan. Pending linked
+events follow the corrected owner. Accepted confirmations retain their coverage.
+
 The implementer checks each assigned sequence's linked Source input and output
 against its Target implementation and branch. Submit confirmations and fixes
 with `be-replay report --file FILE`. Copy the

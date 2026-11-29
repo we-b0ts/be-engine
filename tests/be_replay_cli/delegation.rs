@@ -1,5 +1,77 @@
 use super::*;
 
+#[tokio::test]
+async fn a_rejected_frontier_owner_is_rerouted_to_a_new_analyst() {
+    let target = tempfile::tempdir().unwrap();
+    let root = target.path();
+    configure(root);
+    seal_events(&recording_dir(root)).await;
+    let failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(failed.clone(), 5);
+    let original = register_task(root, &assignments(root), "first-analyst");
+    successful(plan(
+        root,
+        bind_delivery(
+            json!({"ownership":{"seq":5,"scope":"startup","group":"startup"}}),
+            &original,
+        ),
+    ));
+    register_implementers(root);
+
+    let workers = assignments(root);
+    let worker = group(&workers, "startup");
+    let mut rejection = json!({
+        "kind":"ownership_rejected", "seq":5, "attempt_id":failed["attempt_id"],
+        "group":"startup", "assignment_id":worker["assignment_id"],
+        "evidence":"The sealed Source caller and its dependency belong to a different job."
+    });
+    rejection["seq"] = json!(7);
+    assert!(!report(root, rejection.clone()).status.success());
+    rejection["seq"] = json!(5);
+
+    let dispatch = successful(report(root, rejection.clone()));
+    assert_dispatch(&dispatch, "ownership_required", "issue-analyst");
+    assert_ne!(
+        dispatch["action"]["details"]["task"]["task_id"],
+        original["action"]["details"]["task"]["task_id"]
+    );
+    assert_eq!(
+        dispatch["action"]["details"]["task"]["previous_owner"]["group"],
+        "startup"
+    );
+    assert_eq!(
+        dispatch["action"]["details"]["task"]["ownership_evidence"],
+        rejection["evidence"]
+    );
+    assert_eq!(
+        successful(report(root, rejection))["action"],
+        dispatch["action"]
+    );
+
+    let analyst = register_task(root, &dispatch, "correcting-analyst");
+    let reroute = json!({"ownership":{"seq":5,"scope":"startup","group":"corrected"}});
+    assert!(
+        !plan(root, bind_delivery(reroute.clone(), &original))
+            .status
+            .success()
+    );
+    successful(plan(root, bind_delivery(reroute, &analyst)));
+    assert!(
+        !report(root, window_confirmation(worker, &[5]))
+            .status
+            .success()
+    );
+    let rerouted = assignments(root);
+    assert_eq!(rerouted["action"]["kind"], "dispatch_required");
+    assert_eq!(
+        group(&rerouted, "corrected")["items"][0]["sequences"],
+        json!([5, 7])
+    );
+}
+
 pub(super) fn assert_dispatch(state: &Value, requirement: &str, role: &str) {
     let action = &state["action"];
     assert_eq!(action["kind"], "dispatch_task");

@@ -512,6 +512,19 @@ impl Groups {
         }
     }
 
+    pub(super) fn withdraw_lookahead(&mut self, group: &str, sequences: &BTreeSet<u64>) {
+        if let Some(work) = self.work.get_mut(group) {
+            work.items.retain_mut(|item| {
+                if !item.apis.is_empty() {
+                    return true;
+                }
+                item.sequences.retain(|seq| !sequences.contains(seq));
+                !item.sequences.is_empty()
+            });
+            work.release_empty_assignment();
+        }
+    }
+
     pub(super) fn accept_fixes(&mut self, root: &Path, fixes: Vec<Fix>) -> Result<()> {
         ensure!(
             !fixes.is_empty(),

@@ -253,7 +253,9 @@ pub(super) fn attempt_action(
                         repair
                     }
                 } else {
-                    let task = Task::ownership(&round.run_key, &last.attempt_id, seq);
+                    let task = round
+                        .workflow
+                        .ownership_task(&round.run_key, &last.attempt_id, seq);
                     return Ok(delegated_action(round, task, state_label));
                 }
             } else {

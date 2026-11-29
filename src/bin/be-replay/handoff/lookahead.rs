@@ -15,8 +15,8 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::{
-    Ownership, Registration, Task, WorkItem, Workflow, confirmation::WindowCoverage,
-    read_sequence_file, validate_scope,
+    Ownership, OwnershipRejection, Registration, Task, WorkItem, Workflow,
+    confirmation::WindowCoverage, read_sequence_file, validate_scope,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -358,7 +358,11 @@ impl Workflow {
         owner: Option<WindowOwner>,
         dismiss_gap: bool,
     ) -> Result<()> {
-        self.failure = Some(super::Failure { attempt_id, seq });
+        self.failure = Some(super::Failure {
+            attempt_id,
+            seq,
+            ownership_rejection: None,
+        });
         if let Some(owner) = self.failure_owner(seq).cloned() {
             if dismiss_gap {
                 self.groups.dismiss_gap(&owner.group, seq);
@@ -627,6 +631,106 @@ impl Workflow {
             },
             base,
         );
+    }
+
+    pub(super) fn reject_ownership(
+        &mut self,
+        group: &str,
+        assignment_id: Uuid,
+        attempt_id: Uuid,
+        seq: u64,
+        evidence: String,
+    ) -> Result<()> {
+        let failure = self
+            .failure
+            .as_ref()
+            .filter(|failure| failure.seq == seq && failure.attempt_id == attempt_id)
+            .context("ownership rejection belongs to the current failed attempt")?;
+        ensure!(
+            !evidence.trim().is_empty(),
+            "ownership rejection requires Source evidence"
+        );
+        let Some(previous_owner) = self.failure_owner(seq).cloned() else {
+            ensure!(
+                failure.ownership_rejection.as_ref().is_some_and(|prior| {
+                    prior.previous_owner.group == group
+                        && prior.assignment_id == assignment_id
+                        && prior.evidence == evidence
+                }),
+                "the failed sequence has no current owner"
+            );
+            return Ok(());
+        };
+        ensure!(
+            previous_owner.group == group,
+            "only the assigned group can reject ownership"
+        );
+        self.groups
+            .validate_delivery_sequences(group, assignment_id, &[seq].into())?;
+
+        let pending = self
+            .pending_confirmation()
+            .context("no active confirmation window")?;
+        ensure!(
+            pending.contains(&seq),
+            "the failed sequence already has a delivery"
+        );
+        let window = self.window.as_ref().expect("active confirmation window");
+        let mut affected = BTreeSet::from([seq]);
+        let exchange = window.exchanges.get(&seq).copied();
+        if let Some(exchange) = exchange {
+            for &sibling in pending.range(exchange..) {
+                if sibling != seq
+                    && window.exchanges.get(&sibling) == Some(&exchange)
+                    && self.owners.get(&sibling.to_string()).is_some_and(|owner| {
+                        owner.group == group && owner.scope == previous_owner.scope
+                    })
+                {
+                    affected.insert(sibling);
+                }
+            }
+        }
+        self.policy_findings.require_finding_delivery(&affected)?;
+        ensure!(
+            affected
+                .iter()
+                .all(|&seq| self.groups.gap_for_sequence(seq).is_none()),
+            "complete the reported engine gap before reopening ownership"
+        );
+
+        let window = self.window.as_mut().expect("active confirmation window");
+        if let Some(exchange) = exchange {
+            let primary = window.requests.contains_key(&exchange);
+            for &sibling in &affected {
+                if sibling == seq {
+                    continue;
+                }
+                let kind = match (primary, sibling == exchange) {
+                    (true, true) => WindowMatchKind::PrimaryRequest,
+                    (true, false) => WindowMatchKind::PrimaryOutput,
+                    (false, true) => WindowMatchKind::DependencyRequest,
+                    (false, false) => WindowMatchKind::DependencyOutput,
+                };
+                window.unmatched.insert(sibling, kind);
+            }
+        }
+        self.groups.withdraw_lookahead(group, &affected);
+        for &seq in &affected {
+            self.owners.remove(&seq.to_string());
+        }
+        window.proofs.retain_mut(|proof| {
+            proof.sequences.retain(|seq| !affected.contains(seq));
+            !proof.sequences.is_empty()
+        });
+        self.failure
+            .as_mut()
+            .expect("current failure")
+            .ownership_rejection = Some(OwnershipRejection {
+            previous_owner,
+            assignment_id,
+            evidence,
+        });
+        Ok(())
     }
 }
 

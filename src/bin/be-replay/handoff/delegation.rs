@@ -4,6 +4,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::policy_evidence;
+use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Registration {
@@ -57,9 +58,21 @@ impl Task {
         )
     }
 
-    pub fn ownership(run_key: &str, attempt_id: &str, seq: u64) -> Self {
+    pub fn ownership(
+        run_key: &str,
+        attempt_id: &str,
+        seq: u64,
+        rejected_assignment: Option<Uuid>,
+    ) -> Self {
+        let mut scope = json!(["ownership_required", run_key, attempt_id, seq]);
+        if let Some(assignment) = rejected_assignment {
+            scope
+                .as_array_mut()
+                .expect("ownership task identity")
+                .push(json!(assignment));
+        }
         Self::new(
-            json!(["ownership_required", run_key, attempt_id, seq]),
+            scope,
             Requirement::Ownership {
                 attempt_id: attempt_id.to_owned(),
                 seq,
@@ -317,13 +330,13 @@ mod tests {
         );
         assert_ne!(
             integration.id(),
-            Task::ownership("round", "attempt", 5).id()
+            Task::ownership("round", "attempt", 5, None).id()
         );
     }
 
     #[test]
     fn deliveries_require_current_registration() {
-        let task = Task::ownership("round", "attempt", 5);
+        let task = Task::ownership("round", "attempt", 5, None);
         let first = Registration {
             task_id: task.id().to_owned(),
             agent_handle: "first".into(),

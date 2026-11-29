@@ -80,6 +80,15 @@ impl Default for Workflow {
 struct Failure {
     attempt_id: Uuid,
     seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ownership_rejection: Option<OwnershipRejection>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct OwnershipRejection {
+    previous_owner: Ownership,
+    assignment_id: Uuid,
+    evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +152,13 @@ pub(super) enum Receipt {
         workers: Vec<ImplementerUpdate>,
     },
     Claim(Claim),
+    OwnershipRejected {
+        group: String,
+        assignment_id: Uuid,
+        attempt_id: Uuid,
+        seq: u64,
+        evidence: String,
+    },
     Confirmed {
         group: String,
         assignment_id: Uuid,
@@ -193,7 +209,18 @@ impl Receipt {
 
 impl Workflow {
     pub fn task_action(&self, task: &Task) -> Value {
-        task.action(self.registration(task))
+        let mut action = task.action(self.registration(task));
+        if task.is_ownership()
+            && let Some(rejection) = self
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.ownership_rejection.as_ref())
+        {
+            let details = &mut action["details"]["task"];
+            details["previous_owner"] = serde_json::json!(rejection.previous_owner);
+            details["ownership_evidence"] = serde_json::json!(rejection.evidence);
+        }
+        action
     }
 
     pub fn require_task_delivery(&self, task: &Task, binding: &Registration) -> Result<()> {
@@ -337,6 +364,16 @@ impl Workflow {
         self.owners.get(&seq.to_string())
     }
 
+    pub fn ownership_task(&self, run_key: &str, attempt_id: &str, seq: u64) -> Task {
+        let rejected_assignment = self
+            .failure
+            .as_ref()
+            .filter(|failure| failure.seq == seq)
+            .and_then(|failure| failure.ownership_rejection.as_ref())
+            .map(|rejection| rejection.assignment_id);
+        Task::ownership(run_key, attempt_id, seq, rejected_assignment)
+    }
+
     pub fn pending_api_work(&self) -> bool {
         self.groups.has_pending_api_work()
     }
@@ -466,6 +503,20 @@ impl Workflow {
             }
             Receipt::Claim(claim) => {
                 self.claim(claim)?;
+                Ok(Vec::new())
+            }
+            Receipt::OwnershipRejected {
+                group,
+                assignment_id,
+                attempt_id,
+                seq: rejected_seq,
+                evidence,
+            } => {
+                ensure!(
+                    seq == Some(rejected_seq),
+                    "reject ownership of the current failed sequence"
+                );
+                self.reject_ownership(&group, assignment_id, attempt_id, rejected_seq, evidence)?;
                 Ok(Vec::new())
             }
             Receipt::Confirmed {
