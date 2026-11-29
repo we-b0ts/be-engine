@@ -98,15 +98,116 @@ fn reviewed_strategies_deduplicate_across_observations() -> Result<()> {
         serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
     assert_eq!(
         reviewed,
-        json!({"version": 1, "strategies": [{
-            "rule": "builtin.identity", "pointer": "/7", "codec": "protobuf",
-            "location": "primary_response"
-        }]}),
+        json!({"version": 2, "codecs": {"protobuf": {"/7": [{"kind": "identity"}]}}}),
     );
 
     fixture.write_trace(false, &[identity(16), timestamp(21)], false)?;
     assert_eq!(fixture.pending(false)?.indices(), [1]);
     fixture.write_trace(false, &[identity(23)], false)?;
+    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn document_fields_share_a_review_across_carriers_and_keep_their_codec() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let http = json!({
+        "rule": "builtin.identity", "codec": "json", "pointer": "/host_id",
+        "location": "/body", "sequence": 10,
+    });
+    let mut redis = http.clone();
+    redis["location"] = json!("/args/1");
+    redis["sequence"] = json!(29);
+    let mut other_codec = identity(35);
+    other_codec["pointer"] = http["pointer"].clone();
+    fixture.write_trace(false, &[http, redis.clone(), other_codec], false)?;
+    let review = fixture.pending(false)?;
+    assert_eq!(review.indices(), [0, 2]);
+    let submission = ReviewSubmission {
+        evidence: review.evidence().to_owned(),
+        approved: vec![Approval::without_patterns(0)],
+        rejected: BTreeSet::from([2]),
+    };
+    assert!(review.prepare(&submission)?.publish(fixture.root())?);
+    let reviewed: Value =
+        serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
+    assert_eq!(
+        reviewed,
+        json!({"version": 2, "codecs": {"json": {"/host_id": [{"kind": "identity"}]}}})
+    );
+
+    fixture.write_trace(false, &[redis], false)?;
+    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn earlier_field_approvals_reuse_the_pointer_and_root_approvals_keep_the_location() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let root = json!({
+        "rule": "builtin.identity", "codec": "json", "pointer": "", "location": "/args/3"
+    });
+    let mut field = identity(4);
+    field.as_object_mut().unwrap().remove("sequence");
+    field["patterns"] = json!("msg_[0-9]+");
+    fs::write(
+        fixture.root().join(REVIEWED_POLICY_PATH),
+        serde_yaml::to_string(&json!({"version": 1, "strategies": [field, root]}))?,
+    )?;
+
+    let mut field = identity(19);
+    field["location"] = json!("/body");
+    let mut other_root = root.clone();
+    other_root["location"] = json!("/args/4");
+    let entries = [field, root, other_root];
+    fixture.write_trace(false, &entries, false)?;
+    let review = fixture.pending(false)?;
+    assert_eq!(review.indices(), [2]);
+    let submission = ReviewSubmission {
+        evidence: review.evidence().to_owned(),
+        approved: vec![Approval::without_patterns(2)],
+        rejected: BTreeSet::new(),
+    };
+    assert!(review.prepare(&submission)?.publish(fixture.root())?);
+    let reviewed: Value =
+        serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
+    assert_eq!(
+        reviewed,
+        json!({
+            "version": 2,
+            "codecs": {"protobuf": {"/7": [{"kind": "identity", "patterns": "msg_[0-9]+"}]}},
+            "native": [
+                {"kind": "identity", "codec": "json", "location": "/args/3"},
+                {"kind": "identity", "codec": "json", "location": "/args/4"},
+            ],
+        })
+    );
+    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn different_time_formats_share_the_field_in_the_grouped_policy() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut seconds = timestamp(12);
+    seconds["format"] = json!("unix_seconds");
+    fixture.write_trace(false, &[timestamp(11), seconds], false)?;
+    let review = fixture.pending(false)?;
+    let submission = ReviewSubmission {
+        evidence: review.evidence().to_owned(),
+        approved: vec![Approval::without_patterns(0), Approval::without_patterns(1)],
+        rejected: BTreeSet::new(),
+    };
+    assert!(review.prepare(&submission)?.publish(fixture.root())?);
+    let reviewed: Value =
+        serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
+    assert_eq!(
+        reviewed["codecs"]["json"]["/updated_at"],
+        json!([
+            {"kind": "time", "format": "unix_millis"},
+            {"kind": "time", "format": "unix_seconds"},
+        ])
+    );
     assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }
@@ -199,7 +300,7 @@ fn each_new_strategy_requires_a_decision_and_only_ids_accept_patterns() -> Resul
     let reviewed: Value =
         serde_yaml::from_slice(&fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?)?;
     assert_eq!(
-        reviewed["strategies"][0]["patterns"],
+        reviewed["codecs"]["protobuf"]["/7"][0]["patterns"],
         json!(["msg_[0-9]+", "thinking-[0-9]+"])
     );
     fixture.write_trace(false, &[identity(12)], false)?;

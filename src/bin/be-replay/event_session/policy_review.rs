@@ -1,13 +1,15 @@
 //! Review observed inference strategies and publish reusable approvals.
 
 use std::{
-    cmp::Ordering,
     collections::BTreeSet,
     fs::{self, OpenOptions},
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
+
+mod ledger;
+use ledger::Ledger;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -41,8 +43,16 @@ struct Strategy {
     patterns: Option<IdentityPatterns>,
 }
 
+type StrategyKey<'a> = (
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 impl Strategy {
-    fn key(&self) -> (&str, &str, Option<&str>, Option<&str>, Option<&str>) {
+    fn key(&self) -> StrategyKey<'_> {
         (
             &self.rule,
             &self.pointer,
@@ -50,6 +60,20 @@ impl Strategy {
             self.codec.as_deref(),
             self.location.as_deref(),
         )
+    }
+
+    fn is_document_field(&self) -> bool {
+        self.codec.as_ref().is_some_and(|codec| !codec.is_empty()) && !self.pointer.is_empty()
+    }
+
+    fn review_key(&self) -> StrategyKey<'_> {
+        let (rule, pointer, format, codec, location) = self.key();
+        let location = if self.is_document_field() {
+            None
+        } else {
+            location
+        };
+        (rule, pointer, format, codec, location)
     }
 
     fn is_identity(&self) -> bool {
@@ -71,32 +95,15 @@ impl Strategy {
             ]
             .into_iter()
             .flatten()
-            .all(|label| label.len() <= MAX_LABEL_BYTES && !label.chars().any(char::is_control))
+            .all(valid_label)
     }
 }
 
-// Pattern annotations do not affect which strategies have already been reviewed.
-impl PartialEq for Strategy {
-    fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key()
-    }
+fn valid_label(label: &str) -> bool {
+    label.len() <= MAX_LABEL_BYTES && !label.chars().any(char::is_control)
 }
 
-impl Eq for Strategy {}
-
-impl PartialOrd for Strategy {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Strategy {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key().cmp(&other.key())
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum IdentityPatterns {
     One(String),
@@ -170,36 +177,6 @@ struct Trace {
     truncated: bool,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Ledger {
-    version: u32,
-    strategies: BTreeSet<Strategy>,
-}
-
-impl Ledger {
-    fn load(root: &Path) -> Result<(Self, Option<Vec<u8>>)> {
-        let path = ledger_path(root)?;
-        let original = read_optional(&path, MAX_LEDGER_BYTES)?;
-        let ledger = match original.as_deref() {
-            Some(bytes) => serde_yaml::from_slice::<Self>(bytes)
-                .with_context(|| format!("parse {}", path.display()))?,
-            None => Self {
-                version: 1,
-                strategies: BTreeSet::new(),
-            },
-        };
-        ensure!(
-            ledger.version == 1
-                && ledger.strategies.len() <= MAX_LEDGER_ENTRIES
-                && ledger.strategies.iter().all(Strategy::valid),
-            "invalid reviewed policy ledger {}",
-            path.display()
-        );
-        Ok((ledger, original))
-    }
-}
-
 pub(crate) struct PendingReview {
     evidence: String,
     inference_file: PathBuf,
@@ -254,14 +231,23 @@ impl PendingReview {
         ensure!(
             entries
                 .iter()
-                .all(|entry| entry.strategy.valid() && unique.insert(&entry.strategy)),
+                .all(|entry| entry.strategy.valid() && unique.insert(entry.strategy.key())),
             "invalid policy inference strategies in {}",
             inference_file.display()
         );
         let (ledger, original) = Ledger::load(root)?;
+        let pending_indices = {
+            let mut known: BTreeSet<_> =
+                ledger.strategies.iter().map(Strategy::review_key).collect();
+            entries
+                .iter()
+                .filter(|entry| known.insert(entry.strategy.review_key()))
+                .map(|entry| entry.index)
+                .collect::<BTreeSet<_>>()
+        };
         let pending: Vec<_> = entries
             .into_iter()
-            .filter(|entry| !ledger.strategies.contains(&entry.strategy))
+            .filter(|entry| pending_indices.contains(&entry.index))
             .collect();
         if pending.is_empty() {
             return Ok(None);
@@ -351,9 +337,7 @@ impl PendingReview {
             self.ledger.strategies.len() <= MAX_LEDGER_ENTRIES,
             "reviewed policy ledger exceeds its strategy limit"
         );
-        let yaml = changed
-            .then(|| serde_yaml::to_string(&self.ledger))
-            .transpose()?;
+        let yaml = changed.then(|| self.ledger.into_yaml()).transpose()?;
         ensure!(
             yaml.as_ref()
                 .is_none_or(|yaml| yaml.len() as u64 <= MAX_LEDGER_BYTES),

@@ -175,6 +175,8 @@ A failed `run` with a Replay result prints JSON before exiting unsuccessfully.
 For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. `failure.seq` identifies the
 failed Source read or preparation position when available.
+When `failure.origin` is `engine`, route the failure to the Replay engine
+owner. An eligible engine update can be replayed without Target confirmation.
 When `action.details.reason` is `reported_engine_gap`, use `action.details.seq`
 for the blocked window sequence and `reported_engine_revision` for the gap's
 reported version when available. The top-level `engine_revision` describes
@@ -185,8 +187,10 @@ starting at the failed sequence. Every non-push sequence in the window with
 a matching Source exchange requires confirmation. Recorded request links and
 lifecycle events establish ownership where available. A dependency can refer
 to an earlier request outside the window. The actual failed event always
-receives a diagnosis. The engine considers overlapping sequences on subsequent
-failed attempts. Unresolved ownership and open engine gaps keep the window
+receives a diagnosis. When a retry fails at or below the previous window's
+`through_seq`, the engine keeps that window and revisits the failure without
+repeating the other confirmations. A failure past `through_seq` opens the next
+60-second window. Unresolved ownership and open engine gaps keep the window
 open until resolved.
 
 The analyst and implementers run evidence queries from the canonical Target
@@ -303,6 +307,29 @@ whole-value regular expression or a list of alternatives.
 The engine writes accepted strategies to `.traffic-e2e/policy-reviewed.yaml`.
 Commit any updates when `configuration_commit_required` lists the file.
 Its tracked descriptors let subsequent attempts skip the same reviews.
+For a decoded document field, review identity uses the rule, codec, field
+pointer, and format when present. The outer location and sample sequence stay
+in the inference evidence. A single confirmation applies across carriers and
+recordings that yield the same field strategy. Whole values and protocol
+fields retain their location in the reviewed policy.
+The engine reads the flat version 1 format and writes version 2 when it
+publishes approvals. Version 2 groups document fields under `codecs` and
+keeps whole values and protocol fields under `native`.
+
+```yaml
+version: 2
+codecs:
+  json:
+    /expires_at:
+      - {kind: time, format: unix_seconds}
+      - {kind: time, format: rfc3339}
+  protobuf:
+    /7:
+      - {kind: identity}
+native:
+  - {kind: http.x-amz-date, codec: string, location: /headers/x-amz-date/0}
+```
+
 Patterns in this file document the analyst's confirmation. Keep executable
 translation rules and corrections in the policy selected by
 `project.policy`. [Rule corrections](rule-policy.md)
