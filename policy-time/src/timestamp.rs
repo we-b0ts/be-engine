@@ -333,6 +333,15 @@ impl Configuration {
             }
             Tolerance::Fixed => traffic_time::TOLERANCE_NANOS,
         };
+        let tolerance = if self.config.format == TimestampFormat::AmzDate
+            && mode == TimeMode::PreserveRelative
+        {
+            // Each signing date denotes a whole-second interval. Their
+            // difference can vary by strictly less than one second.
+            tolerance + (traffic_time::NANOS_PER_SECOND as u128 - 1)
+        } else {
+            tolerance
+        };
         let clocks = traffic_time::timestamp_clocks(
             source,
             target,

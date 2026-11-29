@@ -63,6 +63,34 @@ fn signing_date_is_independent_of_authorization() {
 }
 
 #[test]
+fn signing_date_preserves_the_two_second_tolerance_at_its_wire_precision() {
+    let source = request("20261129T151833Z");
+    let target = request("20261129T194258Z");
+    let source_observation = "2026-11-29T15:18:33.803630876Z".parse().unwrap();
+    let clocks = |target: &str| AnchorClocks {
+        dependency: ClockPair {
+            source: Some(source_observation),
+            target: Some(target.parse().unwrap()),
+        },
+        ..Default::default()
+    };
+    let observed = clocks("2026-11-29T19:43:00.863318682Z");
+    let binding = binding(&source, observed, &[]).unwrap().unwrap();
+    let prepared = crate::value_extensions::prepare_message(&source, &[binding]).unwrap();
+    let contracts = crate::value_extensions::strict_values();
+    let compare = |clocks| {
+        prepared
+            .compare(&target, clocks, contracts.metadata())
+            .unwrap()
+    };
+    let matched = compare(observed);
+    assert!(matched.passed());
+    assert!(matched.inferences.is_empty());
+    assert!(compare(clocks("2026-11-29T19:43:01.803630875Z")).passed());
+    assert!(!compare(clocks("2026-11-29T19:43:01.803630876Z")).passed());
+}
+
+#[test]
 fn bucket_location_matches_signing_date_and_sigv4_without_policy() {
     let endpoint = Endpoint {
         host: "s3.hj4.1.intra.weibo.com".into(),
