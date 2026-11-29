@@ -129,6 +129,8 @@ pub(crate) struct Fix {
 struct AcceptedFix {
     fix: Fix,
     integrated: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    prior_assignment_ids: BTreeSet<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     apis: Vec<ApiConfirmation>,
 }
@@ -515,33 +517,47 @@ impl Groups {
             !fixes.is_empty(),
             "fixes receipt must include an accepted repair"
         );
-        let mut fresh = BTreeMap::<(&str, &str), usize>::new();
+        let mut fresh = BTreeMap::<(&str, &str), (usize, Option<(usize, BTreeSet<u64>)>)>::new();
         let mut covered = BTreeSet::new();
         for (index, fix) in fixes.iter().enumerate() {
+            if self.accepted(fix) {
+                continue;
+            }
             let key = (fix.group.as_str(), fix.commit.as_str());
-            let previous = self
-                .fixes
-                .iter()
-                .find(|accepted| {
-                    accepted.fix.group == fix.group && accepted.fix.commit == fix.commit
-                })
-                .map(|accepted| &accepted.fix)
-                .or_else(|| fresh.get(&key).map(|&i| &fixes[i]));
-            if let Some(previous) = previous {
+            if let Some((prior, _)) = fresh.get(&key) {
                 ensure!(
-                    previous == fix,
-                    "a different delivery exists for {} at {}",
+                    &fixes[*prior] == fix,
+                    "the fixes receipt lists different deliveries for {} at {}",
                     fix.group,
                     fix.commit
                 );
                 continue;
             }
+            let mut extension = None;
+            if let Some((prior, accepted)) = self.fixes.iter().enumerate().find(|(_, accepted)| {
+                accepted.fix.group == fix.group && accepted.fix.commit == fix.commit
+            }) {
+                ensure!(
+                    !accepted.integrated,
+                    "the repair for {} at {} is already integrated",
+                    fix.group,
+                    fix.commit
+                );
+                extension = Some((
+                    prior,
+                    fix.sequences
+                        .difference(&accepted.fix.sequences)
+                        .copied()
+                        .collect(),
+                ));
+            }
+            let sequences = extension.as_ref().map_or(&fix.sequences, |(_, new)| new);
             let base =
-                self.validate_delivery_sequences(&fix.group, fix.assignment_id, &fix.sequences)?;
+                self.validate_delivery_sequences(&fix.group, fix.assignment_id, sequences)?;
             ensure!(
-                fix.sequences
+                sequences
                     .iter()
-                    .all(|seq| covered.insert((fix.assignment_id, seq))),
+                    .all(|&seq| covered.insert((fix.assignment_id, seq))),
                 "the fixes receipt claims a sequence twice for group {}",
                 fix.group
             );
@@ -553,19 +569,40 @@ impl Groups {
                 fix.group,
                 base
             );
-            fresh.insert(key, index);
+            fresh.insert(key, (index, extension));
         }
-        let fresh: BTreeSet<_> = fresh.into_values().collect();
+        let mut fresh: BTreeMap<_, _> = fresh.into_values().collect();
         for (index, fix) in fixes.into_iter().enumerate() {
-            if fresh.contains(&index) {
-                let work = self
-                    .work
-                    .get_mut(&fix.group)
-                    .expect("validated active group");
-                let apis = work.consume(&fix.sequences, true);
+            let Some(extension) = fresh.remove(&index) else {
+                continue;
+            };
+            let work = self
+                .work
+                .get_mut(&fix.group)
+                .expect("validated active group");
+            let sequences = extension.as_ref().map_or(&fix.sequences, |(_, new)| new);
+            let apis = work.consume(sequences, true);
+            if let Some((prior, sequences)) = extension {
+                let accepted = &mut self.fixes[prior];
+                if accepted.fix.assignment_id != fix.assignment_id {
+                    accepted
+                        .prior_assignment_ids
+                        .insert(accepted.fix.assignment_id);
+                    accepted.fix.assignment_id = fix.assignment_id;
+                }
+                accepted.fix.sequences.extend(sequences);
+                accepted.fix.policy_findings.extend(fix.policy_findings);
+                for check in fix.checks {
+                    if !accepted.fix.checks.contains(&check) {
+                        accepted.fix.checks.push(check);
+                    }
+                }
+                accepted.apis.extend(apis);
+            } else {
                 self.fixes.push(AcceptedFix {
                     fix,
                     integrated: false,
+                    prior_assignment_ids: BTreeSet::new(),
                     apis,
                 });
             }
@@ -645,7 +682,20 @@ impl Groups {
     }
 
     pub(super) fn accepted(&self, fix: &Fix) -> bool {
-        self.fixes.iter().any(|accepted| accepted.fix == *fix)
+        !fix.sequences.is_empty()
+            && !fix.checks.is_empty()
+            && self.fixes.iter().any(|accepted| {
+                accepted.fix.group == fix.group
+                    && accepted.fix.commit == fix.commit
+                    && (accepted.fix.assignment_id == fix.assignment_id
+                        || accepted.prior_assignment_ids.contains(&fix.assignment_id))
+                    && fix.sequences.is_subset(&accepted.fix.sequences)
+                    && fix.policy_findings.is_subset(&accepted.fix.policy_findings)
+                    && fix
+                        .checks
+                        .iter()
+                        .all(|check| accepted.fix.checks.contains(check))
+            })
     }
 
     pub(super) fn integrated_sequences<'a>(

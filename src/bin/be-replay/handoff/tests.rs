@@ -149,6 +149,58 @@ fn candidate(attempt: &E2eEventSessionResult, head: &str, delivered: &[&str]) ->
 }
 
 #[test]
+fn a_pending_fix_accepts_additional_window_sequences_at_the_same_commit() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    git(root, &["init", "-q"]);
+    let base = commit(root, "base");
+    let repair = commit(root, "repair");
+    let attempt = failed_attempt(1, &base);
+    let group = "gateway";
+    let scope = "api:/gateway";
+    let mut workflow = workflow_at_failure(&attempt, 9);
+    workflow
+        .groups
+        .enqueue(group, item(scope, &[11, 13]), &base);
+    workflow.reserve_worktrees(|| Ok(1))?;
+    let original = assignment_id(&workflow, group);
+    start_worker(&mut workflow, group, original);
+    let submit = |workflow: &mut Workflow, assignment, sequences| {
+        workflow.report(
+            root,
+            &base,
+            Some(&attempt),
+            None,
+            None,
+            fix(group, assignment, &repair, sequences),
+        )
+    };
+    submit(&mut workflow, original, &[11])?;
+    workflow.set_owner(owner(9, scope, group), &base)?;
+    assert!(submit(&mut workflow, original, &[9, 11, 99]).is_err());
+    assert!(workflow.groups.pending(group, 9));
+    submit(&mut workflow, original, &[9, 11, 13])?;
+    assert!(workflow.window_ready());
+
+    workflow.groups.enqueue(group, item(scope, &[17]), &base);
+    workflow.reserve_worktrees(|| Ok(1))?;
+    let current = assignment_id(&workflow, group);
+    assert_ne!(current, original);
+    start_worker(&mut workflow, group, current);
+    assert!(submit(&mut workflow, original, &[17]).is_err());
+    submit(&mut workflow, current, &[17])?;
+
+    let mut workflow: Workflow = serde_json::from_value(serde_json::to_value(workflow)?)?;
+    submit(&mut workflow, original, &[11])?;
+    submit(&mut workflow, current, &[17])?;
+    let fixes = workflow.groups.ready_fixes().collect::<Vec<_>>();
+    assert_eq!(fixes.len(), 1);
+    assert_eq!(fixes[0].commit, repair);
+    assert_eq!(fixes[0].sequences, [9, 11, 13, 17].into());
+    Ok(())
+}
+
+#[test]
 fn a_reviewed_target_defect_requires_its_own_fix_even_after_a_pass() -> Result<()> {
     let repo = tempfile::tempdir()?;
     let root = repo.path();

@@ -12,6 +12,10 @@ absolute path or a path relative to the receipt JSON.
 Use the ID from the full handoff for the original recording. Pass along any
 required startup inputs so the coordinator can apply them before Replay.
 
+When the window adds sequences covered by a repair awaiting integration,
+submit the additional sequences with the same commit and current assignment
+ID. Replay adds them to that repair's delivery.
+
 For assigned window sequences that need no change, return `kind: confirmed`
 with the group, assignment ID, sequence file, and `format: matches`. Replay
 evaluates value strategies from its own evidence. A first-run API that is
