@@ -290,9 +290,10 @@ finalization, have the analyst confirm the entries in the finalized file.
 Copy the current digest into `policy_review.evidence`. Supply each pending
 zero-based index once, as an entry in `approved` or an index in
 `rejected`. For an approved ID you can attach `patterns` as a single
-whole-value regular expression or a list of alternatives. Include a short
-Source and Target example when it clarifies the decision. Use illustrative
-or redacted examples for sensitive values.
+whole-value regular expression or a list of alternatives. Copy an actual
+paired occurrence into `example.source` and `example.target` when the values
+are suitable for Git. Use the Source event and its corresponding
+authenticated Target observation. Keep protected values in local evidence.
 
 ```json
 {
@@ -300,10 +301,7 @@ or redacted examples for sensitive values.
   "agent_handle": "agent-d4e5f6",
   "policy_review": {
     "evidence": "digest-from-status",
-    "approved": [
-      {"index": 0, "patterns": "msg_[0-9]+",
-       "example": {"source": "msg_101", "target": "msg_202"}}
-    ],
+    "approved": [{"index": 0, "patterns": "msg_[0-9]+"}],
     "rejected": [1]
   }
 }
@@ -316,7 +314,8 @@ For a decoded document field, review identity uses the rule, codec, field
 pointer, and format when present. A URL query member adds its own path inside
 that field. The outer location and sample sequence stay in the inference
 evidence. A single confirmation applies across carriers and recordings that
-yield the same field strategy. For a whole Redis script argument, the engine
+yield the same field strategy. Each Replay builds its own ID correspondences
+from the observed values. For a whole Redis script argument, the engine
 groups the approval under the script's SHA-1 and one-based Lua `ARGV` index.
 `EVAL` uses the digest of the original script bytes. `EVALSHA` supplies that
 same digest. Other whole values and protocol fields use `native`.
@@ -331,7 +330,6 @@ codecs:
       - kind: identity
         member: url.query:/id
         patterns: 'msg_[0-9]+'
-        example: {source: msg_101, target: msg_202}
 redis:
   scripts:
     0123456789abcdef0123456789abcdef01234567:
@@ -339,11 +337,10 @@ redis:
         1:
           - kind: identity
             codec: scalar
-            example: {source: source-id, target: target-id}
 ```
 
-Patterns and examples document the analyst's confirmation. Keep executable
-translation rules and corrections in the policy selected by
+Reviewed patterns and examples document the analyst's confirmation. Keep
+executable translation rules and corrections in the policy selected by
 `project.policy`. [Rule corrections](rule-policy.md)
 
 Managed outbound HTTP prefers exact matches and always requires an exact
