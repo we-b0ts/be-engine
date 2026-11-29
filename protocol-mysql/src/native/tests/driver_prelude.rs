@@ -156,6 +156,48 @@ fn pooled_connection_requires_complete_idle_setup_and_an_ordinary_read() {
 }
 
 #[test]
+fn pooled_connection_proves_repeated_idle_checkout_pairs() {
+    use traffic_protocol::connection::ReplaySessionStep;
+
+    let mut rows = pooled_connection();
+    let mode = rows[4].clone();
+    let commit = rows[5].clone();
+    rows.splice(6..6, [mode.clone(), commit.clone()]);
+    let mut rollback = commit.clone();
+    rollback["sql"] = json!("ROLLBACK");
+    rollback["server_status_before"] = json!(1);
+    rows.extend([rollback, mode.clone(), commit.clone(), mode, commit]);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let sequence = index as u64 + 1;
+        row["query_sequence"] = json!(sequence);
+        row["capture"]["sequence"] = json!(sequence * 10);
+        row["capture"]["protocol_ref"] =
+            json!(ProtocolRef::connection("mysql", Uuid::nil(), sequence));
+    }
+    let plan = Native
+        .prepare_event_session(&rows.iter().enumerate().collect::<Vec<_>>())
+        .unwrap();
+    for index in [2, 4, 5, 6, 7, 10, 11, 12, 13] {
+        assert_eq!(
+            plan.driver_prelude[&index],
+            DriverPrelude::MysqlSqlalchemyPymysql
+        );
+    }
+    assert!(!plan.driver_prelude.contains_key(&8));
+    assert_eq!(
+        plan.driver_prelude[&9],
+        DriverPrelude::MysqlReadOnlyTransactionEnd
+    );
+    assert_ne!(plan.steps.get(&8), Some(&ReplaySessionStep::Unverified));
+
+    rows[10]["sql"] = json!("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    let retained = proven(&rows);
+    for index in 10..14 {
+        assert!(!retained.contains_key(&index));
+    }
+}
+
+#[test]
 fn event_session_keeps_a_missing_table_error_as_a_matchable_application_event() {
     use traffic_protocol::connection::ReplaySessionStep;
     let mut rows = startup();
