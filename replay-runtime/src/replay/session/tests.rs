@@ -25,6 +25,26 @@ use super::{EventKind, Instant, SequenceRuntime, plan};
 
 mod http_headers;
 
+#[test]
+fn engine_failure_preserves_the_first_expected_event() -> Result<()> {
+    use super::{SequencePlan, Session, SourceEvent};
+
+    let runtime = SequenceRuntime::new(SequencePlan::compile([SourceEvent {
+        sequence: 9,
+        dependency_sequence: 0,
+        offset_micros: 1,
+        kind: EventKind::PrimaryResponseHeaders,
+    }])?);
+    let mut session = Session::new(runtime, Duration::from_secs(1));
+    session.fail_engine(Some(8), "cannot prepare response");
+    session.fail(None, None, "later transport error");
+    let report = serde_json::to_value(session.report())?;
+    assert_eq!(report["failure"]["expected"]["sequence"], 9);
+    assert_eq!(report["failure"]["origin"], "engine");
+    assert_eq!(report["failure"]["reason"], "cannot prepare response");
+    Ok(())
+}
+
 #[tokio::test]
 async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
     use super::{

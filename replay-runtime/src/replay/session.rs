@@ -38,6 +38,14 @@ struct Failure {
     reported_sequence: Option<u64>,
     target_observation_id: Option<Uuid>,
     reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<FailureOrigin>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FailureOrigin {
+    Engine,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,6 +116,7 @@ impl Session {
                 reported_sequence: None,
                 target_observation_id: None,
                 reason: "recorded dependency delivery or termination failed".into(),
+                origin: None,
             })
         });
         Report {
@@ -119,6 +128,20 @@ impl Session {
     }
 
     pub(super) fn fail(&mut self, sequence: Option<u64>, observation: Option<Uuid>, reason: &str) {
+        self.record_failure(sequence, observation, reason, None);
+    }
+
+    pub(super) fn fail_engine(&mut self, sequence: Option<u64>, reason: &str) {
+        self.record_failure(sequence, None, reason, Some(FailureOrigin::Engine));
+    }
+
+    fn record_failure(
+        &mut self,
+        sequence: Option<u64>,
+        observation: Option<Uuid>,
+        reason: &str,
+        origin: Option<FailureOrigin>,
+    ) {
         if self.first_failure.is_some() {
             return;
         }
@@ -127,6 +150,7 @@ impl Session {
             reported_sequence: sequence,
             target_observation_id: observation,
             reason: reason.chars().take(2048).collect(),
+            origin,
         });
         self.stop_prefetch();
         self.runtime.abort();

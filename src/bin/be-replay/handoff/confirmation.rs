@@ -54,6 +54,15 @@ impl WindowCoverage {
         self.applied.contains(&seq)
     }
 
+    pub fn reopen(&mut self, seq: u64) {
+        self.required.insert(seq);
+        self.applied.remove(&seq);
+        self.confirmations.retain_mut(|confirmation| {
+            confirmation.sequences.remove(&seq);
+            !confirmation.sequences.is_empty()
+        });
+    }
+
     fn acknowledged(&self, seq: u64) -> bool {
         self.is_applied(seq)
             || self
@@ -140,10 +149,10 @@ impl Workflow {
         attempt: &traffic_e2e::E2eEventSessionResult,
         engine_revision: &str,
     ) -> Option<usize> {
-        let window = self.window.as_ref()?;
-        if window.attempt_id != Some(attempt_uuid(attempt).ok()?) {
+        if self.failure.as_ref()?.attempt_id != attempt_uuid(attempt).ok()? {
             return None;
         }
+        let window = self.window.as_ref()?;
         let pending = self.pending_confirmation()?;
         let older_gaps_only = pending.iter().all(|&seq| {
             !window.is_unowned(seq)

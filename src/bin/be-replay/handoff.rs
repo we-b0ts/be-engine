@@ -248,9 +248,10 @@ impl Workflow {
         self.failure.as_ref().is_some_and(|failure| {
             failure.seq == seq
                 && attempt_uuid(attempt).ok() == Some(failure.attempt_id)
-                && self.window.as_ref().is_some_and(|window| {
-                    window.attempt_id == Some(failure.attempt_id) && window.coverage.is_some()
-                })
+                && self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.coverage.is_some())
         })
     }
 
@@ -266,8 +267,22 @@ impl Workflow {
             return Ok(());
         }
         self.rule_plans.retire_incompatible(target, base)?;
-        let window = session::dispatch_window(target, recording, seq, 0)?;
-        self.observe_window(base, attempt_uuid(attempt)?, seq, window)
+        let attempt_id = attempt_uuid(attempt)?;
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|window| window.coverage.is_some() && seq <= window.through_seq)
+        {
+            let owner = if self.failure_owner(seq).is_some() {
+                None
+            } else {
+                session::failed_event_owner(target, recording, seq)?
+            };
+            self.reuse_window(base, attempt_id, seq, owner)
+        } else {
+            let window = session::dispatch_window(target, recording, seq, 0)?;
+            self.observe_window(base, attempt_id, seq, window)
+        }
     }
 
     pub fn set_owner(&mut self, owner: Ownership, base: &str) -> Result<()> {
@@ -487,9 +502,10 @@ impl Workflow {
     pub fn candidate_commit(&self, attempt: &E2eEventSessionResult) -> Option<&str> {
         let commit = self.previous_candidate(attempt)?;
         if self
-            .window
+            .failure
             .as_ref()
-            .is_some_and(|window| window.attempt_id == attempt_uuid(attempt).ok())
+            .is_some_and(|failure| Some(failure.attempt_id) == attempt_uuid(attempt).ok())
+            && self.window.is_some()
             && (!self.window_ready() || self.window_changes_ready())
         {
             return None;

@@ -78,6 +78,28 @@ fn action(
 }
 
 #[test]
+fn engine_failure_requires_engine_recovery_before_target_analysis() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    write_trace(&policy_inference_path(&attempt.report), &["/id"]);
+    attempt.events.failure = Some(json!({
+        "expected":{"sequence":10}, "origin":"engine", "reason":"cannot prepare response"
+    }));
+    attempt.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    let failed = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert!(failed.task.is_none());
+    assert_eq!(failed.output["kind"], "setup_required");
+    assert_eq!(failed.output["details"]["reason"], "replay_engine_failure");
+
+    attempt.engine_revision = Some("older-engine".into());
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert!(retry.task.is_none());
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+    assert_eq!(retry.output["command"], json!(["run"]));
+}
+
+#[test]
 fn preview_and_final_trace_share_one_registered_analyst_task() {
     let target = tempfile::tempdir().unwrap();
     let (repo, mut round, attempt) = fixture(target.path(), false);

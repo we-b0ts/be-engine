@@ -729,6 +729,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
     ) -> NativeFuture<'a, ()> {
         Box::pin(async move {
             let matched = &self.matched;
+            let mut response_preparation_failed = false;
             let result = async {
                 if self.ready_to_write {
                     // The writer already reserved the first boundary. Check
@@ -803,7 +804,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                             )
                             .map(|plan| (plan, false)),
                     };
-                    break rendered?;
+                    break rendered.inspect_err(|_| response_preparation_failed = true)?;
                 };
                 if used_prefetched_packet && let Some(prefetch) = &prefetch {
                     prefetch.record_prefetched_packet_use();
@@ -813,7 +814,9 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     mut comparison,
                     identity,
                 } = response;
-                let response = framer.prepare_output(response)?;
+                let response = framer
+                    .prepare_output(response)
+                    .inspect_err(|_| response_preparation_failed = true)?;
                 let mut output = traffic_protocol::output::FramedOutput::new(response, framer);
                 traffic_replay::output::deliver(io, &mut output, matched.ticket.sequence()).await?;
                 let completed_at = tokio::time::Instant::now();
@@ -883,7 +886,11 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 if state.finalized_at.is_none() {
                     let source_sequence = state.native.recorded_sequence(matched.index);
                     if let Some(session) = &mut state.session_events {
-                        session.fail(source_sequence, None, &reason);
+                        if response_preparation_failed {
+                            session.fail_engine(source_sequence, &reason);
+                        } else {
+                            session.fail(source_sequence, None, &reason);
+                        }
                     }
                     state.native.core.fail(matched.index, &matched.ticket);
                     state.native.record_failure(

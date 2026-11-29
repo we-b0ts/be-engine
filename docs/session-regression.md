@@ -189,6 +189,11 @@ with `action.details.reason` set to `engine_changed`, run the fresh attempt.
 The round grants one such retry for each eligible engine revision.
 The retry can proceed when all remaining window blockers are reported gaps
 from an earlier engine. The action includes their count in `pending_engine_gaps`.
+If the engine fails while preparing a recorded dependency response, status
+reports `failure.origin: engine` and keeps the failed sequence for diagnosis.
+This failure does not create a Target mismatch window or require a window
+confirmation before an eligible engine retry. If no engine retry is available,
+the coordinator receives `setup_required` with reason `replay_engine_failure`.
 
 ```mermaid
 flowchart LR
@@ -197,7 +202,8 @@ flowchart LR
     catalog --> work[Implementer groups]
     select -->|no required dispatch| replay[Full Replay]
     work -->|first run with confirmed workers| replay
-    replay -->|first failed Source seq| window[Find non-push exchanges in the next 60 seconds of Source time]
+    replay -->|Target mismatch past prior window| window[Find non-push exchanges in the next 60 seconds of Source time]
+    replay -->|Target mismatch at or below prior window end| work
     window -->|known owners| work
     window -->|failed event or unassigned matching sequences| analysis[Issue Analyst]
     analysis -->|scope and group for evidenced sequences| work
@@ -224,6 +230,11 @@ engine assigns the failed event directly when it knows its owner and requests
 `ownership_required` otherwise. It requests `lookahead_ownership_required`
 for unassigned window sequences. Unresolved owners and open engine gaps keep
 the window open.
+
+On a retry, the previous window remains active when the failed sequence is at
+or below its inclusive `through_seq`, even if the failure precedes its start.
+Existing ownership and confirmations still apply. The current failed sequence
+requires a fresh conclusion. A later failure opens a new 60-second window.
 
 Read the exact Source event and page the surrounding timeline using the
 recording ID and sequence from status. Use `--from-seq` before the failure to

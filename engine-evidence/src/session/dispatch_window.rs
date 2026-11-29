@@ -129,6 +129,19 @@ pub fn dispatch_window(
     })
 }
 
+/// Resolve the owner of a single failed event without collecting lookahead work.
+pub fn failed_event_owner(
+    target_root: &Path,
+    recording_root: &Path,
+    failed_sequence: u64,
+) -> Result<Option<WindowOwner>> {
+    let catalog = ApiCatalog::load(&target_root.join(api_catalog::PATH))?.unwrap_or_default();
+    let window = primary_dispatch_window(recording_root, failed_sequence, 0, 0)?;
+    Ok(window
+        .failure_owner
+        .map(|source| owner(&catalog, &catalog.case_paths(), source)))
+}
+
 fn matching_pattern<'a>(patterns: &'a [String], path: &'a str) -> &'a str {
     api_catalog::matching_case_pattern(patterns, path).unwrap_or(path)
 }

@@ -181,18 +181,23 @@ pub(super) fn attempt_action(
         (Failed, Some(last)) => {
             if let Some(commit) = round.workflow.candidate_commit(last) {
                 candidate_action(commit, &repo.head)
+            } else if is_engine_failure(last) {
+                if round.engine_retry_available(repo, last)? {
+                    engine_retry_action(None)
+                } else {
+                    json!({
+                        "kind":"setup_required",
+                        "summary":"Resolve the Replay engine failure before retrying.",
+                        "details":{"reason":"replay_engine_failure"}
+                    })
+                }
             } else if let Some(seq) = mismatch_sequence(last) {
                 if let Some(pending_engine_gaps) = round
                     .workflow
                     .engine_retry_pending_gaps(last, build_info::ENGINE_FINGERPRINT)
                     && round.engine_retry_available(repo, last)?
                 {
-                    json!({
-                        "kind":"advance_required",
-                        "summary":"Replay once with the updated engine.",
-                        "details":{"reason":"engine_changed", "pending_engine_gaps":pending_engine_gaps},
-                        "command":["run"]
-                    })
+                    engine_retry_action(Some(pending_engine_gaps))
                 } else if let Some(owner) = round.workflow.failure_owner(seq) {
                     if let Some(ready) = round.workflow.ready_integration(Some(owner)) {
                         let task =
@@ -261,6 +266,19 @@ pub(super) fn attempt_action(
         output: action,
         task: None,
     })
+}
+
+fn engine_retry_action(pending_engine_gaps: Option<usize>) -> Value {
+    let mut action = json!({
+        "kind":"advance_required",
+        "summary":"Replay once with the updated engine.",
+        "details":{"reason":"engine_changed"},
+        "command":["run"]
+    });
+    if let Some(count) = pending_engine_gaps {
+        action["details"]["pending_engine_gaps"] = json!(count);
+    }
+    action
 }
 
 fn same_reviewed_candidate(repo: &Repository, attempt: &E2eEventSessionResult) -> Result<bool> {
@@ -479,6 +497,8 @@ struct Failure<'a> {
     reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_observation_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -490,10 +510,36 @@ struct Expected<'a> {
 }
 
 pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {
+    if is_engine_failure(attempt) {
+        return None;
+    }
     attempt
         .events
         .first_deferred_sequence()
         .or_else(|| mismatch(attempt).map(|(_, seq)| seq))
+}
+
+fn is_engine_failure(attempt: &E2eEventSessionResult) -> bool {
+    attempt.events.failure.as_ref().is_some_and(|failure| {
+        failure["origin"] == "engine"
+            // Older engines could exhaust the comparison budget on a MySQL BLOB
+            // while materializing the Source response.
+            || failure["reason"].as_str().is_some_and(|reason| {
+                reason.starts_with("derived response violates its time contracts:")
+                    && reason.contains("contract comparison limit exceeded")
+            })
+    })
+}
+
+fn expected_failure_event<'a>(
+    attempt: &'a E2eEventSessionResult,
+    failure: &'a Value,
+) -> Option<(&'a Value, u64)> {
+    let expected = failure
+        .get("expected")
+        .or(attempt.events.expected.as_ref())?;
+    let seq = expected["sequence"].as_u64().filter(|seq| *seq > 0)?;
+    Some((expected, seq))
 }
 
 fn mismatch(attempt: &E2eEventSessionResult) -> Option<(&Value, u64)> {
@@ -506,10 +552,7 @@ fn mismatch(attempt: &E2eEventSessionResult) -> Option<(&Value, u64)> {
         return None;
     }
     let failure = attempt.events.failure.as_ref()?;
-    let expected = failure
-        .get("expected")
-        .or(attempt.events.expected.as_ref())?;
-    let seq = expected["sequence"].as_u64().filter(|seq| *seq > 0)?;
+    let (expected, seq) = expected_failure_event(attempt, failure)?;
     let reason = failure["reason"].as_str().unwrap_or_default();
     // The streaming reader can report an artifact failure while a cursor exists.
     let source_read_failed = reason.starts_with("prepare Source Session event:");
@@ -527,7 +570,12 @@ fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_>> {
     if failure.is_none() && attempt.error.is_none() {
         return None;
     }
-    let expected = mismatch(attempt);
+    let engine_failure = is_engine_failure(attempt);
+    let expected = if engine_failure {
+        failure.and_then(|failure| expected_failure_event(attempt, failure))
+    } else {
+        mismatch(attempt)
+    };
     let seq = expected
         .map(|(_, seq)| seq)
         .or_else(|| failure?["reported_sequence"].as_u64());
@@ -547,6 +595,7 @@ fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_>> {
             .or(attempt.error.as_deref()),
         target_observation_id: failure
             .and_then(|failure| failure["target_observation_id"].as_str()),
+        origin: engine_failure.then_some("engine"),
     })
 }
 
@@ -620,6 +669,28 @@ mod tests {
         assert_eq!(
             json!(failure_view(&source)),
             json!({"seq":13,"reason":"prepare Source Session event: invalid Source row"})
+        );
+    }
+
+    #[test]
+    fn old_blob_preparation_failure_keeps_its_position_without_claiming_a_mismatch() {
+        let reason = r#"derived response violates its time contracts: [Difference { pointer: "/16383", reason: "contract comparison limit exceeded" }]"#;
+        let attempt = attempt(
+            E2eEventSessionPhase::StartingTarget,
+            Some(json!({
+                "expected":{"sequence":169,"kind":"response_headers","dependency_sequence":166},
+                "reported_sequence":166,
+                "reason":reason,
+            })),
+        );
+        assert_eq!(mismatch_sequence(&attempt), None);
+        assert_eq!(
+            json!(failure_view(&attempt)),
+            json!({
+                "seq":169,
+                "expected":{"kind":"response_headers","dependency_sequence":166},
+                "reason":reason,"origin":"engine",
+            })
         );
     }
 }

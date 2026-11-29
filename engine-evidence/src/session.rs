@@ -18,6 +18,7 @@ use traffic_recording_store::{session, source::recording};
 mod dispatch_window;
 pub use dispatch_window::{
     DispatchWindow, WindowApi, WindowMatch, WindowMatchKind, WindowOwner, dispatch_window,
+    failed_event_owner,
 };
 mod progress;
 pub use progress::{SessionApiCounts, publish_passed_progress};

@@ -22,6 +22,8 @@ supporting state. [Source Session status](session-regression.md#inspect-a-replay
 - For `setup_required`, resolve the reported Replay setup issue or send a
   confirmed engine gap to its owner. `action.details.reason: reported_engine_gap`
   identifies a window blocker. Its sequence is in `action.details.seq`.
+  `replay_engine_failure` identifies an engine execution error. Use `failure.seq`
+  and the attempt's engine revision when routing it.
   Apply proven [startup inputs](coordinator-startup-inputs.md).
 - For `advance_required`, run Replay on the canonical Target. An
   `engine_changed` reason authorizes one retry on the eligible engine

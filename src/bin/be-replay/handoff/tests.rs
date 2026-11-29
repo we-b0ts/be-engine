@@ -350,7 +350,9 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
     assert_eq!(workflow.candidate_commit(&attempt), Some(repair.as_str()));
 
     let retry = failed_attempt(3, &repair);
-    observe_fixture_window(&mut workflow, &retry, 9);
+    workflow
+        .observe_failure(root, root, &repair, &retry, 9)
+        .unwrap();
     workflow.reserve_worktrees(|| Ok(0)).unwrap();
     assert!(!workflow.has_candidate(&retry));
     assert!(workflow.groups.pending("refresh", 9));
@@ -430,7 +432,7 @@ fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
 }
 
 #[test]
-fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
+fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
     use traffic_e2e::session::{DispatchWindow, WindowMatch, WindowMatchKind, WindowOwner};
 
     let candidate = |sequence| WindowMatch {
@@ -441,16 +443,31 @@ fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
             group: Some("accounts".into()),
         }),
     };
-    let dispatch = |from| DispatchWindow {
-        from_seq: from,
+    let dispatch = DispatchWindow {
+        from_seq: 5,
         through_seq: 20,
         apis: Vec::new(),
-        matches: [(12, candidate(12)), (17, candidate(17))].into(),
+        matches: [
+            (12, candidate(12)),
+            (17, candidate(17)),
+            (
+                19,
+                WindowMatch {
+                    kind: WindowMatchKind::DependencyRequest,
+                    exchange_sequence: 19,
+                    owner: None,
+                },
+            ),
+        ]
+        .into(),
         failure_owner: None,
     };
     let mut workflow = Workflow::default();
     workflow
-        .observe_window(BASE, Uuid::from_u128(1), 5, dispatch(5))
+        .observe_window(BASE, Uuid::from_u128(1), 5, dispatch)
+        .unwrap();
+    let task = workflow
+        .lookahead_task("fixture", &failed_attempt(1, BASE).attempt_id)
         .unwrap();
     workflow.reserve_worktrees(|| Ok(0)).unwrap();
     let assignment = assignment_id(&workflow, "accounts");
@@ -469,14 +486,45 @@ fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
         [17].into()
     );
 
-    workflow
-        .observe_window(BASE, Uuid::from_u128(2), 7, dispatch(7))
-        .unwrap();
-    assert_eq!(
+    let missing = tempfile::tempdir().unwrap();
+    let root = missing.path();
+    for (id, seq) in [(2, 20), (3, 3), (4, 12)] {
         workflow
-            .assignment_sequences(assignment, Some("api:/accounts"))
-            .unwrap(),
-        [12, 17].into()
+            .owners
+            .insert(seq.to_string(), owner(seq, "api:/accounts", "accounts"));
+        let retry = failed_attempt(id, BASE);
+        workflow
+            .observe_failure(root, root, BASE, &retry, seq)
+            .unwrap();
+        assert!(workflow.failure_observed(&retry, seq));
+        assert_eq!(
+            workflow
+                .lookahead_task("fixture", &retry.attempt_id)
+                .unwrap()
+                .id(),
+            task.id()
+        );
+        let progress = workflow.read_window_progress().unwrap();
+        assert_eq!(progress["from_seq"], 5);
+        assert_eq!(progress["through_seq"], 20);
+        assert_eq!(
+            workflow.pending_confirmation().unwrap().contains(&12),
+            seq == 12
+        );
+    }
+    assert_eq!(
+        workflow.assignment_sequences(assignment, None).unwrap(),
+        [3, 12, 17, 20].into()
+    );
+
+    // Above the inclusive bound, the coordinator asks Source for a fresh window.
+    workflow
+        .owners
+        .insert("21".into(), owner(21, "api:/accounts", "accounts"));
+    assert!(
+        workflow
+            .observe_failure(root, root, BASE, &failed_attempt(5, BASE), 21)
+            .is_err()
     );
 }
 

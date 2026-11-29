@@ -23,6 +23,7 @@ use super::{
 pub(super) struct Window {
     pub from_seq: u64,
     pub through_seq: u64,
+    // The attempt that opened the window also owns its Source-only analysis task.
     #[serde(default)]
     pub attempt_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +157,24 @@ pub(crate) struct WindowFinding {
 }
 
 impl Workflow {
+    pub(super) fn reuse_window(
+        &mut self,
+        base: &str,
+        attempt_id: Uuid,
+        seq: u64,
+        owner: Option<WindowOwner>,
+    ) -> Result<()> {
+        let window = self.window.as_mut().context("no active lookahead window")?;
+        window
+            .coverage
+            .as_mut()
+            .context("no window coverage")?
+            .reopen(seq);
+        window.unmatched.remove(&seq);
+        window.unresolved.remove(&seq);
+        self.observe_failed_seq(base, attempt_id, seq, owner, true)
+    }
+
     pub(super) fn observe_window(
         &mut self,
         base: &str,
@@ -279,14 +298,25 @@ impl Workflow {
             .as_ref()
             .is_some_and(|failure| failure.seq == seq);
         self.window = Some(window);
+        self.observe_failed_seq(base, attempt_id, seq, dispatch.failure_owner, repeated)
+    }
+
+    fn observe_failed_seq(
+        &mut self,
+        base: &str,
+        attempt_id: Uuid,
+        seq: u64,
+        owner: Option<WindowOwner>,
+        dismiss_gap: bool,
+    ) -> Result<()> {
         self.failure = Some(super::Failure { attempt_id, seq });
         if let Some(owner) = self.failure_owner(seq).cloned() {
-            if repeated {
+            if dismiss_gap {
                 self.groups.dismiss_gap(&owner.group, seq);
             }
             self.enqueue_owner(&owner, base);
             self.assign_linked(&owner, base);
-        } else if let Some(owner) = dispatch.failure_owner
+        } else if let Some(owner) = owner
             && let Some(group) = owner.group
         {
             self.set_owner(
@@ -312,8 +342,10 @@ impl Workflow {
 
     pub fn lookahead_delivery_task(&self, run_key: &str, attempt_id: &str) -> Option<Task> {
         let window = self.window.as_ref()?;
-        let attempt_id = attempt_id.parse::<Uuid>().ok()?;
-        (window.attempt_id == Some(attempt_id)).then(|| window.task(run_key, attempt_id))
+        if self.failure.as_ref()?.attempt_id != attempt_id.parse::<Uuid>().ok()? {
+            return None;
+        }
+        Some(window.task(run_key, window.attempt_id?))
     }
 
     pub fn can_dispatch_lookahead(&self) -> bool {
