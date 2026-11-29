@@ -22,6 +22,8 @@ mod delivery;
 mod delivery_tests;
 #[cfg(test)]
 mod http_request_tests;
+#[cfg(test)]
+mod redis_request_tests;
 
 pub(super) struct GlobalDocumentPolicy {
     owner: Arc<RequestContracts>,

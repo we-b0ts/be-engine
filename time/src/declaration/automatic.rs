@@ -23,7 +23,7 @@ pub fn recognize_timestamp_text(text: &str, default_utc_offset: &str) -> Option<
 
 /// Choose the only unit that places the integer near the recorded event.
 pub fn recognize_epoch(value: i128, observed: i128, window_days: u32) -> Option<TimeContract> {
-    let window = u128::from(window_days) * 86_400 * 1_000_000_000;
+    let window = epoch_window(window_days);
     let mut units = [
         (TimestampFormat::UnixSeconds, 1_000_000_000),
         (TimestampFormat::UnixMilliseconds, 1_000_000),
@@ -41,6 +41,26 @@ pub fn recognize_epoch(value: i128, observed: i128, window_days: u32) -> Option<
         .next()
         .is_none()
         .then(|| observation_time(format, None))
+}
+
+pub fn recognize_fractional_epoch_seconds(
+    value: f64,
+    observed: i128,
+    window_days: u32,
+) -> Option<TimeContract> {
+    // Most decimal values are not epochs. Avoid normalizing those decimals
+    // to exact nanoseconds unless they are near the observation.
+    if (value - observed as f64 / 1_000_000_000.0).abs() > f64::from(window_days) * 86_400.0 + 1.0 {
+        return None;
+    }
+    let value = Value::Number(serde_json::Number::from_f64(value)?);
+    let nanos = crate::parse_timestamp(&value, crate::TimestampFormat::UnixSeconds, None).ok()?;
+    (nanos.abs_diff(observed) <= epoch_window(window_days))
+        .then(|| observation_time(TimestampFormat::UnixSeconds, None))
+}
+
+fn epoch_window(window_days: u32) -> u128 {
+    u128::from(window_days) * 86_400 * 1_000_000_000
 }
 
 fn observation_time(format: TimestampFormat, utc_offset: Option<String>) -> TimeContract {

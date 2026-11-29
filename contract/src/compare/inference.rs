@@ -25,17 +25,25 @@ struct Inference {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     location: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     sequence: Option<u64>,
 }
 
 impl Inference {
-    fn key(&self) -> (&str, &str, Option<&str>, Option<&str>, Option<&str>) {
+    fn key(&self) -> (&str, &str, [Option<&str>; 5]) {
         (
             &self.rule,
             &self.pointer,
-            self.format.as_deref(),
-            self.codec.as_deref(),
-            self.location.as_deref(),
+            [
+                self.format.as_deref(),
+                self.codec.as_deref(),
+                self.location.as_deref(),
+                self.review_position.as_deref(),
+                self.member.as_deref(),
+            ],
         )
     }
 }
@@ -91,8 +99,35 @@ impl InferenceTrace {
             format,
             codec: None,
             location: None,
+            review_position: None,
+            member: None,
             sequence: None,
         });
+    }
+
+    pub fn scope_root_review_position(&mut self, position: &str) {
+        if self.entries.is_empty() || !label_valid(position) {
+            return;
+        }
+        for mut entry in std::mem::take(&mut self.entries) {
+            if entry.pointer.is_empty() {
+                entry.review_position = Some(position.to_owned());
+            }
+            self.entries.insert(entry);
+        }
+    }
+
+    pub(super) fn scope_member(&mut self, outer: &str, format: &str) {
+        for mut entry in std::mem::take(&mut self.entries) {
+            let member = format!("{format}:{}", entry.pointer);
+            if !label_valid(outer) || !label_valid(&member) {
+                self.truncated = true;
+                continue;
+            }
+            entry.pointer = outer.to_owned();
+            entry.member = Some(member);
+            self.insert(entry);
+        }
     }
 
     pub fn scope(&mut self, codec: Option<&str>, location: Option<&str>, sequence: Option<u64>) {
@@ -112,7 +147,7 @@ impl InferenceTrace {
 
     pub(super) fn codec_positions(&mut self, document: &crate::codec::DecodedDocument) {
         for mut entry in std::mem::take(&mut self.entries) {
-            if entry.rule == "builtin.identity"
+            if (entry.rule == "builtin.identity" || entry.member.is_some())
                 && let Some(path) = document.position_path(&entry.pointer)
                 && label_valid(path)
             {
@@ -141,6 +176,8 @@ impl InferenceTrace {
                     && entry.format.as_deref().is_none_or(label_valid)
                     && entry.codec.as_deref().is_none_or(label_valid)
                     && entry.location.as_deref().is_none_or(label_valid)
+                    && entry.review_position.as_deref().is_none_or(label_valid)
+                    && entry.member.as_deref().is_none_or(label_valid)
             })
     }
 
@@ -156,6 +193,8 @@ impl InferenceTrace {
                 + entry.format.as_ref().map_or(0, String::capacity)
                 + entry.codec.as_ref().map_or(0, String::capacity)
                 + entry.location.as_ref().map_or(0, String::capacity)
+                + entry.review_position.as_ref().map_or(0, String::capacity)
+                + entry.member.as_ref().map_or(0, String::capacity)
         })
     }
 

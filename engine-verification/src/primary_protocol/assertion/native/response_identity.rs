@@ -7,7 +7,9 @@ use crate::primary_protocol::assertion::{
     ResponseAssertionCaseReport, ResponseDifference, ResponseDifferenceKind,
 };
 use crate::protocols::recording::events::HeaderMapSnapshot;
-use crate::value_contract::json::{self as compare, LeafContext, LeafObservations, VerifiedField};
+use crate::value_contract::json::{
+    self as compare, AnchorClocks, LeafContext, LeafObservations, VerifiedField,
+};
 
 pub(in super::super) const LOCATION: &str = "location";
 
@@ -54,7 +56,7 @@ impl ResponseIdentities {
         &self,
         source: Option<&HeaderMapSnapshot>,
         target: Option<&HeaderMapSnapshot>,
-        default_location: bool,
+        default_location: Option<(&crate::policy::CompiledJsonPolicy, AnchorClocks)>,
         report: &mut ResponseAssertionCaseReport,
     ) -> Result<()> {
         let (Some(source), Some(target)) = (source, target) else {
@@ -64,7 +66,11 @@ impl ResponseIdentities {
             .headers
             .iter()
             .map(|field| (field.id.as_str(), field.location.as_str()))
-            .chain(default_location.then_some(("builtin.identity", LOCATION)));
+            .chain(
+                default_location
+                    .is_some()
+                    .then_some(("builtin.identity", LOCATION)),
+            );
         for (id, name) in fields {
             let source = header_values(source, name)?;
             let target = header_values(target, name)?;
@@ -86,18 +92,21 @@ impl ResponseIdentities {
                         pointer: &field_pointer,
                         verifier: &verify,
                     }];
-                    let metadata =
-                        traffic_policy_value::auth::Metadata::new(&compare::PolicyMetadata, None)
-                            .with_positional_identities(true);
-                    let mut comparison = compare::compare_with_verified_metadata(
-                        &json!({(name): source}),
-                        &json!({(name): target}),
-                        &[],
-                        &[],
-                        &verified,
-                        Default::default(),
-                        metadata.rules(),
-                    );
+                    let mut comparison = if let Some((policy, clocks)) =
+                        default_location.filter(|_| name == LOCATION)
+                    {
+                        compare_location(source, target, policy, clocks)
+                    } else {
+                        compare::compare_with_verified_metadata(
+                            &json!({(name): source}),
+                            &json!({(name): target}),
+                            &[],
+                            &[],
+                            &verified,
+                            Default::default(),
+                            &compare::PolicyMetadata,
+                        )
+                    };
                     if comparison.passed() {
                         comparison.scope_identity_positions(&["primary-response", "http-header"]);
                         comparison
@@ -111,7 +120,7 @@ impl ResponseIdentities {
                     ResponseDifferenceKind::HeaderValueMismatch
                 }
             };
-            if !default_location || name != LOCATION {
+            if default_location.is_none() || name != LOCATION {
                 report.unused_applicable_header_rule_ids.push(id.to_owned());
             }
             report
@@ -120,6 +129,42 @@ impl ResponseIdentities {
         }
         Ok(())
     }
+}
+
+fn compare_location(
+    source: &[String],
+    target: &[String],
+    policy: &crate::policy::CompiledJsonPolicy,
+    clocks: AnchorClocks,
+) -> compare::Comparison {
+    // Keep protected header placeholders exact without selecting an opaque ID
+    // rule for the rest of the header values.
+    let pointers: Vec<_> = source
+        .iter()
+        .zip(target)
+        .enumerate()
+        .filter(|(_, (source, target))| protected(source) || protected(target))
+        .map(|(index, _)| format!("/{LOCATION}/{index}"))
+        .collect();
+    let fields: Vec<_> = pointers
+        .iter()
+        .map(|pointer| compare::Field {
+            rule_id: "http.location",
+            pointer,
+            contract: &traffic_contract::rule::FieldContract::Exact,
+        })
+        .collect();
+    let metadata = traffic_policy_value::auth::Metadata::for_plan(&compare::PolicyMetadata, policy)
+        .with_empty_string_presence(true);
+    compare::compare_with_verified_metadata(
+        &json!({(LOCATION): source}),
+        &json!({(LOCATION): target}),
+        &fields,
+        &[],
+        &[],
+        clocks,
+        metadata.rules(),
+    )
 }
 
 fn header_values<'a>(headers: &'a HeaderMapSnapshot, name: &str) -> Result<Option<&'a [String]>> {
@@ -135,13 +180,7 @@ fn header_values<'a>(headers: &'a HeaderMapSnapshot, name: &str) -> Result<Optio
 }
 
 fn verify(context: LeafContext<'_>) -> Result<LeafObservations, String> {
-    let exact_only = |value: &Value| {
-        value.is_null()
-            || value.as_str().is_some_and(|value| {
-                matches!(value, "" | "<redacted>" | "<encrypted>" | "<unavailable>")
-                    || value.starts_with("traffic-e2e:enc:")
-            })
-    };
+    let exact_only = |value: &Value| value.is_null() || value.as_str().is_some_and(protected);
     if exact_only(context.source) || exact_only(context.target) {
         return if context.source == context.target {
             Ok(LeafObservations::default())
@@ -153,4 +192,9 @@ fn verify(context: LeafContext<'_>) -> Result<LeafObservations, String> {
         positional_identity: true,
         ..Default::default()
     })
+}
+
+fn protected(value: &str) -> bool {
+    matches!(value, "" | "<redacted>" | "<encrypted>" | "<unavailable>")
+        || value.starts_with("traffic-e2e:enc:")
 }

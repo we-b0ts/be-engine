@@ -311,7 +311,7 @@ impl NativeResponseContext {
         &self,
         source: Option<&crate::protocols::recording::events::HeaderMapSnapshot>,
         target: Option<&crate::protocols::recording::events::HeaderMapSnapshot>,
-        default_location: bool,
+        default_location: Option<(&crate::policy::CompiledJsonPolicy, AnchorClocks)>,
         report: &mut super::ResponseAssertionCaseReport,
     ) -> Result<()> {
         self.identities

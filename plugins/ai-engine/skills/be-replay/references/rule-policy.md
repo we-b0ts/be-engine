@@ -9,12 +9,14 @@ other fields, physical resource identity, and the finite sequence of exchanges. 
 ## Start with automatic comparison
 
 When reviewing a sequence, check the Source value and its codec before
-authoring a path rule. Replay recognizes standard text timestamps, including
-RFC3339 and AMZ Date. An integer is an epoch candidate when exactly one of
-seconds, milliseconds, microseconds or nanoseconds places it within 90 days
-of its Source event. Relative timestamp comparisons retain the existing
-elapsed-time allowance and two seconds of clock tolerance. To adjust the
-recognition window, set `time.epoch_window_days` in the project policy.
+authoring a path rule. Replay recognizes RFC3339, AMZ Date, ISO 8601 without a
+zone, SQL datetime, and calendar dates. An integer is an epoch candidate when
+exactly one of seconds, milliseconds, microseconds or nanoseconds places it
+within 90 days of its Source event. Fractional Unix seconds use the same
+window. Relative timestamp comparisons retain the existing elapsed-time
+allowance and two seconds of clock tolerance. Successful standard time
+comparisons pass automatically. Set `time.epoch_window_days` in the project
+policy to adjust the recognition window.
 
 ```yaml
 time:
@@ -38,6 +40,14 @@ Registered JWT keys participate in automatic comparison across authorization
 headers, query values, Location URLs and supported decoded values. Use a
 startup key reference for each trusted key, and allow SigV4's built-in
 comparison to handle standard requests and presigned URLs.
+
+On unequal HTTP(S) strings, Replay can compare query values inside an aligned
+URL. Standard times use the same Source observation window. ID differences
+retain the enclosing field pointer and the query member for review. A
+presigned SigV4 URL uses the signing algorithm and query parameters to
+identify the signature group. Replay compares the stable URL components,
+credential scope, signing time and signature shape together. A successful
+SigV4 comparison and a valid `x-amz-date` comparison pass automatically.
 
 The Replay report's `policy_inference` points to a bounded local JSON file with
 the inferred rule, codec, path, and a sample sequence when available. The

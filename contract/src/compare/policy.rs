@@ -97,7 +97,7 @@ impl Comparator<'_> {
             let decisions = host.commit();
             if field.rule_id.starts_with("builtin.") && pair.source != pair.target {
                 let format = match field.contract {
-                    FieldContract::Time { format, .. } => Some(format!("{format:?}")),
+                    FieldContract::Time { format, .. } => Some(format.as_str().to_owned()),
                     FieldContract::Identity { format, .. } => Some(format!("{format:?}")),
                     _ => None,
                 };

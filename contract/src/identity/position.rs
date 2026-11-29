@@ -5,7 +5,47 @@ use traffic_value::{Number, Value};
 use super::IdentityPair;
 
 #[derive(Clone, Debug, Default)]
-pub struct PositionalIdentities(Vec<(IdentityPair, Option<String>)>);
+pub struct PositionalIdentities(Vec<(IdentityPair, Option<Position>)>);
+
+#[derive(Clone, Debug)]
+enum Position {
+    Value(String),
+    Member(Box<MemberPosition>),
+}
+
+#[derive(Clone, Debug)]
+struct MemberPosition {
+    outer: String,
+    format: &'static str,
+    inner: String,
+}
+
+impl Position {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Value(pointer) => pointer.capacity(),
+            Self::Member(member) => {
+                std::mem::size_of::<MemberPosition>()
+                    + member.outer.capacity()
+                    + member.inner.capacity()
+            }
+        }
+    }
+
+    fn frame<'codec>(&self, digest: &mut Sha256, resolve: &impl Fn(&str) -> Option<&'codec str>) {
+        match self {
+            Self::Value(pointer) => frame(digest, resolve(pointer).unwrap_or(pointer).as_bytes()),
+            Self::Member(member) => {
+                frame(
+                    digest,
+                    resolve(&member.outer).unwrap_or(&member.outer).as_bytes(),
+                );
+                frame(digest, member.format.as_bytes());
+                frame(digest, member.inner.as_bytes());
+            }
+        }
+    }
+}
 
 impl PositionalIdentities {
     pub(crate) fn is_empty(&self) -> bool {
@@ -13,7 +53,7 @@ impl PositionalIdentities {
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.0.capacity() * std::mem::size_of::<(IdentityPair, Option<String>)>()
+        self.0.capacity() * std::mem::size_of::<(IdentityPair, Option<Position>)>()
             + self
                 .0
                 .iter()
@@ -21,7 +61,7 @@ impl PositionalIdentities {
                     pair.source.capacity()
                         + pair.target.capacity()
                         + pair.position.as_ref().map_or(0, String::capacity)
-                        + pointer.as_ref().map_or(0, String::capacity)
+                        + pointer.as_ref().map_or(0, Position::retained_bytes)
                 })
                 .sum::<usize>()
     }
@@ -29,8 +69,13 @@ impl PositionalIdentities {
     pub(crate) fn pairs(&self) -> impl Iterator<Item = IdentityPair> + '_ {
         self.0.iter().map(|(pair, pointer)| {
             let mut pair = pair.clone();
-            if let Some(pointer) = pointer {
-                pair.position = Some(format!("{:x}", Sha256::digest(pointer.as_bytes())));
+            if let Some(position) = pointer {
+                let mut digest = Sha256::new();
+                match position {
+                    Position::Value(pointer) => digest.update(pointer.as_bytes()),
+                    Position::Member(_) => position.frame(&mut digest, &|_| None),
+                }
+                pair.position = Some(format!("{:x}", digest.finalize()));
             }
             pair
         })
@@ -42,6 +87,18 @@ impl PositionalIdentities {
 
     pub(crate) fn scope(&mut self, segments: &[&str]) {
         self.scope_paths(segments, |_| None);
+    }
+
+    pub(crate) fn scope_member(&mut self, outer: &str, format: &'static str) {
+        for (_, position) in &mut self.0 {
+            if let Some(Position::Value(inner)) = position {
+                *position = Some(Position::Member(Box::new(MemberPosition {
+                    outer: outer.to_owned(),
+                    format,
+                    inner: std::mem::take(inner),
+                })));
+            }
+        }
     }
 
     pub(crate) fn scope_paths<'codec>(
@@ -59,11 +116,8 @@ impl PositionalIdentities {
         }
         for (pair, pointer) in &mut self.0 {
             let mut digest = namespace.clone();
-            if let Some(pointer) = pointer.take() {
-                frame(
-                    &mut digest,
-                    resolve(&pointer).unwrap_or(&pointer).as_bytes(),
-                );
+            if let Some(position) = pointer.take() {
+                position.frame(&mut digest, &resolve);
             } else {
                 frame(
                     &mut digest,
@@ -115,7 +169,7 @@ impl PositionalIdentities {
                 target,
                 position: None,
             },
-            Some(pointer.to_owned()),
+            Some(Position::Value(pointer.to_owned())),
         ));
     }
 }

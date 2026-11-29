@@ -5,7 +5,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use traffic_contract::compare::{AnchorClocks, LeafObservations, RuleMetadata};
+use traffic_contract::compare::{AnchorClocks, LeafObservations};
 use traffic_jwt::{
     contract,
     nonce::DynamicClaim,
@@ -14,98 +14,12 @@ use traffic_jwt::{
 
 mod paths;
 mod url;
+pub use crate::metadata::Metadata;
 pub use url::decode_uri_component;
+pub use url::presigned_url_candidate;
 
 pub const RULE_ID: &str = "builtin.auth";
-
-pub struct Metadata<'a> {
-    base: &'a dyn RuleMetadata,
-    matcher: Option<Matcher>,
-    positional_identities: bool,
-    opaque_response_values: bool,
-    preserve_empty_string_presence: bool,
-}
-
-impl<'a> Metadata<'a> {
-    pub fn new(base: &'a dyn RuleMetadata, matcher: Option<Matcher>) -> Self {
-        Self {
-            base,
-            matcher,
-            positional_identities: false,
-            opaque_response_values: false,
-            preserve_empty_string_presence: false,
-        }
-    }
-
-    pub fn for_plan(base: &'a dyn RuleMetadata, plan: &dyn crate::formats::FormatHost) -> Self {
-        Self {
-            base,
-            matcher: plan.auth_matcher(),
-            positional_identities: plan.infers_positional_identities(),
-            opaque_response_values: plan.uses_opaque_response_values(),
-            preserve_empty_string_presence: false,
-        }
-    }
-
-    pub fn with_positional_identities(mut self, enabled: bool) -> Self {
-        self.positional_identities = enabled;
-        self
-    }
-
-    pub fn with_empty_string_presence(mut self, enabled: bool) -> Self {
-        self.preserve_empty_string_presence = enabled;
-        self
-    }
-
-    pub fn rules(&self) -> &dyn RuleMetadata {
-        if self.matcher.is_some()
-            || self.positional_identities
-            || self.preserve_empty_string_presence
-        {
-            self
-        } else {
-            self.base
-        }
-    }
-}
-
-impl RuleMetadata for Metadata<'_> {
-    fn policies(&self) -> &traffic_policy::PolicyRegistry {
-        self.base.policies()
-    }
-    fn permits_scalar_composition(&self, rule: &str) -> bool {
-        self.base.permits_scalar_composition(rule)
-    }
-    fn accepts_exact_time(&self, rule: &str) -> bool {
-        self.base.accepts_exact_time(rule)
-    }
-    fn infers_positional_identities(&self) -> bool {
-        self.positional_identities
-    }
-    fn preserves_empty_string_presence(&self) -> bool {
-        self.opaque_response_values
-            || self.preserve_empty_string_presence
-            || self.base.preserves_empty_string_presence()
-    }
-    fn requires_unselected_text_authentication(&self, value: &str) -> bool {
-        if self.opaque_response_values {
-            return false;
-        }
-        authentication_candidate(value, self.matcher.as_ref())
-    }
-
-    fn compare_unselected_text(
-        &self,
-        source: &str,
-        target: &str,
-        clocks: AnchorClocks,
-    ) -> Option<(&'static str, LeafObservations)> {
-        self.matcher
-            .as_ref()?
-            .compare(source, target, Carrier::Value, clocks)
-            .map(|observed| (RULE_ID, observed))
-    }
-}
+pub const SIGV4_RULE_ID: &str = "http.sigv4";
 
 #[derive(Clone, Copy)]
 pub enum Carrier {
@@ -177,12 +91,24 @@ impl Matcher {
         carrier: Carrier,
         clocks: AnchorClocks,
     ) -> Option<LeafObservations> {
+        self.compare_with_rule(source, target, carrier, clocks)
+            .map(|(_, observations)| observations)
+    }
+
+    pub fn compare_with_rule(
+        &self,
+        source: &str,
+        target: &str,
+        carrier: Carrier,
+        clocks: AnchorClocks,
+    ) -> Option<(&'static str, LeafObservations)> {
         match carrier {
             Carrier::Authorization => {
                 let (a, source) = authorization(source);
                 let (b, target) = authorization(target);
                 (a.eq_ignore_ascii_case(b)).then_some(())?;
                 self.jwt(source, target, clocks)
+                    .map(|result| (RULE_ID, result))
             }
             Carrier::QueryParameter => {
                 const ENCODED_LIMIT: usize = 3 * 64 * 1024;
@@ -191,7 +117,7 @@ impl Matcher {
                 }
                 let source = url::decoded_parameter(source)?;
                 let target = url::decoded_parameter(target)?;
-                self.compare(&source, &target, Carrier::Value, clocks)
+                self.compare_with_rule(&source, &target, Carrier::Value, clocks)
             }
             Carrier::Value => {
                 if self.jwt.is_some() {
@@ -199,7 +125,9 @@ impl Matcher {
                     if jwt_candidate(token) {
                         let (target_scheme, target) = authorization(target);
                         (scheme.eq_ignore_ascii_case(target_scheme)).then_some(())?;
-                        return self.jwt(token, target, clocks);
+                        return self
+                            .jwt(token, target, clocks)
+                            .map(|result| (RULE_ID, result));
                     }
                 }
                 if !url::signed_query_candidate(source, self.jwt.is_some()) {
@@ -260,7 +188,7 @@ impl Matcher {
     }
 }
 
-fn authentication_candidate(value: &str, matcher: Option<&Matcher>) -> bool {
+pub(crate) fn authentication_candidate(value: &str, matcher: Option<&Matcher>) -> bool {
     let (scheme, token) = authorization(value);
     !scheme.is_empty()
         || value.starts_with("AWS4-HMAC-SHA256 ")

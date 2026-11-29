@@ -73,7 +73,7 @@ fn identity(sequence: u64) -> Value {
 
 fn timestamp(sequence: u64) -> Value {
     json!({
-        "rule": "builtin.time", "pointer": "/updated_at", "format": "unix_millis",
+        "rule": "builtin.time", "pointer": "/updated_at", "format": "custom_epoch",
         "codec": "json", "location": "primary_response", "sequence": sequence,
     })
 }
@@ -190,7 +190,7 @@ fn earlier_field_approvals_reuse_the_pointer_and_root_approvals_keep_the_locatio
 fn different_time_formats_share_the_field_in_the_grouped_policy() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut seconds = timestamp(12);
-    seconds["format"] = json!("unix_seconds");
+    seconds["format"] = json!("custom_iso");
     fixture.write_trace(false, &[timestamp(11), seconds], false)?;
     let review = fixture.pending(false)?;
     let submission = ReviewSubmission {
@@ -204,10 +204,86 @@ fn different_time_formats_share_the_field_in_the_grouped_policy() -> Result<()> 
     assert_eq!(
         reviewed["codecs"]["json"]["/updated_at"],
         json!([
-            {"kind": "time", "format": "unix_millis"},
-            {"kind": "time", "format": "unix_seconds"},
+            {"kind": "time", "format": "custom_epoch"},
+            {"kind": "time", "format": "custom_iso"},
         ])
     );
+    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn standard_time_and_the_legacy_signing_date_skip_review() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut unix = timestamp(11);
+    unix["format"] = json!("unix_seconds");
+    let mut amz = timestamp(12);
+    amz["format"] = json!("AmzDate");
+    let header = json!({
+        "rule": "builtin.http.x-amz-date", "pointer": "", "codec": "string",
+        "location": "/headers/x-amz-date/0", "sequence": 13,
+    });
+    fixture.write_trace(false, &[unix, amz, header], false)?;
+    assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn redis_positions_and_url_members_keep_their_own_reusable_reviews() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let script = "f".repeat(40);
+    let redis = json!({
+        "rule": "builtin.identity", "codec": "json", "pointer": "",
+        "review_position": format!("redis/{script}/argv/1"),
+        "location": "/args/3", "sequence": 4,
+    });
+    let mut same_argv = redis.clone();
+    same_argv["location"] = json!("/args/2");
+    same_argv["sequence"] = json!(7);
+    let mut other_argv = redis.clone();
+    other_argv["review_position"] = json!(format!("redis/{script}/argv/2"));
+    let url = json!({
+        "rule": "builtin.identity", "codec": "json", "pointer": "/link",
+        "member": "url.query:/id", "location": "/body",
+    });
+    let mut same_query = url.clone();
+    same_query["location"] = json!("/args/3");
+    let mut other_query = url.clone();
+    other_query["member"] = json!("url.query:/other");
+
+    fixture.write_trace(
+        false,
+        &[
+            redis,
+            same_argv.clone(),
+            other_argv,
+            url,
+            same_query.clone(),
+            other_query,
+        ],
+        false,
+    )?;
+    let review = fixture.pending(false)?;
+    assert_eq!(review.indices(), [0, 2, 3, 5]);
+    let submission = serde_json::from_value(json!({
+        "evidence": review.evidence(),
+        "approved": [
+            {"index": 0, "example": {"source": "source-id", "target": "target-id"}},
+            {"index": 3, "example": {"source": "link-source", "target": "link-target"}}
+        ],
+        "rejected": [2, 5],
+    }))?;
+    assert!(review.prepare(&submission)?.publish(fixture.root())?);
+    let reviewed = fs::read(fixture.root().join(REVIEWED_POLICY_PATH))?;
+    let reviewed: serde_yaml::Value = serde_yaml::from_slice(&reviewed)?;
+    let argument =
+        &reviewed["redis"]["scripts"][script.as_str()]["argv"][serde_yaml::Value::from(1)][0];
+    assert_eq!(argument["example"]["source"].as_str(), Some("source-id"));
+    assert!(argument.get("location").is_none());
+    let field = &reviewed["codecs"]["json"]["/link"][0];
+    assert_eq!(field["member"].as_str(), Some("url.query:/id"));
+    assert_eq!(field["example"]["target"].as_str(), Some("link-target"));
+    fixture.write_trace(false, &[same_argv, same_query], false)?;
     assert!(PendingReview::load(fixture.root(), &fixture.attempt, false)?.is_none());
     Ok(())
 }

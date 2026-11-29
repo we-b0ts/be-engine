@@ -169,6 +169,51 @@ fn session_response_defaults_to_opaque_identifiers_without_loading_inferred_keys
 }
 
 #[test]
+fn session_response_validates_presigned_urls_in_values_and_location() {
+    let (_directory, mut loaded) = fixture();
+    loaded.use_opaque_response_values();
+    let signed = |time, signature: char| {
+        format!(
+            "https://store.example.test/object?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date={time}&X-Amz-Credential=fixture%2F19700101%2Fregion%2Fs3%2Faws4_request&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature={}",
+            signature.to_string().repeat(64)
+        )
+    };
+    let source = signed("19700101T001640Z", 'a');
+    let target = signed("19700101T003320Z", 'b');
+    let compare = |body: &str, location: &str| {
+        compare_response(
+            &loaded,
+            "/implicit",
+            (&[&source], json!({"upload_url": source})),
+            (&[location], json!({"upload_url": body})),
+        )
+    };
+    let report = compare(&target, &target);
+    let rule = traffic_policy_value::auth::SIGV4_RULE_ID;
+    assert!(report.passed, "{:?}", report.differences);
+    assert!(report.applied_body_rule_ids.iter().any(|id| id == rule));
+    assert!(report.applied_header_rule_ids.iter().any(|id| id == rule));
+    assert!(report.inferences.is_empty());
+    assert!(report.identity_pairs.is_empty());
+
+    for invalid in [
+        target.replace("003320Z", "003330Z"),
+        target.replace("X-Amz-SignedHeaders=host", "X-Amz-SignedHeaders=other"),
+        target.replace("aws4_request", "incorrect"),
+        target.replace(&"b".repeat(64), "invalid"),
+        target.replace("/object?", "/other?"),
+        format!("{target}&X-Amz-Date=19700101T003320Z"),
+        "https://store.example.test/object?X-Amz-Signature".to_owned(),
+        "https://store.example.test/object?id=ordinary".to_owned(),
+    ] {
+        assert!(!compare(&invalid, &target).passed, "{invalid}");
+        let report = compare(&target, &invalid);
+        assert!(!report.passed, "{invalid}");
+        assert!(report.deferred_header_differences.is_empty());
+    }
+}
+
+#[test]
 fn session_response_defers_only_unowned_missing_null_and_empty_values() {
     let (_directory, mut loaded) = fixture();
     let comparison = |loaded: &LoadedReplayPolicy, source, target| {

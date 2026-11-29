@@ -290,7 +290,9 @@ finalization, have the analyst confirm the entries in the finalized file.
 Copy the current digest into `policy_review.evidence`. Supply each pending
 zero-based index once, as an entry in `approved` or an index in
 `rejected`. For an approved ID you can attach `patterns` as a single
-whole-value regular expression or a list of alternatives.
+whole-value regular expression or a list of alternatives. Include a short
+Source and Target example when it clarifies the decision. Use illustrative
+or redacted examples for sensitive values.
 
 ```json
 {
@@ -298,7 +300,10 @@ whole-value regular expression or a list of alternatives.
   "agent_handle": "agent-d4e5f6",
   "policy_review": {
     "evidence": "digest-from-status",
-    "approved": [{"index": 0, "patterns": "msg_[0-9]+"}],
+    "approved": [
+      {"index": 0, "patterns": "msg_[0-9]+",
+       "example": {"source": "msg_101", "target": "msg_202"}}
+    ],
     "rejected": [1]
   }
 }
@@ -308,29 +313,36 @@ The engine writes accepted strategies to `.traffic-e2e/policy-reviewed.yaml`.
 Commit any updates when `configuration_commit_required` lists the file.
 Its tracked descriptors let subsequent attempts skip the same reviews.
 For a decoded document field, review identity uses the rule, codec, field
-pointer, and format when present. The outer location and sample sequence stay
-in the inference evidence. A single confirmation applies across carriers and
-recordings that yield the same field strategy. Whole values and protocol
-fields retain their location in the reviewed policy.
-The engine reads the flat version 1 format and writes version 2 when it
-publishes approvals. Version 2 groups document fields under `codecs` and
-keeps whole values and protocol fields under `native`.
+pointer, and format when present. A URL query member adds its own path inside
+that field. The outer location and sample sequence stay in the inference
+evidence. A single confirmation applies across carriers and recordings that
+yield the same field strategy. For a whole Redis script argument, the engine
+groups the approval under the script's SHA-1 and one-based Lua `ARGV` index.
+`EVAL` uses the digest of the original script bytes. `EVALSHA` supplies that
+same digest. Other whole values and protocol fields use `native`.
+The engine reads the flat version 1 format and writes grouped version 2 when
+it publishes approvals.
 
 ```yaml
 version: 2
 codecs:
   json:
-    /expires_at:
-      - {kind: time, format: unix_seconds}
-      - {kind: time, format: rfc3339}
-  protobuf:
-    /7:
-      - {kind: identity}
-native:
-  - {kind: http.x-amz-date, codec: string, location: /headers/x-amz-date/0}
+    /link:
+      - kind: identity
+        member: url.query:/id
+        patterns: 'msg_[0-9]+'
+        example: {source: msg_101, target: msg_202}
+redis:
+  scripts:
+    0123456789abcdef0123456789abcdef01234567:
+      argv:
+        1:
+          - kind: identity
+            codec: scalar
+            example: {source: source-id, target: target-id}
 ```
 
-Patterns in this file document the analyst's confirmation. Keep executable
+Patterns and examples document the analyst's confirmation. Keep executable
 translation rules and corrections in the policy selected by
 `project.policy`. [Rule corrections](rule-policy.md)
 

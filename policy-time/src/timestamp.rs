@@ -126,7 +126,6 @@ impl PolicyProvider for TimestampPolicy {
 }
 
 fn infer_source(source: &Value, facts: &Value) -> Option<TimeContract> {
-    use traffic_value::Number;
     match source {
         Value::String(text) => {
             let offset = facts
@@ -135,13 +134,12 @@ fn infer_source(source: &Value, facts: &Value) -> Option<TimeContract> {
                 .unwrap_or("+08:00");
             traffic_time::declaration::recognize_timestamp_text(text, offset)
         }
-        Value::Number(Number::Signed(value)) => infer_epoch(i128::from(*value), facts),
-        Value::Number(Number::Unsigned(value)) => infer_epoch(i128::from(*value), facts),
+        Value::Number(value) => infer_epoch(value, facts),
         _ => None,
     }
 }
 
-fn infer_epoch(value: i128, facts: &Value) -> Option<TimeContract> {
+fn infer_epoch(value: &traffic_value::Number, facts: &Value) -> Option<TimeContract> {
     use traffic_time::declaration::DEFAULT_EPOCH_WINDOW_DAYS;
     use traffic_value::Number;
     let observed = facts.pointer("/clocks/observation")?.as_object()?;
@@ -155,7 +153,19 @@ fn infer_epoch(value: i128, facts: &Value) -> Option<TimeContract> {
         Some(Value::Number(Number::Signed(days))) => u32::try_from(*days).ok()?,
         _ => DEFAULT_EPOCH_WINDOW_DAYS,
     };
-    traffic_time::declaration::recognize_epoch(value, nanos, window_days)
+    match value {
+        Number::Signed(value) => {
+            traffic_time::declaration::recognize_epoch(i128::from(*value), nanos, window_days)
+        }
+        Number::Unsigned(value) => {
+            traffic_time::declaration::recognize_epoch(i128::from(*value), nanos, window_days)
+        }
+        Number::Float(value) => traffic_time::declaration::recognize_fractional_epoch_seconds(
+            *value,
+            nanos,
+            window_days,
+        ),
+    }
 }
 
 impl ComparisonPolicy for Configuration {

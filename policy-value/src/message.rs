@@ -178,6 +178,7 @@ pub struct PreparedMessage {
     position_kind: &'static str,
     position_operation: String,
     position_context: String,
+    review_positions: BTreeMap<String, String>,
     projection: ProjectedMessage,
     values: BTreeMap<String, BoundValue>,
     policy: Option<Arc<dyn DocumentPolicy>>,
@@ -482,10 +483,16 @@ impl PreparedMessage {
         } else {
             native.position_context(&projection)?
         };
+        let review_positions = if values.is_empty() {
+            BTreeMap::new()
+        } else {
+            native.review_positions()
+        };
         Ok(Self {
             position_kind: native.position_kind(),
             position_operation: native.position_operation().to_ascii_uppercase(),
             position_context,
+            review_positions,
             projection,
             values,
             policy,
@@ -529,6 +536,9 @@ impl PreparedMessage {
             .map_or(0, cache_key::PreparedKey::retained_bytes);
         for (location, value) in &self.projection.values {
             bytes += 128 + location.capacity() + value.retained_bytes();
+        }
+        for (location, position) in &self.review_positions {
+            bytes += 128 + location.capacity() + position.capacity();
         }
         for (location, bound) in &self.values {
             if !matches!(bound.codec.id(), "json" | "scalar") {
@@ -778,7 +788,9 @@ impl PreparedMessage {
             };
             if bound.compare_unclaimed_only
                 && comparison.passed()
-                && !comparison.evaluated.contains(crate::auth::RULE_ID)
+                && ![crate::auth::RULE_ID, crate::auth::SIGV4_RULE_ID]
+                    .iter()
+                    .any(|rule| comparison.evaluated.contains(*rule))
                 && self.projection.values[location].bytes != actual.values[location].bytes
             {
                 if !defer(&mut deferred) {
@@ -802,6 +814,9 @@ impl PreparedMessage {
             comparison
                 .inferences
                 .scope(Some(bound.codec.id()), Some(location), None);
+            if let Some(position) = self.review_positions.get(location) {
+                comparison.inferences.scope_root_review_position(position);
+            }
             for difference in &mut comparison.differences {
                 difference.pointer = format!("{location}{}", difference.pointer);
             }

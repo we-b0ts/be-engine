@@ -179,11 +179,13 @@ pub(super) fn evaluate_response(
             })
     };
     let location = native::response_identity::LOCATION;
-    let default_location = opaque_response_values
-        && !has_header_identity(location)
-        && !has_other_header_rule(location, &report.path);
+    let default_location = global_json.filter(|_| {
+        opaque_response_values
+            && !has_header_identity(location)
+            && !has_other_header_rule(location, &report.path)
+    });
     let is_opaque_header =
-        |name: &str| has_header_identity(name) || default_location && name == location;
+        |name: &str| has_header_identity(name) || default_location.is_some() && name == location;
     if gateway_protocol == ResponseGatewayProtocol::Http {
         let unowned_headers = global_http
             .filter(|http| http.headers.keys().any(|name| has_header_identity(name)))
@@ -229,7 +231,7 @@ pub(super) fn evaluate_response(
             context.compare_identity_headers(
                 expected_headers.as_ref(),
                 actual_headers.as_ref(),
-                default_location,
+                default_location.map(|policy| (policy, clocks)),
                 &mut report,
             )?;
         }
@@ -266,7 +268,9 @@ pub(super) fn evaluate_response(
             &mut report,
             |name, path| is_opaque_header(name) || has_other_header_rule(name, path),
             |source| matcher.recognizes_authorization(source),
-            |source, target, carrier| matcher.compare(source, target, carrier, auth_clocks),
+            |source, target, carrier| {
+                matcher.compare_with_rule(source, target, carrier, auth_clocks)
+            },
         );
     }
     if opaque_response_values && gateway_protocol == ResponseGatewayProtocol::Http {

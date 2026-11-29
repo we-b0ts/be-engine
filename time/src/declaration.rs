@@ -6,8 +6,8 @@ use serde_json::Value;
 pub use traffic_policy::ValueScope as ClockScope;
 mod automatic;
 pub use automatic::{
-    DEFAULT_EPOCH_WINDOW_DAYS, recognize_epoch, recognize_timestamp, recognize_timestamp_text,
-    timestamp_format,
+    DEFAULT_EPOCH_WINDOW_DAYS, recognize_epoch, recognize_fractional_epoch_seconds,
+    recognize_timestamp, recognize_timestamp_text, timestamp_format,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +78,20 @@ pub enum TimestampFormat {
 }
 
 impl TimestampFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnixSeconds => "unix_seconds",
+            Self::UnixMilliseconds => "unix_milliseconds",
+            Self::UnixMicroseconds => "unix_microseconds",
+            Self::UnixNanoseconds => "unix_nanoseconds",
+            Self::Rfc3339 => "rfc3339",
+            Self::AmzDate => "amz_date",
+            Self::Iso8601Naive => "iso8601_naive",
+            Self::SqlDatetime => "sql_datetime",
+            Self::CalendarDate => "calendar_date",
+        }
+    }
+
     pub const fn is_epoch(self) -> bool {
         matches!(
             self,

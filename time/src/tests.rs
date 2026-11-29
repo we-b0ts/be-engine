@@ -231,6 +231,28 @@ fn exact_scaling_preserves_sub_float_precision_and_rejects_overflow() {
 }
 
 #[test]
+fn fractional_epochs_use_the_same_inclusive_source_window() {
+    use crate::declaration::{TimestampFormat, recognize_fractional_epoch_seconds};
+
+    let source = 1_700_000_000.25;
+    let anchor = 1_700_000_000_250_000_000;
+    let recognize = |value, days| recognize_fractional_epoch_seconds(value, anchor, days);
+    assert_eq!(
+        recognize(source, 0).unwrap().format,
+        TimestampFormat::UnixSeconds
+    );
+    assert!(recognize(source + 0.5, 0).is_none());
+    for offset in [-86_400.0, 86_400.0] {
+        assert!(recognize(source + offset, 1).is_some());
+        assert!(recognize(source + offset * 2.0, 1).is_none());
+    }
+    assert!(recognize(source + 86_400.001, 1).is_none());
+    for value in [0.25, f64::NAN, f64::INFINITY, f64::MAX] {
+        assert!(recognize(value, 90).is_none());
+    }
+}
+
+#[test]
 fn both_modes_keep_inclusive_five_second_boundaries_at_nanosecond_precision() {
     let clocks = clocks();
     let source = date_nanos(clocks.source.unwrap());

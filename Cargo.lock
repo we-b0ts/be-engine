@@ -3768,6 +3768,7 @@ dependencies = [
  "redis-protocol",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tokio",
  "traffic-codec-json",

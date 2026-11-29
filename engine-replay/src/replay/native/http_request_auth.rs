@@ -2,10 +2,10 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use traffic_contract::compare::{self, AnchorClocks, Comparison, LeafContext, VerifiedField};
+use traffic_contract::compare::{AnchorClocks, Comparison};
 use traffic_policy_value::{
     DocumentPolicy,
-    auth::{Carrier, Matcher, RULE_ID},
+    auth::{Carrier, Matcher},
     formats::url::Document as UrlDocument,
     host::NativeRequestFallback,
 };
@@ -157,29 +157,14 @@ impl Fallback {
         carrier: Carrier,
         clocks: AnchorClocks,
     ) -> Option<Comparison> {
-        // Use the same staged identity and observation handling as decoded values.
-        let verify = |context: LeafContext<'_>| {
-            self.matcher
-                .compare(source, target, carrier, context.clocks)
-                .ok_or_else(|| "authentication values differ".to_owned())
-        };
-        let field = VerifiedField {
-            rule_id: RULE_ID,
-            pointer: "",
-            verifier: &verify,
-        };
-        let mut result = compare::compare_with_verified(
-            &Value::String(source.to_owned()),
-            &Value::String(target.to_owned()),
-            &[],
-            &[],
-            &[field],
-            clocks,
-        );
+        let (rule, observed) = self
+            .matcher
+            .compare_with_rule(source, target, carrier, clocks)?;
+        let mut result = Comparison::from_verified_scalar(rule, observed);
         if !result.passed() {
             return None;
         }
-        result.inferences.record(RULE_ID, "");
+        result.inferences.record(rule, "");
         Some(result)
     }
 }
@@ -350,7 +335,11 @@ mod tests {
         let target_uri = uri("20261127", &"b".repeat(64));
         let accepted = compare(request(target_uri.clone()));
         assert!(accepted.passed());
-        assert_eq!(accepted.time_validations[RULE_ID], 1);
+        assert_eq!(
+            accepted.time_validations[traffic_policy_value::auth::SIGV4_RULE_ID],
+            1
+        );
+        assert!(accepted.inferences.is_empty());
 
         let changed_query = compare(request(target_uri.replace("partNumber=1", "partNumber=2")));
         assert!(!changed_query.passed());

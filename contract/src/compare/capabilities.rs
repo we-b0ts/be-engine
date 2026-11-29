@@ -31,6 +31,18 @@ pub trait RuleMetadata {
     ) -> Option<(&'static str, super::LeafObservations)> {
         None
     }
+
+    /// Compare an aligned projection of a scalar using the caller's remaining
+    /// comparison budget. The result uses paths relative to that projection.
+    fn compare_unselected_text_members(
+        &self,
+        _source: &str,
+        _target: &str,
+        _clocks: super::AnchorClocks,
+        _remaining: &mut usize,
+    ) -> Option<(&'static str, super::Comparison)> {
+        None
+    }
 }
 
 pub struct ExplicitRules;

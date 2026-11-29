@@ -64,6 +64,22 @@ impl ProtocolMessage for RequestMessage {
         &self.command
     }
 
+    fn review_positions(&self) -> BTreeMap<String, String> {
+        let Some((digest, first_argument)) = super::script::review_scope(&self.command, &self.args)
+        else {
+            return BTreeMap::new();
+        };
+        (first_argument..self.args.len())
+            .enumerate()
+            .map(|(offset, index)| {
+                (
+                    location(index),
+                    format!("redis/{digest}/argv/{}", offset + 1),
+                )
+            })
+            .collect()
+    }
+
     fn cache_key_slot(&self) -> Result<Option<CacheKeySlot>> {
         let command = self.command.to_ascii_uppercase();
         Ok(crate::key_slots::key_positions(&command, &self.args)

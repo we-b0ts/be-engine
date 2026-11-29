@@ -167,3 +167,59 @@ fn protobuf_infers_auth_for_one_logical_string_and_preserves_wire_remainder() {
             .passed()
     );
 }
+
+#[test]
+fn protobuf_url_members_use_wire_field_paths_and_the_shared_time_contract() {
+    let mut context =
+        NativeResponseContext::from_rules(&[], Path::new("."), Path::new(".")).unwrap();
+    let codec = |alias: &str| {
+        serde_yaml::from_str(&format!(
+            "kind: protobuf\nfields:\n  /{alias}: {{field_path: [7], field_type: string}}\n"
+        ))
+        .unwrap()
+    };
+    let mut policies =
+        crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap();
+    let settings = policies.global_json.as_mut().unwrap();
+    settings.enable_positional_identities();
+    let time_pair = traffic_contract::time::ClockPair {
+        source: chrono::DateTime::from_timestamp(1_700_000_000, 0),
+        target: chrono::DateTime::from_timestamp(1_700_001_000, 0),
+    };
+    let clocks = AnchorClocks::for_response(time_pair, time_pair);
+    let message = |at: &str, value: &str| {
+        let url = format!("https://example.test/open?opaque%2Fkey={value}&at={at}");
+        let mut message = vec![0x3a, u8::try_from(url.len()).unwrap()];
+        message.extend_from_slice(url.as_bytes());
+        message
+    };
+    let source = message("1700000000.25", "source");
+    let target = message("1700001000.25", "target");
+    let evaluate = |context: &NativeResponseContext, target: &[u8]| {
+        context
+            .compare_encoded_global(&source, target, &[], Some(settings), clocks)
+            .unwrap()
+    };
+    context.codec = Some(codec("link"));
+    let compared = evaluate(&context, &target);
+    assert!(compared.passed(), "{:?}", compared.differences);
+    assert_eq!(compared.time_validations["builtin.time"], 1);
+    assert_eq!(compared.identity_pairs().len(), 1);
+    let trace = serde_json::to_value(&compared.inferences).unwrap();
+    assert!(trace["entries"].as_array().unwrap().iter().any(|entry| {
+        entry["rule"] == "builtin.identity"
+            && entry["codec"] == "protobuf"
+            && entry["pointer"] == "/7"
+            && entry["member"] == "url.query:/opaque~1key"
+    }));
+    assert!(evaluate(&context, &source).inferences.is_empty());
+    assert!(!evaluate(&context, &message("1700001002.5", "target")).passed());
+    assert!(!evaluate(&context, &message("invalid", "target")).passed());
+    assert!(!evaluate(&context, &message("1700001000.25", "")).passed());
+
+    context.codec = Some(codec("renamed"));
+    assert_eq!(
+        compared.identity_pairs(),
+        evaluate(&context, &target).identity_pairs()
+    );
+}

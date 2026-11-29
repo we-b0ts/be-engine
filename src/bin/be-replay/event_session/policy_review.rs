@@ -40,25 +40,29 @@ struct Strategy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     location: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     patterns: Option<IdentityPatterns>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    example: Option<StrategyExample>,
 }
 
-type StrategyKey<'a> = (
-    &'a str,
-    &'a str,
-    Option<&'a str>,
-    Option<&'a str>,
-    Option<&'a str>,
-);
+type StrategyKey<'a> = (&'a str, &'a str, [Option<&'a str>; 5]);
 
 impl Strategy {
     fn key(&self) -> StrategyKey<'_> {
         (
             &self.rule,
             &self.pointer,
-            self.format.as_deref(),
-            self.codec.as_deref(),
-            self.location.as_deref(),
+            [
+                self.format.as_deref(),
+                self.codec.as_deref(),
+                self.location.as_deref(),
+                self.review_position.as_deref(),
+                self.member.as_deref(),
+            ],
         )
     }
 
@@ -67,17 +71,46 @@ impl Strategy {
     }
 
     fn review_key(&self) -> StrategyKey<'_> {
-        let (rule, pointer, format, codec, location) = self.key();
-        let location = if self.is_document_field() {
-            None
-        } else {
-            location
-        };
-        (rule, pointer, format, codec, location)
+        let (rule, pointer, [format, codec, mut location, position, member]) = self.key();
+        if self.is_document_field() || position.is_some() {
+            location = None;
+        }
+        (rule, pointer, [format, codec, location, position, member])
     }
 
     fn is_identity(&self) -> bool {
         matches!(self.rule.as_str(), "builtin.identity" | "builtin.cache_key")
+    }
+
+    fn requires_review(&self) -> bool {
+        match self.rule.as_str() {
+            // Older attempts published the fixed signing date as an inference.
+            "builtin.http.x-amz-date" => false,
+            "builtin.time" => !matches!(
+                self.format.as_deref(),
+                Some(
+                    "unix_seconds"
+                        | "UnixSeconds"
+                        | "unix_milliseconds"
+                        | "UnixMilliseconds"
+                        | "unix_microseconds"
+                        | "UnixMicroseconds"
+                        | "unix_nanoseconds"
+                        | "UnixNanoseconds"
+                        | "rfc3339"
+                        | "Rfc3339"
+                        | "amz_date"
+                        | "AmzDate"
+                        | "iso8601_naive"
+                        | "Iso8601Naive"
+                        | "sql_datetime"
+                        | "SqlDatetime"
+                        | "calendar_date"
+                        | "CalendarDate"
+                )
+            ),
+            _ => true,
+        }
     }
 
     fn valid(&self) -> bool {
@@ -86,12 +119,20 @@ impl Strategy {
                 .patterns
                 .as_ref()
                 .is_none_or(|patterns| self.is_identity() && patterns.is_bounded())
+            && self
+                .example
+                .as_ref()
+                .is_none_or(StrategyExample::is_bounded)
+            && self.review_position.as_deref().is_none_or(|position| {
+                self.pointer.is_empty() && ledger::redis_position(position).is_some()
+            })
             && [
                 Some(self.rule.as_str()),
                 Some(self.pointer.as_str()),
                 self.format.as_deref(),
                 self.codec.as_deref(),
                 self.location.as_deref(),
+                self.member.as_deref(),
             ]
             .into_iter()
             .flatten()
@@ -101,6 +142,19 @@ impl Strategy {
 
 fn valid_label(label: &str) -> bool {
     label.len() <= MAX_LABEL_BYTES && !label.chars().any(char::is_control)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrategyExample {
+    source: String,
+    target: String,
+}
+
+impl StrategyExample {
+    fn is_bounded(&self) -> bool {
+        valid_label(&self.source) && valid_label(&self.target)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +194,8 @@ struct Observation {
     format: Option<String>,
     codec: Option<String>,
     location: Option<String>,
+    review_position: Option<String>,
+    member: Option<String>,
     sequence: Option<u64>,
 }
 
@@ -154,7 +210,10 @@ impl Observation {
                 format: self.format,
                 codec: self.codec,
                 location: self.location,
+                review_position: self.review_position,
+                member: self.member,
                 patterns: None,
+                example: None,
             },
         }
     }
@@ -241,7 +300,9 @@ impl PendingReview {
                 ledger.strategies.iter().map(Strategy::review_key).collect();
             entries
                 .iter()
-                .filter(|entry| known.insert(entry.strategy.review_key()))
+                .filter(|entry| {
+                    entry.strategy.requires_review() && known.insert(entry.strategy.review_key())
+                })
                 .map(|entry| entry.index)
                 .collect::<BTreeSet<_>>()
         };
@@ -323,7 +384,15 @@ impl PendingReview {
                 );
                 patterns.validate()?;
             }
+            ensure!(
+                approval
+                    .example
+                    .as_ref()
+                    .is_none_or(StrategyExample::is_bounded),
+                "review examples must be short, single-line values"
+            );
             strategy.patterns = approval.patterns.clone();
+            strategy.example = approval.example.clone();
         }
         let rejected = submission.rejected.len();
         let changed = !submission.approved.is_empty();
@@ -365,6 +434,8 @@ pub(crate) struct Approval {
     pub(crate) index: usize,
     #[serde(default)]
     patterns: Option<IdentityPatterns>,
+    #[serde(default)]
+    example: Option<StrategyExample>,
 }
 
 impl Approval {
@@ -373,6 +444,7 @@ impl Approval {
         Self {
             index,
             patterns: None,
+            example: None,
         }
     }
 }

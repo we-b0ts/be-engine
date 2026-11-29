@@ -111,6 +111,11 @@ pub trait ProtocolMessage: Send + Sync {
         Ok(None)
     }
 
+    /// Stable protocol positions for reviewing whole values across recordings.
+    fn review_positions(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
     /// Stable carrier scope for relationships between equivalent positions.
     fn position_kind(&self) -> &'static str {
         std::any::type_name::<Self>()

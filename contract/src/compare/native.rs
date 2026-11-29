@@ -112,6 +112,26 @@ pub(super) fn observe(
     Ok(())
 }
 
+impl Comparison {
+    /// Stage a previously verified scalar through the normal identity checks.
+    pub fn from_verified_scalar(rule_id: &str, observed: LeafObservations) -> Self {
+        let mut decisions = Decisions::default();
+        if let Err(error) = observe(rule_id, "", observed, &mut decisions) {
+            return Self {
+                differences: vec![error],
+                ..Default::default()
+            };
+        }
+        Self {
+            evaluated: std::collections::BTreeSet::from([rule_id.to_owned()]),
+            identities: decisions.identities,
+            time_validations: decisions.time_validations,
+            nonce_relationships: decisions.nonces,
+            ..Default::default()
+        }
+    }
+}
+
 pub(super) fn compare(
     source: &serde_json::Value,
     target: &serde_json::Value,
@@ -171,4 +191,21 @@ fn merge(decisions: &mut Decisions, comparison: Comparison) -> Result<(), String
         }
     }
     Ok(())
+}
+
+pub(super) fn merge_text_members(
+    pointer: &str,
+    format: &'static str,
+    mut comparison: Comparison,
+    decisions: &mut Decisions,
+) -> Result<(), Difference> {
+    if let Some(error) = comparison.differences.first() {
+        return Err(difference(pointer, &error.reason));
+    }
+    comparison
+        .positional_identities
+        .scope_member(pointer, format);
+    comparison.inferences.scope_member(pointer, format);
+    comparison.scope_observations(pointer);
+    merge(decisions, comparison).map_err(|error| difference(pointer, &error))
 }

@@ -43,22 +43,23 @@ fn signing_date_is_independent_of_authorization() {
         prepared
             .compare(target, clocks, contracts.metadata())
             .unwrap()
-            .passed()
     };
-    assert!(compare(&request(TARGET_DATE)));
-    assert!(!compare(&request(SOURCE_DATE)));
-    assert!(!compare(&request("20261127T032000Z")));
-    assert!(!compare(&request("20261131T031000Z")));
+    let matched = compare(&request(TARGET_DATE));
+    assert!(matched.passed());
+    assert!(matched.inferences.is_empty());
+    assert!(!compare(&request(SOURCE_DATE)).passed());
+    assert!(!compare(&request("20261127T032000Z")).passed());
+    assert!(!compare(&request("20261131T031000Z")).passed());
     let mut missing = request(TARGET_DATE);
     missing.headers.remove("x-amz-date");
-    assert!(!compare(&missing));
+    assert!(!compare(&missing).passed());
     let mut repeated = request(TARGET_DATE);
     repeated
         .headers
         .get_mut("x-amz-date")
         .unwrap()
         .push(TARGET_DATE.into());
-    assert!(!compare(&repeated));
+    assert!(!compare(&repeated).passed());
 }
 
 #[test]

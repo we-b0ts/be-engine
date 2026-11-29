@@ -33,7 +33,7 @@ pub(super) fn observe_declared_identity(
 
 impl Comparator<'_> {
     pub(super) fn unselected_scalar(
-        &self,
+        &mut self,
         source: Node<'_>,
         target: Node<'_>,
         paths: &Paths,
@@ -69,28 +69,43 @@ impl Comparator<'_> {
                 }),
             );
         }
+        let protected = |text| {
+            self.rule_metadata
+                .requires_unselected_text_authentication(text)
+        };
         if self.rule_metadata.infers_positional_identities()
             && pointer == target_pointer
             && !pointer.contains('\0')
             && scalar(source)
             && scalar(target)
-            && ![source_text, target_text]
-                .into_iter()
-                .flatten()
-                .any(|text| {
-                    self.rule_metadata
-                        .requires_unselected_text_authentication(text)
-                })
-            && let (Some(source), Some(target)) = (logical(source), logical(target))
-            && decisions
-                .positional_identities
-                .observe(pointer, &source, &target)
+            && !source_text.is_some_and(protected)
+            && (equal || !target_text.is_some_and(protected))
         {
-            if !equal {
-                decisions.inferences.record(RULE_ID, pointer);
-                decisions.evaluated.insert(RULE_ID.into());
+            if !equal
+                && let Some((source, target)) = source_text.zip(target_text)
+                && let Some((format, comparison)) =
+                    self.rule_metadata.compare_unselected_text_members(
+                        source,
+                        target,
+                        self.clocks,
+                        &mut self.remaining,
+                    )
+            {
+                return Some(native::merge_text_members(
+                    pointer, format, comparison, decisions,
+                ));
             }
-            return Some(Ok(()));
+            if let (Some(source), Some(target)) = (logical(source), logical(target))
+                && decisions
+                    .positional_identities
+                    .observe(pointer, &source, &target)
+            {
+                if !equal {
+                    decisions.inferences.record(RULE_ID, pointer);
+                    decisions.evaluated.insert(RULE_ID.into());
+                }
+                return Some(Ok(()));
+            }
         }
         let equal = equal
             && (self.logical_roots.is_some()

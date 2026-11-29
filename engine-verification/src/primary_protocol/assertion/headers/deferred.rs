@@ -54,6 +54,8 @@ pub(in super::super) fn defer_ordinary(
                 "<redacted>" | "<encrypted>" | "<unavailable>"
             ) || value.starts_with("traffic-e2e:enc:")
                 || name == CONTENT_TYPE && stream_content_type(value)
+                || name.as_str() == "location"
+                    && traffic_policy_value::auth::presigned_url_candidate(value)
         }) {
             return true;
         }
