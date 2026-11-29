@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use traffic_e2e::{
     E2eEventSessionPhase, E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus,
-    execution_identity, session, status_e2e_event_session,
+    build_info, execution_identity, session, status_e2e_event_session,
 };
 use uuid::Uuid;
 
@@ -38,7 +38,10 @@ pub(super) fn show(
                 && let Some(action) = configuration_action(root)?
             {
                 return print_json(
-                    &json!({"recording_id":id, "state":null, "phase":null, "progress":null, "session":null, "action":action}),
+                    &json!({
+                        "recording_id":id, "engine_revision":build_info::ENGINE_FINGERPRINT,
+                        "state":null, "phase":null, "progress":null, "session":null, "action":action
+                    }),
                     pretty,
                 );
             }
@@ -179,14 +182,15 @@ pub(super) fn attempt_action(
             if let Some(commit) = round.workflow.candidate_commit(last) {
                 candidate_action(commit, &repo.head)
             } else if let Some(seq) = mismatch_sequence(last) {
-                if round.workflow.window_ready()
-                    && !round.workflow.window_changes_ready()
+                if let Some(pending_engine_gaps) = round
+                    .workflow
+                    .engine_retry_pending_gaps(last, build_info::ENGINE_FINGERPRINT)
                     && round.engine_retry_available(repo, last)?
                 {
                     json!({
                         "kind":"advance_required",
                         "summary":"Replay once with the updated engine.",
-                        "details":{"reason":"engine_changed"},
+                        "details":{"reason":"engine_changed", "pending_engine_gaps":pending_engine_gaps},
                         "command":["run"]
                     })
                 } else if let Some(owner) = round.workflow.failure_owner(seq) {
@@ -195,7 +199,6 @@ pub(super) fn attempt_action(
                             Task::integration(&round.run_key, &last.attempt_id, ready, Some(seq));
                         return Ok(delegated_action(round, task, detail, state_label));
                     }
-                    let repair = round.workflow.repair_action(owner);
                     if round.workflow.can_dispatch_lookahead()
                         && let Some(task) = round
                             .workflow
@@ -203,7 +206,7 @@ pub(super) fn attempt_action(
                     {
                         return Ok(delegated_action(round, task, detail, state_label));
                     }
-                    repair
+                    round.workflow.repair_action(owner)
                 } else {
                     let task = Task::ownership(&round.run_key, &last.attempt_id, seq);
                     return Ok(delegated_action(round, task, detail, state_label));
@@ -212,6 +215,7 @@ pub(super) fn attempt_action(
                 json!({
                     "kind":"setup_required",
                     "summary":"Resolve the Replay execution error, then retry.",
+                    "details":{"reason":"replay_execution_error"},
                     "command":["run"]
                 })
             }
@@ -331,7 +335,8 @@ fn entry_status(
     };
     print_json(
         &json!({
-            "recording_id":id, "branch":repo.branch, "state":"not_started",
+            "recording_id":id, "branch":repo.branch, "engine_revision":build_info::ENGINE_FINGERPRINT,
+            "state":"not_started",
             "phase":null, "progress":null, "session":null, "action":action
         }),
         pretty,
@@ -387,12 +392,16 @@ fn historical_status(
 fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {
     let attempt = status.attempt.as_ref();
     let mut fields = json!({
+        "engine_revision": build_info::ENGINE_FINGERPRINT,
         "phase": attempt.map(|attempt| attempt.phase),
         "progress": attempt.map(|attempt| status_progress(attempt, status, root)),
         "session": attempt.map(|attempt| {
             let mut identity = json!({"attempt_id":attempt.attempt_id});
             if let Some(commit) = &attempt.target_commit {
                 identity["target_commit"] = json!(commit);
+            }
+            if let Some(revision) = &attempt.engine_revision {
+                identity["engine_revision"] = json!(revision);
             }
             identity
         })

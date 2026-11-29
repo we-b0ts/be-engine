@@ -215,14 +215,17 @@ fn read_proposal(path: &Path) -> Result<String> {
 }
 
 fn integration_worktree(repo: &Repository, path: &Path) -> Result<PathBuf> {
-    let root = fs::canonicalize(path).context("resolve integration worktree")?;
+    let requested = fs::canonicalize(path).context("resolve integration worktree")?;
+    let root = repository::git_root(&requested)?;
+    let canonical = repository::git_root(&repo.root)?;
+    let target = root.join(repo.root.strip_prefix(&canonical)?);
     let slot = repository::implementer_worktree(&repo.root, 0);
     let implementer = root.parent() == slot.parent()
         && root
             .file_name()
             .is_some_and(|name| name.as_encoded_bytes().starts_with(b"api-implementer-"));
     ensure!(
-        root != repo.root && !implementer && repository::git_root(&root)? == root,
+        root != canonical && !implementer && (requested == root || requested == target),
         "use a separate linked integration worktree"
     );
     let common_dir = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
@@ -239,7 +242,7 @@ fn integration_worktree(repo: &Repository, path: &Path) -> Result<PathBuf> {
             .success(),
         "integration worktree must contain the canonical Target commit"
     );
-    Ok(root)
+    Ok(target)
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Result<String> {

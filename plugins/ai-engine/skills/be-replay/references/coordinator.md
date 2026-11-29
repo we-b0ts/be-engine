@@ -20,11 +20,15 @@ supporting state. [Source Session status](session-regression.md#inspect-a-replay
 - For `configuration_commit_required`, review and commit the intended files
   listed in `action.details.files`, then check `status`.
 - For `setup_required`, resolve the reported Replay setup issue or send a
-  confirmed engine gap to its owner. Apply proven [startup inputs](coordinator-startup-inputs.md).
+  confirmed engine gap to its owner. `action.details.reason: reported_engine_gap`
+  identifies a window blocker. Its sequence is in `action.details.seq`.
+  Apply proven [startup inputs](coordinator-startup-inputs.md).
 - For `advance_required`, run Replay on the canonical Target. An
   `engine_changed` reason authorizes one retry on the eligible engine
-  revision. For `wait_required`, follow the active Replay or registered
-  workers and refresh `status` when they have news.
+  revision. If `pending_engine_gaps` is positive, follow the retry while
+  retaining the reported gaps for the new attempt to verify. For
+  `wait_required`, follow the active Replay or registered workers and refresh
+  `status` when they have news.
 - The first `complete` on the candidate starts
   [pre-final validation and Replay](#pre-final-validation-and-replay).
 

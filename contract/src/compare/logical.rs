@@ -79,6 +79,7 @@ pub fn compare_projected_logical_all(
         copies,
         metadata,
         Some((source.logical, target)),
+        None,
     )
 }
 
@@ -131,5 +132,32 @@ mod tests {
         );
         assert_eq!(compared.differences.len(), 1);
         assert_eq!(compared.differences[0].pointer, "/a~1~0/0");
+    }
+
+    #[test]
+    fn large_byte_value_compares_as_one_node_with_exact_content() {
+        let source = LogicalValue::Bytes(vec![255; 223_704]);
+        let projection = LogicalProjection::new(&source).unwrap();
+        let compare = |target: &LogicalValue| {
+            compare_projected_logical_all(
+                &projection,
+                target,
+                &[],
+                &[],
+                &[],
+                AnchorClocks::default(),
+                &[],
+                &ExplicitRules,
+            )
+        };
+        assert!(compare(&source).passed());
+        assert!(compare(&source.clone()).passed());
+        let mut changed = vec![255; 223_704];
+        changed[223_703] = 254;
+        let compared = compare(&LogicalValue::Bytes(changed));
+        assert_eq!(
+            compared.differences,
+            [difference("", "unselected value or type changed")]
+        );
     }
 }

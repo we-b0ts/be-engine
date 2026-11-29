@@ -410,6 +410,11 @@ impl PreparedMessage {
                     continue;
                 };
                 let mut codec = plan.declaration()?;
+                // Opaque payloads already compare byte-for-byte in the native
+                // slot. Implicit document rules only need typed content.
+                if codec.id() == "bytes" {
+                    continue;
+                }
                 let source = match decoded {
                     Some(decoded)
                         if codec == Codec::Scalar
@@ -436,7 +441,10 @@ impl PreparedMessage {
                     && !matches!(source.value(), traffic_value::Value::Bytes(_));
                 let compare_unclaimed_only = prepared.paths.is_empty() && !positional;
                 let compare_unclaimed = policy.may_compare_unclaimed()
-                    && (source.logical.is_array() || source.logical.is_object());
+                    && matches!(
+                        source.value(),
+                        traffic_value::Value::Array(_) | traffic_value::Value::Object(_)
+                    );
                 if compare_unclaimed_only && !compare_unclaimed {
                     continue;
                 }

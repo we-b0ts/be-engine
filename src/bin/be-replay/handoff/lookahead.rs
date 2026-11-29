@@ -62,8 +62,7 @@ mod sequence_entries {
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-    // Round deserialization flattens Workflow into a generic Serde value.
-    // Sequence values preserve their numeric type when represented as list entries.
+    // Preserve numeric sequence keys in the persisted list of pairs.
     pub(super) fn serialize<S: Serializer, V: Serialize>(
         entries: &BTreeMap<u64, V>,
         serializer: S,
@@ -97,6 +96,10 @@ struct OwnershipProof {
 impl Window {
     pub(super) fn is_unresolved(&self, seq: u64) -> bool {
         self.unresolved.contains_key(&seq)
+    }
+
+    pub(super) fn is_unowned(&self, seq: u64) -> bool {
+        self.unmatched.contains_key(&seq) || self.is_unresolved(seq)
     }
 
     pub(super) fn handoff(&self) -> Value {

@@ -113,7 +113,8 @@ The response includes `recording_id`, `state`, `phase`, `progress`, `session`,
 Current-round status uses `candidate_changed` when a pass covers older Target
 code or inputs or when a different commit supersedes a failure without a
 reviewed repair. `session.attempt_id` identifies the attempt. `session` can
-also include the Target commit for that attempt. `failure` can give `seq`,
+also include its Target commit and `engine_revision`. The top-level
+`engine_revision` identifies the current CLI. `failure` can give `seq`,
 an `expected` event summary, a `reason`, and a `target_observation_id`.
 `action` contains a `kind` and a short `summary`, with optional `details` and
 `command`. When present, `action.command` is an argument array for
@@ -186,6 +187,8 @@ including any configuration-only commits. Follow the current `status` action
 for API dispatch and window confirmation. When it returns `advance_required`
 with `action.details.reason` set to `engine_changed`, run the fresh attempt.
 The round grants one such retry for each eligible engine revision.
+The retry can proceed when all remaining window blockers are reported gaps
+from an earlier engine. The action includes their count in `pending_engine_gaps`.
 
 ```mermaid
 flowchart LR
@@ -210,8 +213,10 @@ flowchart LR
 ## Inspect evidence
 
 The coordinator handles `setup_required`, including unreadable Source
-artifacts. `failure.seq` identifies the Source position when available. An
-event failure stops delivery at the first divergence. The engine opens a fixed
+artifacts. `failure.seq` identifies the Source position when available. For a
+`reported_engine_gap`, `action.details.seq` locates the window blocker and
+`action.details.reported_engine_revision` identifies its reported engine when
+available. An event failure stops delivery at the first divergence. The engine opens a fixed
 60-second window of Source time starting at the failed sequence. Each non-push
 sequence linked to a matching Source exchange requires confirmation. Explicit
 request links and lifecycle evidence establish ownership when available. The
@@ -294,18 +299,19 @@ window. The analyst submits ownership or unresolved findings with `plan --findin
 
 Implementers compare each assigned event's input and output formats and
 check the applicable Target branch. They implement missing or mismatched
-behavior, run tests specific to their changes, and prepare any required
-Source-proven rule plan. Submit the unchanged events with `kind: confirmed`,
-`format: matches`, and `rule: not_needed` or `rule: covered`. Use one
+behavior and run tests specific to their changes. Submit the unchanged events
+with `kind: confirmed` and `format: matches`. Replay evaluates automatic value
+strategies from its own evidence. Use one
 `sequences_file` per group and assignment for each shared outcome, with
 comma-separated or newline-separated Source sequences. Use
 `kind: review` with `confirms_apis: true` for first-run API work verified by
 route and handler tests. Register each worker before submitting its delivery.
 [Confirmation format](../plugins/ai-engine/skills/be-replay/references/session-regression.md#confirm-window-sequences)
 
-Register an additive rule fragment and its Source evidence with
-`be-replay rule plan --file FILE`. The engine requests integration once every
-required sequence in the window has a confirmation or accepted repair. The
+When evidence requires an explicit policy change, register its additive
+fragment and Source evidence with `be-replay rule plan --file FILE`. The
+engine requests integration once every required sequence in the window has a
+confirmation or accepted repair. The
 integrator merges all required fixes and uses `be-replay rule apply` to apply
 all required plans as one policy edit in the integration worktree. Deliver
 a clean integration immediately. When the merge conflicts, the integrator resolves the

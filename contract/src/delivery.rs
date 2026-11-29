@@ -1,5 +1,8 @@
 //! Explicit time translation within a derived logical value.
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, TimeZone, Utc};
@@ -45,6 +48,9 @@ pub fn materialize_cow<'a>(
             selected.push((field.contract, pointers));
         }
     }
+    if selected.is_empty() {
+        return Ok(result);
+    }
     let mut deltas = BTreeMap::new();
     for (contract, pointers) in &selected {
         if contract.format == TimestampFormat::CalendarDate {
@@ -62,6 +68,7 @@ pub fn materialize_cow<'a>(
         let entry = deltas.entry(contract.anchor).or_insert((delta, quantum));
         entry.1 = entry.1.max(quantum);
     }
+    let mut written = BTreeSet::new();
     for (contract, pointers) in selected {
         for pointer in pointers {
             let value = result
@@ -80,10 +87,11 @@ pub fn materialize_cow<'a>(
                 let (delta, quantum) = deltas[&contract.anchor];
                 shift(value, contract, delta / quantum * quantum)?
             };
+            written.insert(pointer);
         }
     }
-    // Only writable fields are translated. Ordinary comparison contracts must
-    // not accidentally reorder arrays or replace values in a delivery copy.
+    // Delivery only edits the selected leaves of a Source clone. Validate those
+    // edits with their original roots and clocks.
     let owned = fields
         .iter()
         .map(|field| {
@@ -110,7 +118,8 @@ pub fn materialize_cow<'a>(
             contract,
         })
         .collect::<Vec<_>>();
-    let check = compare::compare_all(source, &result, &fields, &[], &[], clocks, &[], metadata);
+    let check =
+        compare::compare_delivery_times(source, &result, &fields, &written, clocks, metadata);
     ensure!(
         check.passed(),
         "derived response violates its time contracts: {:?}",
@@ -270,8 +279,52 @@ fn append_fraction(output: &mut String, nanos: u32, width: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::select;
+    use super::*;
+    use crate::{
+        compare::{ExplicitRules, RegisteredRules},
+        rule::TimeRelation,
+        time::ClockPair,
+    };
     use serde_json::json;
+
+    #[test]
+    fn large_untouched_value_does_not_spend_time_delivery_budget() {
+        let source = json!({
+            "blob": vec![255_u8; 223_704],
+            "items": [{"created": 20}, {"created": 30}]
+        });
+        let unchanged =
+            materialize_cow(&source, &[], AnchorClocks::default(), &ExplicitRules).unwrap();
+        assert!(matches!(unchanged, Cow::Borrowed(_)));
+
+        let contract = TimeContract {
+            format: TimestampFormat::UnixSeconds,
+            relation: TimeRelation::PreserveOffset,
+            anchor: TimeAnchor::DependencyRequestStart,
+            utc_offset: None,
+            clock_group: Some("created".into()),
+            clock_scope: crate::rule::ClockScope::ArrayElement,
+        };
+        let fields = [TimeField {
+            rule_id: "created",
+            pointer: "/items/*/created",
+            contract: &contract,
+        }];
+        let clocks = AnchorClocks {
+            dependency: ClockPair {
+                source: DateTime::from_timestamp(10, 0),
+                target: DateTime::from_timestamp(110, 0),
+            },
+            ..Default::default()
+        };
+        let metadata = RegisteredRules(traffic_extensions::policies());
+        let delivered = materialize(&source, &fields, clocks, &metadata).unwrap();
+        assert_eq!(delivered["blob"], source["blob"]);
+        assert_eq!(
+            delivered["items"],
+            json!([{"created": 120}, {"created": 130}])
+        );
+    }
 
     #[test]
     fn exact_selectors_match_json_pointer_keys_and_canonical_array_indices() {

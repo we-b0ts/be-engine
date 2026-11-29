@@ -1,9 +1,9 @@
 # Rule Diagnosis
 
-Check automatic comparison before proposing rules for time, ID and token values.
-Trace Source and Target behavior to
-establish the exact value location, the Source file and symbol, and the
-relationship the comparison must preserve. Use the
+Replay evaluates automatic comparison for time, ID and token values. Use this
+guide when evidence calls for an explicit policy change. Trace Source and
+Target behavior to establish the exact value location, the Source file and
+symbol, and the relationship the comparison must preserve. Use the
 [shared rule evidence contract](rule-policy.md).
 
 For a difference caused by a collection's iteration order, follow the Target
@@ -22,10 +22,12 @@ value came from and where it is reused. See [session workflow](session-regressio
 | ID | Check the codec path and prior correspondences at that position. Use `kind: exact` for a fixed business value. Declare `kind: identity` to link values across positions or translate a delivered input. |
 | Token | Register a trusted startup key under `signatures` for standard JWT comparison. Use an exact API position for inbound re-signing or extra response checks. Prove any required signed claim relationship, lifetime and key provenance. Return a startup key reference. See [signature profiles](../../../../../docs/signature-profiles.md). |
 
-Declare a generated Redis physical key slot with one bounded wildcard under
-`redis.keys`. For `vnc_session:vnc-xxx`, the wildcard extracts the complete
-`vnc-xxx` ID. An explicit identity declaration can link Redis JSON values and primary decoded
-responses that carry the same complete typed value.
+Replay infers changes in the first Redis key at a common delimited prefix
+or suffix. If evidence requires a cross-position link, declare a Redis key
+slot with one bounded wildcard under `redis.keys`. For `vnc_session:vnc-xxx`,
+the wildcard extracts the complete `vnc-xxx` ID. An explicit identity
+declaration can link Redis JSON values and primary decoded responses that
+carry the same complete typed value.
 The mapping lasts for one Replay Session and commits after a complete match.
 If the Redis key and JSON start with the same Source ID, they must agree on the
 Target ID. Distinct Source IDs must map to distinct Target IDs.

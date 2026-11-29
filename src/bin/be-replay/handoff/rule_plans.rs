@@ -393,7 +393,7 @@ fn git_blob(root: &Path, commit: &str, path: &Path) -> Result<String> {
         path.display()
     );
     let object = format!(
-        "{commit}:{}",
+        "{commit}:./{}",
         path.to_str().context("policy path is not UTF-8")?
     );
     let output = Command::new("git")

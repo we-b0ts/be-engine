@@ -65,6 +65,10 @@ fn git(target: &Path, args: &[&str]) -> String {
 }
 
 fn configure(target: &Path) {
+    configure_target(target, target);
+}
+
+fn configure_target(target: &Path, git_root: &Path) {
     let traffic = target.join(".traffic-e2e");
     fs::create_dir_all(&traffic).unwrap();
     fs::write(
@@ -82,12 +86,12 @@ fn configure(target: &Path) {
     .unwrap();
     fs::write(traffic.join("Dockerfile.target"), "FROM scratch\n").unwrap();
     fs::write(target.join(".gitignore"), "/.traffic-e2e/local/\n").unwrap();
-    git(target, &["init", "-q", "-b", "dev-migration"]);
-    git(target, &["config", "user.name", "Test"]);
-    git(target, &["config", "user.email", "test@example.com"]);
-    git(target, &["add", "."]);
+    git(git_root, &["init", "-q", "-b", "dev-migration"]);
+    git(git_root, &["config", "user.name", "Test"]);
+    git(git_root, &["config", "user.email", "test@example.com"]);
+    git(git_root, &["add", "."]);
     git(
-        target,
+        git_root,
         &[
             "-c",
             "user.name=Test",
@@ -402,15 +406,19 @@ fn persist_attempt(attempt: &Value) {
     fs::write(result, serde_json::to_vec(attempt).unwrap()).unwrap();
 }
 
-fn allow_engine_retry(root: &Path, failed: &mut Value) {
-    let round_file = fs::read_dir(traffic_e2e::internal_runtime::root(root).join("replay-rounds"))
+fn active_round_file(root: &Path) -> PathBuf {
+    fs::read_dir(traffic_e2e::internal_runtime::root(root).join("replay-rounds"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
             path.extension()
                 .is_some_and(|extension| extension == "json")
         })
-        .unwrap();
+        .unwrap()
+}
+
+fn allow_engine_retry(root: &Path, failed: &mut Value) {
+    let round_file = active_round_file(root);
     let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
     round.as_object_mut().unwrap().remove("attempted_engines");
     fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
@@ -468,7 +476,7 @@ fn run_as_passed(mut attempt: Value, api_total: usize) -> Value {
 fn window_confirmation(worker: &Value, sequences: &[u64]) -> Value {
     json!({
         "kind":"confirmed", "group":worker["group"], "assignment_id":worker["assignment_id"],
-        "sequences":sequences, "format":"matches", "rule":"not_needed",
+        "sequences":sequences, "format":"matches",
     })
 }
 
@@ -664,7 +672,7 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     configure(root);
     let recording = recording_dir(root);
     seal_events(&recording).await;
-    let run = run_attempt_with_invalid_source(
+    let mut run = run_attempt_with_invalid_source(
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
@@ -682,20 +690,75 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     let details = assignments(root);
     assert_eq!(group(&details, "startup")["items"][0]["scope"], "startup");
 
-    let gap = json!({
-        "kind":"engine_gap","group":"startup","sequences":[5],
-        "assignment_id":group(&details, "startup")["assignment_id"],
-        "evidence":"Source seq 5 and the Target observation show the same request."
-    });
-    assert!(!report(root, gap.clone()).status.success());
+    let gap = |seq| {
+        json!({
+            "kind":"engine_gap","group":"startup","sequences":[seq],
+            "assignment_id":group(&details, "startup")["assignment_id"],
+            "evidence":"Source seq 5 and the Target observation show the same request."
+        })
+    };
+    assert!(!report(root, gap(5)).status.success());
     register_implementers(root);
-    let reported = successful(report(root, gap));
+    let reported = successful(report(root, gap(5)));
     assert_eq!(reported["action"]["kind"], "setup_required");
+    let status = || successful(command(root, &["status"]));
+    assert_eq!(status()["action"], reported["action"]);
     assert_eq!(
-        successful(command(root, &["status"]))["action"],
-        reported["action"]
+        reported["action"]["details"]["reason"],
+        "reported_engine_gap"
     );
+    assert_eq!(
+        reported["action"]["details"]["reported_engine_revision"],
+        run["engine_revision"]
+    );
+    assert!(!command(root, &["run"]).status.success());
 
+    allow_engine_retry(root, &mut run);
+    publish_mismatch(run.clone(), 5);
+    let assignment = assignments(root);
+    let worker = group(&assignment, "startup");
+    let mut legacy = window_confirmation(worker, &[5]);
+    legacy["rule"] = json!("covered");
+    let rejected = report(root, legacy);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown field `rule`"));
+    successful(report(root, window_confirmation(worker, &[5])));
+    assert_eq!(status()["action"]["kind"], "implementation_required");
+    successful(report(root, gap(7)));
+    let blocked = status();
+    assert_eq!(blocked["failure"]["seq"], 5);
+    assert_eq!(blocked["action"]["details"]["seq"], 7);
+    assert_eq!(
+        blocked["session"]["engine_revision"],
+        run["engine_revision"]
+    );
+    assert_eq!(
+        blocked["action"]["details"]["reported_engine_revision"],
+        blocked["engine_revision"]
+    );
+    assert!(!command(root, &["run"]).status.success());
+
+    // The current failure remains at 5. Sequence 7 is a gap from the previous
+    // engine in the lookahead window, represented by an old saved receipt.
+    let round_file = active_round_file(root);
+    let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
+    round["workflow"]["groups"]["gaps"][1]["gap"]
+        .as_object_mut()
+        .unwrap()
+        .remove("engine_revision");
+    fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
+    assert_eq!(
+        retry["action"]["details"]["window"]["pending_confirmations"],
+        1
+    );
+    let next = run_attempt_with_invalid_source(root, &["run"]);
+    assert_ne!(next["attempt_id"], run["attempt_id"]);
+    assert_eq!(next["engine_revision"], retry["engine_revision"]);
+    publish_mismatch(next, 5);
+    assert_ne!(status()["action"]["kind"], "advance_required");
     assert!(!command(root, &["run"]).status.success());
 }
 

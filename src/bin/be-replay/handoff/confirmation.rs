@@ -7,29 +7,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Candidate, Workflow};
+use super::{Candidate, Workflow, attempt_uuid};
 
+// Stored confirmations omit obsolete receipt fields when saved again.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Confirmation {
+pub(super) struct Confirmation {
     pub group: String,
     pub assignment_id: Uuid,
     pub sequences: BTreeSet<u64>,
-    format: FormatConclusion,
-    rule: RuleConclusion,
+    pub format: FormatConclusion,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum FormatConclusion {
+pub(crate) enum FormatConclusion {
     Matches,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum RuleConclusion {
-    NotNeeded,
-    Covered,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -143,6 +135,30 @@ impl Workflow {
             .is_some_and(|pending| pending.is_empty())
     }
 
+    pub fn engine_retry_pending_gaps(
+        &self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+        engine_revision: &str,
+    ) -> Option<usize> {
+        let window = self.window.as_ref()?;
+        if window.attempt_id != Some(attempt_uuid(attempt).ok()?) {
+            return None;
+        }
+        let pending = self.pending_confirmation()?;
+        let older_gaps_only = pending.iter().all(|&seq| {
+            !window.is_unowned(seq)
+                && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
+                    // Snapshots written before gap revisions were recorded
+                    // associate their gaps with the failed attempt's engine.
+                    gap.engine_revision
+                        .as_deref()
+                        .or(attempt.engine_revision.as_deref())
+                        .is_some_and(|reported| reported != engine_revision)
+                })
+        });
+        (older_gaps_only && !self.window_changes_ready()).then_some(pending.len())
+    }
+
     pub fn window_changes_ready(&self) -> bool {
         let Some(coverage) = self
             .window
@@ -229,8 +245,11 @@ impl Workflow {
         let gap = self.groups.gap_for_sequence(seq)?;
         Some(json!({
             "kind":"setup_required",
-            "summary":"Resolve the reported gap for the first pending window sequence.",
-            "details":{"seq":seq, "group":gap.group, "evidence":gap.evidence}
+            "summary":"Route the reported engine gap for the first pending window sequence.",
+            "details":{
+                "reason":"reported_engine_gap", "seq":seq, "group":gap.group,
+                "reported_engine_revision":gap.engine_revision, "evidence":gap.evidence
+            }
         }))
     }
 }

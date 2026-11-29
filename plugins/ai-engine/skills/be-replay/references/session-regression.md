@@ -128,6 +128,9 @@ Target code, including configuration-only commits. Follow the current
 `status` action for API dispatch and window confirmation. When it returns
 `advance_required` with `action.details.reason: engine_changed`, run the
 fresh attempt. The retry identity follows the committed engine revision.
+An eligible retry can proceed with pending window confirmations when all
+remaining blockers are reported gaps from an earlier engine. The retry
+action reports their count as `action.details.pending_engine_gaps`.
 
 ## Dispatch and monitor delegated tasks
 
@@ -172,6 +175,10 @@ A failed `run` with a Replay result prints JSON before exiting unsuccessfully.
 For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. `failure.seq` identifies the
 failed Source read or preparation position when available.
+When `action.details.reason` is `reported_engine_gap`, use `action.details.seq`
+for the blocked window sequence and `reported_engine_revision` for the gap's
+reported version when available. The top-level `engine_revision` describes
+the current CLI. `session.engine_revision` describes the selected attempt.
 
 On a mismatch, the engine opens a fixed 60-second window of Source time
 starting at the failed sequence. Every non-push sequence in the window with
@@ -411,7 +418,7 @@ active API implementer can use Source evidence to connect unassigned window
 dependencies to an assigned API. Use an in-window primary request as the
 anchor and provide the subsequent dependency admission sequences in the file.
 Accepted claims assign those sequences to the implementer. Submit the
-confirmation, repair, or rule plan for those sequences in the same assignment.
+confirmation or repair for those sequences in the same assignment.
 
 ```json
 {
@@ -428,8 +435,8 @@ confirmation, repair, or rule plan for those sequences in the same assignment.
 ### Confirm window sequences
 
 The implementer checks each assigned sequence's linked Source input and output
-against its Target implementation and branch. Submit every outcome with
-`be-replay report --file FILE` or `be-replay rule plan --file FILE`. Copy the
+against its Target implementation and branch. Submit confirmations and fixes
+with `be-replay report --file FILE`. Copy the
 `group` and `assignment_id` from the handoff, for APIs and jobs alike.
 Submit with the original recording selected and its worker handle registered.
 A `sequences_file` contains positive Source sequences separated by commas or
@@ -438,9 +445,8 @@ plan and receipt files in the ignored Target runtime directory or outside the
 checkout. [Implementer diagnosis](api-implementer-diagnosis.md#confirm-assigned-events)
 
 When the format matches and the branch is implemented, submit this receipt.
-Use `rule: covered` for a rule already in effect and `rule: not_needed` when
-the event needs no rule. Each file can cover multiple sequences with the same
-result. The fields shown are sufficient for unchanged window sequences.
+Each file can cover multiple sequences with the same result. Replay evaluates
+automatic strategies and requests review for the ones it uses.
 
 ```json
 {
@@ -448,8 +454,7 @@ result. The fields shown are sufficient for unchanged window sequences.
   "group": "reports",
   "assignment_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   "sequences_file": "reports-confirmed.txt",
-  "format": "matches",
-  "rule": "not_needed"
+  "format": "matches"
 }
 ```
 
@@ -505,9 +510,9 @@ route it to the engine owner. The affected window sequence stays open.
 }
 ```
 
-Register Source-proven policy changes with `be-replay rule plan --file FILE`
-as part of the same assignment. If a sequence needs both a rule and a code
-fix, register the plan before submitting the fix receipt.
+Register an explicit policy change with `be-replay rule plan --file FILE`
+when evidence shows that Replay needs it. If a sequence needs both an explicit
+rule and a code fix, register the plan before submitting the fix receipt.
 [Rule plan format](api-implementer-rule-diagnosis.md#submit-a-rule-plan)
 
 ### Integrate the candidate

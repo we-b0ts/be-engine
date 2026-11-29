@@ -54,19 +54,29 @@ fn candidate(attempt: &Value, head: &str, included: &[&str]) -> Value {
         "included_fixes":included})
 }
 
-fn confirmation(worker: &Value, file: &str, rule: &str) -> Value {
+fn confirmation(worker: &Value, file: &str) -> Value {
     json!({
         "kind":"confirmed", "group":worker["group"], "assignment_id":worker["assignment_id"],
-        "sequences_file":file, "format":"matches", "rule":rule
+        "sequences_file":file, "format":"matches"
     })
 }
 
 #[tokio::test]
 async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate() {
+    session_rule_plan_repairs_a_failure("").await;
+}
+
+#[tokio::test]
+async fn a_nested_target_can_register_and_apply_session_rule_plans() {
+    session_rule_plan_repairs_a_failure("backend-rs-intra").await;
+}
+
+async fn session_rule_plan_repairs_a_failure(target_subdirectory: &str) {
     let target = tempfile::tempdir().unwrap();
     let integration = tempfile::tempdir().unwrap();
-    let root = target.path();
-    configure(root);
+    let target_root = target.path().join(target_subdirectory);
+    let root = target_root.as_path();
+    configure_target(root, target.path());
     fs::write(root.join(".traffic-e2e/apis.yaml"), "fixture: [/items/*]\n").unwrap();
     commit_catalog(root);
     let recording = recording_dir(root);
@@ -89,7 +99,7 @@ async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate
     let worker = group(&assigned, "fixture");
     fs::write(recording.join("confirmed.seq"), "8\n").unwrap();
     assert!(
-        !report(root, confirmation(worker, "confirmed.seq", "covered"))
+        !report(root, confirmation(worker, "confirmed.seq"))
             .status
             .success()
     );
@@ -124,10 +134,7 @@ async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate
     let next_plan = successful(command(root, &register));
     let next_plan_id = next_plan["rule_plan"]["id"].as_str().unwrap();
     fs::write(recording.join("confirmed.seq"), "10\n").unwrap();
-    successful(report(
-        root,
-        confirmation(worker, "confirmed.seq", "covered"),
-    ));
+    successful(report(root, confirmation(worker, "confirmed.seq")));
     let pending = assignments(root);
     assert_dispatch(&pending, "integration_required", "code-integrator");
     assert_eq!(pending["action"]["details"]["rule_plans"][0]["id"], plan_id);
@@ -175,8 +182,12 @@ async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate
     assert_eq!(successful(apply(&worktree))["changed"], false);
     assert_eq!(fs::read(root.join(policy_path)).unwrap(), original);
 
-    git(&worktree, &["add", policy_path]);
-    git(&worktree, &["commit", "-qm", "apply reviewed rule"]);
+    let integration_target = worktree.join(target_subdirectory);
+    git(&integration_target, &["add", policy_path]);
+    git(
+        &integration_target,
+        &["commit", "-qm", "apply reviewed rule"],
+    );
     let commit = git(&worktree, &["rev-parse", "HEAD"]);
     git(root, &["merge", "--ff-only", &commit]);
     let mut delivery = bind_delivery(
@@ -476,11 +487,11 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     fs::write(&path, "7\n").unwrap();
     let batch_worker = group(&assigned, "batch");
     assert!(
-        !report(root, confirmation(batch_worker, file, "not_needed"))
+        !report(root, confirmation(batch_worker, file))
             .status
             .success()
     );
-    let confirmed = confirmation(group(&assigned, "sync"), file, "not_needed");
+    let confirmed = confirmation(group(&assigned, "sync"), file);
     successful(report(root, confirmed.clone()));
     successful(report(root, confirmed));
     assert!(!command(root, &["run"]).status.success());
@@ -490,7 +501,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         "assignment_id":batch_worker["assignment_id"], "sequences_file":file,
         "checks":["Route is registered"]});
     assert!(!report(root, route_review).status.success());
-    let ready = successful(report(root, confirmation(batch_worker, file, "not_needed")));
+    let ready = successful(report(root, confirmation(batch_worker, file)));
     assert_dispatch(&ready, "integration_required", "code-integrator");
     assert_eq!(ready["action"]["details"]["task"]["ready_fixes"], 2);
     assert!(ready["action"]["details"]["fixes"].is_null());
@@ -541,16 +552,10 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         root,
         delivery(group(&renewed, "users"), &next_fix, 8),
     ));
-    successful(report(
-        root,
-        confirmation(group(&renewed, "batch"), file, "not_needed"),
-    ));
+    successful(report(root, confirmation(group(&renewed, "batch"), file)));
     assert!(!command(root, &["run"]).status.success());
     fs::write(&path, "11\n").unwrap();
-    successful(report(
-        root,
-        confirmation(group(&renewed, "later"), file, "not_needed"),
-    ));
+    successful(report(root, confirmation(group(&renewed, "later"), file)));
     let promoted = status();
     assert_dispatch(&promoted, "integration_required", "code-integrator");
     assert_eq!(
@@ -688,7 +693,7 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     let rejected = plan(root, findings.clone());
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("seq 6"));
-    let checked = confirmation(worker, "checked.seq", "not_needed");
+    let checked = confirmation(worker, "checked.seq");
     fs::write(recording.join("checked.seq"), "8, 6\n").unwrap();
     let rejected = report(root, checked.clone());
     assert!(!rejected.status.success());
@@ -711,7 +716,7 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     );
     assert!(!command(root, &["run"]).status.success());
     fs::write(recording.join("checked.seq"), "11\n").unwrap();
-    successful(report(root, confirmation(worker, "checked.seq", "covered")));
+    successful(report(root, confirmation(worker, "checked.seq")));
     let blocked = assignments(root);
     assert_eq!(blocked["action"]["kind"], "setup_required");
     assert_eq!(blocked["action"]["details"]["seq"], 5);
@@ -724,9 +729,6 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     let worker = group(&assigned, "users");
     assert_eq!(worker["items"][0]["sequences"], json!([5, 7]));
     fs::write(recording.join("checked.seq"), "5, 7\n").unwrap();
-    let ready = successful(report(
-        root,
-        confirmation(worker, "checked.seq", "not_needed"),
-    ));
+    let ready = successful(report(root, confirmation(worker, "checked.seq")));
     assert_dispatch(&ready, "integration_required", "code-integrator");
 }

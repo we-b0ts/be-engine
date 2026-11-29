@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::{
-    E2eEventSessionResult,
+    E2eEventSessionResult, build_info,
     config::api_catalog::{self, ApiCatalog},
     event_work::{ApiConfirmation, ApiGrouping},
     session::{self, RecordedApi},
@@ -27,7 +27,7 @@ mod tests;
 
 pub(super) use api_backlog::ApiBacklog;
 pub(super) use api_grouping::CatalogUpdate;
-use confirmation::Confirmation;
+use confirmation::{Confirmation, FormatConclusion};
 pub(super) use delegation::{DispatchState, Registration, Task};
 use groups::{Fix, Gap, Groups, ImplementerUpdate, WorkItem};
 pub(super) use lookahead::WindowFinding;
@@ -150,7 +150,12 @@ pub(super) enum Receipt {
         workers: Vec<ImplementerUpdate>,
     },
     Claim(Claim),
-    Confirmed(Confirmation),
+    Confirmed {
+        group: String,
+        assignment_id: Uuid,
+        sequences: BTreeSet<u64>,
+        format: FormatConclusion,
+    },
     Fixes {
         fixes: Vec<Fix>,
     },
@@ -475,14 +480,12 @@ impl Workflow {
     }
 
     pub fn ready_integration(&self, owner: Option<&Ownership>) -> Option<usize> {
-        if owner.is_some() && !self.window_ready() {
-            return None;
-        }
         let ready = self.groups.ready_fixes().count() + self.rule_plans.pending().count();
-        (ready > 0).then_some(ready)
+        (ready > 0 && (owner.is_none() || self.window_ready())).then_some(ready)
     }
 
     pub fn candidate_commit(&self, attempt: &E2eEventSessionResult) -> Option<&str> {
+        let commit = self.previous_candidate(attempt)?;
         if self
             .window
             .as_ref()
@@ -491,7 +494,7 @@ impl Workflow {
         {
             return None;
         }
-        self.previous_candidate(attempt)
+        Some(commit)
     }
 
     pub(super) fn previous_candidate(&self, attempt: &E2eEventSessionResult) -> Option<&str> {
@@ -563,8 +566,18 @@ impl Workflow {
                 self.claim(claim)?;
                 Ok(Vec::new())
             }
-            Receipt::Confirmed(confirmation) => {
-                self.confirm(confirmation)?;
+            Receipt::Confirmed {
+                group,
+                assignment_id,
+                sequences,
+                format,
+            } => {
+                self.confirm(Confirmation {
+                    group,
+                    assignment_id,
+                    sequences,
+                    format,
+                })?;
                 Ok(Vec::new())
             }
             Receipt::Fixes { fixes } => {
@@ -602,6 +615,7 @@ impl Workflow {
                     assignment_id,
                     sequences,
                     evidence,
+                    engine_revision: Some(build_info::ENGINE_FINGERPRINT.to_owned()),
                 })?;
                 Ok(Vec::new())
             }

@@ -368,6 +368,29 @@ pub fn compare_all(
         time_copies,
         rule_metadata,
         None,
+        None,
+    )
+}
+
+pub(crate) fn compare_delivery_times(
+    source: &Value,
+    target: &Value,
+    fields: &[Field<'_>],
+    positions: &BTreeSet<String>,
+    clocks: AnchorClocks,
+    metadata: &dyn RuleMetadata,
+) -> Comparison {
+    compare_inputs(
+        source,
+        target,
+        fields,
+        &[],
+        &[],
+        clocks,
+        &[],
+        metadata,
+        None,
+        Some(positions),
     )
 }
 
@@ -382,7 +405,12 @@ fn compare_inputs(
     time_copies: &[&dyn ValueCopyProof],
     rule_metadata: &dyn RuleMetadata,
     logical_roots: Option<(&traffic_value::Value, &traffic_value::Value)>,
+    positions: Option<&BTreeSet<String>>,
 ) -> Comparison {
+    let source_node = Node {
+        projected: source,
+        logical: logical_roots.map(|(source, _)| source),
+    };
     let mut remaining = MAX_COMPARISONS;
     if std::ptr::eq(source, target)
         && fields.is_empty()
@@ -390,7 +418,7 @@ fn compare_inputs(
         && verified.is_empty()
         && time_copies.is_empty()
         && !rule_metadata.infers_positional_identities()
-        && within_comparison_budget(source, &mut remaining, 0)
+        && within_comparison_budget(source_node, &mut remaining, 0)
     {
         return Comparison::default();
     }
@@ -418,12 +446,11 @@ fn compare_inputs(
         logical_roots,
     };
     let mut decisions = Decisions::default();
-    let result = comparator
-        .node(
-            Node {
-                projected: source,
-                logical: logical_roots.map(|(source, _)| source),
-            },
+    let compared = if let Some(positions) = positions {
+        comparator.selected_nodes(positions, &mut decisions)
+    } else {
+        comparator.node(
+            source_node,
             Node {
                 projected: target,
                 logical: logical_roots.map(|(_, target)| target),
@@ -432,31 +459,32 @@ fn compare_inputs(
             &mut decisions,
             0,
         )
-        .and_then(|()| {
-            if let Some(missing) = fields.iter().enumerate().find(|(index, field)| {
-                !decisions.selected.contains(index) && pointer_observed(source, field.pointer)
-            }) {
-                return Err(difference(
-                    missing.1.pointer,
-                    "selected field was not observed",
-                ));
-            }
-            if let Some((_, missing)) = native
-                .iter()
-                .map(|field| field.pointer)
-                .chain(verified.iter().map(|field| field.pointer))
-                .enumerate()
-                .find(|(index, pointer)| {
-                    !decisions.selected_native.contains(index) && pointer_observed(source, pointer)
-                })
-            {
-                return Err(difference(
-                    missing,
-                    "selected native field was not observed",
-                ));
-            }
-            Ok(())
-        });
+    };
+    let result = compared.and_then(|()| {
+        if let Some(missing) = fields.iter().enumerate().find(|(index, field)| {
+            !decisions.selected.contains(index) && pointer_observed(source, field.pointer)
+        }) {
+            return Err(difference(
+                missing.1.pointer,
+                "selected field was not observed",
+            ));
+        }
+        if let Some((_, missing)) = native
+            .iter()
+            .map(|field| field.pointer)
+            .chain(verified.iter().map(|field| field.pointer))
+            .enumerate()
+            .find(|(index, pointer)| {
+                !decisions.selected_native.contains(index) && pointer_observed(source, pointer)
+            })
+        {
+            return Err(difference(
+                missing,
+                "selected native field was not observed",
+            ));
+        }
+        Ok(())
+    });
     let mut policy_counts = decisions.counts;
     for (rule, count) in policy_counts.remove("time_validations").unwrap_or_default() {
         *decisions.time_validations.entry(rule).or_default() += count;
@@ -476,18 +504,21 @@ fn compare_inputs(
     }
 }
 
-fn within_comparison_budget(value: &Value, remaining: &mut usize, depth: usize) -> bool {
+fn within_comparison_budget(node: Node<'_>, remaining: &mut usize, depth: usize) -> bool {
     if depth > MAX_DEPTH || *remaining == 0 {
         return false;
     }
     *remaining -= 1;
-    match value {
-        Value::Array(values) => values
-            .iter()
-            .all(|value| within_comparison_budget(value, remaining, depth + 1)),
-        Value::Object(fields) => fields
-            .values()
-            .all(|value| within_comparison_budget(value, remaining, depth + 1)),
+    if matches!(node.logical, Some(traffic_value::Value::Bytes(_))) {
+        return true;
+    }
+    match node.projected {
+        Value::Array(values) => values.iter().enumerate().all(|(index, value)| {
+            within_comparison_budget(node.array_child(value, index), remaining, depth + 1)
+        }),
+        Value::Object(fields) => fields.iter().all(|(key, value)| {
+            within_comparison_budget(node.object_child(value, key), remaining, depth + 1)
+        }),
         _ => true,
     }
 }

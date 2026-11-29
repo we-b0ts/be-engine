@@ -459,7 +459,7 @@ fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
         .confirm(
             serde_json::from_value(json!({
                 "group":"accounts", "assignment_id":assignment,
-                "sequences":[12], "format":"matches", "rule":"not_needed",
+                "sequences":[12], "format":"matches",
             }))
             .unwrap(),
         )
@@ -576,7 +576,7 @@ fn migrating_a_legacy_window_reuses_its_candidate_repair_and_awaits_new_confirma
     start_worker(&mut restored, "refresh", lease);
     let confirmation = serde_json::from_value(json!({
         "kind":"confirmed", "group":"refresh", "assignment_id":lease,
-        "sequences":[12], "format":"matches", "rule":"not_needed"
+        "sequences":[12], "format":"matches"
     }))
     .unwrap();
     restored

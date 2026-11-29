@@ -60,13 +60,55 @@ struct ApiInventoryState {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(from = "StoredBranchRounds")]
 struct BranchRounds {
     #[serde(flatten)]
     active: Round,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    inactive: BTreeMap<String, Round>,
+    api_backlog: Option<ApiBacklog>,
+}
+
+// Read the existing top-level fields directly. Serde flatten would buffer the
+// active round's workflow in a generic representation before decoding it.
+#[derive(Deserialize)]
+struct StoredBranchRounds {
+    branch: String,
+    pr_base: String,
+    base_commit: String,
+    recording_id: String,
+    recording_identity: String,
+    run_key: String,
+    #[serde(default)]
+    attempted_engines: BTreeSet<String>,
+    #[serde(default)]
+    api_inventory: Option<ApiInventoryState>,
+    workflow: Workflow,
+    #[serde(default)]
     inactive: BTreeMap<String, Round>,
     #[serde(default)]
     api_backlog: Option<ApiBacklog>,
+}
+
+impl From<StoredBranchRounds> for BranchRounds {
+    fn from(stored: StoredBranchRounds) -> Self {
+        Self {
+            active: Round {
+                branch: stored.branch,
+                pr_base: stored.pr_base,
+                base_commit: stored.base_commit,
+                recording_id: stored.recording_id,
+                recording_identity: stored.recording_identity,
+                run_key: stored.run_key,
+                attempted_engines: stored.attempted_engines,
+                api_inventory: stored.api_inventory,
+                api_backlog: ApiBacklog::default(),
+                workflow: stored.workflow,
+            },
+            inactive: stored.inactive,
+            api_backlog: stored.api_backlog,
+        }
+    }
 }
 
 impl BranchRounds {
@@ -540,8 +582,15 @@ fn matches_recording_key(round: &Round, recording_id: &str, key: &str) -> bool {
 
 fn read_rounds(path: &Path) -> Result<Option<BranchRounds>> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .with_context(|| format!("parse Replay round {}", path.display())),
+        Ok(bytes) => {
+            ensure!(
+                bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
+                "Replay round {} must be a JSON object",
+                path.display()
+            );
+            serde_json::from_slice(&bytes)
+                .with_context(|| format!("parse Replay round {}", path.display()))
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read Replay round {}", path.display())),
     }

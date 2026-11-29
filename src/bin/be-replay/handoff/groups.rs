@@ -138,6 +138,8 @@ pub(crate) struct Gap {
     pub assignment_id: Uuid,
     pub sequences: BTreeSet<u64>,
     pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_revision: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
