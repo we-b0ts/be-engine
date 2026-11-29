@@ -224,6 +224,9 @@ pub(crate) async fn start_target(options: TargetStartOptions<'_>) -> Result<Targ
         command.args(["--mount", replay_ca_mount]);
     }
     command.arg("--env-file").arg(&environment_file);
+    if let Some(seed) = options.python_hash_seed {
+        command.args(["--env", &python_hash_seed_entry(seed)]);
+    }
     if let Some(replay_timer_mount) = &replay_timer_mount {
         command.args(["--mount", replay_timer_mount]);
         command.args(["--env", &format!("{TARGET_SOCKET_ENV}={TARGET_SOCKET}")]);
@@ -287,6 +290,7 @@ pub(crate) async fn start_target(options: TargetStartOptions<'_>) -> Result<Targ
             .collect(),
         runtime_outputs: prepared_outputs,
         port: options.config.port,
+        python_hash_seed: options.python_hash_seed,
         replay_ca_cert: options
             .replay_ca_cert
             .as_ref()
@@ -370,8 +374,25 @@ pub(crate) async fn verify_runtime_mounts(
     Ok(())
 }
 
-pub(crate) async fn verify_startup_environment(container: &str, target_root: &Path) -> Result<()> {
+fn python_hash_seed_entry(seed: u32) -> String {
+    format!("{}={seed}", traffic_model::recording::PYTHON_HASH_SEED_ENV)
+}
+
+pub(crate) async fn verify_startup_environment(
+    container: &str,
+    target_root: &Path,
+    python_hash_seed: Option<u32>,
+) -> Result<()> {
     let inspection = inspect_container(container).await?;
+    if let Some(seed) = python_hash_seed {
+        ensure!(
+            inspection
+                .config
+                .env
+                .contains(&python_hash_seed_entry(seed)),
+            "target container is missing the recorded Source PYTHONHASHSEED"
+        );
+    }
     ensure!(
         inspection.config.env.iter().all(|value| {
             value

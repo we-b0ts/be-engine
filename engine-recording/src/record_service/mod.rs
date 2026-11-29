@@ -171,14 +171,15 @@ async fn run_prepared(
         }
         source::verify_sensitive_state_isolated(&options.data_root, &options.data_root.join(crate::repository::LOCAL_ARTIFACTS_ROOT).join("recordings"), &config.tls.ca_key_path)?;
         let trust = process::prepare_source_trust(&runtime.path, &config.tls.ca_cert_path, &options.source_workdir, &program)?;
-        identity::register(&state, &program, &options.source_workdir).await?;
+        let python_hash_seed = options.python_hash_seed.fixed();
+        identity::register(&state, &program, &options.source_workdir, python_hash_seed).await?;
         if state.session_events() {
             let listener = TcpListener::bind(options.listen).await?;
             coordination.initialize_round(api_policy.as_ref()).await?;
             adapter = Some(tokio::spawn(proxy::serve(listener, relay.clone(), adapter_stopped.clone())));
             state.session_event(SessionEvent::SourceStart)?;
         }
-        source = Some(process::spawn_source(&program, &options.source_command[1..], &options.source_workdir, &trust)?);
+        source = Some(process::spawn_source(&program, &options.source_command[1..], &options.source_workdir, &trust, python_hash_seed)?);
         state.inner.source_started.send_replace(true);
         let source = source.as_mut().unwrap();
         tokio::select! {

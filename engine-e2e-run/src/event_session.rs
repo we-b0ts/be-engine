@@ -187,6 +187,7 @@ async fn run(
     result: &mut E2eEventSessionResult,
     apis: &mut ApiProgress,
 ) -> Result<()> {
+    state.source_python_hash_seed = tape.source_python_hash_seed();
     let plan = replay_timer::read_plan(&layout.target_root, config.replay_stream_timing)?;
     let timer = plan.as_deref().map(ManagedTimer::stage).transpose()?;
     let mut replay = runtime::spawn_event_replay(config, layout, &state, timer.as_ref())?;

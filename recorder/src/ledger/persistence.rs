@@ -40,6 +40,7 @@ pub struct LedgerWriter {
     session_scope_facts: BTreeMap<String, Box<dyn traffic_protocol::evidence::SessionScopeFacts>>,
     capture_policy_identity: String,
     source_artifact: SourceArtifactIdentity,
+    source_python_hash_seed: Option<u32>,
     sealed: bool,
     process_dependency_tasks: BTreeMap<String, String>,
     semantic_inventory: SemanticInventory,
@@ -96,6 +97,7 @@ impl LedgerWriter {
             source_artifact: SourceArtifactIdentity::Unavailable {
                 reason: "external_source_binary_identity_not_supplied".into(),
             },
+            source_python_hash_seed: None,
             sealed: false,
             process_dependency_tasks: BTreeMap::new(),
             semantic_inventory: SemanticInventory::default(),
@@ -127,8 +129,13 @@ impl LedgerWriter {
         self.process_dependency_tasks = process_dependency_tasks;
     }
 
-    pub fn set_source_artifact_identity(&mut self, identity: SourceArtifactIdentity) {
+    pub(crate) fn set_source_launch(
+        &mut self,
+        identity: SourceArtifactIdentity,
+        python_hash_seed: Option<u32>,
+    ) {
         self.source_artifact = identity;
+        self.source_python_hash_seed = python_hash_seed;
     }
 
     pub(crate) fn note_successful_connection(&mut self) {
@@ -691,6 +698,7 @@ impl LedgerWriter {
             run_epoch: self.run_epoch,
             capture_policy_identity: self.capture_policy_identity.clone(),
             source_artifact: self.source_artifact.clone(),
+            source_python_hash_seed: self.source_python_hash_seed,
             sealed: true,
             capture_complete: writer_complete
                 && !coverage.inventory_gaps

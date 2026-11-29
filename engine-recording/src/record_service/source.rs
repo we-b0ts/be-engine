@@ -44,9 +44,17 @@ pub fn spawn_source(
     arguments: &[OsString],
     working_directory: &Path,
     trust_environment: &[(OsString, OsString)],
+    python_hash_seed: Option<u32>,
 ) -> Result<Child> {
     let mut command = fixed_identity_command()?;
+    let seed = python_hash_seed.map_or_else(|| "random".to_owned(), |seed| seed.to_string());
     command
+        // Set the seed after the identity switch, including the sudo path.
+        .arg(system_program("env")?)
+        .arg(format!(
+            "{}={seed}",
+            traffic_model::recording::PYTHON_HASH_SEED_ENV
+        ))
         .arg(program)
         .args(arguments)
         .current_dir(working_directory)

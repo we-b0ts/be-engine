@@ -331,6 +331,7 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
         run_epoch: epoch,
         process_epochs: vec![epoch],
         capture_policy_identity: String::new(),
+        source_python_hash_seed: None,
         source_artifact: SourceArtifactIdentity::Unavailable {
             reason: "fixture".into(),
         },

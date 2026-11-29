@@ -225,12 +225,19 @@ pub struct ReplayEvents {
     input: BufReader<Box<dyn Read + Send>>,
     segments: SegmentWindow,
     recording_id: Uuid,
+    source_python_hash_seed: Option<u32>,
     first_sequence: u64,
     line: Vec<u8>,
     row: usize,
     previous: (u64, u64),
     source_started: bool,
     finished: bool,
+}
+
+impl ReplayEvents {
+    pub fn source_python_hash_seed(&self) -> Option<u32> {
+        self.source_python_hash_seed
+    }
 }
 
 /// Open the complete primary event stream without loading its payloads.
@@ -267,6 +274,7 @@ fn open(
         input: BufReader::new(input),
         segments: open_segments(root).with_seal(&manifest),
         recording_id: manifest.run_epoch,
+        source_python_hash_seed: manifest.source_python_hash_seed,
         first_sequence: 0,
         line: Vec::new(),
         row: 0,

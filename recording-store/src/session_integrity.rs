@@ -312,6 +312,7 @@ mod tests {
             run_epoch: uuid::Uuid::nil(),
             process_epochs: Vec::new(),
             capture_policy_identity: String::new(),
+            source_python_hash_seed: None,
             source_artifact: traffic_model::recording::SourceArtifactIdentity::Unavailable {
                 reason: "fixture".into(),
             },

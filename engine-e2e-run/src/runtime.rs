@@ -311,6 +311,7 @@ pub(super) async fn start_target_with_replay_ca(
             run_id: runtime_id,
             replay_ca_cert: Some(replay_ca_cert_path.to_path_buf()),
             replay_timer_socket,
+            python_hash_seed: state.source_python_hash_seed,
             runtime_outputs: &config.target_runtime_outputs,
             runtime_output_root,
         })
@@ -347,7 +348,12 @@ pub(super) async fn verify_target_runtime_contract(
         config,
     );
     crate::target_container::verify_target_identity(container).await?;
-    crate::target_container::verify_startup_environment(container, &layout.target_root).await?;
+    crate::target_container::verify_startup_environment(
+        container,
+        &layout.target_root,
+        state.source_python_hash_seed,
+    )
+    .await?;
     let snapshot = crate::startup::load_startup_snapshot(&layout.target_root, &target.startup)?;
     crate::target_container::verify_runtime_mounts(
         container,

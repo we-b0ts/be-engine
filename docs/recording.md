@@ -564,6 +564,14 @@ only completed runs are suitable for rewrite. Failed capture returns a nonzero
 exit status. There is no separate start command; `--api-policy` only configures
 gateway ingress selection in Redis mode.
 
+The recorder supplies `PYTHONHASHSEED=1` to the Source process by default.
+Set `PYTHONHASHSEED` in the recording container environment or use
+`--python-hash-seed SEED` to select a different fixed seed. A command-line
+value takes precedence. The sealed manifest records the fixed seed, including
+`0`, as `source_python_hash_seed`. Managed session Replay supplies that seed
+to the Target process for CPython-compatible collections. The explicit value
+`random` uses CPython's random startup behavior and produces no fixed seed.
+
 The project owns its `.traffic-e2e/Dockerfile.recording`, using the example in
 [`docker/record/Dockerfile.example`](../docker/record/Dockerfile.example).
 Build and container lifecycle belong to the deployment caller. The controller

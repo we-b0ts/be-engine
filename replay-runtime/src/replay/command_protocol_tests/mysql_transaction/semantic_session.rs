@@ -222,6 +222,7 @@ async fn seal(root: &Path, statements: &[(&str, u16, u16)], legacy: bool) -> Res
         run_epoch: epoch,
         process_epochs: vec![epoch],
         capture_policy_identity: String::new(),
+        source_python_hash_seed: None,
         source_artifact: SourceArtifactIdentity::Unavailable {
             reason: "fixture".into(),
         },

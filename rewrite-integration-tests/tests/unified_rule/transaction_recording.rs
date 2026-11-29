@@ -272,6 +272,7 @@ pub(super) fn seal(root: &Path) {
             run_epoch: epoch,
             process_epochs: vec![epoch],
             capture_policy_identity: "fixture".into(),
+            source_python_hash_seed: None,
             source_artifact: SourceArtifactIdentity::Unavailable {
                 reason: "synthetic transaction fixture".into(),
             },

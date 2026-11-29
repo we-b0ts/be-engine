@@ -8,10 +8,39 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
 use std::{ffi::OsString, net::SocketAddr, num::NonZeroU32, path::PathBuf};
+use traffic_model::recording::PYTHON_HASH_SEED_ENV;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CoordinationBackend {
     Redis,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PythonHashSeed {
+    Fixed(u32),
+    Random,
+}
+
+impl PythonHashSeed {
+    pub(super) fn fixed(self) -> Option<u32> {
+        match self {
+            Self::Fixed(seed) => Some(seed),
+            Self::Random => None,
+        }
+    }
+}
+
+impl std::str::FromStr for PythonHashSeed {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if value == "random" {
+            return Ok(Self::Random);
+        }
+        Ok(Self::Fixed(value.parse().context(
+            "expected a seed between 0 and 4294967295 or random",
+        )?))
+    }
 }
 
 #[derive(Args)]
@@ -81,6 +110,9 @@ pub struct RecordOptions {
     pub artifact_owner: Option<ArtifactOwner>,
     #[arg(long, env = "TRAFFIC_E2E_SOURCE_WORKDIR", default_value = "/app")]
     pub source_workdir: PathBuf,
+    /// Set Source PYTHONHASHSEED before launch. Fixed seeds are reused in Replay.
+    #[arg(long, env = PYTHON_HASH_SEED_ENV, default_value = "1", value_name = "SEED")]
+    pub(super) python_hash_seed: PythonHashSeed,
     /// Unified traffic-policy/v3; with --config it must name project.policy.
     #[arg(long, env = "TRAFFIC_E2E_POLICY", value_name = "PATH")]
     pub policy: Option<PathBuf>,

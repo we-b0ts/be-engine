@@ -80,6 +80,7 @@ fn fixture(root: &Path) -> Fixture {
         run_epoch: Uuid::from_u128(100),
         process_epochs: vec![Uuid::from_u128(101)],
         capture_policy_identity: "capture".into(),
+        source_python_hash_seed: None,
         source_artifact: SourceArtifactIdentity::Unavailable {
             reason: "synthetic fixture".into(),
         },
