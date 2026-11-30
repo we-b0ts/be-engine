@@ -167,6 +167,9 @@ When a failure occurs within the preceding finalized attempt's reached
 sequence range, `failure.previous_attempt` gives that attempt's identity.
 Compare its Target commit and engine revision with `session`, or read its
 evidence using `status --attempt-id`.
+`failure.later_source_seq` can identify an exact match for a timed-out
+Target request on another Source connection. Compare the two dependencies
+and their connection order before changing the Target.
 
 | `action.kind` | Coordinator action |
 | --- | --- |

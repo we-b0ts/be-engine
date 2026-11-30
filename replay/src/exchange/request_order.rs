@@ -84,29 +84,67 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 return Ok(true);
             }
         }
-        self.has_nearby_exact_request(head, forms, context, clocks, validate)
+        Ok(self
+            .find_nearby_exact_request(head, forms, context, |exchange, prepared, message| {
+                let compared = R::compare(prepared, message, clocks(exchange), context.metadata)?;
+                Ok(R::passed(&compared) && validate(exchange, &compared).is_ok())
+            })?
+            .is_some())
+    }
+
+    /// Explain a request timeout using an exact match already in the live
+    /// Source window. This does not reserve, consume, or compare a rule.
+    pub fn later_exact_source_sequence(
+        &self,
+        head: crate::SourceEvent,
+        context: &MatchContext<'_, R>,
+    ) -> Result<Option<u64>> {
+        if head.kind != crate::EventKind::Request
+            || context.session.is_some()
+            || context.lane.is_some()
+            || !self.lifecycle.sequence.is_streaming_session()
+        {
+            return Ok(None);
+        }
+        let Some(head) = usize::try_from(head.dependency_sequence)
+            .ok()
+            .and_then(|index| self.exchanges.get(index))
+        else {
+            return Ok(None);
+        };
+        if head.protocol != context.protocol || head.native.endpoint != *context.endpoint {
+            return Ok(None);
+        }
+        let forms = RequestForms::new(context.request, context.request_session)?;
+        if let Some(prepared) = &head.request
+            && let Some(form) = forms.matching(prepared, head)?
+            && R::projection(prepared)
+                .is_some_and(|source| source.exactly_matches(&form.projection))
+        {
+            return Ok(None);
+        }
+        self.find_nearby_exact_request(head, &forms, context, |_, _, _| Ok(true))
     }
 
     /// The strict schedule can interleave other connections' outputs and driver
     /// events between requests that race on Target. Search the prepared shape
     /// index in that case, while keeping admission at the original frontier.
-    fn has_nearby_exact_request(
+    fn find_nearby_exact_request(
         &self,
         head: &PreparedExchange<R>,
         forms: &RequestForms<'_>,
         context: &MatchContext<'_, R>,
-        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
-        validate: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
-    ) -> Result<bool> {
+        accepts: impl Fn(&PreparedExchange<R>, &R::Prepared, &dyn ProtocolMessage) -> Result<bool>,
+    ) -> Result<Option<u64>> {
         const MAX_CANDIDATES: usize = 32;
         const MAX_SOURCE_GAP_MICROS: u64 = 100_000;
         let (Some(head_lane), Some(head_capture)) =
             (head.native.lane.as_deref(), head.source.capture.as_ref())
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if !self.lifecycle.sequence.is_streaming_session() {
-            return Ok(false);
+            return Ok(None);
         }
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
         for index in candidates.after(head.index).take(MAX_CANDIDATES) {
@@ -144,14 +182,12 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             else {
                 continue;
             };
-            if source.exactly_matches(&form.projection) {
-                let compared =
-                    R::compare(prepared, form.message, clocks(exchange), context.metadata)?;
-                if R::passed(&compared) && validate(exchange, &compared).is_ok() {
-                    return Ok(true);
-                }
+            if source.exactly_matches(&form.projection)
+                && accepts(exchange, prepared, form.message)?
+            {
+                return Ok(Some(capture.sequence));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 }

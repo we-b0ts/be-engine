@@ -72,6 +72,9 @@ attempt has `last_seq: null` before reaching its first sequence.
 `previous_last_seq` gives the preceding attempt's endpoint when available.
 If `failure.previous_attempt` is present, use its attempt ID and revisions
 to compare a previously reached sequence with the current failure.
+When present, `failure.later_source_seq` identifies an exact match for the
+timed-out request on another Source connection. Inspect both dependencies
+before deciding whether the order reflects a Target or Replay issue.
 
 `progress.cases` gives numeric `completed` and `total` counts for ingress
 requests, excluding readiness checks. Matching a recorded cancellation counts

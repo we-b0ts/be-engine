@@ -1,8 +1,29 @@
 use super::*;
-use traffic_engine_replay::replay::native::diagnosis;
 pub(super) use traffic_engine_replay::replay::native::request::*;
+use traffic_engine_replay::{
+    replay::native::{Inventory, diagnosis},
+    value_extensions::ValueRules,
+};
 use traffic_protocol::connection::{ReplaySessionStep, RequestSession};
 use traffic_replay::exchange::{MatchContext, Selection};
+
+fn match_context<'a>(
+    request: &'a Request,
+    native: &'a Inventory,
+    active_case: Option<&'a str>,
+) -> MatchContext<'a, ValueRules> {
+    MatchContext {
+        protocol: request.protocol,
+        endpoint: &request.endpoint,
+        active_case,
+        request: request.message.as_ref(),
+        session: request.session,
+        lane: request.lane.as_deref(),
+        request_session: request.request_session.as_ref(),
+        metadata: native.contracts.metadata(),
+    }
+}
+
 impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeState<P>>
     for Request
 {
@@ -45,16 +66,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             // this connection will issue after its local BEGIN or end.
             return false;
         }
-        let context = MatchContext {
-            protocol: self.protocol,
-            endpoint: &self.endpoint,
-            active_case: None,
-            request: self.message.as_ref(),
-            session: self.session,
-            lane: self.lane.as_deref(),
-            request_session: self.request_session.as_ref(),
-            metadata: state.native.contracts.metadata(),
-        };
+        let context = match_context(self, &state.native, None);
         state
             .native
             .core
@@ -123,16 +135,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let native = &state.native;
         let diagnostics = std::cell::RefCell::new(diagnosis::CandidateDiagnostics::default());
         let selected = native.core.select_observed(
-            MatchContext {
-                protocol: self.protocol,
-                endpoint: &self.endpoint,
-                active_case: observation.case.as_deref(),
-                request: self.message.as_ref(),
-                session: self.session,
-                lane: self.lane.as_deref(),
-                request_session: self.request_session.as_ref(),
-                metadata: native.contracts.metadata(),
-            },
+            match_context(self, native, observation.case.as_deref()),
             |exchange| native.clocks(exchange.index, self.observed, false),
             |exchange, comparison| {
                 anyhow::ensure!(
@@ -332,8 +335,24 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         {
             return;
         }
-        let request_mismatch = error.kind == RejectionKind::NoMatch
-            || error.reason == "next recorded dependency request timed out";
+        let timed_out = error.reason == "next recorded dependency request timed out";
+        let request_mismatch = error.kind == RejectionKind::NoMatch || timed_out;
+        let later_source_seq = state
+            .session_events
+            .as_ref()
+            .filter(|_| timed_out)
+            .and_then(|session| session.runtime.expected())
+            .and_then(|head| {
+                state
+                    .native
+                    .core
+                    .later_exact_source_sequence(
+                        head,
+                        &match_context(self, &state.native, observation.case.as_deref()),
+                    )
+                    .ok()
+                    .flatten()
+            });
         let session_mismatch = self
             .request_session
             .as_ref()
@@ -349,7 +368,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             });
         let reason = session_mismatch.as_deref().unwrap_or(&error.reason);
         if let Some(session) = &mut state.session_events {
-            session.fail(None, observation.observation_id, reason);
+            session.fail_request(observation.observation_id, reason, later_source_seq);
         }
         state.native.record_failure(
             self.protocol,

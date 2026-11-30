@@ -211,6 +211,31 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
         true,
     )?;
 
+    let head = runtime.expected().unwrap();
+    for (value, later_seq) in [
+        ("b", Some(8)),
+        ("a", None),
+        ("same-lane", None),
+        ("far", None),
+        ("unknown", None),
+    ] {
+        assert_eq!(
+            inventory.later_exact_source_sequence(
+                head,
+                &MatchContext {
+                    protocol: PROTOCOL,
+                    endpoint: &endpoint(),
+                    active_case: None,
+                    request: &Message(value),
+                    session: None,
+                    lane: None,
+                    request_session: None,
+                    metadata: &(),
+                },
+            )?,
+            later_seq
+        );
+    }
     assert!(matches!(
         select_request(&inventory, "b")?,
         Selection::NotFound

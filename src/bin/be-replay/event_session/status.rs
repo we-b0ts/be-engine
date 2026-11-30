@@ -603,6 +603,8 @@ struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_observation_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    later_source_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<&'static str>,
 }
 
@@ -709,6 +711,7 @@ fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_>> {
             .or(attempt.error.as_deref()),
         target_observation_id: failure
             .and_then(|failure| failure["target_observation_id"].as_str()),
+        later_source_seq: failure.and_then(|failure| failure["later_source_seq"].as_u64()),
         origin: engine_failure.then_some("engine"),
     })
 }
@@ -754,13 +757,14 @@ mod tests {
             Some(json!({
                 "reason":"request mismatch",
                 "expected":{"sequence":9,"kind":"request","dependency_sequence":9,"offset_micros":9100},
-                "reported_sequence":15
+                "reported_sequence":15,
+                "later_source_seq":16
             })),
         );
         assert_eq!(
             json!(failure_view(&attempt)),
             json!({"seq":9,"expected":{"kind":"request","dependency_sequence":9},
-                "reason":"request mismatch"})
+                "reason":"request mismatch","later_source_seq":16})
         );
         assert_eq!(mismatch_sequence(&attempt), Some(9));
     }
