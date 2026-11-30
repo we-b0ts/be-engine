@@ -1,6 +1,7 @@
 //! Keep optimistic comparisons from consuming a different concurrent request.
 use super::*;
 
+#[derive(Clone, Copy)]
 pub(super) enum ExactRequestWindow {
     Nearby,
     EarlyRead,
@@ -177,6 +178,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return Ok(None);
         }
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        let can_share_source_lane = matches!(window, ExactRequestWindow::EarlyRead)
+            || context.request.replay_read_keys().is_some();
         for index in candidates.after(head.index).take(max_candidates) {
             let exchange = &self.exchanges[index];
             let (Some(lane), Some(capture), Some(prepared)) = (
@@ -186,7 +189,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             ) else {
                 continue;
             };
-            if lane == head_lane
+            if (!can_share_source_lane && lane == head_lane)
                 || !capture.semantic_required
                 || capture
                     .started_at

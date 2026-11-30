@@ -331,6 +331,49 @@ async fn an_exact_read_waits_at_a_source_write_barrier() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_pooled_read_can_cross_its_source_lane_and_disjoint_key_writes() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let lane = Uuid::new_v4();
+    let first = exchange(lane, "GET", &["online:first"], FIRST, "bulk_string");
+    let mut later = exchange(lane, "GET", &["online:second"], SECOND, "bulk_string");
+    later.0["sequence"] = json!(2);
+    later.1 = ProtocolRef::connection("redis", lane, 2);
+    fixture
+        .install(vec![
+            first,
+            exchange(
+                Uuid::new_v4(),
+                "SET",
+                &["lock:resource", "held"],
+                b"+OK\r\n",
+                "simple_string",
+            ),
+            later,
+        ])
+        .await?;
+    let (mut pooled, serving) = fixture.connect().await?;
+    let pipeline = [
+        traffic_protocol_redis::encode_array(&[b"GET", b"online:second"]),
+        traffic_protocol_redis::encode_array(&[b"GET", b"online:first"]),
+    ]
+    .concat();
+    pooled.write_all(&pipeline).await?;
+    receive(&mut pooled, SECOND).await?;
+    receive(&mut pooled, FIRST).await?;
+    let (mut writer, writing) = fixture.connect().await?;
+    request(&mut writer, &["SET", "lock:resource", "held"], b"+OK\r\n").await;
+    if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
+        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    }
+    assert!(fixture.timeline.complete());
+    drop(pooled);
+    drop(writer);
+    serving.await??;
+    writing.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_early_reply_keeps_mysql_and_redis_operations_at_their_source_frontier() -> Result<()> {
     for sql in [
         "SELECT id FROM items WHERE id = 7",
@@ -371,7 +414,7 @@ async fn an_early_reply_keeps_mysql_and_redis_operations_at_their_source_frontie
                 "integer",
             ),
         ];
-        records.extend((0..30).map(|_| {
+        records.extend((0..350).map(|_| {
             exchange(
                 Uuid::new_v4(),
                 "HSCAN",
@@ -390,7 +433,7 @@ async fn an_early_reply_keeps_mysql_and_redis_operations_at_their_source_frontie
         fixture
             .install_schedule(records, |mut stream| {
                 for event in &mut stream {
-                    event.source.offset_micros = 2_000 * event.source.sequence;
+                    event.source.offset_micros = 500 * event.source.sequence;
                 }
                 stream
             })
@@ -473,7 +516,7 @@ async fn an_admitted_read_rechecks_after_a_source_write_completes() -> Result<()
                 exchange(
                     Uuid::new_v4(),
                     "SET",
-                    &["unrelated", "b"],
+                    &["lease:first", "b"],
                     b"+OK\r\n",
                     "simple_string",
                 ),
@@ -517,7 +560,7 @@ async fn an_admitted_read_rechecks_after_a_source_write_completes() -> Result<()
     );
     assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
     let (mut writer, writing) = fixture.connect().await?;
-    request(&mut writer, &["SET", "unrelated", "b"], b"+OK\r\n").await;
+    request(&mut writer, &["SET", "lease:first", "b"], b"+OK\r\n").await;
     receive(&mut pooled, FIRST).await?;
     receive(&mut pooled, SECOND).await?;
     drop(pooled);

@@ -78,6 +78,14 @@ impl RequestMessage {
         })
     }
 
+    pub(crate) fn writes_single_cache_key(&self) -> bool {
+        matches!(
+            self.direct_write(),
+            Some(DirectWrite::Set | DirectWrite::Hash)
+        ) || matches!(self.command.as_str(), "EVAL" | "EVALSHA")
+            && matches!(script_effect::mutation(self), Mutation::Keys(keys) if keys.len() == 1)
+    }
+
     fn direct_write(&self) -> Option<DirectWrite> {
         match (self.command.as_str(), self.args.len()) {
             ("SET", len) if len >= 2 && self.set_lifetime().is_some() => Some(DirectWrite::Set),

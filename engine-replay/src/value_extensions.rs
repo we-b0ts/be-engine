@@ -72,6 +72,9 @@ impl RuleRuntime for ValueRules {
     fn projection(prepared: &PreparedMessage) -> Option<&ProjectedMessage> {
         Some(prepared.projection())
     }
+    fn excludes_cache_key(prepared: &PreparedMessage, key: &[u8]) -> bool {
+        prepared.excludes_cache_key(key)
+    }
     fn indexed_structure(prepared: &PreparedMessage) -> &serde_json::Value {
         prepared.indexed_structure()
     }

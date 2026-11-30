@@ -31,6 +31,10 @@ impl PreparedKey {
         std::mem::size_of::<Self>() + self.location.capacity() + self.namespace.capacity()
     }
 
+    pub(super) fn excludes(&self, source: &ProjectedMessage, target_key: &[u8]) -> bool {
+        !compatible(&source.values[&self.location].bytes, target_key)
+    }
+
     pub(super) fn compare(
         &self,
         carrier: &str,

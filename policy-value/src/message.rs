@@ -303,6 +303,12 @@ impl PreparedMessage {
         &self.projection.structure
     }
 
+    pub fn excludes_cache_key(&self, key: &[u8]) -> bool {
+        self.cache_key
+            .as_ref()
+            .is_some_and(|matcher| matcher.excludes(&self.projection, key))
+    }
+
     pub fn projection(&self) -> &ProjectedMessage {
         &self.projection
     }

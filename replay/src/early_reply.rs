@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent};
 
-pub(crate) const MAX_EVENTS: usize = 1024;
+pub(crate) const MAX_EVENTS: usize = 4096;
 pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
 
 /// A proof about one immutable buffered span at a particular frontier.

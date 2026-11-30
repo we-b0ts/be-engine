@@ -147,6 +147,11 @@ pub trait ProtocolMessage: Send + Sync {
         })
     }
 
+    /// This operation only mutates the key exposed by `cache_key_slot`.
+    fn replay_writes_single_cache_key(&self) -> bool {
+        false
+    }
+
     /// A metadata probe may describe a template for a complete Source request.
     fn matches_statement_template(&self, _source: &dyn ProtocolMessage) -> bool {
         false

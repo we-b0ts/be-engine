@@ -1,4 +1,4 @@
-//! Exact reads on independent Source lanes can share one Target connection.
+//! Exact reads can advance a pooled wire without advancing the Source frontier.
 use super::request_order::ExactRequestWindow;
 use super::*;
 use crate::{EventKind, SourceEvent, early_reply::EarlyReply};
@@ -54,16 +54,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                         .request()
                         .and_then(ProtocolMessage::replay_read_keys)
                         .is_none()
-                    || self
-                        .lanes
-                        .blocker(candidate.index, |prior| {
-                            let prior = &self.exchanges[prior];
-                            !self
-                                .lifecycle
-                                .live_status(prior.index, prior.status)
-                                .is_consumed()
-                        })
-                        .is_some()
                 {
                     return Ok(None);
                 }
@@ -78,7 +68,18 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     *crossings.entry(dependency).or_insert_with(|| {
                         self.can_cross_dependency(dependency, context.protocol, &keys)
                     })
-                }) {
+                }) || self
+                    .lanes
+                    .blocker(candidate.index, |index| {
+                        let prior = &self.exchanges[index];
+                        !self
+                            .lifecycle
+                            .live_status(index, prior.status)
+                            .is_consumed()
+                            && !reply.crossed.contains(&(index as u64))
+                    })
+                    .is_some()
+                {
                     return Ok(None);
                 }
                 let comparison =
@@ -180,7 +181,14 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 request.replay_has_isolated_storage()
             }
             RecordedInput::Request(request) => {
-                earlier.session_step.is_none() && request.replay_can_pass_with_read(keys)
+                earlier.session_step.is_none()
+                    && (request.replay_can_pass_with_read(keys)
+                        || request.replay_writes_single_cache_key()
+                            && earlier.request.as_ref().is_some_and(|prepared| {
+                                keys.keys
+                                    .iter()
+                                    .all(|key| R::excludes_cache_key(prepared, key))
+                            }))
             }
             RecordedInput::Emission {
                 allows_independent_reads,

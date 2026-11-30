@@ -17,6 +17,10 @@ pub trait RuleRuntime: Send + Sync + 'static {
     fn projection(_prepared: &Self::Prepared) -> Option<&ProjectedMessage> {
         None
     }
+    /// The prepared key matcher excludes this physical Target key.
+    fn excludes_cache_key(_prepared: &Self::Prepared, _key: &[u8]) -> bool {
+        false
+    }
     fn indexed_structure(prepared: &Self::Prepared) -> &Value {
         Self::structure(prepared)
     }
