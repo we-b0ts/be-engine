@@ -6,8 +6,8 @@ use traffic_protocol::message::ProtocolMessage;
 use traffic_protocol_redis::{
     message::RequestMessage,
     storage_replay::{
-        ReadLink, ReadQuery, ScopeHistory, Stamp, WriteEffect, delivered, delivered_writes,
-        request, source_facts,
+        ReadLink, ReadQuery, ScopeHistory, SourceArgument, Stamp, WriteEffect, delivered,
+        delivered_writes, request, source_facts,
     },
 };
 use traffic_replay::WaitRegistration;
@@ -181,7 +181,21 @@ impl Inventory {
                     target: actual,
                     response: projection,
                 },
-                |index| request(self.core.exchanges.get(index)?.native.request()?),
+                |index, argument, target| {
+                    if let Some(writer) = self.core.exchanges.get(index) {
+                        return SourceArgument::from_request(
+                            request(writer.native.request()?)?,
+                            argument,
+                        );
+                    }
+                    let receipt = self.redis_storage.delivered.current_write(
+                        &exchange.native.endpoint,
+                        target,
+                        index,
+                        argument,
+                    )?;
+                    Some(receipt.value.as_ref()?.source_argument())
+                },
             );
             StorageDelivery {
                 reads,
@@ -200,7 +214,11 @@ impl Inventory {
         delivery: &StorageDelivery,
     ) -> Result<Option<WaitRegistration>> {
         for link in &delivery.reads {
-            let exchange = &self.core.exchanges[link.writer];
+            let Some(exchange) = self.core.exchanges.get(link.writer) else {
+                // Streaming only evicts consumed exchanges. Rendering still
+                // requires this writer to own the live Target value.
+                continue;
+            };
             let lifecycle = &self.core.lifecycle;
             if lifecycle
                 .live_status(link.writer, exchange.status)
@@ -273,15 +291,12 @@ impl Inventory {
             let latest = self
                 .redis_storage
                 .delivered
-                .latest(endpoint, &link.target)
-                .filter(|effect| {
-                    effect.index == link.writer && effect.argument == Some(link.argument)
-                })
+                .current_write(endpoint, &link.target, link.writer, link.argument)
                 .context(
                     "Redis read no longer refers to the current Target write at this key and field",
                 )?;
             let bytes = match &latest.value {
-                Some(bytes) => bytes,
+                Some(value) => &value.target,
                 None if response.has_value_rules(&link.path) => {
                     &response.projection().values[&link.path].bytes
                 }

@@ -1,17 +1,22 @@
 use super::*;
 use bytes::Bytes;
 use std::path::Path;
-use traffic_model::capture::capture_body;
+use traffic_model::{capture::capture_body, recording::CapturePhase};
 
 #[test]
-fn managed_session_read_renders_the_value_from_its_admitted_set() -> Result<()> {
+fn managed_session_reads_reuse_the_set_value_after_exchange_eviction() -> Result<()> {
     let mut inventory = Inventory::new(crate::protocols::default_providers());
     inventory.prepare_event_session();
+    inventory.core.enable_streaming()?;
     inventory.configure_storage_preparation(None);
     inventory.configure_session_identities(2)?;
 
-    let record = |sequence: u64, command, args: &[&str], response_kind, response: &[u8]| {
-        let timestamp = format!("2026-01-01T00:00:00.{sequence:03}Z");
+    let record = |sequence: u64,
+                  timestamp: &str,
+                  command,
+                  args: &[&str],
+                  response_kind,
+                  response: &[u8]| {
         serde_json::json!({
             "event_type": "redis_exchange",
             "timestamp": timestamp,
@@ -27,13 +32,70 @@ fn managed_session_read_renders_the_value_from_its_admitted_set() -> Result<()> 
             "response_kind": response_kind,
             "response": capture_body(response, usize::MAX),
             "replay_safe": true,
+            "capture": CaptureMetadata {
+                transformations: Vec::new(),
+                exchange_id: Uuid::from_u128(u128::from(sequence)),
+                sequence,
+                process_epoch: Uuid::nil(),
+                phase: CapturePhase::Startup,
+                observed_case: None,
+                admitted_case: None,
+                started_at: timestamp.parse::<DateTime<Utc>>().unwrap(),
+                protocol_ref: ProtocolRef::connection("redis", Uuid::nil(), sequence),
+                attribution: traffic_model::attribution::DependencyOwner::Startup {
+                    process_epoch: Uuid::nil(),
+                    initialization_unit: "fixture".into(),
+                },
+                matched_rule_id: None,
+                matched_rule_ids: Vec::new(),
+                effect_index: 0,
+                semantic_required: true,
+            },
         })
     };
     let source_args = ["key", "source", "PX", "1000", "NX"];
     let read_args = ["key"];
     let source = [
-        record(1, "SET", &source_args, "simple_string", b"+OK\r\n"),
-        record(2, "GET", &read_args, "bulk_string", b"$6\r\nsource\r\n"),
+        record(
+            1,
+            "2026-01-01T00:00:00Z",
+            "SET",
+            &source_args,
+            "simple_string",
+            b"+OK\r\n",
+        ),
+        record(
+            2,
+            "2026-01-01T00:00:00.1Z",
+            "GET",
+            &read_args,
+            "bulk_string",
+            b"$6\r\nsource\r\n",
+        ),
+        record(
+            3,
+            "2026-01-01T00:00:00.2Z",
+            "GET",
+            &read_args,
+            "bulk_string",
+            b"$6\r\nsource\r\n",
+        ),
+        record(
+            4,
+            "2026-01-01T00:00:00.3Z",
+            "GET",
+            &read_args,
+            "bulk_string",
+            b"$5\r\nother\r\n",
+        ),
+        record(
+            5,
+            "2026-01-01T00:00:01Z",
+            "GET",
+            &read_args,
+            "bulk_string",
+            b"$6\r\nsource\r\n",
+        ),
     ];
     let mut targets = BTreeMap::new();
     let secrets = crate::request_headers::SourceSecrets::new(Path::new("unused"));
@@ -59,22 +121,29 @@ fn managed_session_read_renders_the_value_from_its_admitted_set() -> Result<()> 
         database: 0,
         username: None,
     };
-    let write = inventory.prepare_storage_delivery(0, &actual);
-    let claim = inventory.core.claim(0)?;
+    let write = inventory.prepare_storage_delivery(1, &actual);
+    let claim = inventory.core.claim(1)?;
     claim.try_publish_wire()?;
     assert!(matches!(
-        inventory.core.finish(0, &claim, || Ok(())),
+        inventory.core.finish(1, &claim, || Ok(())),
         admission::Finish::Committed(())
     ));
-    inventory.publish_storage_delivery(0, &write, tokio::time::Instant::now());
+    inventory.publish_storage_delivery(1, &write, tokio::time::Instant::now());
 
-    let actual = inventory.core.exchanges[1].native.request().unwrap();
-    let read = inventory.prepare_storage_delivery(1, actual);
-    assert!(inventory.wait_for_storage_delivery(&read)?.is_none());
-    let mut response = inventory.render_response(1, Utc::now(), None, &read)?;
-    assert_eq!(
-        response.output.next()?.unwrap().bytes,
-        b"$6\r\ntarget\r\n".as_slice()
-    );
+    let check = |inventory: &Inventory, index, expected: &[u8]| -> Result<()> {
+        let actual = inventory.core.exchanges[index].native.request().unwrap();
+        let read = inventory.prepare_storage_delivery(index, actual);
+        assert!(inventory.wait_for_storage_delivery(&read)?.is_none());
+        let mut response = inventory.render_response(index, Utc::now(), None, &read)?;
+        assert_eq!(response.output.next()?.unwrap().bytes, expected);
+        Ok(())
+    };
+    check(&inventory, 2, b"$6\r\ntarget\r\n")?;
+    let sequence = traffic_replay::SequenceRuntime::streaming_session(None, []);
+    inventory.core.discard_completed(&sequence)?;
+    assert!(inventory.core.exchanges.get(1).is_none());
+    check(&inventory, 3, b"$6\r\ntarget\r\n")?;
+    check(&inventory, 4, b"$5\r\nother\r\n")?;
+    check(&inventory, 5, b"$6\r\nsource\r\n")?;
     Ok(())
 }

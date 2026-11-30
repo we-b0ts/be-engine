@@ -128,7 +128,11 @@ fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime()
     }
     let writes = delivered_writes(&source, &target, &reply, true);
     assert!(writes.iter().any(|effect| {
-        effect.argument == Some(1) && effect.value.as_deref() == Some(b"target".as_slice())
+        effect.argument == Some(1)
+            && effect
+                .value
+                .as_ref()
+                .is_some_and(|value| value.target == b"target".as_slice())
     }));
     assert!(
         delivered_writes(&source, &target, &response(b"$-1\r\n"), true)
@@ -148,7 +152,11 @@ fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime()
                 target: &get,
                 response: &reply,
             },
-            |index| (index == 1).then_some(&source),
+            |index, argument, _| {
+                (index == 1)
+                    .then(|| SourceArgument::from_request(&source, argument))
+                    .flatten()
+            },
         )
     };
     assert_eq!(

@@ -12,8 +12,8 @@ pub mod delivered;
 mod facts;
 mod history;
 pub use facts::{
-    Location, ReadLink, ReadQuery, SourceFacts, WriteEffect, delivered_writes, request,
-    source_facts,
+    Location, ReadLink, ReadQuery, SourceArgument, SourceFacts, WriteEffect, delivered_writes,
+    request, source_facts,
 };
 pub use history::{ScopeHistory, Stamp};
 

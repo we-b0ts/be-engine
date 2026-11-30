@@ -23,7 +23,14 @@ fn receipt(now: Instant, index: usize, value: Option<Bytes>) -> Receipt {
         completed_at: now + Duration::from_millis(index as u64),
         index,
         argument: value.as_ref().map(|_| 1),
-        value,
+        value: value.map(|target| {
+            Arc::new(ChangedValue {
+                source: Bytes::from_static(b"recorded"),
+                username: None,
+                lifetime: None,
+                target,
+            })
+        }),
     }
 }
 
