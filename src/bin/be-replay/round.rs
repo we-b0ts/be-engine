@@ -504,13 +504,11 @@ impl Round {
         })
     }
 
-    pub fn note_engine_attempt(&mut self, previous: Option<&E2eEventSessionResult>) -> bool {
-        let before = self.attempted_engines.len();
-        self.attempted_engines
-            .extend(previous.and_then(|attempt| attempt.engine_revision.clone()));
-        self.attempted_engines
-            .insert(build_info::ENGINE_FINGERPRINT.to_owned());
-        self.attempted_engines.len() != before
+    pub fn note_engine_attempt(&mut self, attempt: &E2eEventSessionResult) -> bool {
+        attempt
+            .engine_revision
+            .as_ref()
+            .is_some_and(|revision| self.attempted_engines.insert(revision.clone()))
     }
 
     pub fn validate_run_key(&self, key: Option<&str>) -> Result<()> {

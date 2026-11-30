@@ -100,9 +100,6 @@ pub(super) async fn replay(
         );
     }
     repo.check_checkout(&lock)?;
-    if round.note_engine_attempt(current.attempt.as_ref()) {
-        round = repo.save_round(&lock, round)?;
-    }
     let options = E2eEventSessionOptions {
         target_root: repo.root.clone(),
         recording_root: recording.root.clone(),
@@ -425,6 +422,12 @@ fn update_round(
     recording: &Recording,
     current: &E2eEventSessionStatus,
 ) -> Result<bool> {
+    // Preflight can fail before the engine creates an attempt. Count only an
+    // observed attempt so getting through preflight can be retried.
+    let engine_attempt_recorded = current
+        .attempt
+        .as_ref()
+        .is_some_and(|attempt| round.note_engine_attempt(attempt));
     let inventory_changed =
         current.state != E2eEventSessionState::Running && round.needs_api_inventory(&repo.head);
     if inventory_changed {
@@ -432,7 +435,7 @@ fn update_round(
         round.refresh_api_inventory(&inventory, &repo.head);
     }
     if round.ungrouped_apis() > 0 {
-        return Ok(inventory_changed);
+        return Ok(inventory_changed || engine_attempt_recorded);
     }
     let findings_checked = if matches!(
         current.state,
@@ -469,7 +472,11 @@ fn update_round(
         }
         replayed_failures_checked = round.workflow.check_replayed_failures(attempt, seq)?;
     }
-    Ok(inventory_changed || retired || findings_checked || replayed_failures_checked)
+    Ok(inventory_changed
+        || retired
+        || findings_checked
+        || replayed_failures_checked
+        || engine_attempt_recorded)
 }
 
 fn failed_sequence(current: &E2eEventSessionStatus) -> Option<u64> {

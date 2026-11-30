@@ -104,6 +104,29 @@ fn engine_failure_requires_engine_recovery_before_target_analysis() {
 }
 
 #[test]
+fn an_engine_retry_remains_available_until_the_engine_records_an_attempt() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, mut round, mut failure) = fixture(target.path(), false);
+    failure.engine_revision = Some("older-engine".into());
+    failure.events.failure = Some(json!({
+        "expected":{"sequence":10}, "origin":"engine", "reason":"cannot prepare response"
+    }));
+    assert!(round.note_engine_attempt(&failure));
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &failure);
+    assert_eq!(retry.output["kind"], "advance_required");
+
+    let mut retry_attempt = failure.clone();
+    retry_attempt.attempt_id = uuid::Uuid::new_v4().simple().to_string();
+    retry_attempt.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    assert!(round.note_engine_attempt(&retry_attempt));
+    let blocked = action(&repo, &round, E2eEventSessionState::Failed, &failure);
+    assert_eq!(
+        blocked.output["details"]["retry_blocked_by"],
+        "engine_already_tried"
+    );
+}
+
+#[test]
 fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
     let target = tempfile::tempdir().unwrap();
     let (repo, round, mut attempt) = fixture(target.path(), false);
