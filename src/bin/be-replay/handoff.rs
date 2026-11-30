@@ -585,7 +585,11 @@ impl Workflow {
                     assignment_id,
                     sequences,
                     evidence,
-                    engine_revision: Some(build_info::ENGINE_FINGERPRINT.to_owned()),
+                    engine_revision: Some(
+                        attempt
+                            .and_then(|attempt| attempt.engine_revision.clone())
+                            .unwrap_or_else(|| build_info::ENGINE_FINGERPRINT.to_owned()),
+                    ),
                 })?;
                 Ok(Vec::new())
             }

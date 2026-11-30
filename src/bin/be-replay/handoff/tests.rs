@@ -2,6 +2,8 @@ use super::*;
 use serde_json::json;
 use traffic_e2e::E2eEventSessionState;
 
+mod gap_revisions;
+
 const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn failed_attempt(id: u128, base: &str) -> E2eEventSessionResult {
@@ -519,7 +521,8 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
 
 #[test]
 fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
-    let attempt = failed_attempt(1, BASE);
+    let mut attempt = failed_attempt(1, BASE);
+    attempt.engine_revision = Some("failed-engine".into());
     let root = Path::new(".");
     let mut workflow = workflow_at_failure(&attempt, 9);
     workflow
@@ -570,6 +573,10 @@ fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
     let mut blocked = json!({"action":workflow.repair_action(workflow.failure_owner(9).unwrap())});
     workflow.attach_handoff(&mut blocked, AssignmentDetail::Summary);
     assert_eq!(blocked["action"]["kind"], "engine_update_required");
+    assert_eq!(
+        blocked["action"]["details"]["reported_engine_revision"],
+        "failed-engine"
+    );
     assert!(blocked["action"]["details"].get("evidence").is_none());
     assert_eq!(
         blocked["parallel_actions"][0]["kind"],

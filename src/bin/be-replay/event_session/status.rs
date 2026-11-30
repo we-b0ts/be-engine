@@ -242,7 +242,13 @@ pub(super) fn attempt_action(
                     {
                         return Ok(delegated_action(round, task, state_label));
                     }
-                    let repair = round.workflow.repair_action(owner);
+                    let mut repair = round.workflow.repair_action(owner);
+                    if repair["details"]["reason"] == "reported_engine_gap"
+                        && repair["details"]["seq"].as_u64() == Some(seq)
+                        && let Some(revision) = last.engine_revision.as_deref()
+                    {
+                        repair["details"]["reported_engine_revision"] = json!(revision);
+                    }
                     if repair["kind"] == "engine_update_required"
                         && repair["details"]["reported_engine_revision"]
                             .as_str()

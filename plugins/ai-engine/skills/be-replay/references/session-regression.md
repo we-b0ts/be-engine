@@ -195,7 +195,7 @@ When `failure.origin` is `engine`, route the failure to the Replay engine
 owner. An eligible engine update can be replayed without Target confirmation.
 For `reported_engine_gap`, `action.details.seq` locates the window blocker,
 `group` identifies the reporting group, and `reported_engine_revision`
-identifies the CLI that registered the report. Use `status --with-assignments`
+identifies the Replay engine that produced the evidence. Use `status --with-assignments`
 for the original `handoff.engine_gap.evidence` when routing the issue.
 The top-level `engine_revision` describes the current CLI.
 `session.engine_revision` describes the selected attempt. When the engine

@@ -177,10 +177,13 @@ impl Workflow {
         let has_older_gap = |seq| {
             !window.is_unowned(seq)
                 && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
-                    // Snapshots written before gap revisions were recorded
-                    // associate their gaps with the failed attempt's engine.
-                    gap.engine_revision
-                        .as_deref()
+                    // The failed attempt owns the frontier evidence, including
+                    // receipts written by a CLI upgraded after that attempt.
+                    let failed_revision = (seq == failure.seq)
+                        .then_some(attempt.engine_revision.as_deref())
+                        .flatten();
+                    failed_revision
+                        .or(gap.engine_revision.as_deref())
                         .or(attempt.engine_revision.as_deref())
                         .is_some_and(|reported| reported != engine_revision)
                 })

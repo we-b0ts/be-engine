@@ -23,8 +23,8 @@ when present, use `action.query` for supporting state, and follow any
   [startup inputs](coordinator-startup-inputs.md) when required. Follow
   `restore_candidate` to restore the registered commit and refresh `status`.
 - For `engine_update_required`, follow up with the engine owner and use the new
-  engine to inspect `status`. A reported gap gives its sequence and the CLI
-  revision that registered it. If needed, expand `handoff.engine_gap` with
+  engine to inspect `status`. A reported gap gives its sequence and the
+  Replay revision that produced the evidence. If needed, expand `handoff.engine_gap` with
   `status --with-assignments`. For an engine execution failure, use
   `failure.seq` and `session.engine_revision` when routing it.
 - For `advance_required`, run Replay on the canonical Target. An
