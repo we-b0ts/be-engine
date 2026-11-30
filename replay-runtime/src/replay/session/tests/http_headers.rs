@@ -108,6 +108,10 @@ impl Fixture {
             let mut state = runtime.state.lock().await;
             state.active_case_id = None;
             state.native.prepare_event_session();
+            let projection = state.native.contracts.clone();
+            state
+                .native
+                .configure_event_session_request_projection(Some(projection));
             state.native.register(
                 &exchange,
                 ReplaySource::Startup,
