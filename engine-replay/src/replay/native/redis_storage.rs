@@ -119,11 +119,18 @@ impl Storage {
                 &exchange.native.endpoint,
                 change.location,
                 stamp,
-                case.and(change.argument),
+                if event_session || case.is_some() {
+                    change.argument
+                } else {
+                    None
+                },
             );
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Inventory {
     pub fn prepare_storage_delivery(
