@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     handoff::{AssignmentDetail, Task},
     print_json,
-    round::{self, EngineRetryBlocker, Recording, Repository, Round},
+    round::{self, EngineRetryBlocker, Recording, Repository, Round, RoundLocation},
 };
 
 use super::policy_review::{PendingReview, REVIEWED_POLICY_PATH};
@@ -48,10 +48,15 @@ pub(super) fn show(
             return Err(error);
         }
     };
-    let (round, needs_switch) = repo.inspect_round(id)?;
     if run_key.is_some() || attempt_id.is_some() {
-        return historical_status(&repo, round.as_ref(), id, run_key, attempt_id, pretty);
+        let location = if id.is_some() && run_key.is_some() {
+            None
+        } else {
+            repo.inspect_round_location(id)?
+        };
+        return historical_status(&repo, location.as_ref(), id, run_key, attempt_id, pretty);
     }
+    let (round, needs_switch) = repo.inspect_round(id)?;
     let detail = if with_assignments {
         AssignmentDetail::Full
     } else {
@@ -486,18 +491,18 @@ fn switch_action(id: &str) -> Value {
 
 fn historical_status(
     repo: &Repository,
-    round: Option<&Round>,
+    location: Option<&RoundLocation>,
     id: Option<&str>,
     run_key: Option<&str>,
     attempt_id: Option<Uuid>,
     pretty: bool,
 ) -> Result<()> {
     let id = id
-        .or(round.map(|round| round.recording_id.as_str()))
+        .or(location.map(|location| location.recording_id.as_str()))
         .context("specify --recording-run-id for historical status")?;
-    let key = run_key.or(round
-        .filter(|round| round.recording_id == id)
-        .map(|round| round.run_key.as_str()));
+    let key = run_key.or(location
+        .filter(|location| location.recording_id == id)
+        .map(|location| location.run_key.as_str()));
     let recording = Recording::load(&repo.root, id)?;
     let status = status_e2e_event_session(&repo.root, &recording.root, key, attempt_id)?;
     let attempt = status.attempt.as_ref();
