@@ -86,6 +86,8 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     );
 
     result.error = Some("Target request differed".into());
+    result.target_commit = Some("first-target".into());
+    let first_identity = result.identity();
     finish(&first_dir, &result)?;
     let final_status = status(None)?;
     assert_eq!(final_status.state, E2eEventSessionState::Failed);
@@ -138,8 +140,10 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
             complete: false,
         })
     );
+    assert_eq!(current.previous_attempt, Some(first_identity));
     assert_eq!(status(Some(first))?.state, E2eEventSessionState::Failed);
     assert_eq!(status(Some(first))?.previous_events, None);
+    assert_eq!(status(Some(first))?.previous_attempt, None);
     let first_evidence = || event_session_report(&target, &recording, run_key, first);
     assert_eq!(first_evidence()?, first_report);
     assert!(event_session_report(&target, &other_recording, run_key, first).is_err());
@@ -165,13 +169,15 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     result.report = third_dir.join(".active/reports/replay.json");
     result.events = Default::default();
     let running = begin(&attempts, third, &result)?;
+    let current = status(None)?;
     assert_eq!(
-        status(None)?.previous_events,
+        current.previous_events,
         Some(E2eEventSessionSequenceProgress {
             last_sequence: Some(7),
             complete: false,
         })
     );
+    assert_eq!(current.previous_attempt, None);
     result.events = E2eEventSessionProgress {
         matched: 3,
         total: Some(3),

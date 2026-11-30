@@ -511,23 +511,27 @@ fn historical_status(
 
 fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {
     let attempt = status.attempt.as_ref();
+    let progress = attempt.map(|attempt| status_progress(attempt, status, root));
     let mut fields = json!({
         "engine_revision": build_info::ENGINE_FINGERPRINT,
         "phase": attempt.map(|attempt| attempt.phase),
-        "progress": attempt.map(|attempt| status_progress(attempt, status, root)),
-        "session": attempt.map(|attempt| {
-            let mut identity = json!({"attempt_id":attempt.attempt_id});
-            if let Some(commit) = &attempt.target_commit {
-                identity["target_commit"] = json!(commit);
-            }
-            if let Some(revision) = &attempt.engine_revision {
-                identity["engine_revision"] = json!(revision);
-            }
-            identity
-        })
+        "progress": progress,
+        "session": attempt.map(E2eEventSessionResult::identity),
     });
     if let Some(failure) = attempt.and_then(failure_view) {
-        fields["failure"] = json!(failure);
+        let mut view = json!(failure);
+        if status.state == E2eEventSessionState::Failed
+            && failure.expected.is_some()
+            && let Some(seq) = failure.seq
+            && let Some(previous) = &status.previous_attempt
+            && progress
+                .as_ref()
+                .and_then(|progress| progress.previous_last_seq)
+                .is_some_and(|last| seq <= last)
+        {
+            view["previous_attempt"] = json!(previous);
+        }
+        fields["failure"] = view;
     }
     if let Some(repairs) = attempt.and_then(|attempt| attempt.events.deferred_findings.as_ref()) {
         fields["response_repairs"] = json!(repairs);
@@ -759,6 +763,40 @@ mod tests {
                 "reason":"request mismatch"})
         );
         assert_eq!(mismatch_sequence(&attempt), Some(9));
+    }
+
+    #[test]
+    fn failure_points_to_the_previous_attempt_that_reached_the_sequence() {
+        let attempt = attempt(
+            E2eEventSessionPhase::Replaying,
+            Some(json!({"reason":"request mismatch"})),
+        );
+        let baseline = json!({
+            "attempt_id":Uuid::from_u128(2).simple().to_string(),
+            "target_commit":"previous-target",
+            "engine_revision":"previous-engine"
+        });
+        let mut status = E2eEventSessionStatus {
+            state: E2eEventSessionState::Failed,
+            progress: None,
+            attempt: Some(attempt),
+            previous_events: serde_json::from_value(json!({
+                "last_sequence":11, "complete":false
+            }))
+            .unwrap(),
+            previous_attempt: serde_json::from_value(baseline.clone()).unwrap(),
+        };
+        let recording = Path::new("/recording");
+        let fields = attempt_fields(&status, recording);
+        assert_eq!(fields["failure"]["previous_attempt"], baseline);
+        assert_eq!(fields["progress"]["previous_last_seq"], 11);
+
+        status.previous_events.as_mut().unwrap().last_sequence = Some(9);
+        assert!(
+            attempt_fields(&status, recording)["failure"]
+                .get("previous_attempt")
+                .is_none()
+        );
     }
 
     #[test]

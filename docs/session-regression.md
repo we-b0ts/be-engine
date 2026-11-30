@@ -163,6 +163,11 @@ excluding readiness checks. `progress.apis` counts API labels after applying
 an exchange. An API label is verified once all its recorded primary exchanges
 are complete. An unavailable count appears as `null`.
 
+When a failure occurs within the preceding finalized attempt's reached
+sequence range, `failure.previous_attempt` gives that attempt's identity.
+Compare its Target commit and engine revision with `session`, or read its
+evidence using `status --attempt-id`.
+
 | `action.kind` | Coordinator action |
 | --- | --- |
 | `checkout_target_branch` | Check out a named branch. |

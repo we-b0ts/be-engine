@@ -70,6 +70,8 @@ Before the first attempt, `phase` and `progress` are `null`.
 the recording's final sequence. Source sequences can have gaps. A new
 attempt has `last_seq: null` before reaching its first sequence.
 `previous_last_seq` gives the preceding attempt's endpoint when available.
+If `failure.previous_attempt` is present, use its attempt ID and revisions
+to compare a previously reached sequence with the current failure.
 
 `progress.cases` gives numeric `completed` and `total` counts for ingress
 requests, excluding readiness checks. Matching a recorded cancellation counts

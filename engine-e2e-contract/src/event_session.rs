@@ -126,6 +126,25 @@ pub struct E2eEventSessionResult {
     pub report: PathBuf,
 }
 
+impl E2eEventSessionResult {
+    pub fn identity(&self) -> E2eEventSessionIdentity {
+        E2eEventSessionIdentity {
+            attempt_id: self.attempt_id.clone(),
+            target_commit: self.target_commit.clone(),
+            engine_revision: self.engine_revision.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eEventSessionIdentity {
+    pub attempt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_revision: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum E2eEventSessionState {
@@ -143,4 +162,6 @@ pub struct E2eEventSessionStatus {
     pub attempt: Option<E2eEventSessionResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_events: Option<E2eEventSessionSequenceProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_attempt: Option<E2eEventSessionIdentity>,
 }
