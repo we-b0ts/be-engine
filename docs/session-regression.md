@@ -183,8 +183,8 @@ and their connection order before changing the Target.
 | `restore_candidate` | Restore the registered Target candidate and check `status`. |
 | `dispatch_task` | Launch the role in `action.details.task` and register its actual runtime handle. |
 | `await_delivery` | Follow the registered handle, then submit the agent's artifact or report its exit. |
-| `dispatch_required` | Launch one implementer for every assignment without an `agent_handle` and report their handles. |
-| `worker_status_required` | Query the agent runtime for the registered handles and report their actual state. |
+| `dispatch_required` | Launch assignments with `worker_status: dispatch_required` and report their handles. |
+| `worker_status_required` | Query the handles with `worker_status: check_required` and report their actual state. |
 | `implementation_required` | Follow the registered implementers and submit sequence confirmations, fixes, and rule plans as they arrive. |
 | `advance_required` | Run `action.command` to start a full Replay on the selected revision. |
 | `wait_required` | Check active Replay or outstanding assignments and use `status` to follow progress. |

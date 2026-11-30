@@ -98,14 +98,16 @@ and recording or attempt context. Reuse an active worker and worktree when
 the engine adds to the same group.
 
 At `dispatch_required` in `action` or `parallel_actions`, launch assignments
-without handles in parallel. Tell the implementer
+with `worker_status: dispatch_required` in parallel. Tell the implementer
 to load the current `be-replay` skill, confirm every assigned sequence,
 implement required Target changes, and run focused tests for the changes.
 Engine `review check` and `cargo clippy` are prohibited in
 implementer assignments and follow-ups during progression. Register the
 handles returned by the runtime with
 `be-replay report --file FILE`. At `worker_status_required` in `action` or
-`parallel_actions`, query the runtime and report the observed states.
+`parallel_actions`, query handles with `worker_status: check_required` and report the observed states.
+An assignment with `worker_status: waiting_for_engine` has delivered its
+remaining sequences as engine gaps. Follow the engine action for that work.
 If it confirms a worker exited without delivering, report `state: exited`
 and resume or replace it in the same reservation.
 [Implementer receipts](session-regression.md#plan-implement-and-verify)

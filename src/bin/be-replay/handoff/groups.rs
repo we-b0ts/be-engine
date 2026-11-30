@@ -8,15 +8,13 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use traffic_e2e::{
-    E2eEventSessionResult, event_work::ApiConfirmation, repository::implementer_worktree,
-    session::RecordedApi,
-};
+use traffic_e2e::{E2eEventSessionResult, event_work::ApiConfirmation, session::RecordedApi};
 use uuid::Uuid;
 
 use super::{ApiBacklog, api_backlog, api_grouping, is_ancestor, validate_checks, validate_commit};
 
 mod gap;
+mod worker_status;
 pub(super) use gap::Gap;
 
 const WORKER_STATUS_TTL: TimeDelta = TimeDelta::hours(1);
@@ -318,23 +316,6 @@ impl Groups {
         self.active_slots().next().is_some()
     }
 
-    pub(super) fn pending_dispatch(&self) -> usize {
-        self.work
-            .values()
-            .filter_map(|group| group.assignment.as_ref())
-            .filter(|assignment| assignment.agent_handle.is_none())
-            .count()
-    }
-
-    pub(super) fn pending_worker_status(&self) -> usize {
-        let now = Utc::now();
-        self.work
-            .values()
-            .filter_map(|group| group.assignment.as_ref())
-            .filter(|assignment| assignment.needs_worker_status(now))
-            .count()
-    }
-
     pub(super) fn needs_api_dispatch(&self) -> bool {
         let now = Utc::now();
         self.work.values().any(|work| {
@@ -427,36 +408,6 @@ impl Groups {
         self.work
             .get(group)
             .is_some_and(|work| work.items.iter().any(|item| item.sequences.contains(&seq)))
-    }
-
-    pub(super) fn assignments(&self) -> Value {
-        let now = Utc::now();
-        json!(
-            self.work
-                .iter()
-                .filter_map(|(group, work)| {
-                    let assignment = work.assignment.as_ref()?;
-                    let slot = assignment.slot;
-                    let name = format!("api-implementer-{slot}");
-                    let worktree = implementer_worktree(Path::new(""), slot);
-                    let mut row = json!({
-                        "group": group, "name": name, "worktree": worktree,
-                        "assignment_id": assignment.id.simple().to_string(),
-                        "base_commit": work.base_commit,
-                        "items": work.items.iter().map(WorkItem::handoff).collect::<Vec<_>>(),
-                    });
-                    if let Some(handle) = &assignment.agent_handle {
-                        row["agent_handle"] = json!(handle);
-                        row["worker_status"] = json!(if assignment.needs_worker_status(now) {
-                            "check_required"
-                        } else {
-                            "running"
-                        });
-                    }
-                    Some(row)
-                })
-                .collect::<Vec<_>>()
-        )
     }
 
     pub(super) fn assignment_sequences(

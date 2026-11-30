@@ -94,7 +94,7 @@ fn commit(root: &Path, name: &str) -> String {
 fn assignment_id(workflow: &Workflow, group: &str) -> Uuid {
     workflow
         .groups
-        .assignments()
+        .assignments(&BTreeSet::new())
         .as_array()
         .unwrap()
         .iter()
@@ -579,11 +579,13 @@ fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
         "failed-engine"
     );
     assert!(blocked["action"]["details"].get("evidence").is_none());
+    assert!(blocked.get("parallel_actions").is_none());
+    let mut detail = json!({"action":blocked["action"]});
+    workflow.attach_handoff(&mut detail, AssignmentDetail::Full);
     assert_eq!(
-        blocked["parallel_actions"][0]["kind"],
-        "worker_status_required"
+        detail["handoff"]["assignments"][0]["worker_status"],
+        "waiting_for_engine"
     );
-    assert_eq!(blocked["parallel_actions"][0]["details"]["count"], 1);
 
     let waiting = workflow.prioritize_worker_action(
         json!({"kind":"wait_required", "query":["status"]}),

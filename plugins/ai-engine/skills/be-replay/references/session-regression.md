@@ -121,8 +121,8 @@ list when an item contains only the count.
 | `restore_candidate` | Restore the registered Target candidate and check `status` again. |
 | `dispatch_task` | Launch the role named in `action.details.task` and register the returned runtime handle. |
 | `await_delivery` | Follow the registered agent and submit its completed artifact or report its exit. |
-| `dispatch_required` | Launch every assignment without an `agent_handle` in parallel and register the handles. |
-| `worker_status_required` | Query the agent runtime for the registered handles and report their actual state. |
+| `dispatch_required` | Launch assignments with `worker_status: dispatch_required` in parallel and register the handles. |
+| `worker_status_required` | Query the handles with `worker_status: check_required` and report their actual state. |
 | `implementation_required` | Follow the registered implementers and submit sequence confirmations, fixes, and rule plans as they arrive. |
 | `advance_required` | Start a full Replay with `action.command`. |
 | `wait_required` | Follow the active Replay or outstanding assignments and refresh `status`. |
@@ -472,7 +472,8 @@ its actual method and pattern.
 Follow `dispatch_required` and `worker_status_required` in `action` or
 `parallel_actions`. The action's `details.count` gives the number of workers.
 Use `handoff.assignments` in `status --with-assignments` to identify the exact
-workers. Launch one worker per reservation without a handle and register the
+workers. An assignment marked `waiting_for_engine` has only reported engine
+gaps left. Launch one worker per `dispatch_required` assignment and register the
 actual ID returned by the runtime as `agent_handle`. Submit registrations in
 one batch or as the launches complete with
 `be-replay report --file /absolute/implementers.json`.

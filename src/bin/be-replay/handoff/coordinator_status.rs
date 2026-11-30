@@ -134,7 +134,9 @@ impl Workflow {
                 output["handoff"]["policy_findings"]["items"] = self.policy_findings_detail();
             }
             if self.groups.has_active_assignments() {
-                output["handoff"]["assignments"] = self.groups.assignments();
+                output["handoff"]["assignments"] = self
+                    .groups
+                    .assignments(&self.policy_findings.pending_sequences());
             }
             if let Some(gap) = gap {
                 output["handoff"]["engine_gap"] = json!({"evidence": gap.evidence});
@@ -159,16 +161,19 @@ impl Workflow {
     }
 
     fn worker_actions(&self) -> impl Iterator<Item = Value> {
+        let (dispatch, check) = self
+            .groups
+            .worker_action_counts(&self.policy_findings.pending_sequences());
         [
             worker_action(
                 DISPATCH,
                 "Start the unregistered implementers and report their runtime handles.",
-                self.groups.pending_dispatch(),
+                dispatch,
             ),
             worker_action(
                 CHECK_WORKERS,
                 "Check the registered implementers in the agent runtime and report their states.",
-                self.groups.pending_worker_status(),
+                check,
             ),
         ]
         .into_iter()

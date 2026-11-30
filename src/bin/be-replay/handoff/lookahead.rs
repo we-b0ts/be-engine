@@ -463,7 +463,9 @@ impl Workflow {
     }
 
     pub fn can_dispatch_lookahead(&self) -> bool {
-        self.groups.pending_dispatch() == 0 && self.groups.pending_worker_status() == 0
+        self.groups
+            .worker_action_counts(&self.policy_findings.pending_sequences())
+            == (0, 0)
     }
 
     pub fn lookahead_task_sequences(&self, run_key: &str, task_id: &str) -> Result<BTreeSet<u64>> {
