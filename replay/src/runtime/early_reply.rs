@@ -41,6 +41,12 @@ impl SequenceRuntime {
         {
             return;
         }
+        tracing::trace!(
+            head = head.sequence,
+            requested,
+            buffered = scheduler.buffered(),
+            "extend early reply Source window"
+        );
         state.early_reply_buffer_until = Some((requested, time));
         drop(state);
         self.changed

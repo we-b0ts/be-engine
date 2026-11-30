@@ -37,11 +37,25 @@ impl SequenceScheduler {
         let mut crossed = HashSet::new();
         let mut crossed_request = false;
         for offset in 0..MAX_EVENTS {
-            let entry = self.event_at(self.cursor + offset)?;
+            let Some(entry) = self.event_at(self.cursor + offset) else {
+                tracing::trace!(
+                    head = head.sequence,
+                    dependency,
+                    offset,
+                    "early reply awaits Source output"
+                );
+                return None;
+            };
             let event = entry.source;
             if event.offset_micros - head.offset_micros > MAX_SOURCE_GAP_MICROS
                 || self.event_is_gated(event.sequence)
             {
+                tracing::debug!(
+                    head = head.sequence,
+                    dependency,
+                    barrier = event.sequence,
+                    "early reply reached a time limit or event gate"
+                );
                 return None;
             }
             if event.dependency_sequence == dependency {
@@ -89,11 +103,17 @@ impl SequenceScheduler {
                     | EventKind::ResponseEndStarted
                     | EventKind::ResponseEnd
             ) {
+                tracing::debug!(head = head.sequence, dependency, barrier = event.sequence, kind = ?event.kind, "early reply reached an ordered event");
                 return None;
             }
             crossed_request |= event.kind == EventKind::Request;
             crossed.insert(event.dependency_sequence);
         }
+        tracing::debug!(
+            head = head.sequence,
+            dependency,
+            "early reply reached the event limit"
+        );
         None
     }
 

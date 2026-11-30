@@ -64,22 +64,33 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 else {
                     return Ok(None);
                 };
-                if !reply.crossed.iter().all(|&dependency| {
-                    *crossings.entry(dependency).or_insert_with(|| {
+                if let Some(dependency) = reply.crossed.iter().copied().find(|&dependency| {
+                    !*crossings.entry(dependency).or_insert_with(|| {
                         self.can_cross_dependency(dependency, context.protocol, &keys)
                     })
-                }) || self
-                    .lanes
-                    .blocker(candidate.index, |index| {
-                        let prior = &self.exchanges[index];
-                        !self
-                            .lifecycle
-                            .live_status(index, prior.status)
-                            .is_consumed()
-                            && !reply.crossed.contains(&(index as u64))
-                    })
-                    .is_some()
-                {
+                }) {
+                    tracing::debug!(
+                        head = head.sequence,
+                        candidate = candidate.index,
+                        barrier = dependency,
+                        "exact early read reached a dependency barrier"
+                    );
+                    return Ok(None);
+                }
+                if let Some(blocker) = self.lanes.blocker(candidate.index, |index| {
+                    let prior = &self.exchanges[index];
+                    !self
+                        .lifecycle
+                        .live_status(index, prior.status)
+                        .is_consumed()
+                        && !reply.crossed.contains(&(index as u64))
+                }) {
+                    tracing::debug!(
+                        head = head.sequence,
+                        candidate = candidate.index,
+                        blocker,
+                        "exact early read reached a Source lane predecessor"
+                    );
                     return Ok(None);
                 }
                 let comparison =
@@ -89,6 +100,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     || R::has_deferred_findings(prepared, &comparison)
                     || validate(candidate, &comparison).is_err()
                 {
+                    tracing::debug!(
+                        head = head.sequence,
+                        candidate = candidate.index,
+                        "exact early read failed request validation"
+                    );
                     return Ok(None);
                 }
                 let index = candidate.index;
@@ -199,6 +215,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
 
     pub fn claim_early_read(&mut self, claim: EarlyReadClaim) -> Result<ClaimTicket> {
         let exchange = &mut self.exchanges[claim.index];
+        tracing::debug!(
+            head = claim.reply.head,
+            dependency = claim.index,
+            "reserve exact early reply"
+        );
         self.lifecycle
             .claim_early_reply(claim.index, &mut exchange.status, claim.reply)
     }
