@@ -148,7 +148,7 @@ pub struct ReadQuery<'a> {
 impl ScopeHistory {
     pub fn read_links<'a>(
         &self,
-        run: &Self,
+        run: Option<&Self>,
         query: ReadQuery<'_>,
         mut source_write: impl FnMut(usize) -> Option<&'a RequestMessage>,
     ) -> Vec<ReadLink> {
@@ -172,7 +172,13 @@ impl ScopeHistory {
                 let argument = writer.argument?;
                 let writer_index = writer.stamp.index;
                 let write = source_write(writer_index)?;
-                if write.username != source.username || write.args.get(argument)? != bytes {
+                if write.username != source.username
+                    || write.args.get(argument)? != bytes
+                    || write
+                        .set_lifetime()
+                        .flatten()
+                        .is_some_and(|lifetime| !writer.stamp.within_lifetime(stamp, lifetime))
+                {
                     return None;
                 }
                 let target = match &target_slots {

@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 
 use bytes::Bytes;
+use chrono::TimeDelta;
 use serde_json::Value;
 use traffic_protocol::{connection::Operation, message::ProjectedMessage};
 
@@ -48,7 +49,8 @@ pub enum Mutation<'a> {
 
 #[derive(Clone, Copy)]
 enum DirectWrite {
-    String,
+    Set,
+    StringPairs,
     Hash,
 }
 
@@ -62,13 +64,48 @@ impl RequestMessage {
 
     fn direct_write(&self) -> Option<DirectWrite> {
         match (self.command.as_str(), self.args.len()) {
-            ("SET", 2) => Some(DirectWrite::String),
-            ("MSET", len) if len >= 2 && len.is_multiple_of(2) => Some(DirectWrite::String),
+            ("SET", len) if len >= 2 && self.set_lifetime().is_some() => Some(DirectWrite::Set),
+            ("MSET", len) if len >= 2 && len.is_multiple_of(2) => Some(DirectWrite::StringPairs),
             ("HSET" | "HMSET", len) if len >= 3 && !len.is_multiple_of(2) => {
                 Some(DirectWrite::Hash)
             }
             _ => None,
         }
+    }
+
+    /// A successful SET with these options stores its second argument. An
+    /// absolute or preserved expiration lacks a relative lifetime here.
+    fn set_lifetime(&self) -> Option<Option<TimeDelta>> {
+        if self.command != "SET" {
+            return None;
+        }
+        let mut options = self.args.get(2..)?.iter();
+        let mut lifetime = None;
+        let mut conditional = false;
+        while let Some(flag) = options.next() {
+            if flag.eq_ignore_ascii_case(b"NX") || flag.eq_ignore_ascii_case(b"XX") {
+                if conditional {
+                    return None;
+                }
+                conditional = true;
+            } else if flag.eq_ignore_ascii_case(b"EX") || flag.eq_ignore_ascii_case(b"PX") {
+                if lifetime.is_some() {
+                    return None;
+                }
+                let value = std::str::from_utf8(options.next()?).ok()?.parse().ok()?;
+                if value <= 0 {
+                    return None;
+                }
+                lifetime = Some(if flag.eq_ignore_ascii_case(b"EX") {
+                    TimeDelta::try_seconds(value)?
+                } else {
+                    TimeDelta::try_milliseconds(value)?
+                });
+            } else {
+                return None;
+            }
+        }
+        Some(lifetime)
     }
 
     pub fn storage_mutation(&self, response: &ProjectedMessage) -> Mutation<'_> {
@@ -124,8 +161,8 @@ impl RequestMessage {
                 ) {
                     return Mutation::None;
                 }
-                // Conditional SET, expiry options, and other unmodeled writes
-                // invalidate their known keys without supplying write values.
+                // Unmodeled writes invalidate their known keys without
+                // supplying write values.
                 match crate::key_slots::key_indices(&self.command, &self.args) {
                     Ok(keys) if !keys.is_empty() => {
                         Mutation::Keys(keys.into_iter().map(|key| &self.args[key]).collect())
@@ -138,7 +175,12 @@ impl RequestMessage {
 
     fn write_slots(&self, write: DirectWrite) -> Vec<WriteSlot<'_>> {
         let is_hash = matches!(write, DirectWrite::Hash);
-        let pairs = (usize::from(is_hash)..self.args.len()).step_by(2);
+        let end = if matches!(write, DirectWrite::Set) {
+            2
+        } else {
+            self.args.len()
+        };
+        let pairs = (usize::from(is_hash)..end).step_by(2);
         let repeated_positions_possible = pairs.len() > 1;
         let mut slots = Vec::with_capacity(pairs.len());
         let mut seen = HashSet::new();

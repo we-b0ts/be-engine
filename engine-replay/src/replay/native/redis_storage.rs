@@ -16,6 +16,7 @@ use traffic_replay::WaitRegistration;
 pub(super) struct Storage {
     cases: HashMap<String, CaseStorage>,
     run: ScopeHistory,
+    session_reads: HashMap<usize, Stamp>,
     delivered: delivered::State,
 }
 
@@ -81,7 +82,7 @@ impl Storage {
         }
     }
 
-    pub(super) fn register(&mut self, exchange: &Exchange, event: &Value) {
+    pub(super) fn register(&mut self, exchange: &Exchange, event: &Value, event_session: bool) {
         let Some((request, response)) = messages(exchange) else {
             return;
         };
@@ -93,7 +94,7 @@ impl Storage {
             .as_deref()
             .filter(|_| exchange.source.source == ReplaySource::Case);
         let facts = source_facts(request, response);
-        let has_read_slots = case.is_some() && facts.read_has_values;
+        let has_read_slots = (event_session || case.is_some()) && facts.read_has_values;
         if facts.effects.is_empty() && !has_read_slots {
             return;
         }
@@ -106,7 +107,12 @@ impl Storage {
                 }
                 &mut storage.history
             }
-            None => &mut self.run,
+            None => {
+                if has_read_slots {
+                    self.session_reads.insert(exchange.index, stamp);
+                }
+                &mut self.run
+            }
         };
         for change in facts.effects {
             scope.record(
@@ -145,12 +151,22 @@ impl Inventory {
         let Some(actual) = request(actual) else {
             return StorageDelivery::default();
         };
+        let is_case = exchange.source.source == ReplaySource::Case;
+        let run = &self.redis_storage.run;
+        let read = if let Some(case) = case {
+            case.reads
+                .get(&index)
+                .map(|stamp| (&case.history, Some(run), *stamp))
+        } else {
+            self.redis_storage
+                .session_reads
+                .get(&index)
+                .map(|stamp| (run, None, *stamp))
+        };
         let projection = response.projection();
-        if let Some(case) = case
-            && let Some(stamp) = case.reads.get(&index).copied()
-        {
-            let reads = case.history.read_links(
-                &self.redis_storage.run,
+        if let Some((history, inherited, stamp)) = read {
+            let reads = history.read_links(
+                inherited,
                 ReadQuery {
                     endpoint: &exchange.native.endpoint,
                     stamp,
@@ -166,12 +182,7 @@ impl Inventory {
             }
         } else {
             StorageDelivery {
-                writes: delivered_writes(
-                    source,
-                    actual,
-                    projection,
-                    exchange.source.source == ReplaySource::Case,
-                ),
+                writes: delivered_writes(source, actual, projection, self.event_session || is_case),
                 reads: Vec::new(),
             }
         }
@@ -204,6 +215,9 @@ impl Inventory {
         delivery: &StorageDelivery,
         completed_at: tokio::time::Instant,
     ) {
+        if self.event_session {
+            self.redis_storage.session_reads.remove(&index);
+        }
         if delivery.writes.is_empty() {
             return;
         }

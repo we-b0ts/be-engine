@@ -30,6 +30,11 @@ Target values are reused on reads; unknown historical inputs retain their Source
 values. Use `redis` for explicit scalar stored-value and key overrides.
 [Redis scalar formats](redis-scalar-formats.md)
 
+In a managed Source session, a Redis read reuses the value from a successfully
+delivered Target write when the recording proves the same key or field and the
+same original value. For `SET` with relative expiry, the recorded read must also
+complete within the write's lifetime. A rejected write supplies no value.
+
 Unrecognized bytes retain exact comparison. Read-only Protobuf diagnostics may
 suggest candidate repeated fields and wire-compatible types, but they do not
 establish a schema, enable a decoder or authorize reordering. Known logical

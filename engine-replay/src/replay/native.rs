@@ -161,10 +161,10 @@ impl Inventory {
     /// Select the storage path once, before loading Source dependencies.
     pub fn configure_storage_preparation(&mut self, policy: Option<&dyn policy::ValueRuleHost>) {
         let redis = self.providers.bindings().for_protocol("redis");
-        self.prepare_redis_storage = !self.event_session
-            && (!redis.request.is_empty()
-                || !redis.response.is_empty()
-                || policy.is_some_and(policy::ValueRuleHost::may_bind_native_documents));
+        self.prepare_redis_storage = self.event_session
+            || !redis.request.is_empty()
+            || !redis.response.is_empty()
+            || policy.is_some_and(policy::ValueRuleHost::may_bind_native_documents);
     }
 
     pub fn register(
@@ -443,7 +443,7 @@ impl Inventory {
         self.core.set_session_step(index, session_step);
         if self.prepare_redis_storage {
             self.redis_storage
-                .register(&self.core.exchanges[index], event);
+                .register(&self.core.exchanges[index], event, self.event_session);
         }
         self.remember_capture(source, case, capture, event, Some(index))?;
         Ok(true)
