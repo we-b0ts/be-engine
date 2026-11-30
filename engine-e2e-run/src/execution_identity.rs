@@ -31,6 +31,16 @@ pub fn repository_fingerprint(target_root: &Path) -> Result<String> {
     Ok(fingerprint)
 }
 
+/// Managed Session timer anchors are local to one sealed recording.
+pub fn session_timer_plan_fingerprint(
+    target_root: &Path,
+    recording_id: &str,
+) -> Result<Option<String>> {
+    Ok(crate::replay_timer::read_plan(target_root, recording_id)?
+        .as_deref()
+        .map(crate::replay_timer::fingerprint))
+}
+
 /// Review identity excludes traffic policy, while verification retains it.
 pub fn review_fingerprint(target_root: &Path) -> Result<String> {
     runtime_inputs_fingerprint(target_root, repository_files_hash(target_root, true)?)

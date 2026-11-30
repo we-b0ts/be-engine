@@ -224,6 +224,7 @@ impl ReplayEvent {
 pub struct ReplayEvents {
     input: BufReader<Box<dyn Read + Send>>,
     segments: SegmentWindow,
+    run_id: String,
     recording_id: Uuid,
     source_python_hash_seed: Option<u32>,
     first_sequence: u64,
@@ -235,6 +236,10 @@ pub struct ReplayEvents {
 }
 
 impl ReplayEvents {
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
     pub fn source_python_hash_seed(&self) -> Option<u32> {
         self.source_python_hash_seed
     }
@@ -273,6 +278,7 @@ fn open(
     Ok(ReplayEvents {
         input: BufReader::new(input),
         segments: open_segments(root).with_seal(&manifest),
+        run_id: manifest.run_id,
         recording_id: manifest.run_epoch,
         source_python_hash_seed: manifest.source_python_hash_seed,
         first_sequence: 0,

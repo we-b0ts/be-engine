@@ -57,7 +57,11 @@ impl Workflow {
         mut action: Value,
         state: E2eEventSessionState,
     ) -> Value {
-        if action["details"]["reason"] == "engine_changed" && self.groups.needs_api_dispatch() {
+        if matches!(
+            action["details"]["reason"].as_str(),
+            Some("engine_changed" | "timer_plan_changed")
+        ) && self.groups.needs_api_dispatch()
+        {
             action = self
                 .first_run_action()
                 .unwrap_or_else(|| self.implementation_action());

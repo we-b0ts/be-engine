@@ -87,16 +87,18 @@ traffic-e2e replay --no-intercept --stream-timing fast \
   --timer-plan timers.json --timer-socket /tmp/replay-run/timers.sock CASE_DIR
 ```
 
-For managed fast Replay, set `TRAFFIC_E2E_REPLAY_TIMER_PLAN` to the plan path
-before starting the attempt and build the Replay Target with the socket
-variable above. The runner resolves relative paths against the
-Target root, includes the plan bytes in the Replay identity, and freezes the
-plan at launch. It mounts only the dedicated timer socket into the Target
-container and sets `BRZ_REPLAY_TIMER_SOCKET` there. Keep the same plan bytes
-available when verifying the attempt's identity.
+For a managed Session, save the plan in
+`.traffic-e2e/local/timer-plan-<recording-id>.json` under the Target root.
+`be-replay run` selects the active recording's plan. To supply a different
+file, set `TRAFFIC_E2E_REPLAY_TIMER_PLAN` to an absolute path or a path relative
+to the Target root. The runner freezes the selected bytes, records their SHA-256
+fingerprint and mounts the dedicated timer socket into the Target container
+as `BRZ_REPLAY_TIMER_SOCKET`. When a failed sequence has a reported engine
+gap, a change to the plan allows Replay to verify the gap on the same engine
+and Target code. A passing attempt also requires the same plan at delivery.
 
-Session Replay uses fast timing with zero recorded intervals. For a managed
-Session set the same plan environment variable and run `be-replay run`. Direct Session Replay uses `traffic-e2e replay --session-events` with
+Session Replay uses fast timing with zero recorded intervals.
+Direct Session Replay uses `traffic-e2e replay --session-events` with
 `--timer-plan` and `--timer-socket`. A Session plan uses `cases.session` for
 the scope. See [Source session regression](session-regression.md).
 

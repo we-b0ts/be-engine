@@ -109,6 +109,8 @@ pub struct E2eEventSessionResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_inputs: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_plan_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_image_id: Option<String>,

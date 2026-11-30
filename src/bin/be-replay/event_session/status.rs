@@ -243,13 +243,25 @@ pub(super) fn attempt_action(
                         return Ok(delegated_action(round, task, state_label));
                     }
                     let mut repair = round.workflow.repair_action(owner);
-                    if repair["details"]["reason"] == "reported_engine_gap"
-                        && repair["details"]["seq"].as_u64() == Some(seq)
-                        && let Some(revision) = last.engine_revision.as_deref()
-                    {
+                    let frontier_gap = repair["details"]["reason"] == "reported_engine_gap"
+                        && repair["details"]["seq"].as_u64() == Some(seq);
+                    if frontier_gap && let Some(revision) = last.engine_revision.as_deref() {
                         repair["details"]["reported_engine_revision"] = json!(revision);
                     }
-                    if repair["kind"] == "engine_update_required"
+                    if frontier_gap
+                        && !round.workflow.window_changes_ready()
+                        && timer_plan_changed(repo, round, last)?
+                        && let Some(commit) = last.target_commit.as_deref()
+                        && execution_identity::configuration_only_between(
+                            &repo.root, commit, &repo.head,
+                        )?
+                    {
+                        json!({
+                            "kind":"advance_required", "command":["run"],
+                            "summary":"Verify the reported gap with the changed recording timer plan.",
+                            "details":{"reason":"timer_plan_changed","seq":seq,"target_commit":repo.head}
+                        })
+                    } else if repair["kind"] == "engine_update_required"
                         && repair["details"]["reported_engine_revision"]
                             .as_str()
                             .or(last.engine_revision.as_deref())
@@ -291,6 +303,7 @@ pub(super) fn attempt_action(
             } else if let Some(blocker) = round.workflow.policy_engine_revision_blocker() {
                 blocker
             } else if !same_reviewed_candidate(repo, last)?
+                || timer_plan_changed(repo, round, last)?
                 || !last.target_inputs.as_deref().is_some_and(|inputs| {
                     execution_identity::repository_fingerprint(&repo.root)
                         .is_ok_and(|current| current == inputs)
@@ -408,6 +421,17 @@ fn same_reviewed_candidate(repo: &Repository, attempt: &E2eEventSessionResult) -
         return Ok(false);
     };
     execution_identity::reviewed_policy_only_between(&repo.root, commit, &repo.head)
+}
+
+fn timer_plan_changed(
+    repo: &Repository,
+    round: &Round,
+    attempt: &E2eEventSessionResult,
+) -> Result<bool> {
+    Ok(
+        execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?
+            != attempt.timer_plan_fingerprint,
+    )
 }
 
 fn delegated_action(round: &Round, task: Task, state: Value) -> AttemptAction {
@@ -743,6 +767,7 @@ mod tests {
             recording_root: "/recording".into(),
             target_commit: None,
             target_inputs: None,
+            timer_plan_fingerprint: None,
             engine_revision: None,
             target_image_id: None,
             passed: false,

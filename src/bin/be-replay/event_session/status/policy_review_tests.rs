@@ -148,6 +148,43 @@ fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
 }
 
 #[test]
+fn changed_timer_plan_retries_a_reported_gap_once_on_the_same_candidate() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (mut repo, mut round, mut attempt) = fixture(target.path(), false);
+    attempt.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    round.workflow = serde_json::from_value(json!({
+        "failure":{"attempt_id":attempt.attempt_id,"seq":10},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{"required":[10]}},
+        "owners":{"10":{"group":"startup","scope":"startup","seq":10}},
+        "groups":{"gaps":[{"gap":{"group":"startup","assignment_id":Uuid::nil().simple(),
+            "sequences":[10],"evidence":"Recorded probe missed its timer anchor."}}]}
+    }))?;
+    let next = |repo: &Repository, attempt: &E2eEventSessionResult| {
+        action(repo, &round, E2eEventSessionState::Failed, attempt).output
+    };
+    assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    let local = repo.root.join(".traffic-e2e/local");
+    fs::write(local.join("timer-plan-other.json"), b"{}")?;
+    assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    fs::write(local.join("timer-plan-recording.json"), br#"{"cases":{}}"#)?;
+    assert_eq!(
+        next(&repo, &attempt)["details"]["reason"],
+        "timer_plan_changed"
+    );
+    let initial_head = repo.head.clone();
+    fs::write(repo.root.join("target.rs"), "fn change() {}")?;
+    git(&repo.root, &["add", "target.rs"]);
+    git(&repo.root, &["commit", "-qm", "new Target code"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    repo.head = initial_head;
+    attempt.timer_plan_fingerprint =
+        execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?;
+    assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    Ok(())
+}
+
+#[test]
 fn legacy_early_request_timeout_retries_when_the_frontier_was_a_push() {
     let target = tempfile::tempdir().unwrap();
     let (repo, round, mut attempt) = fixture(target.path(), false);

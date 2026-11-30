@@ -2,6 +2,27 @@ use super::*;
 use std::os::unix::net::UnixListener;
 
 #[test]
+fn session_plan_uses_only_its_recording_and_preserves_explicit_overrides() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let local = root.join(".traffic-e2e/local");
+    fs::create_dir_all(&local)?;
+    fs::write(local.join("timer-plan-first.json"), b"one")?;
+    fs::write(root.join("override.json"), b"two")?;
+
+    assert_eq!(resolve_plan(root, "first", None)?, Some(b"one".to_vec()));
+    assert_eq!(resolve_plan(root, "second", None)?, None);
+    assert_eq!(resolve_plan(root, "../first", None)?, None);
+    assert_eq!(
+        resolve_plan(root, "first", Some(OsStr::new("override.json")))?,
+        Some(b"two".to_vec())
+    );
+    assert!(resolve_plan(root, "first", Some(OsStr::new("missing"))).is_err());
+    assert!(resolve_plan(root, "first", Some(OsStr::new(""))).is_err());
+    Ok(())
+}
+
+#[test]
 fn stages_a_private_plan_and_shares_only_the_timer_socket_with_target() {
     let plan = br#"{"cases":{"case":[]}}"#;
     let staged = ManagedTimer::stage(plan).unwrap();

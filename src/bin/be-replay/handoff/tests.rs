@@ -13,6 +13,7 @@ fn failed_attempt(id: u128, base: &str) -> E2eEventSessionResult {
         recording_root: "fixture".into(),
         target_commit: Some(base.to_owned()),
         target_inputs: None,
+        timer_plan_fingerprint: None,
         engine_revision: None,
         target_image_id: None,
         passed: false,

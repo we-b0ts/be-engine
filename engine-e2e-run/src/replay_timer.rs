@@ -1,12 +1,12 @@
 //! Freeze the managed Replay timer plan and isolate its Target-only socket.
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-
-use crate::replay::ReplayStreamTiming;
+use sha2::{Digest, Sha256};
 
 const PLAN_ENV: &str = "TRAFFIC_E2E_REPLAY_TIMER_PLAN";
 const MAX_PLAN_BYTES: usize = 1_048_576;
@@ -19,21 +19,37 @@ const MOUNTED_SOCKET_MODE: u32 = 0o622;
 pub(crate) const TARGET_SOCKET: &str = "/traffic-e2e/replay/timer.sock";
 pub(crate) const TARGET_SOCKET_ENV: &str = "BRZ_REPLAY_TIMER_SOCKET";
 
-pub(crate) fn read_plan(
+pub(crate) fn read_plan(root: &Path, recording_id: &str) -> Result<Option<Vec<u8>>> {
+    resolve_plan(root, recording_id, std::env::var_os(PLAN_ENV).as_deref())
+}
+
+fn resolve_plan(
     root: &Path,
-    timing: Option<ReplayStreamTiming>,
+    recording_id: &str,
+    explicit: Option<&OsStr>,
 ) -> Result<Option<Vec<u8>>> {
-    if timing != Some(ReplayStreamTiming::Fast) {
-        return Ok(None);
-    }
-    std::env::var_os(PLAN_ENV)
-        .map(|path| {
-            ensure!(!path.is_empty(), "{PLAN_ENV} is empty");
-            let path = root.join(path);
-            read_plan_file(&path)
-                .with_context(|| format!("read Replay timer plan {}", path.display()))
-        })
-        .transpose()
+    let path = if let Some(path) = explicit {
+        ensure!(!path.is_empty(), "{PLAN_ENV} is empty");
+        root.join(path)
+    } else {
+        if Path::new(recording_id).file_name() != Some(OsStr::new(recording_id)) {
+            return Ok(None);
+        }
+        let path = root
+            .join(".traffic-e2e/local")
+            .join(format!("timer-plan-{recording_id}.json"));
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        path
+    };
+    read_plan_file(&path)
+        .with_context(|| format!("read Replay timer plan {}", path.display()))
+        .map(Some)
+}
+
+pub(crate) fn fingerprint(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 fn read_plan_file(path: &Path) -> Result<Vec<u8>> {

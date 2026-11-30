@@ -23,6 +23,7 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     let mut result = E2eEventSessionResult {
         target_commit: None,
         target_inputs: None,
+        timer_plan_fingerprint: None,
         engine_revision: None,
         target_image_id: None,
         run_key: run_key.into(),

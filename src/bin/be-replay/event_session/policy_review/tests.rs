@@ -27,6 +27,7 @@ impl Fixture {
             recording_root: target.path().join("recording"),
             target_commit: None,
             target_inputs: None,
+            timer_plan_fingerprint: None,
             engine_revision: None,
             target_image_id: None,
             passed: false,

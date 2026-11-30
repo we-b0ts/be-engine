@@ -85,6 +85,7 @@ pub async fn run_e2e_event_session_with_apis(
         recording_root: layout.case_source.clone(),
         target_commit: options.expected_target_commit,
         target_inputs,
+        timer_plan_fingerprint: None,
         engine_revision: Some(crate::build_info::ENGINE_FINGERPRINT.to_owned()),
         target_image_id: None,
         passed: false,
@@ -188,7 +189,8 @@ async fn run(
     apis: &mut ApiProgress,
 ) -> Result<()> {
     state.source_python_hash_seed = tape.source_python_hash_seed();
-    let plan = replay_timer::read_plan(&layout.target_root, config.replay_stream_timing)?;
+    let plan = replay_timer::read_plan(&layout.target_root, tape.run_id())?;
+    result.timer_plan_fingerprint = plan.as_deref().map(replay_timer::fingerprint);
     let timer = plan.as_deref().map(ManagedTimer::stage).transpose()?;
     let mut replay = runtime::spawn_event_replay(config, layout, &state, timer.as_ref())?;
     state.replay_pid = replay.id();
