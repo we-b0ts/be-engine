@@ -35,6 +35,9 @@ use crate::{
     rules::{ExactRules, RuleRuntime},
 };
 
+mod early_read;
+pub use early_read::EarlyReadClaim;
+
 #[derive(Debug, Clone)]
 pub struct SourceContext {
     pub source: ReplaySource,

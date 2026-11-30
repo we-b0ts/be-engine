@@ -210,6 +210,27 @@ impl Lifecycle {
             return None;
         }
         let sequence = self.sequence.claim(index).ok()?;
+        Some(self.register_claim(index, status, kind, sequence))
+    }
+
+    pub(crate) fn claim_early_reply(
+        &mut self,
+        index: usize,
+        status: &mut ReplayExchangeStatus,
+        reply: crate::early_reply::EarlyReply,
+    ) -> anyhow::Result<ClaimTicket> {
+        anyhow::ensure!(status.is_available(), "early read is already claimed");
+        let sequence = self.sequence.claim_early_reply(reply)?;
+        Ok(self.register_claim(index, status, ClaimKind::Response, Some(sequence)))
+    }
+
+    fn register_claim(
+        &mut self,
+        index: usize,
+        status: &mut ReplayExchangeStatus,
+        kind: ClaimKind,
+        sequence: Option<crate::SequenceClaim>,
+    ) -> ClaimTicket {
         let slot = self.slots.entry(index).or_default();
         slot.generation = slot
             .generation
@@ -236,7 +257,7 @@ impl Lifecycle {
         ticket._owner = Some(Arc::new(ClaimOwner {
             ticket: ticket.observer(),
         }));
-        Some(ticket)
+        ticket
     }
     fn current(&self, ticket: &ClaimTicket) -> bool {
         self.slots.get(&ticket.index).is_some_and(|slot| {

@@ -4,7 +4,10 @@ use std::collections::HashSet;
 use bytes::Bytes;
 use chrono::TimeDelta;
 use serde_json::Value;
-use traffic_protocol::{connection::Operation, message::ProjectedMessage};
+use traffic_protocol::{
+    connection::Operation,
+    message::{ProjectedMessage, ReplayReadKeys},
+};
 
 use crate::message::RequestMessage;
 
@@ -60,6 +63,18 @@ impl RequestMessage {
             self.command.as_str(),
             "GET" | "MGET" | "HGET" | "HMGET" | "HGETALL"
         )
+    }
+
+    pub(crate) fn independent_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
+        let keys = match (self.command.as_str(), self.args.len()) {
+            ("GET" | "HGETALL", 1) | ("HGET", 2) | ("HMGET", 2..) => &self.args[..1],
+            ("MGET", 1..=16) => &self.args,
+            _ => return None,
+        };
+        Some(ReplayReadKeys {
+            namespace: self.database.try_into().ok()?,
+            keys,
+        })
     }
 
     fn direct_write(&self) -> Option<DirectWrite> {

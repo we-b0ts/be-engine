@@ -1,0 +1,308 @@
+use super::*;
+use anyhow::Result;
+use serde_json::json;
+use traffic_model::{
+    attribution::DependencyOwner,
+    recording::{CaptureMetadata, CapturePhase, ProtocolRef},
+};
+use traffic_replay::{
+    EventKind, ReplaySource, SequenceBinding, SequenceRuntime, SourceEvent, StreamEvent,
+};
+
+use crate::replay::{
+    ReplayProtocol, ReplayStreamTiming, ReplayTarget, session::Session, test_support::serve_native,
+};
+
+const FIRST: &[u8] = b"$1\r\na\r\n";
+const SECOND: &[u8] = b"$1\r\nb\r\n";
+const CONFIRMED: &[u8] = b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n";
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    runtime: ReplayRuntime,
+    timeline: std::sync::Arc<SequenceRuntime>,
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let case = root.join("case");
+        std::fs::create_dir(&case)?;
+        std::fs::write(case.join("dependencies.jsonl"), "")?;
+        super::super::write_test_recording_network_manifest(root);
+        let address = "127.0.0.1:0".parse()?;
+        let runtime = ReplayRuntime::load(
+            MysqlReplayConfig {
+                case_dir: root.into(),
+                selected_case_ids: Vec::new(),
+                dns_listen: address,
+                tcp_listen: address,
+                fake_cidr: "198.18.0.0/15".into(),
+                report_path: None,
+                session_path: None,
+                control_socket_path: None,
+                ca_cert_path: Some(root.join("ca.pem")),
+                ca_key_path: Some(root.join("ca-key.pem")),
+                policy_path: None,
+                http_ignore_query_params: Vec::new(),
+                process_owned_dependencies: Vec::new(),
+                allowed_unused_http: None,
+            },
+            address,
+            address,
+        )
+        .await?;
+        let timeline = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        Ok(Self {
+            directory,
+            runtime,
+            timeline,
+        })
+    }
+
+    async fn install(&self, records: Vec<(Value, ProtocolRef, EventKind)>) -> Result<()> {
+        let mut state = self.runtime.state.lock().await;
+        state.active_case_id = None;
+        state.stream_timing = Some(ReplayStreamTiming::Fast);
+        state.native.prepare_event_session();
+        let contracts = state.native.contracts.clone();
+        state.native.configure_streaming_contracts(contracts)?;
+        state.native.core.enable_streaming()?;
+        state.native.configure_session_identities(records.len())?;
+        let epoch = Uuid::new_v4();
+        let started_at = chrono::Utc::now();
+        let secrets =
+            traffic_engine_replay::request_headers::SourceSecrets::new(self.directory.path());
+        let mut stream = Vec::new();
+        for (ordinal, (mut record, reference, kind)) in records.into_iter().enumerate() {
+            let sequence = (ordinal * 3 + 1) as u64;
+            record["timestamp"] = json!(started_at);
+            record["capture"] = serde_json::to_value(CaptureMetadata {
+                transformations: Vec::new(),
+                exchange_id: Uuid::new_v4(),
+                sequence,
+                process_epoch: epoch,
+                phase: CapturePhase::Runtime,
+                observed_case: None,
+                admitted_case: None,
+                started_at,
+                protocol_ref: reference,
+                attribution: DependencyOwner::Startup {
+                    process_epoch: epoch,
+                    initialization_unit: "redis-fixture".into(),
+                },
+                matched_rule_id: None,
+                matched_rule_ids: Vec::new(),
+                effect_index: 0,
+                semantic_required: true,
+            })?;
+            state.native.register(
+                &record,
+                ReplaySource::Startup,
+                None,
+                ordinal,
+                &mut Default::default(),
+                &secrets,
+            )?;
+            stream.extend([
+                event(sequence, sequence, kind, None),
+                event(sequence + 1, sequence, EventKind::ResponseEndStarted, None),
+                event(
+                    sequence + 2,
+                    sequence,
+                    EventKind::ResponseEnd,
+                    Some(sequence + 1),
+                ),
+            ]);
+        }
+        state.native.core.seal();
+        self.timeline.push_stream(stream, true)?;
+        state
+            .native
+            .core
+            .lifecycle
+            .sequence
+            .attach_run(SequenceBinding::streaming_session(self.timeline.clone()));
+        state.session_events = Some(Session::new(self.timeline.clone(), Duration::from_secs(2)));
+        Ok(())
+    }
+
+    async fn connect(&self) -> Result<(TcpStream, tokio::task::JoinHandle<Result<()>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = TcpStream::connect(listener.local_addr()?).await?;
+        let (server, _) = listener.accept().await?;
+        let target = ReplayTarget {
+            host: "redis.internal".into(),
+            port: 6379,
+            fake_ip: "198.18.0.1".parse()?,
+            protocol: ReplayProtocol::new(traffic_protocol::ProtocolId::new("redis")),
+        };
+        let serving = tokio::spawn(serve_native(server, target, self.runtime.state.clone()));
+        Ok((client, serving))
+    }
+}
+
+fn event(
+    sequence: u64,
+    dependency_sequence: u64,
+    kind: EventKind,
+    receipt_start: Option<u64>,
+) -> StreamEvent {
+    StreamEvent {
+        source: SourceEvent {
+            sequence,
+            dependency_sequence,
+            kind,
+            offset_micros: sequence,
+        },
+        receipt_start,
+    }
+}
+
+fn exchange(
+    lane: Uuid,
+    command: &str,
+    args: &[&str],
+    reply: &[u8],
+    kind: &str,
+) -> (Value, ProtocolRef, EventKind) {
+    let mut record = redis_dependency(lane, 1, args[0], reply);
+    record["command"] = json!(command);
+    record["args"] = json!(
+        args.iter()
+            .map(|arg| capture_json(arg.as_bytes()))
+            .collect::<Vec<_>>()
+    );
+    record["response_kind"] = json!(kind);
+    (
+        record,
+        ProtocolRef::connection("redis", lane, 1),
+        EventKind::Request,
+    )
+}
+
+async fn receive(client: &mut TcpStream, expected: &[u8]) -> Result<()> {
+    let mut frame = vec![0; expected.len()];
+    tokio::time::timeout(Duration::from_secs(1), client.read_exact(&mut frame)).await??;
+    assert_eq!(frame, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_pipelined_connection_replays_two_source_lanes_across_a_pubsub_push() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let subscriber = Uuid::new_v4();
+    let notification = traffic_protocol_redis::encode_array(&[b"message", b"events", b"hello"]);
+    let notification_id = Uuid::new_v4();
+    let notification_ref = ProtocolRef::new(
+        "redis",
+        json!({
+            "exchange_id": notification_id,
+            "after": ProtocolRef::connection("redis", subscriber, 1),
+        }),
+    )?;
+    fixture
+        .install(vec![
+            exchange(subscriber, "SUBSCRIBE", &["events"], CONFIRMED, "array"),
+            exchange(
+                Uuid::new_v4(),
+                "GET",
+                &["lease:first"],
+                FIRST,
+                "bulk_string",
+            ),
+            (
+                json!({
+                    "id": notification_id, "event_type": "redis_pub_sub_push",
+                    "connection_id": subscriber, "subscription_sequence": 1,
+                    "target_host": "redis.internal", "target_port": 6379,
+                    "database": 0, "duration_ms": 0, "notification_kind": "message",
+                    "replay_safe": true, "response": capture_json(&notification),
+                }),
+                notification_ref,
+                EventKind::Message,
+            ),
+            exchange(
+                Uuid::new_v4(),
+                "GET",
+                &["lease:second"],
+                SECOND,
+                "bulk_string",
+            ),
+        ])
+        .await?;
+    let (mut subscriber, subscription) = fixture.connect().await?;
+    request(&mut subscriber, &["SUBSCRIBE", "events"], CONFIRMED).await;
+    let (mut pooled, serving) = fixture.connect().await?;
+    let pipeline = [
+        traffic_protocol_redis::encode_array(&[b"GET", b"lease:second"]),
+        traffic_protocol_redis::encode_array(&[b"GET", b"lease:first"]),
+    ]
+    .concat();
+    pooled.write_all(&pipeline).await?;
+    receive(&mut pooled, SECOND).await?;
+    receive(&mut pooled, FIRST).await?;
+    receive(&mut subscriber, &notification).await?;
+    if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
+        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    }
+    assert!(fixture.timeline.complete());
+    drop(pooled);
+    drop(subscriber);
+    serving.await??;
+    subscription.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_exact_read_waits_at_a_source_write_barrier() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![
+            exchange(
+                Uuid::new_v4(),
+                "GET",
+                &["lease:first"],
+                FIRST,
+                "bulk_string",
+            ),
+            exchange(
+                Uuid::new_v4(),
+                "SET",
+                &["lease:second", "b"],
+                b"+OK\r\n",
+                "simple_string",
+            ),
+            exchange(
+                Uuid::new_v4(),
+                "GET",
+                &["lease:second"],
+                SECOND,
+                "bulk_string",
+            ),
+        ])
+        .await?;
+    let (mut early, early_serving) = fixture.connect().await?;
+    early
+        .write_all(&traffic_protocol_redis::encode_array(&[
+            b"GET",
+            b"lease:second",
+        ]))
+        .await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), early.read_u8())
+            .await
+            .is_err()
+    );
+    let (mut regular, regular_serving) = fixture.connect().await?;
+    request(&mut regular, &["GET", "lease:first"], FIRST).await;
+    request(&mut regular, &["SET", "lease:second", "b"], b"+OK\r\n").await;
+    receive(&mut early, SECOND).await?;
+    drop(early);
+    drop(regular);
+    early_serving.await??;
+    regular_serving.await??;
+    assert!(fixture.timeline.complete());
+    Ok(())
+}

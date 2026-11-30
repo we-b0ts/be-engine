@@ -6,7 +6,7 @@ use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use traffic_protocol::message::{
-    CacheKeySlot, MessageEncoder, ProjectedMessage, ProjectedValue, ProtocolMessage,
+    CacheKeySlot, MessageEncoder, ProjectedMessage, ProjectedValue, ProtocolMessage, ReplayReadKeys,
 };
 
 mod response;
@@ -47,6 +47,10 @@ impl ProtocolMessage for RequestMessage {
                 .map(|(index, value)| (location(index), ProjectedValue::bytes(value.clone())))
                 .collect(),
         })
+    }
+
+    fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
+        self.independent_read_keys()
     }
 
     fn document_slots(&self) -> Result<Option<Vec<String>>> {

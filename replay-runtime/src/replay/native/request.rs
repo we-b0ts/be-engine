@@ -5,7 +5,7 @@ use traffic_engine_replay::{
     value_extensions::ValueRules,
 };
 use traffic_protocol::connection::{ReplaySessionStep, RequestSession};
-use traffic_replay::exchange::{MatchContext, Selection};
+use traffic_replay::exchange::{MatchContext, PreparedExchange, Selection};
 
 fn match_context<'a>(
     request: &'a Request,
@@ -134,25 +134,28 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         }
         let native = &state.native;
         let diagnostics = std::cell::RefCell::new(diagnosis::CandidateDiagnostics::default());
+        let clocks = |exchange: &PreparedExchange<ValueRules>| {
+            native.clocks(exchange.index, self.observed, false)
+        };
+        let validate = |exchange: &PreparedExchange<ValueRules>, comparison: &_| {
+            anyhow::ensure!(
+                self.session_owner.as_ref().is_none_or(|owner| {
+                    owner.scope == exchange.source.source && owner.case == exchange.source.case_id
+                }),
+                "native transaction continuation has a different Source owner"
+            );
+            identity(
+                native.contracts.as_ref(),
+                native,
+                exchange.index,
+                comparison,
+            )
+            .map(|_| ())
+        };
         let selected = native.core.select_observed(
             match_context(self, native, observation.case.as_deref()),
-            |exchange| native.clocks(exchange.index, self.observed, false),
-            |exchange, comparison| {
-                anyhow::ensure!(
-                    self.session_owner.as_ref().is_none_or(|owner| {
-                        owner.scope == exchange.source.source
-                            && owner.case == exchange.source.case_id
-                    }),
-                    "native transaction continuation has a different Source owner"
-                );
-                identity(
-                    native.contracts.as_ref(),
-                    native,
-                    exchange.index,
-                    comparison,
-                )
-                .map(|_| ())
-            },
+            clocks,
+            validate,
             |exchange, comparison| {
                 diagnostics
                     .borrow_mut()
@@ -162,8 +165,18 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         );
         self.diagnostics = diagnostics.into_inner();
         let selected = selected?;
-        let mut selected = match selected {
-            Selection::Matched(selected) => selected,
+        let missing = || Rejected {
+            reason: if state.session_events.is_some() {
+                "no recorded native request matched the expected Source session event"
+            } else {
+                "no recorded native request matched the active Source scope"
+            }
+            .into(),
+            blocker: None,
+            kind: RejectionKind::NoMatch,
+        };
+        let (mut selected, early) = match selected {
+            Selection::Matched(selected) => (*selected, None),
             Selection::LaneBlocked { blocker, .. } => {
                 return Err(Rejected {
                     reason: "recorded native connection predecessor has not reached its required barrier"
@@ -195,16 +208,26 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                         kind: RejectionKind::LocalControl,
                     });
                 }
-                return Err(Rejected {
-                    reason: if state.session_events.is_some() {
-                        "no recorded native request matched the expected Source session event"
-                    } else {
-                        "no recorded native request matched the active Source scope"
-                    }
-                    .into(),
-                    blocker: None,
-                    kind: RejectionKind::NoMatch,
+                let early = state.session_events.as_ref().and_then(|session| {
+                    (self.admission == RequestAdmission::Required)
+                        .then(|| session.runtime.expected())
+                        .flatten()
                 });
+                let found = early
+                    .map(|head| {
+                        native.core.select_early_read(
+                            head,
+                            match_context(self, native, observation.case.as_deref()),
+                            clocks,
+                            validate,
+                        )
+                    })
+                    .transpose()?
+                    .flatten();
+                let Some((selected, claim)) = found else {
+                    return Err(missing());
+                };
+                (selected, Some(claim))
             }
             Selection::SessionUnverified => {
                 return Err(Rejected {
@@ -241,9 +264,17 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let delay = native.core.exchanges[index].native.response_delay;
         let run_owned = native.core.exchanges[index].source.source.is_run_owned();
         let storage = native.prepare_storage_delivery(index, self.message.as_ref());
-        let ticket = match self.session {
-            Some(owner) => state.native.core.claim_bound(index, owner)?,
-            None => state.native.core.claim(index)?,
+        if early.is_some()
+            && !native
+                .wait_for_storage_delivery(&storage)
+                .is_ok_and(|wait| wait.is_none())
+        {
+            return Err(missing());
+        }
+        let ticket = match (early, self.session) {
+            (Some(claim), _) => state.native.core.claim_early_read(claim)?,
+            (None, Some(owner)) => state.native.core.claim_bound(index, owner)?,
+            (None, None) => state.native.core.claim(index)?,
         };
         if let Err(error) = state
             .native

@@ -75,6 +75,8 @@ pub enum RecordedInput {
     Emission {
         after: ProtocolRef,
         offset: std::time::Duration,
+        /// A push that leaves the dependency's storage and command state unchanged.
+        allows_independent_reads: bool,
     },
 }
 impl RecordedExchange {

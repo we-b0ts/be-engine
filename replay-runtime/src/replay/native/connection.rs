@@ -388,8 +388,11 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                         ensure!(!runtime.failed(), "Replay sequence was aborted");
                     }
                     if let Some(index) = selected {
-                        let traffic_protocol::connection::RecordedInput::Emission { after, offset } =
-                            &state.native.core.exchanges[index].native.input
+                        let traffic_protocol::connection::RecordedInput::Emission {
+                            after,
+                            offset,
+                            ..
+                        } = &state.native.core.exchanges[index].native.input
                         else {
                             unreachable!("native emission")
                         };

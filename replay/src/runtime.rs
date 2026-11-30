@@ -9,6 +9,7 @@ use tokio::{
     time::{Duration, Instant},
 };
 
+mod early_reply;
 mod frontier;
 pub use frontier::FrontierWait;
 use frontier::FrontierWaiters;
@@ -559,6 +560,7 @@ enum Delivery {
         ticket: DeliveryTicket,
         source: SourceEvent,
         after_target_exit: bool,
+        not_before: Option<Instant>,
     },
     TerminalPublished(DeliveryTicket),
     Finished,
@@ -702,11 +704,16 @@ impl SequenceClaim {
                         && !matches!(*delivery, Delivery::Finished | Delivery::Failed),
                     "sequence delivery is already finished or failed"
                 );
-                if let Delivery::Reserved { source, .. } = *delivery
+                if let Delivery::Reserved {
+                    source, not_before, ..
+                } = *delivery
                     && !(after_headers && source.kind == EventKind::ResponseHeaders)
                     && Some(source.sequence) != after
                 {
-                    return Ok(());
+                    due = not_before.filter(|due| *due > Instant::now());
+                    if due.is_none() {
+                        return Ok(());
+                    }
                 }
                 let waiting_for_headers = after_headers
                     && state
@@ -728,6 +735,7 @@ impl SequenceClaim {
                                 ticket,
                                 source,
                                 after_target_exit: state.target_exited,
+                                not_before: None,
                             };
                             let progressed = state.scheduler.previous() != previous;
                             if progressed && self.0.runtime.tracks_progress() {

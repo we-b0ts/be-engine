@@ -132,6 +132,26 @@ impl SequenceBinding {
             .is_some_and(|(_, runtime)| runtime.is_streaming())
     }
 
+    pub(crate) fn plan_early_reply(
+        &self,
+        dependency: u64,
+        can_cross: impl FnMut(crate::SourceEvent) -> bool,
+    ) -> Option<crate::early_reply::EarlyReply> {
+        self.session_run()?
+            .1
+            .plan_early_reply(dependency, can_cross)
+    }
+
+    pub(crate) fn claim_early_reply(
+        &self,
+        reply: crate::early_reply::EarlyReply,
+    ) -> Result<SequenceClaim> {
+        let (run, _) = self
+            .session_run()
+            .context("early reply has no live Session")?;
+        run.runtimes[0].claim_early_reply(reply)
+    }
+
     fn position(&self, runtime: &SequenceRuntime, dependency: u64) -> Option<usize> {
         if runtime.is_streaming() {
             usize::try_from(dependency).ok()

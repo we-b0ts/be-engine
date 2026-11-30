@@ -105,6 +105,7 @@ pub(super) fn describe(
         input: RecordedInput::Emission {
             after,
             offset: Duration::from_millis(push.duration_ms),
+            allows_independent_reads: true,
         },
         response,
     })

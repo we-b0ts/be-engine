@@ -37,6 +37,7 @@ pub use runtime::{
 mod stream;
 pub use stream::StreamEvent;
 use stream::StreamWindow;
+mod early_reply;
 mod ingress;
 pub use ingress::AdmissionQueue;
 
@@ -298,6 +299,7 @@ pub struct SequenceScheduler {
     slots: Vec<SlotState>,
     generation: u64,
     pending_delivery: HashMap<u64, (DeliveryTicket, bool)>,
+    early_replies: HashMap<u64, DeliveryTicket>,
     event_gates: std::collections::BTreeSet<u64>,
     diagnosis: Option<(usize, u64)>,
     failed: bool,
@@ -345,6 +347,7 @@ impl SequenceScheduler {
             cursor: 0,
             generation: 0,
             pending_delivery: HashMap::new(),
+            early_replies: HashMap::new(),
             event_gates: Default::default(),
             diagnosis: None,
             failed: false,
@@ -476,7 +479,23 @@ impl SequenceScheduler {
     }
 
     fn drain_receipts(&mut self) {
+        if self.failed {
+            return;
+        }
         while let Some(next) = self.event_at(self.cursor) {
+            if !self.early_replies.is_empty()
+                && matches!(
+                    next.source.kind,
+                    EventKind::Request | EventKind::ResponseEndStarted
+                )
+                && let Some(ticket) = self.early_replies.get(&next.source.dependency_sequence)
+            {
+                if self.pending_delivery.get(&ticket.id) != Some(&(*ticket, true)) {
+                    break;
+                }
+                self.advance();
+                continue;
+            }
             let Some((ticket, true)) = self.pending_delivery.get(&next.delivery_id()).copied()
             else {
                 break;
@@ -487,6 +506,9 @@ impl SequenceScheduler {
                 next.source.dependency_sequence
             );
             self.pending_delivery.remove(&ticket.id);
+            if !self.early_replies.is_empty() && next.source.kind == EventKind::ResponseEnd {
+                self.early_replies.remove(&next.source.dependency_sequence);
+            }
             self.set_slot(
                 next.source.dependency_sequence,
                 if next.source.kind.is_terminal() {

@@ -34,6 +34,12 @@ pub struct CacheKeySlot {
     pub namespace: String,
 }
 
+/// A connection-independent read of a bounded set of keys in one namespace.
+pub struct ReplayReadKeys<'a> {
+    pub namespace: u64,
+    pub keys: &'a [Bytes],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarEncoding {
     Utf8,
@@ -119,6 +125,12 @@ pub trait ProtocolMessage: Send + Sync {
     /// value positions without changing any values or other request semantics.
     fn exact_request_reordering_of(&self, _source: &dyn ProtocolMessage) -> bool {
         false
+    }
+
+    /// Only the protocol can prove a request reads these keys without
+    /// changing storage or connection state.
+    fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
+        None
     }
 
     /// A metadata probe may describe a template for a complete Source request.

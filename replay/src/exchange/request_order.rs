@@ -87,7 +87,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         Ok(self
             .find_nearby_exact_request(head, forms, context, |exchange, prepared, message| {
                 let compared = R::compare(prepared, message, clocks(exchange), context.metadata)?;
-                Ok(R::passed(&compared) && validate(exchange, &compared).is_ok())
+                Ok((R::passed(&compared) && validate(exchange, &compared).is_ok()).then_some(()))
             })?
             .is_some())
     }
@@ -123,19 +123,25 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         {
             return Ok(None);
         }
-        self.find_nearby_exact_request(head, &forms, context, |_, _, _| Ok(true))
+        Ok(self
+            .find_nearby_exact_request(head, &forms, context, |_, _, _| Ok(Some(())))?
+            .map(|(sequence, ())| sequence))
     }
 
     /// The strict schedule can interleave other connections' outputs and driver
     /// events between requests that race on Target. Search the prepared shape
     /// index in that case, while keeping admission at the original frontier.
-    fn find_nearby_exact_request(
+    pub(super) fn find_nearby_exact_request<T>(
         &self,
         head: &PreparedExchange<R>,
         forms: &RequestForms<'_>,
         context: &MatchContext<'_, R>,
-        accepts: impl Fn(&PreparedExchange<R>, &R::Prepared, &dyn ProtocolMessage) -> Result<bool>,
-    ) -> Result<Option<u64>> {
+        mut accepts: impl FnMut(
+            &PreparedExchange<R>,
+            &R::Prepared,
+            &dyn ProtocolMessage,
+        ) -> Result<Option<T>>,
+    ) -> Result<Option<(u64, T)>> {
         const MAX_CANDIDATES: usize = 32;
         const MAX_SOURCE_GAP_MICROS: u64 = 100_000;
         let (Some(head_lane), Some(head_capture)) =
@@ -183,9 +189,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 continue;
             };
             if source.exactly_matches(&form.projection)
-                && accepts(exchange, prepared, form.message)?
+                && let Some(accepted) = accepts(exchange, prepared, form.message)?
             {
-                return Ok(Some(capture.sequence));
+                return Ok(Some((capture.sequence, accepted)));
             }
         }
         Ok(None)
