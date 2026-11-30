@@ -374,7 +374,7 @@ async fn a_pooled_read_can_cross_its_source_lane_and_disjoint_key_writes() -> Re
 }
 
 #[tokio::test]
-async fn an_early_reply_keeps_mysql_and_redis_operations_at_their_source_frontier() -> Result<()> {
+async fn an_early_read_keeps_independent_protocols_at_their_source_frontier() -> Result<()> {
     for sql in [
         "SELECT id FROM items WHERE id = 7",
         "SELECT id FROM items WHERE id = 7 FOR UPDATE",
@@ -397,6 +397,18 @@ async fn an_early_reply_keeps_mysql_and_redis_operations_at_their_source_frontie
             ProtocolRef::connection("mysql", connection, 1),
             EventKind::Request,
         );
+        let http_id = Uuid::new_v4();
+        let http = (
+            json!({
+                "id":http_id, "event_type":"http_exchange", "scheme":"http",
+                "authority":"api.test:80", "method":"POST", "uri":"/messages",
+                "request_headers":{}, "request_body":capture_json(b""),
+                "response_status":200, "response_headers":{},
+                "response_body":capture_json(b"accepted"),
+            }),
+            ProtocolRef::exchange("http", http_id),
+            EventKind::Request,
+        );
         let mut records = vec![
             exchange(
                 Uuid::new_v4(),
@@ -406,6 +418,7 @@ async fn an_early_reply_keeps_mysql_and_redis_operations_at_their_source_frontie
                 "bulk_string",
             ),
             mysql,
+            http,
             exchange(
                 Uuid::new_v4(),
                 "PUBLISH",

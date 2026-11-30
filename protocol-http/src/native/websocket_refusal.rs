@@ -85,6 +85,10 @@ struct WebSocketOffer {
 }
 
 impl ProtocolMessage for WebSocketOffer {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.request.replay_has_isolated_storage()
+    }
+
     fn document_slots(&self) -> Result<Option<Vec<String>>> {
         self.request.document_slots()
     }

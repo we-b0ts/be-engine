@@ -269,6 +269,10 @@ struct SigV4Request {
 }
 
 impl ProtocolMessage for SigV4Request {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }

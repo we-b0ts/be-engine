@@ -155,6 +155,12 @@ impl ProtocolMessage for RequestMessage {
         self.project_request(RequestView::Match)
     }
 
+    fn replay_has_isolated_storage(&self) -> bool {
+        // Recorded HTTP replies have no native keyspace effects. A CONNECT
+        // tunnel does not provide that protocol boundary.
+        !self.method.eq_ignore_ascii_case("CONNECT")
+    }
+
     fn document_slots(&self) -> Result<Option<Vec<String>>> {
         Ok(Some(vec!["/body".into()]))
     }

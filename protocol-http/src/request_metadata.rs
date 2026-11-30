@@ -176,6 +176,10 @@ struct MetadataRequest {
 }
 
 impl ProtocolMessage for MetadataRequest {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -244,6 +248,10 @@ pub(crate) fn wire_request(mut raw: &dyn ProtocolMessage) -> Option<&RequestMess
 }
 
 impl ProtocolMessage for TlsRequest {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -274,6 +282,10 @@ impl ProtocolMessage for TlsRequest {
 }
 
 impl ProtocolMessage for TargetRequest {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         Some(&self.equivalent)
     }
