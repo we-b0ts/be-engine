@@ -322,6 +322,84 @@ async fn update_status(client: &mut TcpStream) -> u16 {
 }
 
 #[tokio::test]
+async fn semantic_session_holds_prepare_until_its_source_metadata_is_buffered() -> Result<()> {
+    const FILLER: &str = "DELETE FROM notes WHERE id = 10";
+    const COUNT: usize = 400;
+    let mut statements = vec![(FILLER, 2, 2); COUNT];
+    statements.push((READ, 2, 2));
+    let fixture = SessionFixture::new(&statements).await?;
+    let (mut writer, writer_task) = connect_mysql(&fixture.runtime).await;
+    let (mut reader, reader_task) = connect_mysql(&fixture.runtime).await;
+    let select_seq = fixture.stop - 4;
+    assert!(
+        fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .native
+            .core
+            .exchanges
+            .get(select_seq as usize)
+            .is_none()
+    );
+    write_packet(
+        &mut reader,
+        &MysqlPacket {
+            sequence_id: 0,
+            payload: b"\x16SELECT id FROM notes WHERE id = ?".to_vec(),
+        },
+    )
+    .await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), reader.peek(&mut [0]))
+            .await
+            .is_err(),
+        "PREPARE must wait beyond the first streaming window"
+    );
+    let status = fixture.control("session_status", 0).await;
+    assert_eq!(status["session_events"]["expected"]["sequence"], 3);
+    for _ in 0..COUNT {
+        assert_eq!(ok_status(&mut writer, FILLER).await & 3, 2);
+    }
+
+    let prepared = packet(&mut reader).await.unwrap().payload;
+    assert_eq!(prepared[0], 0);
+    assert_eq!(
+        &prepared[5..9],
+        &[1, 0, 1, 0],
+        "one column and one parameter"
+    );
+    for _ in 0..2 {
+        let _definition = packet(&mut reader).await.unwrap();
+        assert_eq!(packet(&mut reader).await.unwrap().payload[0], 0xfe);
+    }
+    let status = fixture.control("session_status", 0).await;
+    assert_eq!(status["session_events"]["expected"]["sequence"], select_seq);
+    let mut execute = vec![0x17];
+    execute.extend_from_slice(&prepared[1..5]);
+    execute.extend_from_slice(&[0, 1, 0, 0, 0, 0, 1, 8, 0]);
+    execute.extend_from_slice(&7_i64.to_le_bytes());
+    write_packet(
+        &mut reader,
+        &MysqlPacket {
+            sequence_id: 0,
+            payload: execute,
+        },
+    )
+    .await?;
+    assert_eq!(packet(&mut reader).await.unwrap().payload, [1]);
+    let _column = packet(&mut reader).await.unwrap();
+    assert_eq!(packet(&mut reader).await.unwrap().payload[0], 0xfe);
+    assert_eq!(packet(&mut reader).await.unwrap().payload[0], 0xfe);
+    fixture.finish().await;
+    drop((reader, writer));
+    reader_task.await??;
+    writer_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn semantic_session_matches_implicit_reads_over_two_autocommit_connections() -> Result<()> {
     let fixture =
         SessionFixture::new(&[(READ, 0, 1), (READ_AFTER_WRITE, 1, 1), ("ROLLBACK", 1, 0)]).await?;

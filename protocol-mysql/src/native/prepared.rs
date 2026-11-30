@@ -62,7 +62,10 @@ impl Statements {
             }),
             "unsupported MySQL prepared statement class"
         );
-        let Some(response) = host.statement_metadata(&request, session).await? else {
+        let Some(response) = host
+            .statement_metadata(&request, session, sql.len() + 1)
+            .await?
+        else {
             return Ok(false);
         };
         let response = response

@@ -163,6 +163,7 @@ pub trait RequestHost: Send + Sync {
         &'a self,
         _template: &'a dyn ProtocolMessage,
         _session: &'a RequestSession,
+        _wire_bytes: usize,
     ) -> NativeFuture<'a, Option<Arc<dyn MessageEncoder>>> {
         Box::pin(async { Ok(None) })
     }

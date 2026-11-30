@@ -12,6 +12,7 @@ use traffic_protocol::{
 mod autocommit;
 mod early_reply;
 mod message_batch;
+mod statement_metadata;
 
 pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
     stream: TcpStream,
@@ -274,48 +275,9 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &'a self,
         template: &'a dyn ProtocolMessage,
         session: &'a RequestSession,
+        wire_bytes: usize,
     ) -> NativeFuture<'a, Option<Arc<dyn traffic_protocol::message::MessageEncoder>>> {
-        Box::pin(async move {
-            let owner = self.session_owner(Some(session))?;
-            self.wait_for_prepared_frontier().await?;
-            let state = self.state.lock().await;
-            let head = state
-                .session_events
-                .as_ref()
-                .and_then(|session| session.runtime.expected());
-            if owner
-                .as_ref()
-                .is_some_and(|owner| !owner.scope.is_run_owned())
-            {
-                return Ok(None);
-            }
-            let response = head.and_then(|head| {
-                state.native.core.statement_metadata(
-                    self.protocol,
-                    &self.endpoint,
-                    template,
-                    session,
-                    head,
-                )
-            });
-            drop(state);
-            if response
-                .as_ref()
-                .is_some_and(|response| response.stored().is_some())
-            {
-                let stored = response.expect("stored Source statement");
-                return tokio::task::spawn_blocking(move || {
-                    stored
-                        .stored()
-                        .expect("stored Source statement")
-                        .load()
-                        .map(Some)
-                })
-                .await
-                .context("read Source statement metadata")?;
-            }
-            Ok(response)
-        })
+        Box::pin(self.wait_statement_metadata(template, session, wire_bytes))
     }
 
     fn try_execute_driver_observation(

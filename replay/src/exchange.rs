@@ -16,6 +16,7 @@ use traffic_protocol::{
 use uuid::Uuid;
 
 mod session_admission;
+mod statement_metadata;
 use session_admission::accepts_session;
 mod request_order;
 use request_order::compare_request;
@@ -465,55 +466,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             (Some(alternate), None) | (None, Some(alternate)) => Ok(primary.merge(alternate)),
             (None, None) => Ok(primary),
         }
-    }
-
-    pub fn statement_metadata(
-        &self,
-        protocol: ProtocolId,
-        endpoint: &Endpoint,
-        template: &dyn ProtocolMessage,
-        session: &RequestSession,
-        head: crate::SourceEvent,
-    ) -> Option<Arc<dyn MessageEncoder>> {
-        let matches = |exchange: &PreparedExchange<R>| {
-            exchange
-                .native
-                .request()
-                .is_some_and(|source| template.matches_statement_template(source))
-        };
-        let expected = self
-            .expected_request(protocol, endpoint, None, session)
-            .filter(|exchange| matches(exchange));
-        let future = || {
-            self.exchanges
-                .iter()
-                .filter_map(|exchange| {
-                    let capture = exchange.source.capture.as_ref()?;
-                    (capture.semantic_required
-                        && capture.sequence >= head.sequence
-                        && exchange.source.source.is_run_owned()
-                        && exchange.protocol == protocol
-                        && exchange.native.endpoint == *endpoint
-                        && self
-                            .lifecycle
-                            .live_status(exchange.index, exchange.status)
-                            .is_available()
-                        && self.sessions.accepts(
-                            protocol,
-                            endpoint,
-                            exchange.native.lane.as_deref(),
-                            None,
-                        )
-                        && accepts_session(exchange.session_step.as_ref(), Some(session))
-                        && matches(exchange))
-                    .then_some((capture.sequence, exchange))
-                })
-                .min_by_key(|(sequence, _)| *sequence)
-                .map(|(_, exchange)| exchange)
-        };
-        expected
-            .or_else(future)
-            .map(|exchange| exchange.native.response.clone())
     }
 
     pub fn case_members(&self, case: &str) -> Arc<[usize]> {

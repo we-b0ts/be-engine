@@ -59,6 +59,13 @@ impl<R: RuleRuntime> ExchangeEntries<R> {
             .chain(self.stream.iter_mut().flat_map(BTreeMap::values_mut))
     }
 
+    pub(super) fn last_stream_index(&self) -> Option<usize> {
+        self.stream
+            .as_ref()?
+            .last_key_value()
+            .map(|(&index, _)| index)
+    }
+
     pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut PreparedExchange<R>> {
         if let Some(stream) = &mut self.stream {
             stream.get_mut(&index)
