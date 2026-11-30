@@ -33,25 +33,32 @@ struct CheckpointFields {
     consumed_through: u64,
     before_request: Option<u64>,
     before_event: Option<u64>,
+    cancel_before_event: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Anchor {
+pub(in crate::replay) enum Anchor {
     BeforeRequest(u64),
     BeforeEvent(u64),
+    CancelBeforeEvent(u64),
 }
 
 impl TryFrom<CheckpointFields> for Checkpoint {
     type Error = &'static str;
 
     fn try_from(fields: CheckpointFields) -> Result<Self, Self::Error> {
-        let anchor = match (fields.before_request, fields.before_event) {
-            (Some(sequence), None) => Anchor::BeforeRequest(sequence),
-            (None, Some(sequence)) => Anchor::BeforeEvent(sequence),
+        let anchor = match (
+            fields.before_request,
+            fields.before_event,
+            fields.cancel_before_event,
+        ) {
+            (Some(sequence), None, None) => Anchor::BeforeRequest(sequence),
+            (None, Some(sequence), None) => Anchor::BeforeEvent(sequence),
+            (None, None, Some(sequence)) => Anchor::CancelBeforeEvent(sequence),
             _ => {
                 return Err(
-                    "a Replay timer needs exactly one before_request or before_event anchor",
+                    "a Replay timer needs exactly one before_request, before_event or cancel_before_event anchor",
                 );
             }
         };
@@ -68,15 +75,22 @@ impl TryFrom<CheckpointFields> for Checkpoint {
 impl Anchor {
     pub(super) fn sequence(self) -> u64 {
         match self {
-            Self::BeforeRequest(sequence) | Self::BeforeEvent(sequence) => sequence,
+            Self::BeforeRequest(sequence)
+            | Self::BeforeEvent(sequence)
+            | Self::CancelBeforeEvent(sequence) => sequence,
         }
     }
 
-    pub(super) fn kind(self) -> EventKind {
+    pub(in crate::replay) fn kind(self) -> EventKind {
         match self {
             Self::BeforeRequest(_) => EventKind::Request,
             Self::BeforeEvent(_) => EventKind::SessionSourceExit,
+            Self::CancelBeforeEvent(_) => EventKind::PrimaryResponseEnd,
         }
+    }
+
+    pub(in crate::replay) fn gates_event(self) -> bool {
+        !matches!(self, Self::CancelBeforeEvent(_))
     }
 }
 
@@ -132,7 +146,7 @@ impl Plan {
         for checkpoint in self.checkpoints(case) {
             ensure!(
                 matches!(checkpoint.anchor, Anchor::BeforeRequest(_)),
-                "before_event Replay timer anchors require session Replay"
+                "event-based Replay timer anchors require session Replay"
             );
             ensure!(
                 sequence.is_some_and(|plan| plan.is_request_sequence(checkpoint.anchor.sequence())),
@@ -162,7 +176,7 @@ impl Plan {
         Ok(())
     }
 
-    pub(super) fn stream_session_anchors(&self, scope: &str) -> Result<BTreeMap<u64, EventKind>> {
+    pub(super) fn stream_session_anchors(&self, scope: &str) -> Result<BTreeMap<u64, Anchor>> {
         ensure!(
             self.cases.keys().all(|case| case == scope),
             "session Replay timer plan must use the {scope:?} scope"
@@ -170,7 +184,7 @@ impl Plan {
         Ok(self
             .checkpoints(scope)
             .iter()
-            .map(|step| (step.anchor.sequence(), step.anchor.kind()))
+            .map(|step| (step.anchor.sequence(), step.anchor))
             .collect())
     }
 }

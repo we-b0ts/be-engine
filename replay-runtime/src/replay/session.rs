@@ -324,6 +324,28 @@ async fn control_result<P: ReplayProtocolSet>(
 ) -> Result<()> {
     let mut locked = state.lock().await;
     ensure!(locked.finalized_at.is_none(), "Replay is already finalized");
+    ensure!(
+        locked.session_events.is_some(),
+        "session event Replay is not enabled"
+    );
+    if request.command == "session_status" {
+        return Ok(());
+    }
+    let sequence = match request.parameters.get("sequence") {
+        Some(traffic_value::Value::Number(traffic_value::Number::Unsigned(sequence))) => *sequence,
+        _ => anyhow::bail!("session event control requires a sequence"),
+    };
+    if request.command == "session_commit" {
+        locked = match super::timers::settle_cancellation(locked, state, sequence).await {
+            Ok(locked) => locked,
+            Err(error) => {
+                if let Some(session) = state.lock().await.session_events.as_mut() {
+                    session.fail(Some(sequence), None, &error.to_string());
+                }
+                return Ok(());
+            }
+        };
+    }
     let RuntimeState {
         native,
         session_events,
@@ -332,13 +354,6 @@ async fn control_result<P: ReplayProtocolSet>(
     let session = session_events
         .as_mut()
         .context("session event Replay is not enabled")?;
-    if request.command == "session_status" {
-        return Ok(());
-    }
-    let sequence = match request.parameters.get("sequence") {
-        Some(traffic_value::Value::Number(traffic_value::Number::Unsigned(sequence))) => *sequence,
-        _ => anyhow::bail!("session event control requires a sequence"),
-    };
     if request.command == "session_fail" {
         let reason = request
             .parameters

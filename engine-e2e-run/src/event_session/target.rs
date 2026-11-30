@@ -58,6 +58,10 @@ impl<'a> Target<'a> {
         .await
     }
 
+    pub(super) fn has_timer_plan(&self) -> bool {
+        self.timer.is_some()
+    }
+
     pub(super) fn ready(&mut self) {
         let (config, layout, state) =
             (self.config.clone(), self.layout.clone(), self.state.clone());

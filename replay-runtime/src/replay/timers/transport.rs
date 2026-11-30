@@ -166,6 +166,20 @@ async fn drive<P: ReplayProtocolSet>(
     write: &mut (impl AsyncWrite + Unpin),
     state: &Arc<Mutex<RuntimeState<P>>>,
 ) -> Result<()> {
+    if matches!(lease.step.anchor, super::Anchor::CancelBeforeEvent(_)) {
+        tokio::select! {
+            result = read.fill_buf() => {
+                ensure!(result?.is_empty(), "unexpected frame for a Replay timer awaiting cancellation");
+            }
+            result = lease.scope_changed.changed() => {
+                result?;
+                bail!("Replay timer scope ended before Target cancellation");
+            }
+        }
+        let mut state = state.lock().await;
+        ensure_live(&state, lease)?;
+        return state.timers.record(lease, TimerEventKind::TargetCancelled);
+    }
     loop {
         let frontier = {
             let mut state = state.lock().await;

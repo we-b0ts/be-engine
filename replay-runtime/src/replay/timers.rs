@@ -1,11 +1,12 @@
 //! Target waits attached to the live recorded event frontier.
+mod checkpoint;
 mod plan;
 mod transport;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use traffic_replay::{SequencePlan, SequenceRuntime};
 
+pub(super) use self::checkpoint::settle_cancellation;
+pub(super) use self::plan::Anchor as TimerAnchor;
 use self::plan::{Anchor, Checkpoint, Plan};
 pub(super) use self::transport::Listener;
 use self::transport::Registration;
@@ -36,6 +39,8 @@ enum TimerEventKind {
     End,
     #[serde(rename = "timer_cancelled")]
     Cancelled,
+    #[serde(rename = "timer_target_cancelled")]
+    TargetCancelled,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -58,6 +63,7 @@ pub(crate) struct Timers {
     active: Option<Active>,
     events: Vec<TimerEvent>,
     changed: watch::Sender<()>,
+    receipts: watch::Sender<()>,
 }
 
 #[derive(Debug)]
@@ -65,6 +71,7 @@ struct Active {
     case_id: String,
     started: Instant,
     stages: BTreeMap<u64, (u64, TimerEventKind)>,
+    cancel_checkpoints: BTreeSet<u64>,
 }
 
 struct Lease {
@@ -91,10 +98,7 @@ impl Timers {
         self.plan.validate_session(scope, plan)
     }
 
-    pub(super) fn stream_session_anchors(
-        &self,
-        scope: &str,
-    ) -> Result<BTreeMap<u64, traffic_replay::EventKind>> {
+    pub(super) fn stream_session_anchors(&self, scope: &str) -> Result<BTreeMap<u64, TimerAnchor>> {
         self.plan.stream_session_anchors(scope)
     }
 
@@ -106,13 +110,24 @@ impl Timers {
                 case_id: case.to_owned(),
                 started: Instant::now(),
                 stages: BTreeMap::new(),
+                cancel_checkpoints: self
+                    .plan
+                    .checkpoints(case)
+                    .iter()
+                    .filter_map(|step| match step.anchor {
+                        Anchor::CancelBeforeEvent(sequence) => Some(sequence),
+                        _ => None,
+                    })
+                    .collect(),
             });
         self.changed.send_replace(());
+        self.receipts.send_replace(());
     }
 
     pub(super) fn epoch_changed(&mut self) {
         self.cancel_pending();
         self.changed.send_replace(());
+        self.receipts.send_replace(());
     }
 
     fn cancel_pending(&mut self) {
@@ -141,6 +156,7 @@ impl Timers {
         self.plan
             .checkpoints(case)
             .iter()
+            .filter(|step| step.anchor.gates_event())
             .map(|step| step.anchor.sequence())
     }
 
@@ -178,6 +194,16 @@ impl Timers {
             scope_changed: self.changed.subscribe(),
         };
         let active = self.active_for(&lease)?;
+        if let Anchor::CancelBeforeEvent(checkpoint) = lease.step.anchor {
+            ensure!(
+                lease
+                    .sequence
+                    .progress()
+                    .last_sequence
+                    .is_none_or(|last| last < checkpoint),
+                "Replay timer cancellation checkpoint was passed"
+            );
+        }
         ensure!(
             active
                 .stages
@@ -211,6 +237,9 @@ impl Timers {
             elapsed,
             kind,
         ));
+        if matches!(lease.step.anchor, Anchor::CancelBeforeEvent(_)) {
+            self.receipts.send_replace(());
+        }
         Ok(())
     }
 }

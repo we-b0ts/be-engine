@@ -35,7 +35,7 @@ pub(in crate::replay) struct Source {
     cancelled_starts: BTreeSet<u64>,
     pending_cancellations: HashMap<u64, u64>,
     unscheduled_admissions: BTreeSet<u64>,
-    timer_anchors: BTreeMap<u64, EventKind>,
+    timer_anchors: BTreeMap<u64, timers::TimerAnchor>,
     mandatory_count: usize,
     mandatory_seen: usize,
     at: Option<u64>,
@@ -71,7 +71,7 @@ impl Source {
         root: &Path,
         summary: SessionSummary,
         mandatory_count: usize,
-        timer_anchors: BTreeMap<u64, EventKind>,
+        timer_anchors: BTreeMap<u64, timers::TimerAnchor>,
         reader: Arc<std::sync::Mutex<RecordReader>>,
     ) -> Result<(Self, StreamEvent)> {
         let mut timeline = Box::new(session_timeline::read(root)?) as Tape<_>;
@@ -155,9 +155,10 @@ impl Source {
     }
 
     fn validate_anchor(&mut self, event: SourceEvent) -> Result<()> {
-        if let Some((&sequence, &kind)) = self.timer_anchors.first_key_value()
+        if let Some((&sequence, &anchor)) = self.timer_anchors.first_key_value()
             && sequence <= event.sequence
         {
+            let kind = anchor.kind();
             ensure!(
                 sequence == event.sequence && kind == event.kind,
                 "Replay timer anchor {sequence} does not identify a {kind:?} in the Source session"
@@ -448,11 +449,14 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     let root = state.root_dir.clone();
     let anchors = state.timers.stream_session_anchors(TIMER_SCOPE)?;
     let cap = control::input_timing::source_fast_cap(state).map(std::time::Duration::from_millis);
-    let runtime = SequenceRuntime::streaming_session(cap, anchors.keys().copied());
+    let gates = anchors
+        .iter()
+        .filter_map(|(&sequence, anchor)| anchor.gates_event().then_some(sequence));
+    let runtime = SequenceRuntime::streaming_session(cap, gates);
     let providers = state.providers.clone();
     let (source, first) = tokio::task::spawn_blocking(move || {
         // Timer gates may refer to the original boundaries of an idle exchange.
-        let supplemental = if anchors.is_empty() {
+        let supplemental = if !anchors.values().any(|anchor| anchor.gates_event()) {
             schedule_continuation::collect(&root, &providers)?
         } else {
             BTreeMap::new()

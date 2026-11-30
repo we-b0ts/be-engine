@@ -57,9 +57,13 @@ impl<'a> Http<'a> {
         self.ready_probe_seen
     }
 
-    pub(super) fn prepare(&self, request: &Value) -> Result<PreparedRequest> {
+    pub(super) fn prepare(
+        &self,
+        request: &Value,
+        timer_stream: Option<u64>,
+    ) -> Result<PreparedRequest> {
         let sent_at = Utc::now();
-        let outbound = crate::recorded_request::prepare_session_request(
+        let mut outbound = crate::recorded_request::prepare_session_request(
             &self.config.target_http_origin,
             request,
             self.source,
@@ -68,6 +72,12 @@ impl<'a> Http<'a> {
         )
         .context("could not prepare recorded primary HTTP request")?;
         let headers = snapshot_headers(outbound.headers());
+        if let Some(sequence) = timer_stream {
+            outbound.headers_mut().insert(
+                "x-traffic-e2e-source-sequence",
+                header::HeaderValue::from(sequence),
+            );
+        }
         Ok(PreparedRequest {
             outbound,
             headers,

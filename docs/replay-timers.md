@@ -64,6 +64,19 @@ cancellation, with offsets from Case activation. Losing the timer socket or the
 active Case invalidates the wait. A planned request stays gated if its wait was
 cancelled before completing.
 
+## Verify a cancelled Session wait
+
+Use `cancel_before_event` with the Source sequence of the completed primary
+response when a competing input cancelled the wait. Replay holds the registered
+wait until Target drops it. It delivers other Source events in order and
+checks the cancellation when committing the verified response. A wait that
+was never polled can be absent when the competing input wins first. Closing
+the scope or timing out while the wait is still registered fails the check.
+
+Managed Session runs with a timer plan add `x-traffic-e2e-source-sequence` to
+each primary HTTP request. A Target timer site can use that header value as
+its stream identity and count wait occurrences from one within the request.
+
 ## Run Replay
 
 For a locally launched Target, use a dedicated socket in a private directory.
