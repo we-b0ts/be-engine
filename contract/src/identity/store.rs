@@ -308,6 +308,28 @@ impl IdentityStore {
         self.validate_with_preview(decision, None)
     }
 
+    /// A speculative request match may not assign an already exact value
+    /// to a new Source scalar at the same position.
+    pub fn validate_inferred_request(
+        &self,
+        decision: &IdentityDecision,
+        preview: Option<&IdentityPreview>,
+    ) -> Result<()> {
+        self.validate_with_preview(decision, preview)?;
+        if let Some(bindings) = self.scopes.get(&decision.scope) {
+            for pair in &decision.pairs {
+                if !pair.injective() && pair.source != pair.target {
+                    ensure!(
+                        bindings.positions.contains_key(&pair.source)
+                            || bindings.positions.get(&pair.target) != Some(&pair.target),
+                        "inferred request value belongs to an exact Source anchor"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_with_preview(
         &self,
         decision: &IdentityDecision,

@@ -148,6 +148,13 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
         pairs: &[IdentityPair],
         case_owned: bool,
     ) -> Result<IdentityDecision>;
+    fn preview_inferred_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        self.preview_identity_pairs(scope, pairs, false)
+    }
     fn identity_deliveries(
         &self,
         scope: &str,

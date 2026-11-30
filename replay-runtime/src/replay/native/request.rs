@@ -144,13 +144,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 }),
                 "native transaction continuation has a different Source owner"
             );
-            identity(
-                native.contracts.as_ref(),
-                native,
-                exchange.index,
-                comparison,
-            )
-            .map(|_| ())
+            preview_request_identity(native, exchange.index, comparison).map(|_| ())
         };
         let selected = native.core.select_observed(
             match_context(self, native, observation.case.as_deref()),

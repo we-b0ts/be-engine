@@ -201,6 +201,14 @@ impl ValueRuleHost for RequestContracts {
         }
     }
 
+    fn preview_inferred_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        self.values.preview_inferred_request(scope, pairs)
+    }
+
     fn identity_deliveries(
         &self,
         scope: &str,

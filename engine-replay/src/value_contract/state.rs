@@ -64,6 +64,20 @@ impl ValueState {
         Ok(decision)
     }
 
+    pub fn preview_inferred_request(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        let decision =
+            IdentityDecision::prepare_in_scope(self.identity_scope(scope), pairs.to_vec())?;
+        self.identities
+            .lock()
+            .expect("identity contracts")
+            .validate_inferred_request(&decision, self.identity_preview.as_deref())?;
+        Ok(decision)
+    }
+
     pub fn validate_identity(&self, decision: &IdentityDecision) -> Result<()> {
         self.identities
             .lock()
@@ -309,6 +323,13 @@ impl ValueRuleHost for ValueState {
         _: bool,
     ) -> Result<IdentityDecision> {
         self.preview(scope, pairs)
+    }
+    fn preview_inferred_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        self.preview_inferred_request(scope, pairs)
     }
     fn identity_deliveries(
         &self,

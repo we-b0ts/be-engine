@@ -173,6 +173,30 @@ fn failed_candidates_and_stale_commits_do_not_publish_partial_bindings() {
 }
 
 #[test]
+fn inferred_requests_cannot_consume_a_previously_exact_value_at_the_same_position() {
+    let mut store = IdentityStore::default();
+    store.configure_session(4).unwrap();
+    let at = |position: &str, source: &[u8], target: &[u8]| {
+        let mut comparison = crate::compare::Comparison::default();
+        comparison.observe_positional_bytes(position, source, target);
+        session_decision(comparison.identity_pairs())
+    };
+    let known = at("/literals/0", b"10", b"10");
+    let wrong = at("/literals/0", b"4665", b"10");
+    store.commit(known).unwrap();
+    assert!(store.validate_inferred_request(&wrong, None).is_err());
+    assert!(store.validate(&wrong).is_ok());
+
+    for allowed in [
+        at("/literals/0", b"4665", b"4665"),
+        at("/literals/0", b"4665", b"9020"),
+        at("/literals/1", b"4665", b"10"),
+    ] {
+        assert!(store.validate_inferred_request(&allowed, None).is_ok());
+    }
+}
+
+#[test]
 fn proposal_overlay_rejects_equal_source_splits_and_distinct_source_collapses() {
     let store = IdentityStore::default();
     for pairs in [

@@ -104,6 +104,21 @@ pub fn identity(
     )
 }
 
+pub fn preview_request_identity(
+    inventory: &Inventory,
+    index: usize,
+    comparison: &Comparison,
+) -> Result<IdentityDecision> {
+    let owner = inventory.contracts.as_ref();
+    if inventory.event_session && comparison.inferences.inferred_identity_count() != 0 {
+        return owner.preview_inferred_request_identities(
+            &inventory.scope(index),
+            &comparison.identity_pairs(),
+        );
+    }
+    identity(owner, inventory, index, comparison)
+}
+
 pub struct ResponsePlan {
     pub output: Box<dyn traffic_protocol::output::OutputStream>,
     pub comparison: Comparison,
