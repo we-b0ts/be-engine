@@ -214,6 +214,55 @@ async fn receive(client: &mut TcpStream, expected: &[u8]) -> Result<()> {
 }
 
 #[tokio::test]
+async fn identical_requests_on_two_connections_wait_for_separate_source_slots() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![
+            exchange(
+                Uuid::new_v4(),
+                "SET",
+                &["counter", "0"],
+                b"+OK\r\n",
+                "simple_string",
+            ),
+            exchange(Uuid::new_v4(), "INCR", &["counter"], b":1\r\n", "integer"),
+            exchange(Uuid::new_v4(), "INCR", &["counter"], b":2\r\n", "integer"),
+        ])
+        .await?;
+    let (mut left, left_task) = fixture.connect().await?;
+    let (mut right, right_task) = fixture.connect().await?;
+    let increment = traffic_protocol_redis::encode_array(&[b"INCR", b"counter"]);
+    tokio::try_join!(left.write_all(&increment), right.write_all(&increment))?;
+    let peek_either = async {
+        let (mut a, mut b) = ([0], [0]);
+        tokio::select! { result = left.peek(&mut a) => result, result = right.peek(&mut b) => result }
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), peek_either)
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.timeline.progress().matched, 0);
+
+    let (mut writer, writer_task) = fixture.connect().await?;
+    request(&mut writer, &["SET", "counter", "0"], b"+OK\r\n").await;
+    let (mut a, mut b) = ([0; 4], [0; 4]);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::try_join!(left.read_exact(&mut a), right.read_exact(&mut b))
+    })
+    .await??;
+    let mut replies = [a, b];
+    replies.sort();
+    assert_eq!(replies, [*b":1\r\n", *b":2\r\n"]);
+    drop((left, right, writer));
+    left_task.await??;
+    right_task.await??;
+    writer_task.await??;
+    assert!(fixture.timeline.complete());
+    Ok(())
+}
+
+#[tokio::test]
 async fn one_pipelined_connection_replays_two_source_lanes_across_a_pubsub_push() -> Result<()> {
     let fixture = Fixture::new().await?;
     let subscriber = Uuid::new_v4();

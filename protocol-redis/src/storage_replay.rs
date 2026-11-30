@@ -84,7 +84,7 @@ impl RequestMessage {
             self.direct_write(),
             Some(DirectWrite::Set | DirectWrite::Hash)
         ) || matches!(self.command.as_str(), "EVAL" | "EVALSHA")
-            && matches!(script_effect::mutation(self), Mutation::Keys(keys) if keys.len() == 1)
+            && script_effect::is_single_key_lock(self)
     }
 
     fn direct_write(&self) -> Option<DirectWrite> {

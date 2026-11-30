@@ -418,6 +418,26 @@ async fn redis_readback_uses_a_proven_set_between_independent_overlaps() {
 }
 
 #[tokio::test]
+async fn redis_script_updating_a_sorted_set_preserves_a_separate_generated_value() {
+    const POLL: &str = "local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1]); \
+        for _, member in ipairs(due) do redis.call('ZADD', KEYS[1], ARGV[2], member) end; return due";
+    let original = bulk(ORIGINAL);
+    let source: &[(&[&str], &[u8])] = &[
+        (&["SET", "lease", ORIGINAL], OK),
+        (&["GET", "lease"], &original),
+        (&["EVAL", POLL, "1", "due", "10", "20"], b"*0\r\n"),
+        (&["GET", "lease"], &original),
+    ];
+    let (_temp, report, mut client, task) = start(source).await;
+    request(&mut client, &["SET", "lease", CHANGED], OK).await;
+    request(&mut client, &["GET", "lease"], &bulk(CHANGED)).await;
+    request(&mut client, source[2].0, source[2].1).await;
+    request(&mut client, &["GET", "lease"], &bulk(CHANGED)).await;
+    assert_all_consumed(&report, source.len()).await;
+    task.abort();
+}
+
+#[tokio::test]
 async fn redis_lock_scripts_only_invalidate_their_own_readback_proofs() {
     const RELEASE: &str = "c3f8721cbb97f72bc19e972846bd7aaf91901658";
     let original = bulk(ORIGINAL);

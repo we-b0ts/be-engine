@@ -122,6 +122,34 @@ fn known_lock_programs_fence_their_one_key_and_unknown_programs_fence_the_endpoi
 }
 
 #[test]
+fn declared_script_keys_cover_data_commands_and_reject_uncertain_effects() {
+    let ok = response(b":1\r\n");
+    let script = "local old = redis.call('GET', KEYS[1]); redis.pcall('HSET', KEYS[2], ARGV[1], old); return old";
+    let keyed = request("EVAL", &[script, "2", "from", "to", "field"]);
+    assert_eq!(
+        keyed.storage_mutation(&ok),
+        Mutation::Keys(vec![&keyed.args[2], &keyed.args[3]])
+    );
+    for body in [
+        "return redis.call('GET', KEYS[3])",
+        "return redis.call('RENAME', KEYS[1], ARGV[1])",
+        "return redis.call('SET', KEYS[1] .. ARGV[1], 'x')",
+        "return redis.call('FLUSHDB')",
+        "return redis.call('COPY', KEYS[1], KEYS[2], 'DB', 1)",
+        "return redis.call(ARGV[1], KEYS[1])",
+        "local KEYS = redis.call('LRANGE', KEYS[1], 0, 9); return redis.call('DEL', KEYS[1])",
+        "local call = redis.call; return call('DEL', ARGV[1])",
+        "return loadstring(ARGV[1])()",
+    ] {
+        assert_eq!(
+            request("EVAL", &[body, "2", "a", "b", "arg"]).storage_mutation(&ok),
+            Mutation::Endpoint,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime() {
     use serde_json::json;
     use traffic_model::recording::ProtocolRef;
