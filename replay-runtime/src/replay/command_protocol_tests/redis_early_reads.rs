@@ -5,6 +5,7 @@ use traffic_model::{
     attribution::DependencyOwner,
     recording::{CaptureMetadata, CapturePhase, ProtocolRef},
 };
+use traffic_protocol::connection::ReplaySessionStep;
 use traffic_replay::{
     EventKind, ReplaySource, SequenceBinding, SequenceRuntime, SourceEvent, StreamEvent,
 };
@@ -76,7 +77,7 @@ impl Fixture {
             traffic_engine_replay::request_headers::SourceSecrets::new(self.directory.path());
         let mut stream = Vec::new();
         for (ordinal, (mut record, reference, kind)) in records.into_iter().enumerate() {
-            let sequence = (ordinal * 3 + 1) as u64;
+            let sequence = stream.len() as u64 + 1;
             record["timestamp"] = json!(started_at);
             record["capture"] = serde_json::to_value(CaptureMetadata {
                 transformations: Vec::new(),
@@ -97,23 +98,37 @@ impl Fixture {
                 effect_index: 0,
                 semantic_required: true,
             })?;
-            state.native.register(
+            let streamed = record["response"]["status"] == "resultset";
+            state.native.register_scoped(
                 &record,
                 ReplaySource::Startup,
                 None,
                 ordinal,
                 &mut Default::default(),
                 &secrets,
+                streamed.then_some(ReplaySessionStep::InTransaction),
             )?;
+            stream.push(event(sequence, sequence, kind, None));
+            if streamed {
+                stream.extend([
+                    event(
+                        sequence + 1,
+                        sequence,
+                        EventKind::ResponseHeadersStarted,
+                        None,
+                    ),
+                    event(
+                        sequence + 2,
+                        sequence,
+                        EventKind::ResponseHeaders,
+                        Some(sequence + 1),
+                    ),
+                ]);
+            }
+            let start = stream.len() as u64 + 1;
             stream.extend([
-                event(sequence, sequence, kind, None),
-                event(sequence + 1, sequence, EventKind::ResponseEndStarted, None),
-                event(
-                    sequence + 2,
-                    sequence,
-                    EventKind::ResponseEnd,
-                    Some(sequence + 1),
-                ),
+                event(start, sequence, EventKind::ResponseEndStarted, None),
+                event(start + 1, sequence, EventKind::ResponseEnd, Some(start)),
             ]);
         }
         state.native.core.seal();
@@ -304,5 +319,70 @@ async fn an_exact_read_waits_at_a_source_write_barrier() -> Result<()> {
     early_serving.await??;
     regular_serving.await??;
     assert!(fixture.timeline.complete());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_can_cross_an_independent_mysql_resultset_but_not_a_locking_read() -> Result<()> {
+    for (sql, can_cross) in [
+        ("SELECT id FROM items WHERE id = 7", true),
+        ("SELECT id FROM items WHERE id = 7 FOR UPDATE", false),
+    ] {
+        let fixture = Fixture::new().await?;
+        let connection = Uuid::new_v4();
+        let mysql = (
+            json!({
+                "event_type":"mysql_exchange", "capture_complete":true, "outcome":"response",
+                "connection_id":connection, "query_sequence":1,
+                "target_host":"mysql.test", "target_port":3306,
+                "database":"app", "username":"reader", "command":"COM_QUERY",
+                "sql":sql, "server_status_before":1,
+                "response":{
+                    "status":"resultset", "server_status":1,
+                    "columns":[{"name":"id","family":"integer","sql_type":"INT","column_type_code":3}],
+                    "rows":[], "row_count":0,
+                },
+            }),
+            ProtocolRef::connection("mysql", connection, 1),
+            EventKind::Request,
+        );
+        fixture
+            .install(vec![
+                exchange(
+                    Uuid::new_v4(),
+                    "GET",
+                    &["lease:first"],
+                    FIRST,
+                    "bulk_string",
+                ),
+                mysql,
+                exchange(
+                    Uuid::new_v4(),
+                    "GET",
+                    &["lease:second"],
+                    SECOND,
+                    "bulk_string",
+                ),
+            ])
+            .await?;
+        let (mut early, serving) = fixture.connect().await?;
+        early
+            .write_all(&traffic_protocol_redis::encode_array(&[
+                b"GET",
+                b"lease:second",
+            ]))
+            .await?;
+        if can_cross {
+            receive(&mut early, SECOND).await?;
+        } else {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), early.read_u8())
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(fixture.timeline.progress().matched, 0);
+        serving.abort();
+    }
     Ok(())
 }

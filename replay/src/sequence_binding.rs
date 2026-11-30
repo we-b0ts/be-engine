@@ -135,11 +135,8 @@ impl SequenceBinding {
     pub(crate) fn plan_early_reply(
         &self,
         dependency: u64,
-        can_cross: impl FnMut(crate::SourceEvent) -> bool,
     ) -> Option<crate::early_reply::EarlyReply> {
-        self.session_run()?
-            .1
-            .plan_early_reply(dependency, can_cross)
+        self.session_run()?.1.plan_early_reply(dependency)
     }
 
     pub(crate) fn claim_early_reply(

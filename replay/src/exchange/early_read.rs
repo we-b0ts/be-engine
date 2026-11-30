@@ -35,10 +35,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         else {
             return Ok(None);
         };
-        if !self.can_cross_independent_read(head.index, head, &keys) {
+        if !Self::can_cross_read(head, context.protocol, &keys) {
             return Ok(None);
         }
         let forms = RequestForms::new(context.request, None)?;
+        let mut crossings = HashMap::from([(head.index, true)]);
         let found = self.find_nearby_exact_request(
             head,
             &forms,
@@ -64,18 +65,24 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 {
                     return Ok(None);
                 }
-                let Some(reply) = self.lifecycle.sequence.plan_early_reply(
-                    u64::try_from(candidate.index)?,
-                    |event| {
-                        usize::try_from(event.dependency_sequence)
-                            .ok()
-                            .is_some_and(|index| {
-                                self.can_cross_independent_read(index, candidate, &keys)
-                            })
-                    },
-                ) else {
+                let Some(reply) = self
+                    .lifecycle
+                    .sequence
+                    .plan_early_reply(u64::try_from(candidate.index)?)
+                else {
                     return Ok(None);
                 };
+                if !reply.crossed.iter().all(|&dependency| {
+                    usize::try_from(dependency).ok().is_some_and(|index| {
+                        *crossings.entry(index).or_insert_with(|| {
+                            self.exchanges.get(index).is_some_and(|earlier| {
+                                Self::can_cross_read(earlier, context.protocol, &keys)
+                            })
+                        })
+                    })
+                }) {
+                    return Ok(None);
+                }
                 let comparison =
                     R::compare(prepared, request, clocks(candidate), context.metadata)?;
                 if !R::passed(&comparison)
@@ -95,27 +102,25 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         Ok(found.map(|(_, selected)| selected))
     }
 
-    fn can_cross_independent_read(
-        &self,
-        index: usize,
-        candidate: &PreparedExchange<R>,
+    fn can_cross_read(
+        earlier: &PreparedExchange<R>,
+        protocol: ProtocolId,
         keys: &ReplayReadKeys<'_>,
     ) -> bool {
-        let Some(earlier) = self.exchanges.get(index) else {
-            return false;
-        };
-        if earlier.protocol != candidate.protocol
-            || earlier.native.endpoint != candidate.native.endpoint
-            || !earlier.source.source.is_run_owned()
-            || earlier.session_step.is_some()
-        {
+        if !earlier.source.source.is_run_owned() {
             return false;
         }
         match &earlier.native.input {
-            RecordedInput::Request(request) => request.replay_read_keys().is_some_and(|other| {
-                other.namespace != keys.namespace
-                    || !keys.keys.iter().any(|key| other.keys.contains(key))
-            }),
+            RecordedInput::Request(request) if earlier.protocol != protocol => {
+                request.replay_read_only()
+            }
+            RecordedInput::Request(request) => {
+                earlier.session_step.is_none()
+                    && request.replay_read_keys().is_some_and(|other| {
+                        other.namespace != keys.namespace
+                            || !keys.keys.iter().any(|key| other.keys.contains(key))
+                    })
+            }
             RecordedInput::Emission {
                 allows_independent_reads,
                 ..

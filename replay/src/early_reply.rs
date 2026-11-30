@@ -1,6 +1,7 @@
 //! Reserve a complete reply ahead of the streaming frontier. Only a real
 //! wire receipt can retire its admission, output start and completion.
 use anyhow::{Context, Result, ensure};
+use smallvec::SmallVec;
 
 use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent};
 
@@ -12,14 +13,11 @@ pub(crate) struct EarlyReply {
     pub(crate) head: u64,
     pub(crate) start: SourceEvent,
     pub(crate) receipt: SourceEvent,
+    pub(crate) crossed: SmallVec<[u64; 16]>,
 }
 
 impl SequenceScheduler {
-    pub(crate) fn plan_early_reply(
-        &self,
-        dependency: u64,
-        mut can_cross: impl FnMut(SourceEvent) -> bool,
-    ) -> Option<EarlyReply> {
+    pub(crate) fn plan_early_reply(&self, dependency: u64) -> Option<EarlyReply> {
         let head = self.expected()?;
         if self.failed
             || head.kind != EventKind::Request
@@ -30,6 +28,7 @@ impl SequenceScheduler {
         }
         let mut admitted = false;
         let mut start = None;
+        let mut crossed = SmallVec::new();
         for offset in 0..MAX_EVENTS {
             let entry = self.event_at(self.cursor + offset)?;
             let event = entry.source;
@@ -51,20 +50,30 @@ impl SequenceScheduler {
                                 head: head.sequence,
                                 start,
                                 receipt: event,
+                                crossed,
                             },
                         );
                     }
                     _ => return None,
                 }
-            } else if !matches!(
+                continue;
+            }
+            if !matches!(
                 event.kind,
                 EventKind::Request
                     | EventKind::Message
+                    | EventKind::ResponseHeadersStarted
+                    | EventKind::ResponseHeaders
+                    | EventKind::ResponsePartStarted
+                    | EventKind::ResponsePart
                     | EventKind::ResponseEndStarted
                     | EventKind::ResponseEnd
-            ) || !can_cross(event)
-            {
+            ) {
                 return None;
+            }
+            let earlier = event.dependency_sequence;
+            if !crossed.contains(&earlier) {
+                crossed.push(earlier);
             }
         }
         None

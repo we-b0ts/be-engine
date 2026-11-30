@@ -133,6 +133,12 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
+    /// May an independent read of another protocol pass this operation
+    /// while this request and its output keep their original order?
+    fn replay_read_only(&self) -> bool {
+        self.replay_read_keys().is_some()
+    }
+
     /// A metadata probe may describe a template for a complete Source request.
     fn matches_statement_template(&self, _source: &dyn ProtocolMessage) -> bool {
         false
