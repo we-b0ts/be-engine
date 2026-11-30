@@ -481,12 +481,19 @@ impl SequenceRuntime {
         if self.tracks_progress() {
             state.record_progress();
         }
+        let early_reply_possible = self.streaming
+            && self.fast_gap_cap.is_some()
+            && state
+                .scheduler
+                .expected()
+                .is_some_and(|event| event.dependency_sequence != dependency);
         let notifications = state.notifications(true);
         drop(state);
         self.notify(notifications);
         Ok(SequenceClaim(Arc::new(Claim {
             runtime: self.clone(),
             dependency,
+            early_reply_possible,
             delivery: Mutex::new(Delivery::Waiting),
         })))
     }
@@ -550,6 +557,7 @@ pub struct SequenceClaim(Arc<Claim>);
 struct Claim {
     runtime: Arc<SequenceRuntime>,
     dependency: u64,
+    early_reply_possible: bool,
     delivery: Mutex<Delivery>,
 }
 

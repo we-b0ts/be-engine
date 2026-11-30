@@ -16,26 +16,63 @@ impl SequenceRuntime {
 
     pub(crate) fn claim_early_reply(self: &Arc<Self>, plan: EarlyReply) -> Result<SequenceClaim> {
         let mut state = self.state.lock().expect("sequence runtime poisoned");
-        ensure!(
-            !state.message_batch_reserved && !state.target_exited,
-            "Source frontier cannot accept an early reply"
-        );
-        let cap = self
-            .fast_gap_cap
-            .context("early replies require fast Replay")?;
-        let not_before = state.event_due(plan.start, Some(cap));
-        let source = plan.receipt;
-        let ticket = state.scheduler.reserve_early_reply(plan)?;
+        let dependency = plan.receipt.dependency_sequence;
+        let delivery = state.reserve_early_reply(plan, self.fast_gap_cap)?;
         Ok(SequenceClaim(Arc::new(Claim {
             runtime: self.clone(),
-            dependency: source.dependency_sequence,
-            delivery: Mutex::new(Delivery::Reserved {
-                ticket,
-                source,
-                after_target_exit: false,
-                not_before,
-            }),
+            dependency,
+            early_reply_possible: false,
+            delivery: Mutex::new(delivery),
         })))
+    }
+}
+
+impl State {
+    fn reserve_early_reply(&mut self, plan: EarlyReply, cap: Option<Duration>) -> Result<Delivery> {
+        ensure!(
+            !self.message_batch_reserved && !self.target_exited,
+            "Source frontier cannot accept an early reply"
+        );
+        let not_before = self.event_due(
+            plan.start,
+            Some(cap.context("early replies require fast Replay")?),
+        );
+        let source = plan.receipt;
+        let ticket = self.scheduler.reserve_early_reply(plan)?;
+        Ok(Delivery::Reserved {
+            ticket,
+            source,
+            after_target_exit: false,
+            not_before,
+        })
+    }
+}
+
+impl SequenceClaim {
+    pub(crate) fn plan_admitted_early_reply(&self) -> Option<EarlyReply> {
+        self.0
+            .early_reply_possible
+            .then(|| self.0.runtime.plan_early_reply(self.0.dependency))
+            .flatten()
+    }
+
+    pub(crate) fn reserve_admitted_early_reply(&self, plan: EarlyReply) -> Result<()> {
+        let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
+        let runtime = &self.0.runtime;
+        let mut state = runtime.state.lock().expect("sequence runtime poisoned");
+        // An ordered output may have become available while checking the
+        // protocol facts. In that case the usual writer still owns it.
+        if matches!(*delivery, Delivery::Waiting)
+            && state
+                .scheduler
+                .expected()
+                .is_some_and(|event| event.sequence == plan.head)
+            && !state.message_batch_reserved
+            && !state.target_exited
+        {
+            *delivery = state.reserve_early_reply(plan, runtime.fast_gap_cap)?;
+        }
+        Ok(())
     }
 }
 

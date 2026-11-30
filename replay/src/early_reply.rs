@@ -14,21 +14,28 @@ pub(crate) struct EarlyReply {
     pub(crate) start: SourceEvent,
     pub(crate) receipt: SourceEvent,
     pub(crate) crossed: SmallVec<[u64; 16]>,
+    slot: SlotState,
 }
 
 impl SequenceScheduler {
     pub(crate) fn plan_early_reply(&self, dependency: u64) -> Option<EarlyReply> {
         let head = self.expected()?;
-        if self.failed
-            || head.kind != EventKind::Request
-            || head.sequence >= dependency
-            || self.slot_status(dependency) != Some(SlotState::Available)
-        {
+        if self.failed || head.dependency_sequence == dependency {
             return None;
         }
-        let mut admitted = false;
+        let slot = self.slot_status(dependency)?;
+        let mut admitted = match slot {
+            SlotState::Available
+                if head.kind == EventKind::Request && head.sequence < dependency =>
+            {
+                false
+            }
+            SlotState::Admitted if head.sequence > dependency => true,
+            _ => return None,
+        };
         let mut start = None;
         let mut crossed = SmallVec::new();
+        let mut crossed_request = false;
         for offset in 0..MAX_EVENTS {
             let entry = self.event_at(self.cursor + offset)?;
             let event = entry.source;
@@ -45,14 +52,15 @@ impl SequenceScheduler {
                     }
                     EventKind::ResponseEnd => {
                         let start = start?;
-                        return (entry.receipt_start == Some(start.sequence)).then_some(
-                            EarlyReply {
+                        return (entry.receipt_start == Some(start.sequence)
+                            && (slot == SlotState::Available || crossed_request))
+                            .then_some(EarlyReply {
                                 head: head.sequence,
                                 start,
                                 receipt: event,
                                 crossed,
-                            },
-                        );
+                                slot,
+                            });
                     }
                     _ => return None,
                 }
@@ -71,6 +79,7 @@ impl SequenceScheduler {
             ) {
                 return None;
             }
+            crossed_request |= event.kind == EventKind::Request;
             let earlier = event.dependency_sequence;
             if !crossed.contains(&earlier) {
                 crossed.push(earlier);
@@ -86,7 +95,7 @@ impl SequenceScheduler {
                 && self
                     .expected()
                     .is_some_and(|head| head.sequence == plan.head)
-                && self.slot_status(dependency) == Some(SlotState::Available),
+                && self.slot_status(dependency) == Some(plan.slot),
             "early response no longer has its proven Source window"
         );
         self.generation = self

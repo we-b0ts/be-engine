@@ -63,6 +63,14 @@ impl Fixture {
     }
 
     async fn install(&self, records: Vec<(Value, ProtocolRef, EventKind)>) -> Result<()> {
+        self.install_schedule(records, |stream| stream).await
+    }
+
+    async fn install_schedule(
+        &self,
+        records: Vec<(Value, ProtocolRef, EventKind)>,
+        arrange: impl FnOnce(Vec<StreamEvent>) -> Vec<StreamEvent>,
+    ) -> Result<()> {
         let mut state = self.runtime.state.lock().await;
         state.active_case_id = None;
         state.stream_timing = Some(ReplayStreamTiming::Fast);
@@ -132,7 +140,7 @@ impl Fixture {
             ]);
         }
         state.native.core.seal();
-        self.timeline.push_stream(stream, true)?;
+        self.timeline.push_stream(arrange(stream), true)?;
         state
             .native
             .core
@@ -384,5 +392,53 @@ async fn a_read_can_cross_an_independent_mysql_resultset_but_not_a_locking_read(
         assert_eq!(fixture.timeline.progress().matched, 0);
         serving.abort();
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_admitted_read_replies_before_a_pipelined_request_can_reach_the_server() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install_schedule(
+            vec![
+                exchange(
+                    Uuid::new_v4(),
+                    "GET",
+                    &["lease:first"],
+                    FIRST,
+                    "bulk_string",
+                ),
+                exchange(
+                    Uuid::new_v4(),
+                    "GET",
+                    &["lease:second"],
+                    SECOND,
+                    "bulk_string",
+                ),
+            ],
+            |stream| {
+                vec![
+                    stream[0],
+                    stream[3],
+                    event(5, 1, EventKind::ResponseEndStarted, None),
+                    event(6, 1, EventKind::ResponseEnd, Some(5)),
+                    event(7, 4, EventKind::ResponseEndStarted, None),
+                    event(8, 4, EventKind::ResponseEnd, Some(7)),
+                ]
+            },
+        )
+        .await?;
+    let (mut pooled, serving) = fixture.connect().await?;
+    let pipeline = [
+        traffic_protocol_redis::encode_array(&[b"GET", b"lease:first"]),
+        traffic_protocol_redis::encode_array(&[b"GET", b"lease:second"]),
+    ]
+    .concat();
+    pooled.write_all(&pipeline).await?;
+    receive(&mut pooled, FIRST).await?;
+    receive(&mut pooled, SECOND).await?;
+    drop(pooled);
+    serving.await??;
+    assert!(fixture.timeline.complete());
     Ok(())
 }

@@ -39,7 +39,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return Ok(None);
         }
         let forms = RequestForms::new(context.request, None)?;
-        let mut crossings = HashMap::from([(head.index, true)]);
+        let mut crossings = HashMap::from([(u64::try_from(head.index)?, true)]);
         let found = self.find_nearby_exact_request(
             head,
             &forms,
@@ -73,12 +73,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     return Ok(None);
                 };
                 if !reply.crossed.iter().all(|&dependency| {
-                    usize::try_from(dependency).ok().is_some_and(|index| {
-                        *crossings.entry(index).or_insert_with(|| {
-                            self.exchanges.get(index).is_some_and(|earlier| {
-                                Self::can_cross_read(earlier, context.protocol, &keys)
-                            })
-                        })
+                    *crossings.entry(dependency).or_insert_with(|| {
+                        self.can_cross_dependency(dependency, context.protocol, &keys)
                     })
                 }) {
                     return Ok(None);
@@ -100,6 +96,53 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             },
         )?;
         Ok(found.map(|(_, selected)| selected))
+    }
+
+    pub fn reserve_admitted_read_reply(
+        &self,
+        index: usize,
+        request: &dyn ProtocolMessage,
+        claim: &crate::SequenceClaim,
+        delivery_ready: impl FnOnce() -> bool,
+    ) -> Result<()> {
+        let Some(keys) = request.replay_read_keys() else {
+            return Ok(());
+        };
+        let exchange = &self.exchanges[index];
+        if !exchange.source.source.is_run_owned()
+            || exchange.native.lane.is_none()
+            || exchange.session_step.is_some()
+        {
+            return Ok(());
+        }
+        let Some(reply) = claim.plan_admitted_early_reply() else {
+            return Ok(());
+        };
+        let Some(prepared) = exchange.request.as_ref().and_then(R::projection) else {
+            return Ok(());
+        };
+        if !reply
+            .crossed
+            .iter()
+            .all(|&dependency| self.can_cross_dependency(dependency, exchange.protocol, &keys))
+            || !prepared.exactly_matches(&request.project()?)
+            || !delivery_ready()
+        {
+            return Ok(());
+        }
+        claim.reserve_admitted_early_reply(reply)
+    }
+
+    fn can_cross_dependency(
+        &self,
+        dependency: u64,
+        protocol: ProtocolId,
+        keys: &ReplayReadKeys<'_>,
+    ) -> bool {
+        usize::try_from(dependency)
+            .ok()
+            .and_then(|index| self.exchanges.get(index))
+            .is_some_and(|earlier| Self::can_cross_read(earlier, protocol, keys))
     }
 
     fn can_cross_read(
