@@ -309,25 +309,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             state.native.core.fail(index, &ticket);
             return Err(error.into());
         }
-        if self.admission == RequestAdmission::Required
+        let early_read = self.admission == RequestAdmission::Required
             && self.session.is_none()
             && self.request_session.is_none()
-            && let Some(sequence) = ticket.sequence()
-            && let Err(error) = state.native.core.reserve_admitted_read_reply(
-                index,
-                self.message.as_ref(),
-                sequence,
-                || {
-                    state
-                        .native
-                        .wait_for_storage_delivery(&storage)
-                        .is_ok_and(|wait| wait.is_none())
-                },
-            )
-        {
-            state.native.core.fail(index, &ticket);
-            return Err(error.into());
-        }
+            && ticket
+                .sequence()
+                .is_some_and(traffic_replay::SequenceClaim::early_reply_possible)
+            && state
+                .native
+                .core
+                .exact_independent_read(index, self.message.as_ref())?;
         if let Some(trace) = session_inferences
             && let Some(session) = &mut state.session_events
         {
@@ -342,6 +333,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             epoch: state.admission_epoch,
             run_owned,
             storage,
+            early_read,
         })
     }
 

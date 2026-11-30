@@ -442,3 +442,74 @@ async fn an_admitted_read_replies_before_a_pipelined_request_can_reach_the_serve
     assert!(fixture.timeline.complete());
     Ok(())
 }
+
+#[tokio::test]
+async fn an_admitted_read_rechecks_after_a_source_write_completes() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install_schedule(
+            vec![
+                exchange(
+                    Uuid::new_v4(),
+                    "GET",
+                    &["lease:first"],
+                    FIRST,
+                    "bulk_string",
+                ),
+                exchange(
+                    Uuid::new_v4(),
+                    "SET",
+                    &["unrelated", "b"],
+                    b"+OK\r\n",
+                    "simple_string",
+                ),
+                exchange(
+                    Uuid::new_v4(),
+                    "GET",
+                    &["lease:second"],
+                    SECOND,
+                    "bulk_string",
+                ),
+            ],
+            |stream| {
+                vec![
+                    stream[0],
+                    stream[3],
+                    stream[4],
+                    stream[5],
+                    stream[6],
+                    event(8, 1, EventKind::ResponseEndStarted, None),
+                    event(9, 1, EventKind::ResponseEnd, Some(8)),
+                    event(10, 7, EventKind::ResponseEndStarted, None),
+                    event(11, 7, EventKind::ResponseEnd, Some(10)),
+                ]
+            },
+        )
+        .await?;
+    let (mut pooled, serving) = fixture.connect().await?;
+    let pipeline = [
+        traffic_protocol_redis::encode_array(&[b"GET", b"lease:first"]),
+        traffic_protocol_redis::encode_array(&[b"GET", b"lease:second"]),
+    ]
+    .concat();
+    pooled.write_all(&pipeline).await?;
+    if let Some(wait) = fixture.timeline.wait_for_frontier(4) {
+        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), pooled.read_u8())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+    let (mut writer, writing) = fixture.connect().await?;
+    request(&mut writer, &["SET", "unrelated", "b"], b"+OK\r\n").await;
+    receive(&mut pooled, FIRST).await?;
+    receive(&mut pooled, SECOND).await?;
+    drop(pooled);
+    drop(writer);
+    serving.await??;
+    writing.await??;
+    assert!(fixture.timeline.complete());
+    Ok(())
+}

@@ -98,37 +98,54 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         Ok(found.map(|(_, selected)| selected))
     }
 
-    pub fn reserve_admitted_read_reply(
+    pub fn exact_independent_read(
         &self,
         index: usize,
         request: &dyn ProtocolMessage,
-        claim: &crate::SequenceClaim,
-        delivery_ready: impl FnOnce() -> bool,
-    ) -> Result<()> {
-        let Some(keys) = request.replay_read_keys() else {
-            return Ok(());
-        };
+    ) -> Result<bool> {
         let exchange = &self.exchanges[index];
         if !exchange.source.source.is_run_owned()
             || exchange.native.lane.is_none()
             || exchange.session_step.is_some()
+            || request.replay_read_keys().is_none()
+            || exchange
+                .native
+                .request()
+                .and_then(ProtocolMessage::replay_read_keys)
+                .is_none()
         {
-            return Ok(());
+            return Ok(false);
         }
-        let Some(reply) = claim.plan_admitted_early_reply() else {
-            return Ok(());
-        };
         let Some(prepared) = exchange.request.as_ref().and_then(R::projection) else {
-            return Ok(());
+            return Ok(false);
+        };
+        Ok(prepared.exactly_matches(&request.project()?))
+    }
+
+    pub fn reserve_admitted_read_reply(
+        &self,
+        index: usize,
+        claim: &crate::SequenceClaim,
+        delivery_ready: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        let Some(reply) = claim.plan_admitted_early_reply() else {
+            return Ok(false);
+        };
+        let exchange = &self.exchanges[index];
+        let Some(keys) = exchange
+            .native
+            .request()
+            .and_then(ProtocolMessage::replay_read_keys)
+        else {
+            return Ok(false);
         };
         if !reply
             .crossed
             .iter()
             .all(|&dependency| self.can_cross_dependency(dependency, exchange.protocol, &keys))
-            || !prepared.exactly_matches(&request.project()?)
             || !delivery_ready()
         {
-            return Ok(());
+            return Ok(false);
         }
         claim.reserve_admitted_early_reply(reply)
     }

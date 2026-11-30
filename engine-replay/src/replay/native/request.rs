@@ -52,6 +52,7 @@ pub struct Matched {
     pub epoch: u64,
     pub run_owned: bool,
     pub storage: super::StorageDelivery,
+    pub early_read: bool,
 }
 
 pub struct Rejected {

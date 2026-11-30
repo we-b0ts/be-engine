@@ -49,6 +49,14 @@ impl State {
 }
 
 impl SequenceClaim {
+    pub fn early_reply_possible(&self) -> bool {
+        self.0.early_reply_possible
+    }
+
+    pub fn early_reply_updates(&self) -> watch::Receiver<u64> {
+        self.0.runtime.subscribe()
+    }
+
     pub(crate) fn plan_admitted_early_reply(&self) -> Option<EarlyReply> {
         self.0
             .early_reply_possible
@@ -56,7 +64,7 @@ impl SequenceClaim {
             .flatten()
     }
 
-    pub(crate) fn reserve_admitted_early_reply(&self, plan: EarlyReply) -> Result<()> {
+    pub(crate) fn reserve_admitted_early_reply(&self, plan: EarlyReply) -> Result<bool> {
         let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
         let runtime = &self.0.runtime;
         let mut state = runtime.state.lock().expect("sequence runtime poisoned");
@@ -71,8 +79,9 @@ impl SequenceClaim {
             && !state.target_exited
         {
             *delivery = state.reserve_early_reply(plan, runtime.fast_gap_cap)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 }
 

@@ -486,7 +486,7 @@ impl SequenceRuntime {
             && state
                 .scheduler
                 .expected()
-                .is_some_and(|event| event.dependency_sequence != dependency);
+                .is_none_or(|event| event.dependency_sequence != dependency);
         let notifications = state.notifications(true);
         drop(state);
         self.notify(notifications);

@@ -10,6 +10,7 @@ use traffic_protocol::{
 };
 
 mod autocommit;
+mod early_reply;
 mod message_batch;
 
 pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
@@ -416,6 +417,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                             epoch: state.admission_epoch,
                             run_owned,
                             storage: Default::default(),
+                            early_read: false,
                         };
                         return Ok(Box::new(Delivery {
                             ready_to_write: false,
@@ -710,7 +712,7 @@ impl<P: ReplayProtocolSet> Delivery<P> {
     }
 
     async fn wait_ready(&self) -> Result<()> {
-        self.matched.ticket.wait_sequence_delivery().await?;
+        self.wait_sequence_reply().await?;
         loop {
             let (changed, due) = {
                 let state = self.state.lock().await;
