@@ -9,11 +9,15 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::{
-    event_work::ApiConfirmation, repository::implementer_worktree, session::RecordedApi,
+    E2eEventSessionResult, event_work::ApiConfirmation, repository::implementer_worktree,
+    session::RecordedApi,
 };
 use uuid::Uuid;
 
 use super::{ApiBacklog, api_backlog, api_grouping, is_ancestor, validate_checks, validate_commit};
+
+mod gap;
+pub(super) use gap::Gap;
 
 const WORKER_STATUS_TTL: TimeDelta = TimeDelta::hours(1);
 pub(super) const INLINE_SEQUENCE_LIMIT: usize = 32;
@@ -133,17 +137,6 @@ struct AcceptedFix {
     prior_assignment_ids: BTreeSet<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     apis: Vec<ApiConfirmation>,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Gap {
-    pub group: String,
-    #[serde(with = "uuid::serde::simple")]
-    pub assignment_id: Uuid,
-    pub sequences: BTreeSet<u64>,
-    pub evidence: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engine_revision: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -743,17 +736,12 @@ impl Groups {
         &mut self,
         through: u64,
         exclusions: &BTreeSet<u64>,
-        engine_revision: &str,
+        attempt: &E2eEventSessionResult,
         pending_policy: &BTreeSet<u64>,
     ) -> BTreeSet<u64> {
         let mut verified = BTreeMap::<String, BTreeSet<u64>>::new();
         for reported in &mut self.gaps {
-            if !reported
-                .gap
-                .engine_revision
-                .as_ref()
-                .is_some_and(|prior| prior != engine_revision)
-            {
+            if !reported.gap.can_verify_with(attempt) {
                 continue;
             }
             for &seq in reported
@@ -779,13 +767,14 @@ impl Groups {
         sequences
     }
 
-    pub(super) fn has_stale_gap_between(&self, after: u64, through: u64, revision: &str) -> bool {
+    pub(super) fn has_stale_gap_between(
+        &self,
+        after: u64,
+        through: u64,
+        attempt: &E2eEventSessionResult,
+    ) -> bool {
         self.gaps.iter().any(|reported| {
-            reported
-                .gap
-                .engine_revision
-                .as_deref()
-                .is_some_and(|prior| prior != revision)
+            reported.gap.can_verify_with(attempt)
                 && reported
                     .gap
                     .sequences

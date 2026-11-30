@@ -166,11 +166,18 @@ fn changed_timer_plan_retries_a_reported_gap_once_on_the_same_candidate() -> Res
     let local = repo.root.join(".traffic-e2e/local");
     fs::write(local.join("timer-plan-other.json"), b"{}")?;
     assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    let trace = policy_inference_path(&attempt.report);
+    write_trace(&trace, &["/id"]);
+    assert_eq!(
+        next(&repo, &attempt)["details"]["task"]["requirement"],
+        "policy_review_required"
+    );
     fs::write(local.join("timer-plan-recording.json"), br#"{"cases":{}}"#)?;
     assert_eq!(
         next(&repo, &attempt)["details"]["reason"],
         "timer_plan_changed"
     );
+    fs::remove_file(trace)?;
     let initial_head = repo.head.clone();
     fs::write(repo.root.join("target.rs"), "fn change() {}")?;
     git(&repo.root, &["add", "target.rs"]);

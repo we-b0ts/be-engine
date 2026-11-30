@@ -585,6 +585,7 @@ impl Workflow {
                     assignment_id,
                     sequences,
                     evidence,
+                    attempt: attempt.map(Into::into),
                     engine_revision: Some(
                         attempt
                             .and_then(|attempt| attempt.engine_revision.clone())

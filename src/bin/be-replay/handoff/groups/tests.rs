@@ -175,6 +175,7 @@ fn released_assignment_ids_cannot_claim_new_group_work() {
                 sequences: [13].into(),
                 evidence: "stale".to_owned(),
                 engine_revision: None,
+                attempt: None,
             })
             .is_err()
     );

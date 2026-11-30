@@ -95,7 +95,10 @@ to the Target root. The runner freezes the selected bytes, records their SHA-256
 fingerprint and mounts the dedicated timer socket into the Target container
 as `BRZ_REPLAY_TIMER_SOCKET`. When a failed sequence has a reported engine
 gap, a change to the plan allows Replay to verify the gap on the same engine
-and Target code. A passing attempt also requires the same plan at delivery.
+and Target code. The coordinator can start that retry before reviewing the
+older attempt's inferred strategies. If the retry fails later, its matched
+prefix verifies the earlier gap. Outstanding Target repairs still require
+their own delivery. A passing attempt also requires the same plan at delivery.
 
 Session Replay uses fast timing with zero recorded intervals.
 Direct Session Replay uses `traffic-e2e replay --session-events` with

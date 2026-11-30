@@ -163,6 +163,14 @@ impl Workflow {
             .is_some_and(|pending| pending.is_empty())
     }
 
+    pub fn reported_frontier_gap(
+        &self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+        seq: u64,
+    ) -> bool {
+        self.failure_observed(attempt, seq) && self.groups.gap_for_sequence(seq).is_some()
+    }
+
     pub fn engine_retry_pending_gaps(
         &self,
         attempt: &traffic_e2e::E2eEventSessionResult,

@@ -142,6 +142,18 @@ pub(super) fn attempt_action(
     } else {
         None
     };
+    let timer_retry = if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
+        && !matches!(window_retry, Some((_, None)))
+        && round.workflow.reported_frontier_gap(failed, seq)
+        && !round.workflow.window_changes_ready()
+        && let Some(commit) = failed.target_commit.as_deref()
+        && timer_plan_changed(repo, round, failed)?
+        && execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
+    {
+        Some(seq)
+    } else {
+        None
+    };
     // A fresh attempt yields current policy evidence. An older review should
     // also leave room to report any gate on that retry of a recorded gap.
     let review_after_retry = attempt
@@ -160,6 +172,7 @@ pub(super) fn attempt_action(
         };
     if let Some(attempt) = attempt
         && !review_after_retry
+        && timer_retry.is_none()
     {
         let seq = mismatch;
         if state == Passed || matches!(state, Running | Failed) && seq.is_some() {
@@ -229,6 +242,12 @@ pub(super) fn attempt_action(
             } else if let Some(seq) = mismatch {
                 if let Some((pending_engine_gaps, None)) = window_retry {
                     engine_retry_action(&repo.head, Some(pending_engine_gaps))
+                } else if let Some(seq) = timer_retry {
+                    json!({
+                        "kind":"advance_required", "command":["run"],
+                        "summary":"Verify the reported gap with the changed recording timer plan.",
+                        "details":{"reason":"timer_plan_changed","seq":seq,"target_commit":repo.head}
+                    })
                 } else if let Some(owner) = round.workflow.failure_owner(seq) {
                     if let Some(ready) = round.workflow.ready_integration(Some(owner)) {
                         let task =
@@ -248,20 +267,7 @@ pub(super) fn attempt_action(
                     if frontier_gap && let Some(revision) = last.engine_revision.as_deref() {
                         repair["details"]["reported_engine_revision"] = json!(revision);
                     }
-                    if frontier_gap
-                        && !round.workflow.window_changes_ready()
-                        && timer_plan_changed(repo, round, last)?
-                        && let Some(commit) = last.target_commit.as_deref()
-                        && execution_identity::configuration_only_between(
-                            &repo.root, commit, &repo.head,
-                        )?
-                    {
-                        json!({
-                            "kind":"advance_required", "command":["run"],
-                            "summary":"Verify the reported gap with the changed recording timer plan.",
-                            "details":{"reason":"timer_plan_changed","seq":seq,"target_commit":repo.head}
-                        })
-                    } else if repair["kind"] == "engine_update_required"
+                    if repair["kind"] == "engine_update_required"
                         && repair["details"]["reported_engine_revision"]
                             .as_str()
                             .or(last.engine_revision.as_deref())

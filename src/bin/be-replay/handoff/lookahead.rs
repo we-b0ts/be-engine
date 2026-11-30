@@ -233,9 +233,9 @@ impl Workflow {
         coverage.mark_replayed_failures(through, |seq| {
             !exchanges.contains_key(&seq) && !owners.contains_key(&seq.to_string())
         });
-        if let Some(revision) = &attempt.engine_revision {
+        if attempt.engine_revision.is_some() {
             // A later failure does not invalidate earlier events matched on
-            // the upgraded engine. Use that prefix as the gap's verification.
+            // the retry. Use that prefix as the gap's verification.
             let frontier = attempt
                 .events
                 .expected
@@ -247,7 +247,7 @@ impl Workflow {
             let exclusions = if proven_through > through
                 && self
                     .groups
-                    .has_stale_gap_between(through, proven_through, revision)
+                    .has_stale_gap_between(through, proven_through, attempt)
             {
                 replayed_driver_exclusions(attempt, through, proven_through)?
             } else {
@@ -256,7 +256,7 @@ impl Workflow {
             coverage.mark_applied(self.groups.verify_replayed_gaps(
                 through,
                 &exclusions,
-                revision,
+                attempt,
                 &self.policy_findings.pending_sequences(),
             ));
         }

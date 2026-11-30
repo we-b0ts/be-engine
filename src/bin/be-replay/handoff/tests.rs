@@ -639,6 +639,7 @@ fn an_upgraded_replay_retires_only_engine_gaps_in_its_matched_prefix() {
             sequences: [9, 15].into(),
             evidence: "Source requests failed to receive their recorded responses".into(),
             engine_revision: Some("old".into()),
+            attempt: None,
         })
         .unwrap();
 
@@ -693,6 +694,7 @@ fn a_proven_driver_exclusion_closes_an_old_gap_before_the_new_frontier() -> Resu
         sequences: [9, 10, 15].into(),
         evidence: "Source driver control was scheduled as business SQL".into(),
         engine_revision: Some("old".into()),
+        attempt: None,
     })?;
 
     let directory = tempfile::tempdir()?;
