@@ -14,6 +14,7 @@ use crate::message::RequestMessage;
 pub mod delivered;
 mod facts;
 mod history;
+mod script_effect;
 pub use facts::{
     Location, ReadLink, ReadQuery, SourceArgument, SourceFacts, WriteEffect, delivered_writes,
     request, source_facts,
@@ -162,7 +163,8 @@ impl RequestMessage {
                 Mutation::Endpoint
             }
             "PUBLISH" | "SPUBLISH" | "TOUCH" => Mutation::None,
-            "EVAL" | "EVALSHA" | "FCALL" | "EXEC" => Mutation::Endpoint,
+            "EVAL" | "EVALSHA" => script_effect::mutation(self),
+            "FCALL" | "EXEC" => Mutation::Endpoint,
             "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "HEXPIRE" | "HPEXPIRE" | "HEXPIREAT"
             | "HPEXPIREAT" | "HPERSIST" | "HGETDEL" | "HGETEX" | "HSETEX"
                 if !self.args.is_empty() =>

@@ -418,6 +418,52 @@ async fn redis_readback_uses_a_proven_set_between_independent_overlaps() {
 }
 
 #[tokio::test]
+async fn redis_lock_scripts_only_invalidate_their_own_readback_proofs() {
+    const RELEASE: &str = "c3f8721cbb97f72bc19e972846bd7aaf91901658";
+    let original = bulk(ORIGINAL);
+    let source: &[(&[&str], &[u8])] = &[
+        (&["SET", "kept", ORIGINAL, "NX", "PX", "10000"], OK),
+        (&["EVALSHA", RELEASE, "1", "other", ORIGINAL], b":1\r\n"),
+        (&["GET", "kept"], &original),
+        (&["EVALSHA", RELEASE, "1", "kept", ORIGINAL], b":1\r\n"),
+        (&["GET", "kept"], &original),
+    ];
+    let connection = Uuid::new_v4();
+    let records = source
+        .iter()
+        .enumerate()
+        .map(|(index, (args, response))| {
+            let start = index as u64 * 10;
+            timed_exchange(
+                connection,
+                index as u64 + 1,
+                args,
+                response,
+                start..start + 1,
+            )
+        })
+        .collect::<Vec<_>>();
+    let (_temp, report, mut client, task) = start_with_records(&records).await;
+    request(
+        &mut client,
+        &["SET", "kept", CHANGED, "NX", "PX", "10000"],
+        OK,
+    )
+    .await;
+    request(&mut client, source[1].0, source[1].1).await;
+    request(&mut client, source[2].0, &bulk(CHANGED)).await;
+    request(
+        &mut client,
+        &["EVALSHA", RELEASE, "1", "kept", CHANGED],
+        source[3].1,
+    )
+    .await;
+    request(&mut client, source[4].0, &original).await;
+    assert_all_consumed(&report, source.len()).await;
+    task.abort();
+}
+
+#[tokio::test]
 async fn redis_rejects_a_read_overtaken_by_a_later_target_write_on_another_connection() {
     let source_writer = Uuid::new_v4();
     let records = [

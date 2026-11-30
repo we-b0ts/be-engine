@@ -97,6 +97,31 @@ fn other_mutations_invalidate_only_proven_positions() {
 }
 
 #[test]
+fn known_lock_programs_fence_their_one_key_and_unknown_programs_fence_the_endpoint() {
+    let released = response(b":1\r\n");
+    let body = "\n        local token = redis.call('get', KEYS[1])\n        if not token or token ~= ARGV[1] then\n            return 0\n        end\n        redis.call('del', KEYS[1])\n        return 1\n    ";
+    for (command, program) in [
+        ("EVAL", body),
+        ("EVALSHA", "C3F8721CBB97F72BC19E972846BD7AAF91901658"),
+        ("EVALSHA", "a4e8783852e6b949f9ef3a97212805108459a890"),
+        ("EVALSHA", "1cac51482acf5858da00f6d685d68f886cd6b6b2"),
+    ] {
+        let script = request(command, &[program, "1", "key", "token"]);
+        assert_eq!(
+            script.storage_mutation(&released),
+            Mutation::Keys(vec![&script.args[2]])
+        );
+        let malformed = request(command, &[program, "0", "key", "token"]);
+        assert_eq!(malformed.storage_mutation(&released), Mutation::Endpoint);
+    }
+    let unknown = request(
+        "EVAL",
+        &["return redis.call('del', ARGV[1])", "1", "key", "other"],
+    );
+    assert_eq!(unknown.storage_mutation(&released), Mutation::Endpoint);
+}
+
+#[test]
 fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime() {
     use serde_json::json;
     use traffic_model::recording::ProtocolRef;
