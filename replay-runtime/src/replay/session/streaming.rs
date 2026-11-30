@@ -455,12 +455,14 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     let runtime = SequenceRuntime::streaming_session(cap, gates);
     let providers = state.providers.clone();
     let (source, first) = tokio::task::spawn_blocking(move || {
-        // Timer gates may refer to the original boundaries of an idle exchange.
-        let supplemental = if !anchors.values().any(|anchor| anchor.gates_event()) {
-            schedule_continuation::collect(&root, &providers)?
-        } else {
-            BTreeMap::new()
-        };
+        let retained_requests = anchors
+            .values()
+            .filter_map(|anchor| match *anchor {
+                timers::TimerAnchor::BeforeRequest(sequence) => Some(sequence),
+                _ => None,
+            })
+            .collect();
+        let supplemental = schedule_continuation::collect(&root, &providers, retained_requests)?;
         let (mut source, first) = Source::open(&root, summary, mandatory_count, anchors, reader)?;
         source.supplemental_preludes = supplemental;
         Ok::<_, anyhow::Error>((source, first))

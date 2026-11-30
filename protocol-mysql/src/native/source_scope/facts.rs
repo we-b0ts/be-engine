@@ -1,5 +1,8 @@
 //! Keep only the evidence used to prove native MySQL session dispositions.
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -58,13 +61,16 @@ fn without(
 #[derive(Default)]
 pub(crate) struct ScopeFacts {
     records: BTreeMap<usize, ScopeRecord>,
-    metadata_rollback: Option<u64>,
+    metadata_rollback: Option<(u64, Arc<BTreeSet<u64>>)>,
 }
 
 impl ScopeFacts {
-    pub(crate) fn after_metadata_rollback(sequence: u64) -> Self {
+    pub(crate) fn after_metadata_rollback(
+        sequence: u64,
+        retained_requests: Arc<BTreeSet<u64>>,
+    ) -> Self {
         Self {
-            metadata_rollback: Some(sequence),
+            metadata_rollback: Some((sequence, retained_requests)),
             ..Self::default()
         }
     }
@@ -88,11 +94,12 @@ impl SessionScopeFacts for ScopeFacts {
     }
 
     fn finish(self: Box<Self>) -> Result<Vec<SessionDecision>> {
-        let plan = if let Some(anchor) = self.metadata_rollback {
+        let plan = if let Some((anchor, retained_requests)) = self.metadata_rollback {
             traffic_protocol::connection::EventSessionPreparation {
                 driver_prelude: super::driver_prelude::continue_after_metadata_rollback(
                     &self.records,
                     usize::try_from(anchor)?,
+                    &retained_requests,
                 ),
                 ..Default::default()
             }

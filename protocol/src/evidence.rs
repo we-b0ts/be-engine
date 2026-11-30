@@ -1,5 +1,8 @@
 //! Native evidence capabilities installed by application composition.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::observation::{NativeSummaries, NativeSummary, RecordingSummary, TrafficInteraction};
 use anyhow::{Context, Result, ensure};
@@ -60,10 +63,12 @@ pub trait EvidenceAdapter: Send + Sync {
         None
     }
     /// Recheck Source operations after a sealed driver-prelude boundary.
+    /// A proof covering a required request must retain the entire operation.
     fn session_prelude_continuation(
         &self,
         _proof: crate::connection::DriverPrelude,
         _sequence: u64,
+        _retained_requests: &Arc<BTreeSet<u64>>,
     ) -> Option<Box<dyn SessionScopeFacts>> {
         None
     }
@@ -209,10 +214,13 @@ impl EvidenceRegistry {
         &self,
         proof: crate::connection::DriverPrelude,
         sequence: u64,
+        retained_requests: &Arc<BTreeSet<u64>>,
     ) -> Option<Box<dyn SessionScopeFacts>> {
-        self.registrations
-            .iter()
-            .find_map(|entry| entry.adapter.session_prelude_continuation(proof, sequence))
+        self.registrations.iter().find_map(|entry| {
+            entry
+                .adapter
+                .session_prelude_continuation(proof, sequence, retained_requests)
+        })
     }
 
     /// Read-only historical projections never reserve executable event names.

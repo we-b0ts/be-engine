@@ -1,5 +1,5 @@
 //! Prove the SQLAlchemy/PyMySQL prelude on each physical connection.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::DriverPrelude;
@@ -72,7 +72,12 @@ pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, D
                 tail += 2;
             }
         }
-        prove_checkouts(&wire[tail..], &wire[tail - 1].2.exchange, &mut excluded);
+        prove_checkouts(
+            &wire[tail..],
+            &wire[tail - 1].2.exchange,
+            &BTreeSet::new(),
+            &mut excluded,
+        );
     }
     excluded
 }
@@ -80,6 +85,7 @@ pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, D
 pub(super) fn continue_after_metadata_rollback(
     records: &BTreeMap<usize, ScopeRecord>,
     anchor: usize,
+    retained_requests: &BTreeSet<u64>,
 ) -> BTreeMap<usize, DriverPrelude> {
     let mut excluded = BTreeMap::new();
     let Some(rollback) = records.get(&anchor).filter(|record| {
@@ -97,7 +103,7 @@ pub(super) fn continue_after_metadata_rollback(
         .filter_map(|(&position, record)| Some((record.exchange.query_sequence?, position, record)))
         .collect();
     wire.sort_unstable_by_key(|(sequence, _, _)| *sequence);
-    prove_checkouts(&wire, &rollback.exchange, &mut excluded);
+    prove_checkouts(&wire, &rollback.exchange, retained_requests, &mut excluded);
     excluded
 }
 
@@ -167,6 +173,7 @@ fn idle_checkout(
 fn prove_checkouts(
     mut wire: &[WireEntry<'_>],
     prior: &RecordedMysqlExchange,
+    retained_requests: &BTreeSet<u64>,
     excluded: &mut BTreeMap<usize, DriverPrelude>,
 ) {
     let (Some(identity), Some(capture), Some(mut previous)) = (
@@ -192,8 +199,14 @@ fn prove_checkouts(
         if let [second, after @ ..] = rest
             && idle_checkout(first, second, &identity, capture.process_epoch)
         {
-            for position in [first.1, second.1] {
-                excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
+            let pair = [first.1, second.1];
+            if !pair
+                .iter()
+                .any(|&position| retained_requests.contains(&(position as u64)))
+            {
+                for position in pair {
+                    excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
+                }
             }
             previous = second.0;
             wire = after;

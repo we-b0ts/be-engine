@@ -207,7 +207,7 @@ fn metadata_error_and_verified_rollback_allow_later_checkout_proof() -> Result<(
     rows[13]["server_status_before"] = Value::Null;
     let mode = rows[4].clone();
     let commit = rows[5].clone();
-    rows.extend([mode, commit]);
+    rows.extend([mode.clone(), commit.clone(), mode, commit]);
     for (index, row) in rows.iter_mut().enumerate() {
         let query = index as u64 + 1;
         row["query_sequence"] = json!(query);
@@ -224,24 +224,34 @@ fn metadata_error_and_verified_rollback_allow_later_checkout_proof() -> Result<(
     }
 
     // Older schedules carry the rollback proof but not these later exclusions.
-    let mut facts = crate::evidence::NativeEvidence
-        .session_prelude_continuation(DriverPrelude::MysqlIdleMetadataRollback, 56)
-        .unwrap();
-    for row in &rows[13..] {
-        facts.observe(row)?;
+    for (required, expected) in [
+        (vec![], vec![60, 64, 68, 72]),
+        (vec![61, 80], vec![60, 64, 68, 72]),
+        (vec![60], vec![68, 72]),
+        (vec![64], vec![68, 72]),
+        (vec![60, 72], vec![]),
+    ] {
+        let retained = std::sync::Arc::new(required.iter().copied().collect());
+        let mut facts = crate::evidence::NativeEvidence
+            .session_prelude_continuation(DriverPrelude::MysqlIdleMetadataRollback, 56, &retained)
+            .unwrap();
+        for row in &rows[13..] {
+            facts.observe(row)?;
+        }
+        let continued = facts
+            .finish()?
+            .into_iter()
+            .map(|decision| {
+                assert!(decision.step.is_none());
+                assert_eq!(
+                    decision.driver_prelude,
+                    Some(DriverPrelude::MysqlSqlalchemyPymysql)
+                );
+                decision.sequence
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(continued, expected, "required requests {required:?}");
     }
-    let continued = facts
-        .finish()?
-        .into_iter()
-        .map(|decision| {
-            assert!(decision.step.is_none());
-            (decision.sequence, decision.driver_prelude.unwrap())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        continued,
-        [60, 64].map(|sequence| (sequence, DriverPrelude::MysqlSqlalchemyPymysql))
-    );
     Ok(())
 }
 

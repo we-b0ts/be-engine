@@ -1,6 +1,7 @@
 //! Native semantic evidence support, independent of inventory and ownership.
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::{collections::BTreeSet, sync::Arc};
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::DriverPrelude;
 use traffic_protocol::evidence::{EvidenceAdapter, SessionScopeFacts, SourceTiming};
@@ -18,10 +19,15 @@ impl EvidenceAdapter for NativeEvidence {
         &self,
         proof: DriverPrelude,
         sequence: u64,
+        retained_requests: &Arc<BTreeSet<u64>>,
     ) -> Option<Box<dyn SessionScopeFacts>> {
         (proof == DriverPrelude::MysqlIdleMetadataRollback).then(|| {
-            Box::new(crate::native::source_scope::ScopeFacts::after_metadata_rollback(sequence))
-                as Box<dyn SessionScopeFacts>
+            Box::new(
+                crate::native::source_scope::ScopeFacts::after_metadata_rollback(
+                    sequence,
+                    retained_requests.clone(),
+                ),
+            ) as Box<dyn SessionScopeFacts>
         })
     }
 

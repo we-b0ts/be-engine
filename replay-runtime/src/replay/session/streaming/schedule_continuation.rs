@@ -6,15 +6,16 @@ use traffic_recording_store::session_records;
 pub(super) fn collect(
     root: &Path,
     providers: &DependencyProviders,
+    retained_requests: BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, DriverPrelude>> {
     let mut continuations = BTreeMap::new();
+    let retained_requests = Arc::new(retained_requests);
     let evidence = providers.evidence();
     for decision in session_schedule::read(root)? {
         let decision = decision?;
-        if let Some(facts) = decision
-            .driver_prelude
-            .and_then(|proof| evidence.session_prelude_continuation(proof, decision.sequence))
-        {
+        if let Some(facts) = decision.driver_prelude.and_then(|proof| {
+            evidence.session_prelude_continuation(proof, decision.sequence, &retained_requests)
+        }) {
             continuations.insert(decision.sequence, facts);
         }
     }
