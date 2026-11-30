@@ -644,6 +644,8 @@ struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_observation_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    observation_role: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     later_source_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<&'static str>,
@@ -752,6 +754,7 @@ fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_>> {
             .or(attempt.error.as_deref()),
         target_observation_id: failure
             .and_then(|failure| failure["target_observation_id"].as_str()),
+        observation_role: failure.and_then(|failure| failure["observation_role"].as_str()),
         later_source_seq: failure.and_then(|failure| failure["later_source_seq"].as_u64()),
         origin: engine_failure.then_some("engine"),
     })
@@ -790,6 +793,35 @@ mod tests {
             progress: "/progress.json".into(),
             report: "/report.json".into(),
         }
+    }
+
+    #[test]
+    fn a_timeout_exposes_the_observation_role_recorded_by_its_engine() {
+        let mut failed = attempt(
+            E2eEventSessionPhase::Replaying,
+            Some(
+                json!({"reason":"next recorded dependency request timed out",
+                "expected":{"sequence":9,"kind":"request","dependency_sequence":9},
+                "target_observation_id":"waiting-target", "observation_role":"pending_request"}),
+            ),
+        );
+        let failure = json!(failure_view(&failed));
+        assert_eq!(failure["observation_role"], "pending_request");
+        assert_eq!(failure["target_observation_id"], "waiting-target");
+        assert_eq!(failure["seq"], 9);
+        failed
+            .events
+            .failure
+            .as_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("observation_role");
+        assert!(
+            json!(failure_view(&failed))
+                .get("observation_role")
+                .is_none()
+        );
     }
 
     #[test]

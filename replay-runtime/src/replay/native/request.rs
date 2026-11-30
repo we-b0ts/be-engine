@@ -32,6 +32,23 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     fn sequence_request_bytes(&self) -> Option<usize> {
         (self.admission != RequestAdmission::LegacyControl).then_some(self.bytes)
     }
+    fn observe_pending(
+        &self,
+        state: &RuntimeState<P>,
+        observation: &mut admission::RequestAdmission,
+    ) {
+        if let Some(session) = &state.session_events
+            && observation.observation_retained
+            && let (Some(index), Some(id)) = (observation.event_index, observation.observation_id)
+        {
+            observation.pending = Some(session.pending_requests.track(
+                index,
+                id,
+                self.protocol,
+                &self.endpoint,
+            ));
+        }
+    }
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {
         if matches!(
             error.kind,
@@ -371,24 +388,8 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         {
             return;
         }
-        let timed_out = error.reason == "next recorded dependency request timed out";
+        let timed_out = error.reason == traffic_replay::request::MISSING_REQUEST_TIMEOUT;
         let request_mismatch = error.kind == RejectionKind::NoMatch || timed_out;
-        let later_source_seq = state
-            .session_events
-            .as_ref()
-            .filter(|_| timed_out)
-            .and_then(|session| session.runtime.expected())
-            .and_then(|head| {
-                state
-                    .native
-                    .core
-                    .later_exact_source_sequence(
-                        head,
-                        &match_context(self, &state.native, observation.case.as_deref()),
-                    )
-                    .ok()
-                    .flatten()
-            });
         let session_mismatch = self
             .request_session
             .as_ref()
@@ -404,7 +405,12 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             });
         let reason = session_mismatch.as_deref().unwrap_or(&error.reason);
         if let Some(session) = &mut state.session_events {
-            session.fail_request(observation.observation_id, reason, later_source_seq);
+            let (witness, later_source_seq) = if timed_out && session_mismatch.is_none() {
+                missing_request_witness(self, &state.native, session, observation)
+            } else {
+                (observation.observation_id, None)
+            };
+            session.fail_request(witness, reason, later_source_seq);
         }
         state.native.record_failure(
             self.protocol,
@@ -415,6 +421,40 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             self.diagnostics.clone(),
         );
     }
+}
+
+fn missing_request_witness(
+    request: &Request,
+    native: &Inventory,
+    session: &crate::replay::session::Session,
+    observation: &admission::RequestAdmission,
+) -> (Option<Uuid>, Option<u64>) {
+    let Some(head) = session
+        .runtime
+        .expected()
+        .filter(|head| head.kind == traffic_replay::EventKind::Request)
+    else {
+        return (None, None);
+    };
+    if observation.observation_retained
+        && let Some(id) = observation.observation_id
+        && let Ok(Some(later_seq)) = native.core.later_exact_source_sequence(
+            head,
+            &match_context(request, native, observation.case.as_deref()),
+        )
+    {
+        return (Some(id), Some(later_seq));
+    }
+    // Any waiter can expire first. Keep the timeout evidence on the missing resource.
+    let waiting = usize::try_from(head.dependency_sequence)
+        .ok()
+        .and_then(|index| native.core.exchanges.get(index))
+        .and_then(|source| {
+            session
+                .pending_requests
+                .first_for(source.protocol, &source.native.endpoint)
+        });
+    (waiting, None)
 }
 
 fn session_mismatch_reason(step: &ReplaySessionStep, target: &RequestSession) -> String {

@@ -28,9 +28,13 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let root = directory.path();
+        let local = directory.path().join(".traffic-e2e/local");
+        let key = local.join(crate::test_support::LOCAL_ENCRYPTION_KEY_FROM_LOCAL);
+        std::fs::create_dir_all(key.parent().unwrap())?;
+        std::fs::write(key, crate::test_support::generate_encryption_key()?)?;
+        let root = &local.join("recordings/fixture");
         let case = root.join("case");
-        std::fs::create_dir(&case)?;
+        std::fs::create_dir_all(&case)?;
         std::fs::write(case.join("dependencies.jsonl"), "")?;
         super::super::write_test_recording_network_manifest(root);
         let address = "127.0.0.1:0".parse()?;
@@ -82,8 +86,8 @@ impl Fixture {
         state.native.configure_session_identities(records.len())?;
         let epoch = Uuid::new_v4();
         let started_at = chrono::Utc::now();
-        let secrets =
-            traffic_engine_replay::request_headers::SourceSecrets::new(self.directory.path());
+        let local = self.directory.path().join(".traffic-e2e/local");
+        let secrets = traffic_engine_replay::request_headers::SourceSecrets::new(&local);
         let mut stream = Vec::new();
         for (ordinal, (mut record, reference, kind)) in records.into_iter().enumerate() {
             let sequence = stream.len() as u64 + 1;
@@ -153,11 +157,18 @@ impl Fixture {
     }
 
     async fn connect(&self) -> Result<(TcpStream, tokio::task::JoinHandle<Result<()>>)> {
+        self.connect_host("redis.internal").await
+    }
+
+    async fn connect_host(
+        &self,
+        host: &str,
+    ) -> Result<(TcpStream, tokio::task::JoinHandle<Result<()>>)> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let client = TcpStream::connect(listener.local_addr()?).await?;
         let (server, _) = listener.accept().await?;
         let target = ReplayTarget {
-            host: "redis.internal".into(),
+            host: host.into(),
             port: 6379,
             fake_ip: "198.18.0.1".parse()?,
             protocol: ReplayProtocol::new(traffic_protocol::ProtocolId::new("redis")),
@@ -210,6 +221,67 @@ async fn receive(client: &mut TcpStream, expected: &[u8]) -> Result<()> {
     let mut frame = vec![0; expected.len()];
     tokio::time::timeout(Duration::from_secs(1), client.read_exact(&mut frame)).await??;
     assert_eq!(frame, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_foreign_waiter_timing_out_reports_the_request_pending_on_the_expected_endpoint()
+-> Result<()> {
+    use traffic_protocol::{ProtocolId, connection::Endpoint};
+
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![exchange(
+            Uuid::new_v4(),
+            "GET",
+            &["a"],
+            FIRST,
+            "bulk_string",
+        )])
+        .await?;
+    let (mut resource, resource_task) = fixture.connect().await?;
+    let (mut foreign, foreign_task) = fixture.connect_host("other.internal").await?;
+    let early = traffic_protocol_redis::encode_array(&[b"SET", b"b", b"v"]);
+    resource.write_all(&early).await?;
+
+    let endpoint = Endpoint {
+        host: "redis.internal".into(),
+        port: 6379,
+    };
+    let pending = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            {
+                let mut state = fixture.runtime.state.lock().await;
+                let session = state.session_events.as_mut().unwrap();
+                if let Some(id) = session
+                    .pending_requests
+                    .first_for(ProtocolId::new("redis"), &endpoint)
+                {
+                    // The original waiter already captured its two-second deadline.
+                    session.no_progress_timeout = Duration::from_millis(1);
+                    break id;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    foreign.write_all(&early).await?;
+    tokio::time::timeout(Duration::from_secs(1), foreign.read(&mut [0; 1])).await??;
+    let state = fixture.runtime.state.lock().await;
+    let failure = &json!(state.session_events.as_ref().unwrap().report())["failure"];
+    assert_eq!(failure["expected"]["sequence"], 1);
+    assert_eq!(
+        failure["reason"],
+        "next recorded dependency request timed out"
+    );
+    assert_eq!(failure["target_observation_id"], pending.to_string());
+    assert_eq!(failure["observation_role"], "pending_request");
+    assert!(failure.get("later_source_seq").is_none());
+    drop(state);
+    drop((resource, foreign));
+    let _ = resource_task.await?;
+    let _ = foreign_task.await?;
     Ok(())
 }
 

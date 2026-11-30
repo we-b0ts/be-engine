@@ -1,6 +1,7 @@
 //! One frozen timeline for dependency providers and the primary input driver.
 mod http_header_findings;
 mod locations;
+pub(super) mod pending_requests;
 pub(super) mod prefetch;
 pub(super) mod streaming;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub(super) struct Session {
     pub(super) prefetch: Option<Arc<prefetch::Responses>>,
     pub(super) stream_task: Option<tokio::task::AbortHandle>,
     first_failure: Option<Failure>,
+    pub(super) pending_requests: pending_requests::PendingRequests,
     first_deferred_response: Option<u64>,
     http_header_findings: Option<http_header_findings::Findings>,
     pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
@@ -37,6 +39,8 @@ struct Failure {
     expected: Option<SourceEvent>,
     reported_sequence: Option<u64>,
     target_observation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation_role: Option<&'static str>,
     reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     later_source_seq: Option<u64>,
@@ -79,6 +83,7 @@ impl Session {
             prefetch: None,
             stream_task: None,
             first_failure: None,
+            pending_requests: Default::default(),
             first_deferred_response: None,
             http_header_findings: None,
             policy_inferences: Default::default(),
@@ -117,6 +122,7 @@ impl Session {
                 expected: progress.expected,
                 reported_sequence: None,
                 target_observation_id: None,
+                observation_role: None,
                 reason: "recorded dependency delivery or termination failed".into(),
                 later_source_seq: None,
                 origin: None,
@@ -162,6 +168,9 @@ impl Session {
             expected: self.runtime.expected(),
             reported_sequence: sequence,
             target_observation_id: observation,
+            observation_role: (observation.is_some()
+                && reason == traffic_replay::request::MISSING_REQUEST_TIMEOUT)
+                .then_some("pending_request"),
             reason: reason.chars().take(2048).collect(),
             later_source_seq,
             origin,

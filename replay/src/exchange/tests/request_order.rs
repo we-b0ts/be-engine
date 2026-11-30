@@ -192,6 +192,7 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
         (8, "b", "second", "2026-01-01T00:00:00.056Z"),
         (10, "same-lane", "first", "2026-01-01T00:00:00.057Z"),
         (12, "far", "second", "2026-01-01T00:00:01Z"),
+        (14, "outside", "second", "2026-01-01T00:00:01.000001Z"),
     ] {
         register_request(&mut inventory, sequence, request, Some(lane), started_at)?;
     }
@@ -207,6 +208,8 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
             event(11, 10, EventKind::ResponseEnd),
             event(12, 12, EventKind::Request),
             event(13, 12, EventKind::ResponseEnd),
+            event(14, 14, EventKind::Request),
+            event(15, 14, EventKind::ResponseEnd),
         ],
         true,
     )?;
@@ -215,8 +218,9 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
     for (value, later_seq) in [
         ("b", Some(8)),
         ("a", None),
-        ("same-lane", None),
-        ("far", None),
+        ("same-lane", Some(10)),
+        ("far", Some(12)),
+        ("outside", None),
         ("unknown", None),
     ] {
         assert_eq!(

@@ -1,16 +1,18 @@
 //! Preserve the original Target observation across framework-owned retries.
-use super::super::{ReplayProtocolSet, RuntimeState};
+use super::super::{
+    ReplayProtocolSet, RuntimeState, session::pending_requests::PendingObservation,
+};
 use chrono::{DateTime, Utc};
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct RequestAdmission {
     pub(crate) case: Option<String>,
     pub(crate) event_index: Option<usize>,
     #[allow(dead_code)]
     pub(crate) observed_at: Option<DateTime<Utc>>,
     pub(crate) observation_id: Option<uuid::Uuid>,
-    #[allow(dead_code)]
     pub(crate) observation_retained: bool,
+    pub(in crate::replay) pending: Option<PendingObservation>,
     epoch: u64,
 }
 impl RequestAdmission {
@@ -27,6 +29,7 @@ impl RequestAdmission {
             observed_at,
             observation_id,
             observation_retained,
+            pending: None,
             epoch: state.admission_epoch,
         }
     }

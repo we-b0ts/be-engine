@@ -91,8 +91,13 @@ impl RequestWait {
     }
 
     pub fn reserve(&mut self) -> Result<()> {
+        self.reserve_with(|| {})
+    }
+
+    pub(crate) fn reserve_with(&mut self, on_first_reservation: impl FnOnce()) -> Result<()> {
         if self.pending.is_none() {
             self.pending = Some(self.scopes[0].runtime.pending(self.bytes)?);
+            on_first_reservation();
         }
         Ok(())
     }

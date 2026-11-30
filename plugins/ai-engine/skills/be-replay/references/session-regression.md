@@ -187,6 +187,11 @@ compact `failure` can give `seq`, an `expected` event summary, a `reason`, and
 a `target_observation_id`. `expected.kind` identifies the expected event.
 `expected.dependency_sequence` identifies the corresponding dependency
 admission when available.
+For a missing request, `observation_role: pending_request` identifies a
+Target request that was waiting when the Source sequence timed out. Current
+engines select retained evidence from the expected protocol, host and port.
+Check the command and arguments to establish how that request relates to the
+Source timeline. Other concurrent arrivals are available in the Replay report.
 A failed `run` with a Replay result prints JSON before exiting unsuccessfully.
 For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. `failure.seq` identifies the
