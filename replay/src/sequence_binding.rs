@@ -139,6 +139,12 @@ impl SequenceBinding {
         self.session_run()?.1.plan_early_reply(dependency)
     }
 
+    pub(crate) fn request_early_read_window(&self, head: crate::SourceEvent) {
+        if let Some((_, runtime)) = self.session_run() {
+            runtime.request_early_read_window(head);
+        }
+    }
+
     pub(crate) fn claim_early_reply(
         &self,
         reply: crate::early_reply::EarlyReply,

@@ -49,6 +49,7 @@ struct State {
     target_exited: bool,
     frontier_waiters: FrontierWaiters,
     message_batch_reserved: bool,
+    early_reply_buffer_until: Option<(usize, u64)>,
 }
 
 struct Notifications {
@@ -178,6 +179,7 @@ impl SequenceRuntime {
                 target_exited: false,
                 frontier_waiters: FrontierWaiters::default(),
                 message_batch_reserved: false,
+                early_reply_buffer_until: None,
             }),
             changed: watch::channel(0).0,
             requests_changed: watch::channel(0).0,

@@ -1,19 +1,19 @@
 //! Reserve a complete reply ahead of the streaming frontier. Only a real
 //! wire receipt can retire its admission, output start and completion.
 use anyhow::{Context, Result, ensure};
-use smallvec::SmallVec;
+use std::collections::HashSet;
 
 use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent};
 
-const MAX_EVENTS: usize = 64;
-const MAX_SOURCE_GAP_MICROS: u64 = 100_000;
+pub(crate) const MAX_EVENTS: usize = 1024;
+pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
 
 /// A proof about one immutable buffered span at a particular frontier.
 pub(crate) struct EarlyReply {
     pub(crate) head: u64,
     pub(crate) start: SourceEvent,
     pub(crate) receipt: SourceEvent,
-    pub(crate) crossed: SmallVec<[u64; 16]>,
+    pub(crate) crossed: HashSet<u64>,
     slot: SlotState,
 }
 
@@ -34,7 +34,7 @@ impl SequenceScheduler {
             _ => return None,
         };
         let mut start = None;
-        let mut crossed = SmallVec::new();
+        let mut crossed = HashSet::new();
         let mut crossed_request = false;
         for offset in 0..MAX_EVENTS {
             let entry = self.event_at(self.cursor + offset)?;
@@ -66,6 +66,18 @@ impl SequenceScheduler {
                 }
                 continue;
             }
+            // The driver still starts these requests and verifies their outputs
+            // at the Source frontier. Only the native read can reply early.
+            if matches!(
+                event.kind,
+                EventKind::PrimaryRequest
+                    | EventKind::PrimaryResponseHeaders
+                    | EventKind::PrimaryResponsePart
+                    | EventKind::PrimaryResponseTrailers
+                    | EventKind::PrimaryResponseEnd
+            ) {
+                continue;
+            }
             if !matches!(
                 event.kind,
                 EventKind::Request
@@ -80,10 +92,7 @@ impl SequenceScheduler {
                 return None;
             }
             crossed_request |= event.kind == EventKind::Request;
-            let earlier = event.dependency_sequence;
-            if !crossed.contains(&earlier) {
-                crossed.push(earlier);
-            }
+            crossed.insert(event.dependency_sequence);
         }
         None
     }

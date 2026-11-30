@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use traffic_protocol::connection::Operation;
 use traffic_protocol::message::{
     CacheKeySlot, MessageEncoder, ProjectedMessage, ProjectedValue, ProtocolMessage, ReplayReadKeys,
 };
@@ -51,6 +52,34 @@ impl ProtocolMessage for RequestMessage {
 
     fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
         self.independent_read_keys()
+    }
+
+    fn replay_can_pass_with_read(&self, read: &ReplayReadKeys<'_>) -> bool {
+        if matches!(self.command.as_str(), "PUBLISH" | "SPUBLISH") && self.args.len() == 2 {
+            // The notification and its reply stay ordered. Publishing does
+            // not access the keyspace used by the early read.
+            return true;
+        }
+        // PFCOUNT can update the cached cardinality in the stored value.
+        if self.command == "PFCOUNT"
+            || crate::access::classify(&self.command, &self.args) != Operation::Read
+        {
+            return false;
+        }
+        let Ok(database) = u64::try_from(self.database) else {
+            return false;
+        };
+        let Ok(mut keys) = crate::key_slots::key_positions(&self.command, &self.args) else {
+            return false;
+        };
+        // Global reads and commands without a proven key layout stay ordered.
+        let Some(first) = keys.next() else {
+            return false;
+        };
+        database != read.namespace
+            || std::iter::once(first)
+                .chain(keys)
+                .all(|index| !read.keys.contains(&self.args[index]))
     }
 
     fn document_slots(&self) -> Result<Option<Vec<String>>> {

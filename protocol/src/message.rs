@@ -133,10 +133,18 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
-    /// May an independent read of another protocol pass this operation
-    /// while this request and its output keep their original order?
-    fn replay_read_only(&self) -> bool {
+    /// This provider's storage effects cannot change a different protocol's
+    /// keyed read. Its command and output still run at their original slots.
+    fn replay_has_isolated_storage(&self) -> bool {
         self.replay_read_keys().is_some()
+    }
+
+    /// Could an exact keyed reply pass this operation on the same protocol?
+    fn replay_can_pass_with_read(&self, keys: &ReplayReadKeys<'_>) -> bool {
+        self.replay_read_keys().is_some_and(|other| {
+            other.namespace != keys.namespace
+                || !keys.keys.iter().any(|key| other.keys.contains(key))
+        })
     }
 
     /// A metadata probe may describe a template for a complete Source request.

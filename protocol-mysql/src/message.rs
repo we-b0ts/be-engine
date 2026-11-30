@@ -129,11 +129,8 @@ impl ProtocolMessage for RequestMessage {
         Some(&self.command)
     }
 
-    fn replay_read_only(&self) -> bool {
-        self.command == "COM_QUERY"
-            && self.sql.as_deref().is_some_and(|sql| {
-                crate::read_effect::classify(sql) == crate::read_effect::Effect::ReadOnly
-            })
+    fn replay_has_isolated_storage(&self) -> bool {
+        true
     }
 
     fn position_context(&self, projected: &ProjectedMessage) -> Result<String> {

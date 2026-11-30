@@ -522,7 +522,7 @@ async fn produce<P: ReplayProtocolSet>(
         }
     }
     while !runtime.failed() {
-        if runtime.buffered() > LOW_WATER {
+        if !runtime.needs_stream_refill(LOW_WATER) {
             if changed.changed().await.is_err() {
                 return;
             }

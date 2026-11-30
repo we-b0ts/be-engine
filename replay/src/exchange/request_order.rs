@@ -1,6 +1,11 @@
 //! Keep optimistic comparisons from consuming a different concurrent request.
 use super::*;
 
+pub(super) enum ExactRequestWindow {
+    Nearby,
+    EarlyRead,
+}
+
 pub(super) fn compare_request<R: RuleRuntime>(
     exchange: &PreparedExchange<R>,
     prepared: &R::Prepared,
@@ -85,10 +90,20 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             }
         }
         Ok(self
-            .find_nearby_exact_request(head, forms, context, |exchange, prepared, message| {
-                let compared = R::compare(prepared, message, clocks(exchange), context.metadata)?;
-                Ok((R::passed(&compared) && validate(exchange, &compared).is_ok()).then_some(()))
-            })?
+            .find_exact_request(
+                head,
+                forms,
+                context,
+                ExactRequestWindow::Nearby,
+                |exchange, prepared, message| {
+                    let compared =
+                        R::compare(prepared, message, clocks(exchange), context.metadata)?;
+                    Ok(
+                        (R::passed(&compared) && validate(exchange, &compared).is_ok())
+                            .then_some(()),
+                    )
+                },
+            )?
             .is_some())
     }
 
@@ -124,26 +139,35 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return Ok(None);
         }
         Ok(self
-            .find_nearby_exact_request(head, &forms, context, |_, _, _| Ok(Some(())))?
+            .find_exact_request(
+                head,
+                &forms,
+                context,
+                ExactRequestWindow::EarlyRead,
+                |_, _, _| Ok(Some(())),
+            )?
             .map(|(sequence, ())| sequence))
     }
 
     /// The strict schedule can interleave other connections' outputs and driver
     /// events between requests that race on Target. Search the prepared shape
     /// index in that case, while keeping admission at the original frontier.
-    pub(super) fn find_nearby_exact_request<T>(
+    pub(super) fn find_exact_request<T>(
         &self,
         head: &PreparedExchange<R>,
         forms: &RequestForms<'_>,
         context: &MatchContext<'_, R>,
+        window: ExactRequestWindow,
         mut accepts: impl FnMut(
             &PreparedExchange<R>,
             &R::Prepared,
             &dyn ProtocolMessage,
         ) -> Result<Option<T>>,
     ) -> Result<Option<(u64, T)>> {
-        const MAX_CANDIDATES: usize = 32;
-        const MAX_SOURCE_GAP_MICROS: u64 = 100_000;
+        let (max_candidates, max_source_gap_micros) = match window {
+            ExactRequestWindow::Nearby => (32, 100_000),
+            ExactRequestWindow::EarlyRead => (128, crate::early_reply::MAX_SOURCE_GAP_MICROS),
+        };
         let (Some(head_lane), Some(head_capture)) =
             (head.native.lane.as_deref(), head.source.capture.as_ref())
         else {
@@ -153,7 +177,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return Ok(None);
         }
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
-        for index in candidates.after(head.index).take(MAX_CANDIDATES) {
+        for index in candidates.after(head.index).take(max_candidates) {
             let exchange = &self.exchanges[index];
             let (Some(lane), Some(capture), Some(prepared)) = (
                 exchange.native.lane.as_deref(),
@@ -168,7 +192,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     .started_at
                     .signed_duration_since(head_capture.started_at)
                     .num_microseconds()
-                    .is_none_or(|gap| gap.unsigned_abs() > MAX_SOURCE_GAP_MICROS)
+                    .is_none_or(|gap| gap.unsigned_abs() > max_source_gap_micros)
                 || exchange.session_step.is_some()
                 || !self
                     .lifecycle

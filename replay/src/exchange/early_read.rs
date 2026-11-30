@@ -1,4 +1,5 @@
 //! Exact reads on independent Source lanes can share one Target connection.
+use super::request_order::ExactRequestWindow;
 use super::*;
 use crate::{EventKind, SourceEvent, early_reply::EarlyReply};
 use traffic_protocol::{connection::RecordedInput, message::ReplayReadKeys};
@@ -26,7 +27,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         let Some(keys) = context.request.replay_read_keys() else {
             return Ok(None);
         };
-        let Some(head) = usize::try_from(head.dependency_sequence)
+        let Some(head_exchange) = usize::try_from(head.dependency_sequence)
             .ok()
             .and_then(|index| self.exchanges.get(index))
             .filter(|source| {
@@ -35,15 +36,16 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         else {
             return Ok(None);
         };
-        if !Self::can_cross_read(head, context.protocol, &keys) {
+        if !Self::can_cross_read(head_exchange, context.protocol, &keys) {
             return Ok(None);
         }
         let forms = RequestForms::new(context.request, None)?;
-        let mut crossings = HashMap::from([(u64::try_from(head.index)?, true)]);
-        let found = self.find_nearby_exact_request(
-            head,
+        let mut crossings = HashMap::from([(u64::try_from(head_exchange.index)?, true)]);
+        let found = self.find_exact_request(
+            head_exchange,
             &forms,
             &context,
+            ExactRequestWindow::EarlyRead,
             |candidate, prepared, request| {
                 if !R::projection(prepared)
                     .is_some_and(|source| source.exactly_matches(&forms.primary.projection))
@@ -95,6 +97,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 )))
             },
         )?;
+        if found.is_none() {
+            self.lifecycle.sequence.request_early_read_window(head);
+        }
         Ok(found.map(|(_, selected)| selected))
     }
 
@@ -172,14 +177,10 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         }
         match &earlier.native.input {
             RecordedInput::Request(request) if earlier.protocol != protocol => {
-                request.replay_read_only()
+                request.replay_has_isolated_storage()
             }
             RecordedInput::Request(request) => {
-                earlier.session_step.is_none()
-                    && request.replay_read_keys().is_some_and(|other| {
-                        other.namespace != keys.namespace
-                            || !keys.keys.iter().any(|key| other.keys.contains(key))
-                    })
+                earlier.session_step.is_none() && request.replay_can_pass_with_read(keys)
             }
             RecordedInput::Emission {
                 allows_independent_reads,

@@ -331,10 +331,10 @@ async fn an_exact_read_waits_at_a_source_write_barrier() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_read_can_cross_an_independent_mysql_resultset_but_not_a_locking_read() -> Result<()> {
-    for (sql, can_cross) in [
-        ("SELECT id FROM items WHERE id = 7", true),
-        ("SELECT id FROM items WHERE id = 7 FOR UPDATE", false),
+async fn an_early_reply_keeps_mysql_and_redis_operations_at_their_source_frontier() -> Result<()> {
+    for sql in [
+        "SELECT id FROM items WHERE id = 7",
+        "SELECT id FROM items WHERE id = 7 FOR UPDATE",
     ] {
         let fixture = Fixture::new().await?;
         let connection = Uuid::new_v4();
@@ -354,24 +354,46 @@ async fn a_read_can_cross_an_independent_mysql_resultset_but_not_a_locking_read(
             ProtocolRef::connection("mysql", connection, 1),
             EventKind::Request,
         );
+        let mut records = vec![
+            exchange(
+                Uuid::new_v4(),
+                "GET",
+                &["lease:first"],
+                FIRST,
+                "bulk_string",
+            ),
+            mysql,
+            exchange(
+                Uuid::new_v4(),
+                "PUBLISH",
+                &["events", "payload"],
+                b":0\r\n",
+                "integer",
+            ),
+        ];
+        records.extend((0..30).map(|_| {
+            exchange(
+                Uuid::new_v4(),
+                "HSCAN",
+                &["unrelated", "0"],
+                b"*2\r\n$1\r\n0\r\n*0\r\n",
+                "array",
+            )
+        }));
+        records.push(exchange(
+            Uuid::new_v4(),
+            "GET",
+            &["lease:second"],
+            SECOND,
+            "bulk_string",
+        ));
         fixture
-            .install(vec![
-                exchange(
-                    Uuid::new_v4(),
-                    "GET",
-                    &["lease:first"],
-                    FIRST,
-                    "bulk_string",
-                ),
-                mysql,
-                exchange(
-                    Uuid::new_v4(),
-                    "GET",
-                    &["lease:second"],
-                    SECOND,
-                    "bulk_string",
-                ),
-            ])
+            .install_schedule(records, |mut stream| {
+                for event in &mut stream {
+                    event.source.offset_micros = 2_000 * event.source.sequence;
+                }
+                stream
+            })
             .await?;
         let (mut early, serving) = fixture.connect().await?;
         early
@@ -380,15 +402,7 @@ async fn a_read_can_cross_an_independent_mysql_resultset_but_not_a_locking_read(
                 b"lease:second",
             ]))
             .await?;
-        if can_cross {
-            receive(&mut early, SECOND).await?;
-        } else {
-            assert!(
-                tokio::time::timeout(Duration::from_millis(50), early.read_u8())
-                    .await
-                    .is_err()
-            );
-        }
+        receive(&mut early, SECOND).await?;
         assert_eq!(fixture.timeline.progress().matched, 0);
         serving.abort();
     }

@@ -1,8 +1,52 @@
 //! Keep early replies in the normal delivery and cancellation lifecycle.
 use super::*;
-use crate::early_reply::EarlyReply;
+use crate::early_reply::{EarlyReply, MAX_EVENTS, MAX_SOURCE_GAP_MICROS};
 
 impl SequenceRuntime {
+    pub fn needs_stream_refill(&self, low_water: usize) -> bool {
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        let scheduler = &state.scheduler;
+        let buffered = scheduler.buffered();
+        buffered <= low_water
+            || state.early_reply_buffer_until.is_some_and(|(limit, time)| {
+                let end = scheduler.cursor + buffered;
+                end < limit
+                    && scheduler.total().is_none()
+                    && scheduler
+                        .event_at(end - 1)
+                        .is_some_and(|entry| entry.source.offset_micros < time)
+            })
+    }
+
+    pub(crate) fn request_early_read_window(&self, head: SourceEvent) {
+        if !self.streaming || self.fast_gap_cap.is_none() {
+            return;
+        }
+        let mut state = self.state.lock().expect("sequence runtime poisoned");
+        let scheduler = &state.scheduler;
+        let end = scheduler.cursor + scheduler.buffered();
+        let requested = scheduler.cursor + MAX_EVENTS;
+        let time = head.offset_micros.saturating_add(MAX_SOURCE_GAP_MICROS);
+        if scheduler.expected() != Some(head)
+            || scheduler.failed()
+            || scheduler.event_is_gated(head.sequence)
+            || scheduler.total().is_some()
+            || requested <= end
+            || state
+                .early_reply_buffer_until
+                .is_some_and(|(limit, _)| requested <= limit)
+            || scheduler
+                .event_at(end - 1)
+                .is_some_and(|entry| entry.source.offset_micros >= time)
+        {
+            return;
+        }
+        state.early_reply_buffer_until = Some((requested, time));
+        drop(state);
+        self.changed
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
     pub(crate) fn plan_early_reply(&self, dependency: u64) -> Option<EarlyReply> {
         if !self.streaming || self.fast_gap_cap.is_none() {
             return None;
@@ -177,6 +221,38 @@ mod tests {
         assert!(incomplete.plan_early_reply(4).is_none());
         incomplete.push_stream(vec![receipt], true)?;
         assert!(incomplete.plan_early_reply(4).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn requests_a_bounded_window_without_advancing_primary_events() -> Result<()> {
+        use EventKind::*;
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        let initial = vec![
+            event(1, 1, Request, None),
+            event(2, 1, ResponseEndStarted, None),
+            event(3, 1, ResponseEnd, Some(2)),
+            event(4, 0, PrimaryResponseEnd, None),
+        ];
+        runtime.push_stream(initial, false)?;
+        assert!(!runtime.needs_stream_refill(3));
+        runtime.request_early_read_window(runtime.expected().unwrap());
+        assert!(runtime.needs_stream_refill(3));
+
+        let mut tail = (5..80)
+            .map(|sequence| event(sequence, 0, PrimaryResponsePart, None))
+            .collect::<Vec<_>>();
+        let mut request = event(80, 80, Request, None);
+        request.source.offset_micros = 125_000;
+        let mut start = event(81, 80, ResponseEndStarted, None);
+        start.source.offset_micros = 126_000;
+        let mut receipt = event(82, 80, ResponseEnd, Some(81));
+        receipt.source.offset_micros = 127_000;
+        tail.extend([request, start, receipt]);
+        runtime.push_stream(tail, true)?;
+        assert!(!runtime.needs_stream_refill(3));
+        assert!(runtime.plan_early_reply(80).is_some());
+        assert_eq!(runtime.progress().matched, 0);
         Ok(())
     }
 }
