@@ -70,6 +70,7 @@ impl RequestMessage {
         let keys = match (self.command.as_str(), self.args.len()) {
             ("GET" | "HGETALL", 1) | ("HGET", 2) | ("HMGET", 2..) => &self.args[..1],
             ("MGET", 1..=16) => &self.args,
+            ("HSCAN" | "SSCAN" | "ZSCAN", 2..) => &self.args[..1],
             _ => return None,
         };
         Some(ReplayReadKeys {

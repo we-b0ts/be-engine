@@ -16,6 +16,7 @@ use crate::replay::{
 
 const FIRST: &[u8] = b"$1\r\na\r\n";
 const SECOND: &[u8] = b"$1\r\nb\r\n";
+const EMPTY_SCAN: &[u8] = b"*2\r\n$1\r\n0\r\n*0\r\n";
 const CONFIRMED: &[u8] = b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n";
 
 struct Fixture {
@@ -332,44 +333,53 @@ async fn an_exact_read_waits_at_a_source_write_barrier() -> Result<()> {
 
 #[tokio::test]
 async fn a_pooled_read_can_cross_its_source_lane_and_disjoint_key_writes() -> Result<()> {
-    let fixture = Fixture::new().await?;
-    let lane = Uuid::new_v4();
-    let first = exchange(lane, "GET", &["online:first"], FIRST, "bulk_string");
-    let mut later = exchange(lane, "GET", &["online:second"], SECOND, "bulk_string");
-    later.0["sequence"] = json!(2);
-    later.1 = ProtocolRef::connection("redis", lane, 2);
-    fixture
-        .install(vec![
-            first,
-            exchange(
-                Uuid::new_v4(),
-                "SET",
-                &["lock:resource", "held"],
-                b"+OK\r\n",
-                "simple_string",
-            ),
-            later,
-        ])
-        .await?;
-    let (mut pooled, serving) = fixture.connect().await?;
-    let pipeline = [
-        traffic_protocol_redis::encode_array(&[b"GET", b"online:second"]),
-        traffic_protocol_redis::encode_array(&[b"GET", b"online:first"]),
-    ]
-    .concat();
-    pooled.write_all(&pipeline).await?;
-    receive(&mut pooled, SECOND).await?;
-    receive(&mut pooled, FIRST).await?;
-    let (mut writer, writing) = fixture.connect().await?;
-    request(&mut writer, &["SET", "lock:resource", "held"], b"+OK\r\n").await;
-    if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
-        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    for (command, arguments, expected, kind) in [
+        ("GET", &["online:second"][..], SECOND, "bulk_string"),
+        ("HSCAN", &["inbox:second", "0"][..], EMPTY_SCAN, "array"),
+    ] {
+        let fixture = Fixture::new().await?;
+        let lane = Uuid::new_v4();
+        let first = exchange(lane, "GET", &["online:first"], FIRST, "bulk_string");
+        let mut later = exchange(lane, command, arguments, expected, kind);
+        later.0["sequence"] = json!(2);
+        later.1 = ProtocolRef::connection("redis", lane, 2);
+        fixture
+            .install(vec![
+                first,
+                exchange(
+                    Uuid::new_v4(),
+                    "SET",
+                    &["lock:resource", "held"],
+                    b"+OK\r\n",
+                    "simple_string",
+                ),
+                later,
+            ])
+            .await?;
+        let (mut pooled, serving) = fixture.connect().await?;
+        let request_args: Vec<_> = std::iter::once(command)
+            .chain(arguments.iter().copied())
+            .map(str::as_bytes)
+            .collect();
+        let pipeline = [
+            traffic_protocol_redis::encode_array(&request_args),
+            traffic_protocol_redis::encode_array(&[b"GET", b"online:first"]),
+        ]
+        .concat();
+        pooled.write_all(&pipeline).await?;
+        receive(&mut pooled, expected).await?;
+        receive(&mut pooled, FIRST).await?;
+        let (mut writer, writing) = fixture.connect().await?;
+        request(&mut writer, &["SET", "lock:resource", "held"], b"+OK\r\n").await;
+        if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
+            tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+        }
+        assert!(fixture.timeline.complete());
+        drop(pooled);
+        drop(writer);
+        serving.await??;
+        writing.await??;
     }
-    assert!(fixture.timeline.complete());
-    drop(pooled);
-    drop(writer);
-    serving.await??;
-    writing.await??;
     Ok(())
 }
 
@@ -432,7 +442,7 @@ async fn an_early_read_keeps_independent_protocols_at_their_source_frontier() ->
                 Uuid::new_v4(),
                 "HSCAN",
                 &["unrelated", "0"],
-                b"*2\r\n$1\r\n0\r\n*0\r\n",
+                EMPTY_SCAN,
                 "array",
             )
         }));
