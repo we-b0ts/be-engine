@@ -277,3 +277,75 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
     assert_eq!(runtime.expected().unwrap().sequence, 10);
     Ok(())
 }
+
+#[test]
+fn ranked_requests_only_inspect_the_inclusive_source_time_window_on_a_new_mapping() -> Result<()> {
+    for gap in [4_999, 5_000, 5_001] {
+        let mut inventory = ExchangeInventory::<PermissiveValues>::default();
+        inventory.enable_streaming()?;
+        let runtime = SequenceRuntime::streaming_session(None, []);
+        inventory
+            .lifecycle
+            .sequence
+            .attach_run(SequenceBinding::streaming_session(runtime.clone()));
+        for (seq, value) in [(1, "a"), (3, "b")] {
+            register_request(
+                &mut inventory,
+                seq,
+                value,
+                Some("lane"),
+                "2026-01-01T00:00:00Z",
+            )?;
+        }
+        inventory.seal();
+        let mut later = event(3, 3, EventKind::Request);
+        later.source.offset_micros = gap;
+        let mut terminal = event(4, 3, EventKind::ResponseEnd);
+        terminal.source.offset_micros = gap;
+        runtime.push_stream(
+            vec![
+                event(1, 1, EventKind::Request),
+                event(2, 1, EventKind::ResponseEnd),
+                later,
+                terminal,
+            ],
+            true,
+        )?;
+        for (target, known) in [
+            ("b", false),
+            ("a", false),
+            ("b", true),
+            ("unrelated", false),
+        ] {
+            let visits = std::cell::Cell::new(0);
+            let selection = inventory.select_ranked_request(
+                MatchContext {
+                    protocol: PROTOCOL,
+                    endpoint: &endpoint(),
+                    active_case: None,
+                    request: &Message(target),
+                    session: None,
+                    lane: None,
+                    request_session: None,
+                    metadata: &(),
+                },
+                |_| (),
+                |e, compared| {
+                    if e.index != 1 {
+                        visits.set(visits.get() + 1);
+                    }
+                    Ok(if known { 0 } else { *compared })
+                },
+                |_, _| Ok(()),
+            )?;
+            assert_eq!(
+                matches!(selection, Selection::PreferNearby(_)),
+                target == "b" && !known && gap <= 5_000
+            );
+            if target == "a" || known || gap > 5_000 {
+                assert_eq!(visits.get(), 0);
+            }
+        }
+    }
+    Ok(())
+}

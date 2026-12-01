@@ -315,19 +315,18 @@ impl IdentityStore {
         decision: &IdentityDecision,
         preview: Option<&IdentityPreview>,
     ) -> Result<()> {
-        self.validate_with_preview(decision, preview)?;
-        if let Some(bindings) = self.scopes.get(&decision.scope) {
-            for pair in &decision.pairs {
-                if !pair.injective() && pair.source != pair.target {
-                    ensure!(
-                        bindings.positions.contains_key(&pair.source)
-                            || bindings.positions.get(&pair.target) != Some(&pair.target),
-                        "inferred request value belongs to an exact Source anchor"
-                    );
-                }
-            }
-        }
-        Ok(())
+        self.inferred_request_mapping_cost(decision, preview)
+            .map(|_| ())
+    }
+
+    /// Count only newly proposed, unequal correspondences. Exact anchors and
+    /// mappings proven by a previous exchange are free when ranking requests.
+    pub fn inferred_request_mapping_cost(
+        &self,
+        decision: &IdentityDecision,
+        preview: Option<&IdentityPreview>,
+    ) -> Result<usize> {
+        self.validate_proposal(decision, preview, true)
     }
 
     pub fn validate_with_preview(
@@ -335,6 +334,15 @@ impl IdentityStore {
         decision: &IdentityDecision,
         preview: Option<&IdentityPreview>,
     ) -> Result<()> {
+        self.validate_proposal(decision, preview, false).map(|_| ())
+    }
+
+    fn validate_proposal(
+        &self,
+        decision: &IdentityDecision,
+        preview: Option<&IdentityPreview>,
+        inferred_request: bool,
+    ) -> Result<usize> {
         ensure!(
             preview.is_none_or(|preview| preview.decision.scope == decision.scope),
             "identity proposals have different scopes"
@@ -359,7 +367,9 @@ impl IdentityStore {
         let mut added = 0;
         let mut added_positions = 0;
         let mut added_bytes = 0;
-        for pair in staged.chain(&decision.pairs) {
+        let mut new_mappings = 0;
+        let staged_count = preview.map_or(0, |p| p.decision.pairs.len());
+        for (index, pair) in staged.chain(&decision.pairs).enumerate() {
             let source = pair.source;
             let target = pair.target;
             let committed = bindings.and_then(|scope| scope.committed_target(pair));
@@ -377,7 +387,15 @@ impl IdentityStore {
                                 .is_none_or(|previous| previous == &source))),
                 "identity equality relationship changed"
             );
+            let inferred = inferred_request && index >= staged_count && source != target;
+            if inferred && committed.is_none() && !pair.injective() {
+                ensure!(
+                    bindings.and_then(|b| b.positions.get(&target)) != Some(&target),
+                    "inferred request value belongs to an exact Source anchor"
+                );
+            }
             if committed.is_none() && !forward.contains_key(&source) {
+                new_mappings += usize::from(inferred);
                 if pair.injective() {
                     added += 1;
                     added_bytes += pair.pair.target.len();
@@ -433,7 +451,7 @@ impl IdentityStore {
             self.positions + added_positions <= MAX_RUN_POSITIONS,
             "positional identity count exceeds its replay bound"
         );
-        Ok(())
+        Ok(new_mappings)
     }
 
     /// Index only the candidate's staged relationships. Committed tokens are

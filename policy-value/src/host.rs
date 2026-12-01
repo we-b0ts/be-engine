@@ -159,6 +159,13 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     ) -> Result<IdentityDecision> {
         self.preview_identity_pairs(scope, pairs, false)
     }
+    fn inferred_request_mapping_cost(&self, scope: &str, pairs: &[IdentityPair]) -> Result<usize> {
+        self.preview_inferred_request_identities(scope, pairs)?;
+        Ok(pairs
+            .iter()
+            .filter(|pair| pair.source != pair.target)
+            .count())
+    }
     fn identity_deliveries(
         &self,
         scope: &str,

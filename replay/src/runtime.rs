@@ -14,6 +14,7 @@ mod frontier;
 pub use frontier::FrontierWait;
 use frontier::FrontierWaiters;
 mod message_batch;
+mod window;
 mod wire_receipts;
 pub use message_batch::{MessageBatch, PublishedMessageBatch};
 
@@ -50,7 +51,7 @@ struct State {
     target_exited: bool,
     frontier_waiters: FrontierWaiters,
     message_batch_reserved: bool,
-    early_reply_buffer_until: Option<(usize, u64)>,
+    requested_buffer_until: Option<(usize, u64)>,
 }
 
 struct Notifications {
@@ -180,7 +181,7 @@ impl SequenceRuntime {
                 target_exited: false,
                 frontier_waiters: FrontierWaiters::default(),
                 message_batch_reserved: false,
-                early_reply_buffer_until: None,
+                requested_buffer_until: None,
             }),
             changed: watch::channel(0).0,
             requests_changed: watch::channel(0).0,
@@ -213,12 +214,13 @@ impl SequenceRuntime {
             state.record_progress();
         }
         let mut notifications = state.notifications(true);
-        // A FIFO predecessor may be awaiting a prepared reply while the
-        // current event is output. Recheck on refill of its requested span.
-        notifications.requests |= was_empty
-            || state
-                .early_reply_buffer_until
-                .is_some_and(|(end, _)| state.scheduler.cursor < end && state.pending != 0);
+        // A parked request can be waiting for a FIFO reply or a closer match.
+        // Recheck when the requested portion of the schedule is published.
+        let requested = state.requested_buffer_until.is_some();
+        notifications.requests |= was_empty || requested && state.pending != 0;
+        if requested && !state.awaiting_requested_window() {
+            state.requested_buffer_until = None;
+        }
         drop(state);
         self.notify(notifications);
         result

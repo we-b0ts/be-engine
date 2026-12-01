@@ -881,3 +881,5 @@ async fn an_admitted_read_rechecks_after_a_source_write_completes() -> Result<()
     assert!(fixture.timeline.complete());
     Ok(())
 }
+
+mod request_arbitration;

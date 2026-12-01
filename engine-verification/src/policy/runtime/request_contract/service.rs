@@ -213,6 +213,9 @@ impl ValueRuleHost for RequestContracts {
         self.values.preview_inferred_request(scope, pairs)
     }
 
+    fn inferred_request_mapping_cost(&self, scope: &str, pairs: &[IdentityPair]) -> Result<usize> {
+        Ok(self.values.ranked_request_identities(scope, pairs)?.1)
+    }
     fn identity_deliveries(
         &self,
         scope: &str,

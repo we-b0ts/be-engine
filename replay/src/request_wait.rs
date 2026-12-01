@@ -26,7 +26,7 @@ pub enum RequestWakeup {
 }
 
 impl RequestWakeup {
-    fn limit(self, until: Instant) -> Self {
+    pub(crate) fn limit(self, until: Instant) -> Self {
         Self::At(match self {
             Self::At(previous) => previous.min(until),
             Self::OnProgress => until,

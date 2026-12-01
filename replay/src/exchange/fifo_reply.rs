@@ -65,7 +65,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 continue;
             };
             best = Some((
-                SelectedExchange { index, comparison },
+                SelectedExchange {
+                    index,
+                    comparison,
+                    new_mappings: 0,
+                },
                 EarlyReplyClaim { index, reply },
             ));
             best_rank = Some(rank);

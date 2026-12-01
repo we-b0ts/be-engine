@@ -66,6 +66,7 @@ pub struct Rejected {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RejectionKind {
     NoMatch,
+    PreferRequest(Option<tokio::time::Instant>),
     LocalControl,
     UnverifiedSession,
     Other,
@@ -119,6 +120,19 @@ pub fn preview_request_identity(
         );
     }
     identity(owner, inventory, index, comparison)
+}
+
+pub fn request_mapping_cost(
+    inventory: &Inventory,
+    index: usize,
+    comparison: &Comparison,
+) -> Result<usize> {
+    if inventory.event_session && inventory.core.exchanges[index].source.source.is_run_owned() {
+        return inventory
+            .contracts
+            .inferred_request_mapping_cost(&inventory.scope(index), &comparison.identity_pairs());
+    }
+    identity(inventory.contracts.as_ref(), inventory, index, comparison).map(|_| 0)
 }
 
 pub struct ResponsePlan {

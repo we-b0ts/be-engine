@@ -527,3 +527,23 @@ fn prepare_delivery(selected: IdentityDelivery<'_>) -> Result<PreparedIdentityDe
         traffic_extensions::policies().prepare_definition(&definition)?,
     )
 }
+
+#[test]
+fn ranking_counts_only_distinct_unproven_unequal_bindings() -> Result<()> {
+    let mut store = IdentityStore::default();
+    let host = pair("source-host", "target-host");
+    store.commit(decision("case", vec![host.clone()]))?;
+    let staged = pair("source-token", "target-token");
+    let preview = store.preview(decision("case", vec![staged.clone()]), None)?;
+    let fresh = pair("source-room", "target-room");
+    let candidate = decision(
+        "case",
+        vec![host, staged, pair("same", "same"), fresh.clone(), fresh],
+    );
+    assert_eq!(
+        store.inferred_request_mapping_cost(&candidate, Some(&preview))?,
+        1
+    );
+    assert_eq!(store.inferred_request_mapping_cost(&candidate, None)?, 2);
+    Ok(())
+}

@@ -1,6 +1,8 @@
 //! Keep optimistic comparisons from consuming a different concurrent request.
 use super::*;
 
+pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(5);
+
 #[derive(Clone, Copy)]
 pub(super) enum ExactRequestWindow {
     Nearby,
@@ -29,18 +31,84 @@ pub(super) fn compare_request<R: RuleRuntime>(
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
+    /// Preview only. Source offsets and shape postings are already ordered at
+    /// ingestion. A response between two requests does not prevent comparison.
+    pub(super) fn has_better_nearby_request(
+        &self,
+        index: usize,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        current_cost: usize,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<bool> {
+        let head = &self.exchanges[index];
+        if context.session.is_some()
+            || context.lane.is_some()
+            || head.session_step.is_some()
+            || !head.source.source.is_run_owned()
+        {
+            return Ok(false);
+        }
+        let Some(window) = self
+            .lifecycle
+            .sequence
+            .request_window_end(index, REQUEST_MATCH_GRACE)
+        else {
+            return Ok(false);
+        };
+        let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        for next in candidates
+            .after(index)
+            .take_while(|next| *next <= window.end)
+        {
+            let exchange = &self.exchanges[next];
+            if exchange.session_step.is_some()
+                || exchange
+                    .source
+                    .capture
+                    .as_ref()
+                    .is_none_or(|capture| !capture.semantic_required)
+                || !self
+                    .lifecycle
+                    .live_status(next, exchange.status)
+                    .is_available()
+                || !self.sessions.accepts(
+                    exchange.protocol,
+                    &exchange.native.endpoint,
+                    exchange.native.lane.as_deref(),
+                    None,
+                )
+            {
+                continue;
+            }
+            let Some(prepared) = &exchange.request else {
+                continue;
+            };
+            let Some(form) = forms.matching(prepared, exchange)? else {
+                continue;
+            };
+            let compared =
+                compare_request(exchange, prepared, form.message, context, clocks, true)?;
+            if R::passed(&compared)
+                && cost(exchange, &compared).is_ok_and(|other| other < current_cost)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(window.refilling)
+    }
+
     pub(super) fn has_closer_concurrent_request(
         &self,
         head: &PreparedExchange<R>,
         forms: &RequestForms<'_>,
         context: &MatchContext<'_, R>,
-        current: &R::Comparison,
+        current_cost: usize,
         clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
-        validate: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
     ) -> Result<bool> {
-        let inferred = R::inferred_identity_count(current);
-        if inferred == 0
-            || context.session.is_some()
+        if context.session.is_some()
             || context.lane.is_some()
             || head.session_step.is_some()
             || !head.source.source.is_run_owned()
@@ -77,19 +145,28 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 continue;
             };
             let compared = R::compare(prepared, form.message, clocks(exchange), context.metadata)?;
-            let candidate_inferences = R::inferred_identity_count(&compared);
             // No claim or correspondence is committed here. Keep this Target
             // request parked until its better Source candidate reaches the head.
             if R::passed(&compared)
-                && candidate_inferences < inferred
+                && let Ok(candidate_cost) = cost(exchange, &compared)
+                && candidate_cost < current_cost
                 && (!crossed_output
-                    || (candidate_inferences == 0
-                        && !R::has_deferred_findings(prepared, &compared)))
-                && validate(exchange, &compared).is_ok()
+                    || (candidate_cost == 0 && !R::has_deferred_findings(prepared, &compared)))
             {
                 return Ok(true);
             }
         }
+        self.has_exact_nearby_request(head, forms, context, clocks, cost)
+    }
+
+    pub(super) fn has_exact_nearby_request(
+        &self,
+        head: &PreparedExchange<R>,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<bool> {
         Ok(self
             .find_exact_request(
                 head,
@@ -99,10 +176,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 |exchange, prepared, message| {
                     let compared =
                         R::compare(prepared, message, clocks(exchange), context.metadata)?;
-                    Ok(
-                        (R::passed(&compared) && validate(exchange, &compared).is_ok())
-                            .then_some(()),
-                    )
+                    Ok((R::passed(&compared) && cost(exchange, &compared).is_ok()).then_some(()))
                 },
             )?
             .is_some())

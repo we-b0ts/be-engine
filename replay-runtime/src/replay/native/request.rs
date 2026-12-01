@@ -1,4 +1,6 @@
 use super::*;
+use crate::replay::session::pending_requests::PendingCandidate;
+mod arbitration;
 pub(super) use traffic_engine_replay::replay::native::request::*;
 use traffic_engine_replay::{
     replay::native::{Inventory, diagnosis},
@@ -38,7 +40,6 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         observation: &mut admission::RequestAdmission,
     ) {
         if let Some(session) = &state.session_events
-            && observation.observation_retained
             && let (Some(index), Some(id)) = (observation.event_index, observation.observation_id)
         {
             observation.pending = Some(session.pending_requests.track(
@@ -46,10 +47,22 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 id,
                 self.protocol,
                 &self.endpoint,
+                observation.observation_retained,
+                arbitration::candidate(self, observation, state.admission_epoch),
             ));
         }
     }
+    fn sequence_retry_at(&self, error: &Rejected) -> Option<tokio::time::Instant> {
+        if let RejectionKind::PreferRequest(at) = error.kind {
+            at
+        } else {
+            None
+        }
+    }
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {
+        if matches!(error.kind, RejectionKind::PreferRequest(_)) {
+            return true;
+        }
         if matches!(
             error.kind,
             RejectionKind::UnverifiedSession | RejectionKind::LocalControl
@@ -154,26 +167,39 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let clocks = |exchange: &PreparedExchange<ValueRules>| {
             native.clocks(exchange.index, self.observed, false)
         };
-        let validate = |exchange: &PreparedExchange<ValueRules>, comparison: &_| {
+        let check_owner = |exchange: &PreparedExchange<ValueRules>| -> anyhow::Result<()> {
             anyhow::ensure!(
                 self.session_owner.as_ref().is_none_or(|owner| {
                     owner.scope == exchange.source.source && owner.case == exchange.source.case_id
                 }),
                 "native transaction continuation has a different Source owner"
             );
+            Ok(())
+        };
+        let validate = |exchange: &PreparedExchange<ValueRules>, comparison: &_| {
+            check_owner(exchange)?;
             preview_request_identity(native, exchange.index, comparison).map(|_| ())
         };
-        let selected = native.core.select_observed(
-            match_context(self, native, observation.case.as_deref()),
-            clocks,
-            validate,
-            |exchange, comparison| {
-                diagnostics
-                    .borrow_mut()
-                    .observe(native, exchange, self, comparison);
-                Ok(())
-            },
-        );
+        let context = match_context(self, native, observation.case.as_deref());
+        let observe = |exchange: &PreparedExchange<ValueRules>, comparison: &_| {
+            diagnostics
+                .borrow_mut()
+                .observe(native, exchange, self, comparison);
+            Ok(())
+        };
+        let ranked = state.session_events.is_some() && arbitration::independent(self);
+        let selected = if ranked {
+            native.core.select_ranked_request(
+                context,
+                clocks,
+                |exchange, comparison| request_mapping_cost(native, exchange.index, comparison),
+                observe,
+            )
+        } else {
+            native
+                .core
+                .select_observed(context, clocks, validate, observe)
+        };
         self.diagnostics = diagnostics.into_inner();
         let selected = selected?;
         let missing = || Rejected {
@@ -187,7 +213,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             kind: RejectionKind::NoMatch,
         };
         let (mut selected, early) = match selected {
-            Selection::Matched(selected) => (*selected, None),
+            Selection::Matched(selected) => {
+                if ranked && selected.new_mappings > 0 {
+                    arbitration::admit(state, self, observation, &selected, false)?;
+                }
+                (*selected, None)
+            }
+            Selection::PreferNearby(current) => {
+                arbitration::admit(state, self, observation, &current, true)?;
+                (*current, None)
+            }
             Selection::LaneBlocked { blocker, .. } => {
                 return Err(Rejected {
                     reason: "recorded native connection predecessor has not reached its required barrier"

@@ -104,7 +104,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 }
                 let index = candidate.index;
                 Ok(Some((
-                    SelectedExchange { index, comparison },
+                    SelectedExchange {
+                        index,
+                        comparison,
+                        new_mappings: 0,
+                    },
                     EarlyReplyClaim { index, reply },
                 )))
             },

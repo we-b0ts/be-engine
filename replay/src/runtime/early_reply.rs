@@ -1,56 +1,19 @@
 //! Keep early replies in the normal delivery and cancellation lifecycle.
 use super::*;
-use crate::early_reply::{EarlyReply, MAX_EVENTS, MAX_SOURCE_GAP_MICROS, ReplyOrder};
+use crate::early_reply::{EarlyReply, MAX_SOURCE_GAP_MICROS, ReplyOrder};
 
 impl SequenceRuntime {
-    pub fn needs_stream_refill(&self, low_water: usize) -> bool {
-        let state = self.state.lock().expect("sequence runtime poisoned");
-        let scheduler = &state.scheduler;
-        let buffered = scheduler.buffered();
-        buffered <= low_water
-            || state.early_reply_buffer_until.is_some_and(|(limit, time)| {
-                let end = scheduler.cursor + buffered;
-                end < limit
-                    && scheduler.total().is_none()
-                    && scheduler
-                        .event_at(end - 1)
-                        .is_some_and(|entry| entry.source.offset_micros < time)
-            })
-    }
-
     pub(crate) fn request_early_read_window(&self, head: SourceEvent) {
         if !self.streaming || self.fast_gap_cap.is_none() {
             return;
         }
         let mut state = self.state.lock().expect("sequence runtime poisoned");
-        let scheduler = &state.scheduler;
-        let end = scheduler.cursor + scheduler.buffered();
-        let requested = scheduler.cursor + MAX_EVENTS;
-        let time = head.offset_micros.saturating_add(MAX_SOURCE_GAP_MICROS);
-        if scheduler.expected() != Some(head)
-            || scheduler.failed()
-            || scheduler.event_is_gated(head.sequence)
-            || scheduler.total().is_some()
-            || requested <= end
-            || state
-                .early_reply_buffer_until
-                .is_some_and(|(limit, _)| requested <= limit)
-            || scheduler
-                .event_at(end - 1)
-                .is_some_and(|entry| entry.source.offset_micros >= time)
+        if state.scheduler.expected() != Some(head) || state.scheduler.event_is_gated(head.sequence)
         {
             return;
         }
-        tracing::trace!(
-            head = head.sequence,
-            requested,
-            buffered = scheduler.buffered(),
-            "extend early reply Source window"
-        );
-        state.early_reply_buffer_until = Some((requested, time));
-        drop(state);
-        self.changed
-            .send_modify(|revision| *revision = revision.wrapping_add(1));
+        let until = head.offset_micros.saturating_add(MAX_SOURCE_GAP_MICROS);
+        self.extend_buffer(&mut state, until);
     }
 
     pub(crate) fn plan_early_reply(

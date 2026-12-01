@@ -60,6 +60,10 @@ pub trait RequestAdapter<S: ExecutionState> {
     fn sequence_wait_allowed(&self, _state: &S, _error: &Self::Error) -> bool {
         true
     }
+    /// A provisional match may be reconsidered before the missing-request deadline.
+    fn sequence_retry_at(&self, _error: &Self::Error) -> Option<Instant> {
+        None
+    }
     fn on_sequence_wait(&mut self, _state: &mut S) {}
     /// Attach evidence to the original observation once its request holds a pending slot.
     fn observe_pending(&self, _state: &S, _observation: &mut S::Observation) {}
@@ -123,6 +127,9 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
                 break;
             }
             adapter.on_sequence_wait(&mut state);
+            let until = adapter
+                .sequence_retry_at(error)
+                .map_or(until, |at| until.limit(at));
             drop(state);
             let changed = waiter.wait(until).await;
             state = shared.lock().await;

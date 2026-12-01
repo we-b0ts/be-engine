@@ -69,13 +69,22 @@ impl ValueState {
         scope: &str,
         pairs: &[IdentityPair],
     ) -> Result<IdentityDecision> {
+        Ok(self.ranked_request_identities(scope, pairs)?.0)
+    }
+
+    pub fn ranked_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<(IdentityDecision, usize)> {
         let decision =
             IdentityDecision::prepare_in_scope(self.identity_scope(scope), pairs.to_vec())?;
-        self.identities
+        let cost = self
+            .identities
             .lock()
             .expect("identity contracts")
-            .validate_inferred_request(&decision, self.identity_preview.as_deref())?;
-        Ok(decision)
+            .inferred_request_mapping_cost(&decision, self.identity_preview.as_deref())?;
+        Ok((decision, cost))
     }
 
     pub fn validate_identity(&self, decision: &IdentityDecision) -> Result<()> {
@@ -330,6 +339,9 @@ impl ValueRuleHost for ValueState {
         pairs: &[IdentityPair],
     ) -> Result<IdentityDecision> {
         self.preview_inferred_request(scope, pairs)
+    }
+    fn inferred_request_mapping_cost(&self, scope: &str, pairs: &[IdentityPair]) -> Result<usize> {
+        Ok(self.ranked_request_identities(scope, pairs)?.1)
     }
     fn identity_deliveries(
         &self,
