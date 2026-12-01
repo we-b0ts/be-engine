@@ -279,73 +279,71 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
 }
 
 #[test]
-fn ranked_requests_only_inspect_the_inclusive_source_time_window_on_a_new_mapping() -> Result<()> {
-    for gap in [4_999, 5_000, 5_001] {
-        let mut inventory = ExchangeInventory::<PermissiveValues>::default();
-        inventory.enable_streaming()?;
-        let runtime = SequenceRuntime::streaming_session(None, []);
-        inventory
-            .lifecycle
-            .sequence
-            .attach_run(SequenceBinding::streaming_session(runtime.clone()));
-        for (seq, value) in [(1, "a"), (3, "b")] {
-            register_request(
-                &mut inventory,
-                seq,
-                value,
-                Some("lane"),
-                "2026-01-01T00:00:00Z",
-            )?;
-        }
-        inventory.seal();
-        let mut later = event(3, 3, EventKind::Request);
-        later.source.offset_micros = gap;
-        let mut terminal = event(4, 3, EventKind::ResponseEnd);
-        terminal.source.offset_micros = gap;
-        runtime.push_stream(
-            vec![
-                event(1, 1, EventKind::Request),
-                event(2, 1, EventKind::ResponseEnd),
-                later,
-                terminal,
-            ],
-            true,
+fn a_new_mapping_previews_only_the_next_eight_shape_postings() -> Result<()> {
+    let mut inventory = ExchangeInventory::<PermissiveValues>::default();
+    inventory.enable_streaming()?;
+    let runtime = SequenceRuntime::streaming_session(None, []);
+    inventory
+        .lifecycle
+        .sequence
+        .attach_run(SequenceBinding::streaming_session(runtime.clone()));
+    let mut stream = Vec::new();
+    for (i, value) in [
+        "head", "first", "x", "x", "x", "x", "x", "x", "eighth", "ninth",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = (2 * i + 1) as u64;
+        register_request(
+            &mut inventory,
+            seq,
+            value,
+            Some("lane"),
+            "2026-01-01T00:00:00Z",
         )?;
-        for (target, known) in [
-            ("b", false),
-            ("a", false),
-            ("b", true),
-            ("unrelated", false),
-        ] {
-            let visits = std::cell::Cell::new(0);
-            let selection = inventory.select_ranked_request(
-                MatchContext {
-                    protocol: PROTOCOL,
-                    endpoint: &endpoint(),
-                    active_case: None,
-                    request: &Message(target),
-                    session: None,
-                    lane: None,
-                    request_session: None,
-                    metadata: &(),
-                },
-                |_| (),
-                |e, compared| {
-                    if e.index != 1 {
-                        visits.set(visits.get() + 1);
-                    }
-                    Ok(if known { 0 } else { *compared })
-                },
-                |_, _| Ok(()),
-            )?;
-            assert_eq!(
-                matches!(selection, Selection::PreferNearby(_)),
-                target == "b" && !known && gap <= 5_000
-            );
-            if target == "a" || known || gap > 5_000 {
-                assert_eq!(visits.get(), 0);
-            }
+        for (at, kind) in [(seq, EventKind::Request), (seq + 1, EventKind::ResponseEnd)] {
+            let mut entry = event(at, seq, kind);
+            entry.source.offset_micros = i as u64 * 3_600_000_000;
+            stream.push(entry);
         }
+    }
+    inventory.seal();
+    runtime.push_stream(stream, true)?;
+    for (target, known, prefer, comparisons) in [
+        ("head", false, false, 0),
+        ("first", true, false, 0),
+        ("first", false, true, 1),
+        ("eighth", false, true, 8),
+        ("ninth", false, false, 8),
+    ] {
+        let visits = std::cell::Cell::new(0);
+        let selection = inventory.select_ranked_request(
+            MatchContext {
+                protocol: PROTOCOL,
+                endpoint: &endpoint(),
+                active_case: None,
+                request: &Message(target),
+                session: None,
+                lane: None,
+                request_session: None,
+                metadata: &(),
+            },
+            |_| (),
+            |e, compared| {
+                if e.index != 1 {
+                    visits.set(visits.get() + 1);
+                }
+                Ok(if known { 0 } else { *compared })
+            },
+            |_, _| Ok(()),
+        )?;
+        assert_eq!(
+            matches!(selection, Selection::PreferNearby(_)),
+            prefer,
+            "{target}"
+        );
+        assert_eq!(visits.get(), comparisons, "{target}");
     }
     Ok(())
 }

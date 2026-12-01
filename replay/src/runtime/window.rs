@@ -2,17 +2,22 @@
 use super::*;
 use crate::early_reply::MAX_EVENTS;
 
+// Reuse all published shape postings. Limit extra streaming work when a rare
+// request shape has fewer postings in the buffer than the comparison budget.
+const REQUEST_PREVIEW_EVENTS: usize = 512;
+
 impl State {
     pub(super) fn awaiting_requested_window(&self) -> bool {
-        self.requested_buffer_until.is_some_and(|(limit, time)| {
-            let scheduler = &self.scheduler;
-            let end = scheduler.cursor + scheduler.buffered();
-            end < limit
-                && scheduler.total().is_none()
-                && scheduler
-                    .event_at(end.saturating_sub(1))
-                    .is_some_and(|entry| entry.source.offset_micros < time)
-        })
+        let scheduler = &self.scheduler;
+        let end = scheduler.cursor + scheduler.buffered();
+        scheduler.total().is_none()
+            && (end < self.request_preview_end
+                || self.requested_buffer_until.is_some_and(|(limit, time)| {
+                    end < limit
+                        && scheduler
+                            .event_at(end.saturating_sub(1))
+                            .is_some_and(|entry| entry.source.offset_micros < time)
+                }))
     }
 }
 
@@ -22,23 +27,31 @@ impl SequenceRuntime {
         state.scheduler.buffered() <= low_water || state.awaiting_requested_window()
     }
 
-    pub(crate) fn request_window_end(
-        &self,
-        head: u64,
-        span: Duration,
-    ) -> Option<crate::stream::RequestWindow> {
-        let mut state = self.state.lock().expect("sequence runtime poisoned");
-        let until = state
+    pub(crate) fn buffered_request_end(&self, head: u64) -> Option<usize> {
+        self.state
+            .lock()
+            .expect("sequence runtime poisoned")
             .scheduler
-            .expected()?
-            .offset_micros
-            .saturating_add(span.as_micros().try_into().ok()?);
-        let window = state.scheduler.request_window_end(head, until)?;
-        if window.refilling {
-            // Include every event at the inclusive end, even across ingestion batches.
-            self.extend_buffer(&mut state, until.saturating_add(1));
+            .buffered_request_end(head)
+    }
+
+    pub(crate) fn refill_request_window(&self, head: u64) -> bool {
+        let mut state = self.state.lock().expect("sequence runtime poisoned");
+        let scheduler = &state.scheduler;
+        if scheduler.buffered_request_end(head).is_none()
+            || scheduler.total().is_some()
+            || scheduler.failed()
+            || scheduler.buffered() >= REQUEST_PREVIEW_EVENTS
+        {
+            return false;
         }
-        Some(window)
+        let end = scheduler.cursor.saturating_add(REQUEST_PREVIEW_EVENTS);
+        if end > state.request_preview_end {
+            state.request_preview_end = end;
+            self.changed
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        true
     }
 
     pub(super) fn extend_buffer(&self, state: &mut State, time: u64) {
@@ -69,7 +82,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn source_refill_keeps_all_requests_at_the_five_millisecond_boundary() -> Result<()> {
+    fn request_preview_refills_by_event_count_across_source_time_gaps() -> Result<()> {
         use EventKind::{Request, ResponseEnd};
         let runtime = SequenceRuntime::streaming_session(None, []);
         let event = |sequence, dependency_sequence, kind, offset_micros| StreamEvent {
@@ -81,25 +94,27 @@ mod tests {
             },
             receipt_start: None,
         };
-        let span = std::time::Duration::from_millis(5);
         runtime.push_stream(
             vec![event(3, 3, Request, 100), event(4, 3, ResponseEnd, 101)],
             false,
         )?;
-        let window = runtime.request_window_end(3, span).unwrap();
-        assert!(window.refilling);
-        assert_eq!(window.end, 4);
+        assert_eq!(runtime.buffered_request_end(3), Some(4));
+        assert!(!runtime.refill_request_window(4));
+        assert!(runtime.refill_request_window(3));
         assert!(runtime.needs_stream_refill(1));
-        runtime.push_stream(vec![event(5, 5, Request, 5100)], false)?;
-        assert!(runtime.request_window_end(3, span).unwrap().refilling);
-        runtime.push_stream(
-            vec![event(6, 6, Request, 5100), event(7, 5, ResponseEnd, 5101)],
-            false,
-        )?;
-        let window = runtime.request_window_end(3, span).unwrap();
-        assert_eq!(window.end, 6);
-        assert!(!window.refilling);
+        // Crossing an hour on the Source clock cannot complete a count-based refill.
+        runtime.push_stream(vec![event(5, 5, Request, 3_600_000_100)], false)?;
+        assert!(runtime.needs_stream_refill(1));
+        let tail = (6..=REQUEST_PREVIEW_EVENTS as u64 + 2)
+            .map(|seq| event(seq, 0, EventKind::PrimaryResponsePart, 3_600_000_100))
+            .collect();
+        runtime.push_stream(tail, false)?;
+        assert!(!runtime.refill_request_window(3));
         assert!(!runtime.needs_stream_refill(1));
+        assert_eq!(
+            runtime.buffered_request_end(3),
+            Some(REQUEST_PREVIEW_EVENTS + 2)
+        );
         assert_eq!(runtime.progress().matched, 0);
         Ok(())
     }

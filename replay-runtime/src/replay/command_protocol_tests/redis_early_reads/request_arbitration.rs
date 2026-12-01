@@ -6,10 +6,13 @@ use traffic_engine_replay::replay::native::request::{Request, RequestAdmission};
 use traffic_protocol::connection::RecordedInput;
 
 async fn publishes() -> Result<(Fixture, Request, Request)> {
-    publishes_with_gap(0).await
+    publishes_with_gap(0, None).await
 }
 
-async fn publishes_with_gap(gap_micros: u64) -> Result<(Fixture, Request, Request)> {
+async fn publishes_with_gap(
+    gap_micros: u64,
+    other_endpoint: Option<&str>,
+) -> Result<(Fixture, Request, Request)> {
     let fixture = Fixture::load(true).await?;
     let lane = Uuid::new_v4();
     let mut later = exchange(
@@ -19,6 +22,9 @@ async fn publishes_with_gap(gap_micros: u64) -> Result<(Fixture, Request, Reques
         b":2\r\n",
         "integer",
     );
+    if let Some(host) = other_endpoint {
+        later.0["target_host"] = json!(host);
+    }
     later.0["sequence"] = json!(2);
     later.1 = ProtocolRef::connection("redis", lane, 2);
     fixture
@@ -62,14 +68,15 @@ async fn publishes_with_gap(gap_micros: u64) -> Result<(Fixture, Request, Reques
             fifo: None,
         }
     };
-    let (a, b) = (request(1), request(4));
+    let (a, mut b) = (request(1), request(4));
+    b.endpoint = a.endpoint.clone();
     drop(state);
     Ok((fixture, a, b))
 }
 
 #[tokio::test(start_paused = true)]
-async fn already_parked_exact_request_wins_outside_the_source_window() -> Result<()> {
-    let (fixture, mut a, mut b) = publishes_with_gap(30_000).await?;
+async fn already_parked_exact_request_wins_without_a_later_source_candidate() -> Result<()> {
+    let (fixture, mut a, mut b) = publishes_with_gap(30_000, Some("other-cache.internal")).await?;
     let state = &fixture.runtime.state;
     let start = Instant::now();
     let mut parked = {
@@ -88,7 +95,7 @@ async fn already_parked_exact_request_wins_outside_the_source_window() -> Result
 
 #[tokio::test(start_paused = true)]
 async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Result<()> {
-    let (fixture, mut a, mut b) = publishes_with_gap(30_000).await?;
+    let (fixture, mut a, mut b) = publishes_with_gap(30_000, Some("other-cache.internal")).await?;
     a.request_session = Some(traffic_protocol::connection::RequestSession {
         implicit_start_pending: true,
         ..Default::default()
@@ -112,8 +119,8 @@ async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Resu
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_better_request_claims_the_head_immediately_when_the_other_wakes_first() -> Result<()> {
-    let (fixture, mut a, mut b) = publishes().await?;
+async fn an_hour_of_source_time_can_collapse_to_one_target_scheduler_turn() -> Result<()> {
+    let (fixture, mut a, mut b) = publishes_with_gap(3_600_000_000, None).await?;
     let start = Instant::now();
     let limit = start + Duration::from_secs(2);
     let state = &fixture.runtime.state;

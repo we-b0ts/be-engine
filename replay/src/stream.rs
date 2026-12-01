@@ -27,11 +27,6 @@ impl ScheduledEvent {
     }
 }
 
-pub(crate) struct RequestWindow {
-    pub(crate) end: usize,
-    pub(crate) refilling: bool,
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct StreamWindow {
     events: VecDeque<StreamEvent>,
@@ -159,19 +154,13 @@ impl SequenceScheduler {
         result
     }
 
-    pub(crate) fn request_window_end(&self, head: u64, last_offset: u64) -> Option<RequestWindow> {
+    pub(crate) fn buffered_request_end(&self, head: u64) -> Option<usize> {
         let events = &self.stream.as_ref()?.events;
         let first = events.front()?.source;
         if first.sequence != head || first.kind != crate::EventKind::Request {
             return None;
         }
-        let end = events.partition_point(|event| event.source.offset_micros <= last_offset);
-        Some(RequestWindow {
-            end: events[end - 1].source.sequence.try_into().ok()?,
-            refilling: end == events.len()
-                && self.total().is_none()
-                && end < crate::early_reply::MAX_EVENTS,
-        })
+        events.back()?.source.sequence.try_into().ok()
     }
 
     pub(crate) fn event_at(&self, cursor: usize) -> Option<ScheduledEvent> {

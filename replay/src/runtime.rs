@@ -52,6 +52,7 @@ struct State {
     frontier_waiters: FrontierWaiters,
     message_batch_reserved: bool,
     requested_buffer_until: Option<(usize, u64)>,
+    request_preview_end: usize,
 }
 
 struct Notifications {
@@ -182,6 +183,7 @@ impl SequenceRuntime {
                 frontier_waiters: FrontierWaiters::default(),
                 message_batch_reserved: false,
                 requested_buffer_until: None,
+                request_preview_end: 0,
             }),
             changed: watch::channel(0).0,
             requests_changed: watch::channel(0).0,
@@ -216,10 +218,11 @@ impl SequenceRuntime {
         let mut notifications = state.notifications(true);
         // A parked request can be waiting for a FIFO reply or a closer match.
         // Recheck when the requested portion of the schedule is published.
-        let requested = state.requested_buffer_until.is_some();
+        let requested = state.requested_buffer_until.is_some() || state.request_preview_end != 0;
         notifications.requests |= was_empty || requested && state.pending != 0;
         if requested && !state.awaiting_requested_window() {
             state.requested_buffer_until = None;
+            state.request_preview_end = 0;
         }
         drop(state);
         self.notify(notifications);

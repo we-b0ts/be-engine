@@ -2,6 +2,7 @@
 use super::*;
 
 pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(5);
+const MATCH_CANDIDATES: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum ExactRequestWindow {
@@ -31,8 +32,8 @@ pub(super) fn compare_request<R: RuleRuntime>(
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
-    /// Preview only. Source offsets and shape postings are already ordered at
-    /// ingestion. A response between two requests does not prevent comparison.
+    /// Preview only. Fast Replay can compress arbitrarily distant Source times.
+    /// Seek by shape and inspect a bounded number of later postings.
     pub(super) fn has_better_nearby_request(
         &self,
         index: usize,
@@ -50,18 +51,17 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         {
             return Ok(false);
         }
-        let Some(window) = self
-            .lifecycle
-            .sequence
-            .request_window_end(index, REQUEST_MATCH_GRACE)
-        else {
+        let Some((runtime, published_end)) = self.lifecycle.sequence.request_window(index) else {
             return Ok(false);
         };
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        let mut inspected = 0;
         for next in candidates
             .after(index)
-            .take_while(|next| *next <= window.end)
+            .take_while(|next| *next <= published_end)
+            .take(MATCH_CANDIDATES)
         {
+            inspected += 1;
             let exchange = &self.exchanges[next];
             if exchange.session_step.is_some()
                 || exchange
@@ -93,10 +93,23 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             if R::passed(&compared)
                 && cost(exchange, &compared).is_ok_and(|other| other < current_cost)
             {
+                tracing::debug!(
+                    head = index,
+                    candidate = next,
+                    inspected,
+                    "closer Source request"
+                );
                 return Ok(true);
             }
         }
-        Ok(window.refilling)
+        let refilling = inspected < MATCH_CANDIDATES && runtime.refill_request_window(index as u64);
+        tracing::trace!(
+            head = index,
+            inspected,
+            refilling,
+            "no closer published Source request"
+        );
+        Ok(refilling)
     }
 
     pub(super) fn has_closer_concurrent_request(

@@ -113,13 +113,12 @@ impl SequenceBinding {
         run.position(runtime, dependency)
     }
 
-    pub(crate) fn request_window_end(
-        &self,
-        index: usize,
-        span: std::time::Duration,
-    ) -> Option<crate::stream::RequestWindow> {
+    pub(crate) fn request_window(&self, index: usize) -> Option<(&SequenceRuntime, usize)> {
         let (_, runtime) = self.session_run()?;
-        runtime.request_window_end(index.try_into().ok()?, span)
+        Some((
+            runtime,
+            runtime.buffered_request_end(index.try_into().ok()?)?,
+        ))
     }
 
     pub(crate) fn concurrent_request_tail(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
