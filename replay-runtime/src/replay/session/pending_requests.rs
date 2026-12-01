@@ -6,7 +6,12 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use tokio::time::Instant;
-use traffic_protocol::{ProtocolId, connection::Endpoint, message::ProtocolMessage};
+use traffic_engine_replay::replay::native::request::SessionOwner;
+use traffic_protocol::{
+    ProtocolId,
+    connection::{Endpoint, RequestSession},
+    message::ProtocolMessage,
+};
 use traffic_replay::{SequenceRuntime, exchange::REQUEST_MATCH_GRACE};
 use uuid::Uuid;
 
@@ -16,6 +21,10 @@ pub(in crate::replay) struct PendingCandidate {
     pub observed: DateTime<Utc>,
     pub case: Option<String>,
     pub epoch: u64,
+    pub session: Option<Uuid>,
+    pub lane: Option<String>,
+    pub request_session: Option<RequestSession>,
+    pub owner: Option<SessionOwner>,
 }
 
 struct Entry {
@@ -90,20 +99,16 @@ impl PendingRequests {
             .map(|((_, id), _)| *id)
     }
 
-    pub(in crate::replay) fn deadline(
+    pub(in crate::replay) fn begin_arbitration(
         &self,
         head: usize,
         runtime: &Arc<SequenceRuntime>,
-        start: bool,
-    ) -> Option<Instant> {
+    ) -> Instant {
         let mut queue = self.queue.lock().expect("pending requests");
         if let Some(grace) = &queue.grace
             && grace.head == head
         {
-            return Some(grace.until);
-        }
-        if !start {
-            return None;
+            return grace.until;
         }
         let until = Instant::now() + REQUEST_MATCH_GRACE;
         queue.grace = Some(Grace {
@@ -116,7 +121,7 @@ impl PendingRequests {
         if !queue.entries.is_empty() {
             runtime.wake_requests();
         }
-        Some(until)
+        until
     }
 
     pub(in crate::replay) fn candidates(

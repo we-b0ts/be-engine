@@ -370,7 +370,7 @@ pub struct EventSessionPreparation {
 }
 
 /// A Target request's admissible start and actual preceding delivery.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RequestSession {
     pub can_start: bool,
     pub after: Option<ProtocolRef>,

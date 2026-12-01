@@ -6,6 +6,10 @@ use traffic_engine_replay::replay::native::request::{Request, RequestAdmission};
 use traffic_protocol::connection::RecordedInput;
 
 async fn publishes() -> Result<(Fixture, Request, Request)> {
+    publishes_with_gap(0).await
+}
+
+async fn publishes_with_gap(gap_micros: u64) -> Result<(Fixture, Request, Request)> {
     let fixture = Fixture::load(true).await?;
     let lane = Uuid::new_v4();
     let mut later = exchange(
@@ -18,16 +22,24 @@ async fn publishes() -> Result<(Fixture, Request, Request)> {
     later.0["sequence"] = json!(2);
     later.1 = ProtocolRef::connection("redis", lane, 2);
     fixture
-        .install(vec![
-            exchange(
-                lane,
-                "PUBLISH",
-                &["items", r#"{"item":"a"}"#],
-                b":1\r\n",
-                "integer",
-            ),
-            later,
-        ])
+        .install_schedule(
+            vec![
+                exchange(
+                    lane,
+                    "PUBLISH",
+                    &["items", r#"{"item":"a"}"#],
+                    b":1\r\n",
+                    "integer",
+                ),
+                later,
+            ],
+            |mut events| {
+                for event in &mut events[3..] {
+                    event.source.offset_micros += gap_micros;
+                }
+                events
+            },
+        )
         .await?;
     let state = fixture.runtime.state.lock().await;
     let request = |index| {
@@ -53,6 +65,50 @@ async fn publishes() -> Result<(Fixture, Request, Request)> {
     let (a, b) = (request(1), request(4));
     drop(state);
     Ok((fixture, a, b))
+}
+
+#[tokio::test(start_paused = true)]
+async fn already_parked_exact_request_wins_outside_the_source_window() -> Result<()> {
+    let (fixture, mut a, mut b) = publishes_with_gap(30_000).await?;
+    let state = &fixture.runtime.state;
+    let start = Instant::now();
+    let mut parked = {
+        let mut state = state.lock().await;
+        let mut observation = a.observe_once(&mut state);
+        a.observe_pending(&state, &mut observation);
+        observation
+    };
+    let mut competing = Box::pin(execute(state, &mut b, start + Duration::from_secs(2)));
+    assert!(futures_util::poll!(&mut competing).is_pending());
+    drop(parked.pending.take());
+    assert_eq!(competing.await?.index, 1);
+    assert_eq!(Instant::now(), start);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Result<()> {
+    let (fixture, mut a, mut b) = publishes_with_gap(30_000).await?;
+    a.request_session = Some(traffic_protocol::connection::RequestSession {
+        implicit_start_pending: true,
+        ..Default::default()
+    });
+    let state = &fixture.runtime.state;
+    let start = Instant::now();
+    let _parked = {
+        let mut state = state.lock().await;
+        let mut observation = a.observe_once(&mut state);
+        a.observe_pending(&state, &mut observation);
+        observation
+    };
+    assert_eq!(
+        execute(state, &mut b, start + Duration::from_secs(2))
+            .await?
+            .index,
+        1
+    );
+    assert_eq!(Instant::now(), start);
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

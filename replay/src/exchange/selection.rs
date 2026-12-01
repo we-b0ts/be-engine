@@ -1,6 +1,13 @@
 //! Validate candidate values before claiming the active Source slot.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestPreference {
+    Normal,
+    Ranked,
+    Competing { head: usize, cost: usize },
+}
+
 impl<R: RuleRuntime> ExchangeInventory<R> {
     pub fn select(
         &self,
@@ -26,7 +33,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 Ok(R::inferred_identity_count(c))
             },
             observe,
-            false,
+            RequestPreference::Normal,
         )
     }
 
@@ -37,7 +44,33 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         cost: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
         observe: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
     ) -> Result<Selection<R::Comparison>> {
-        self.select_with_cost(context, clocks, cost, observe, true)
+        self.select_with_cost(context, clocks, cost, observe, RequestPreference::Ranked)
+    }
+
+    /// Use normal eligibility checks. Only a closer match for this slot needs
+    /// further ordering checks; unrelated parked requests cannot delay it.
+    pub fn has_better_parked_request(
+        &self,
+        head: usize,
+        cost_limit: usize,
+        context: MatchContext<'_, R>,
+        clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<bool> {
+        let selection = self.select_with_cost(
+            context,
+            clocks,
+            cost,
+            |_, _| Ok(()),
+            RequestPreference::Competing {
+                head,
+                cost: cost_limit,
+            },
+        )?;
+        Ok(matches!(
+            selection,
+            Selection::Matched(_) | Selection::PreferNearby(_)
+        ))
     }
 
     fn select_with_cost(
@@ -46,7 +79,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
         cost: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
         observe: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
-        rank_nearby: bool,
+        preference: RequestPreference,
     ) -> Result<Selection<R::Comparison>> {
         let case = self.lifecycle.sequence.expected_in(ReplaySource::Case);
         let run = self.lifecycle.sequence.expected_in(ReplaySource::Startup);
@@ -178,7 +211,12 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     .into_inner()
                     .remove(&index)
                     .context("selected native comparison absent")?;
-                if rank_nearby
+                if let RequestPreference::Competing { head, cost } = preference
+                    && (index != head || new_mappings >= cost)
+                {
+                    return Ok(Selection::NotFound);
+                }
+                if preference != RequestPreference::Normal
                     && new_mappings > 0
                     && self.has_better_nearby_request(
                         index,

@@ -9,6 +9,19 @@ use traffic_engine_replay::{
 use traffic_protocol::connection::{ReplaySessionStep, RequestSession};
 use traffic_replay::exchange::{MatchContext, PreparedExchange, Selection};
 
+fn check_request_owner(
+    owner: Option<&SessionOwner>,
+    exchange: &PreparedExchange<ValueRules>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        owner
+            .is_none_or(|owner| owner.scope == exchange.source.source
+                && owner.case == exchange.source.case_id),
+        "native transaction continuation has a different Source owner"
+    );
+    Ok(())
+}
+
 fn match_context<'a>(
     request: &'a Request,
     native: &'a Inventory,
@@ -167,17 +180,8 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let clocks = |exchange: &PreparedExchange<ValueRules>| {
             native.clocks(exchange.index, self.observed, false)
         };
-        let check_owner = |exchange: &PreparedExchange<ValueRules>| -> anyhow::Result<()> {
-            anyhow::ensure!(
-                self.session_owner.as_ref().is_none_or(|owner| {
-                    owner.scope == exchange.source.source && owner.case == exchange.source.case_id
-                }),
-                "native transaction continuation has a different Source owner"
-            );
-            Ok(())
-        };
         let validate = |exchange: &PreparedExchange<ValueRules>, comparison: &_| {
-            check_owner(exchange)?;
+            check_request_owner(self.session_owner.as_ref(), exchange)?;
             preview_request_identity(native, exchange.index, comparison).map(|_| ())
         };
         let context = match_context(self, native, observation.case.as_deref());
@@ -187,12 +191,15 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .observe(native, exchange, self, comparison);
             Ok(())
         };
-        let ranked = state.session_events.is_some() && arbitration::independent(self);
+        let ranked = state.session_events.is_some() && self.admission == RequestAdmission::Required;
         let selected = if ranked {
             native.core.select_ranked_request(
                 context,
                 clocks,
-                |exchange, comparison| request_mapping_cost(native, exchange.index, comparison),
+                |exchange, comparison| {
+                    check_request_owner(self.session_owner.as_ref(), exchange)?;
+                    request_mapping_cost(native, exchange.index, comparison)
+                },
                 observe,
             )
         } else {

@@ -1,28 +1,22 @@
-//! Arbitrate independent Target requests before publishing any new ID bindings.
+//! Prefer an eligible Target request before publishing a new ID binding.
 use super::*;
 use traffic_contract::compare::Comparison;
 use traffic_replay::exchange::SelectedExchange;
-
-pub(super) fn independent(request: &Request) -> bool {
-    request.admission == RequestAdmission::Required
-        && request.session.is_none()
-        && request.lane.is_none()
-        && request.session_owner.is_none()
-        && request.request_session.as_ref().is_none_or(|s| {
-            s.after.is_none() && !s.implicit_start_pending && !s.autocommit_completion
-        })
-}
 
 pub(super) fn candidate(
     request: &Request,
     observation: &admission::RequestAdmission,
     epoch: u64,
 ) -> Option<PendingCandidate> {
-    independent(request).then(|| PendingCandidate {
+    (request.admission == RequestAdmission::Required).then(|| PendingCandidate {
         message: Arc::clone(&request.message),
         observed: request.observed,
         case: observation.case.clone(),
         epoch,
+        session: request.session,
+        lane: request.lane.clone(),
+        request_session: request.request_session.clone(),
+        owner: request.session_owner.clone(),
     })
 }
 
@@ -36,37 +30,34 @@ pub(super) fn admit<P: ReplayProtocolSet>(
     let Some(session) = &state.session_events else {
         return Ok(());
     };
-    if current.new_mappings == 0
-        || state.native.core.exchanges[current.index]
-            .session_step
-            .is_some()
-    {
-        return Ok(());
-    }
-    let Some(until) =
-        session
-            .pending_requests
-            .deadline(current.index, &session.runtime, prefer_nearby)
-    else {
-        return Ok(());
-    };
     let native = &state.native;
     let waiting = |at| Rejected {
         kind: RejectionKind::PreferRequest(at),
         blocker: None,
         reason: "waiting for a closer Target request".into(),
     };
-    if prefer_nearby && tokio::time::Instant::now() < until {
-        return Err(waiting(Some(until)));
+    let pending = &session.pending_requests;
+    if prefer_nearby {
+        let until = pending.begin_arbitration(current.index, &session.runtime);
+        if tokio::time::Instant::now() < until {
+            return Err(waiting(Some(until)));
+        }
     }
-    // A live peer may already be ready even if this task won the mutex at
-    // expiry. Preview the same admissibility checks, without claiming its slot.
-    for peer in session.pending_requests.candidates(
+    // The exact Target request can already be parked even when its competitor's
+    // own Source request is well outside the lookahead window.
+    for peer in pending.candidates(
         request.protocol,
         &request.endpoint,
         observation.observation_id,
     ) {
-        if peer.case != observation.case || peer.epoch != state.admission_epoch {
+        if peer.case != observation.case
+            || peer.epoch != state.admission_epoch
+            || peer
+                .owner
+                .as_ref()
+                .and_then(|owner| owner.epoch)
+                .is_some_and(|epoch| epoch != state.admission_epoch)
+        {
             continue;
         }
         let context = MatchContext {
@@ -74,22 +65,28 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             endpoint: &request.endpoint,
             active_case: peer.case.as_deref(),
             request: peer.message.as_ref(),
-            session: None,
-            lane: None,
-            request_session: None,
+            session: peer.session,
+            lane: peer.lane.as_deref(),
+            request_session: peer.request_session.as_ref(),
             metadata: native.contracts.metadata(),
         };
-        let selected = native.core.select_ranked_request(
+        if native.core.has_better_parked_request(
+            current.index,
+            current.new_mappings,
             context,
             |e| native.clocks(e.index, peer.observed, false),
-            |e, c| request_mapping_cost(native, e.index, c),
-            |_, _| Ok(()),
-        )?;
-        let selected = match selected {
-            Selection::Matched(peer) | Selection::PreferNearby(peer) => peer,
-            _ => continue,
-        };
-        if selected.index == current.index && selected.new_mappings < current.new_mappings {
+            |e, c| {
+                check_request_owner(peer.owner.as_ref(), e)?;
+                request_mapping_cost(native, e.index, c)
+            },
+        )? {
+            // Wake the winner, and retry on cancellation even if no timer was armed.
+            pending.begin_arbitration(current.index, &session.runtime);
+            tracing::debug!(
+                head = current.index,
+                current_cost = current.new_mappings,
+                "prefer already parked Target request"
+            );
             return Err(waiting(None));
         }
     }
