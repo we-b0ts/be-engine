@@ -755,19 +755,18 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
     }
 
     fn write<'a>(
-        self: Box<Self>,
+        mut self: Box<Self>,
         io: &'a mut dyn traffic_protocol::connection::OutputIo,
         framer: &'a mut dyn ResponseFramer,
     ) -> NativeFuture<'a, ()> {
         Box::pin(async move {
-            let matched = &self.matched;
             let mut response_preparation_failed = false;
             let result = async {
                 if self.ready_to_write {
                     // The writer already reserved the first boundary. Check
                     // for abort before reading or applying response rules.
                     ensure!(
-                        matched
+                        self.matched
                             .ticket
                             .sequence()
                             .is_none_or(|sequence| !sequence.sequence_failed()),
@@ -776,6 +775,8 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 } else {
                     self.wait_ready().await?;
                 }
+                let storage = std::mem::take(&mut self.matched.storage);
+                let matched = &self.matched;
                 let (response, prefetch) = {
                     let state = self.state.lock().await;
                     self.ensure_owner_active(&state)?;
@@ -808,7 +809,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 let (response, used_prefetched_packet) = loop {
                     let state = self.state.lock().await;
                     self.ensure_owner_active(&state)?;
-                    if let Some(wait) = state.native.wait_for_storage_delivery(&matched.storage)? {
+                    if let Some(wait) = state.native.wait_for_storage_delivery(&storage)? {
                         drop(state);
                         let deadline = *deadline.get_or_insert_with(|| {
                             tokio::time::Instant::now() + std::time::Duration::from_secs(30)
@@ -824,7 +825,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                             matched.index,
                             matched.observed,
                             prefetched,
-                            &matched.storage,
+                            &storage,
                         ),
                         None => state
                             .native
@@ -832,7 +833,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                                 matched.index,
                                 matched.observed,
                                 loaded.as_deref(),
-                                &matched.storage,
+                                &storage,
                             )
                             .map(|plan| (plan, false)),
                     };
@@ -845,6 +846,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     output: response,
                     mut comparison,
                     identity,
+                    storage_receipt,
                 } = response;
                 let response = framer
                     .prepare_output(response)
@@ -871,7 +873,8 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     admission::Finish::Committed(()) => {
                         state.native.publish_storage_delivery(
                             matched.index,
-                            &matched.storage,
+                            storage,
+                            storage_receipt,
                             completed_at,
                         );
                         state.native.publish_delivery(matched.index, self.protocol);
@@ -912,6 +915,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
             }
             .await;
             if let Err(error) = &result {
+                let matched = &self.matched;
                 self.reported.store(true, Ordering::Release);
                 let reason = error.to_string();
                 let mut state = self.state.lock().await;

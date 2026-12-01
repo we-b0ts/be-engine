@@ -36,12 +36,12 @@ impl std::fmt::Debug for Storage {
 }
 
 #[derive(Default)]
-pub struct StorageDelivery {
+pub struct RedisDelivery {
     writes: Vec<WriteEffect>,
     reads: Vec<ReadLink>,
 }
 
-impl StorageDelivery {
+impl RedisDelivery {
     pub(super) fn is_empty(&self) -> bool {
         self.writes.is_empty() && self.reads.is_empty()
     }
@@ -133,17 +133,17 @@ impl Storage {
 mod tests;
 
 impl Inventory {
-    pub fn prepare_storage_delivery(
+    pub(super) fn prepare_redis_delivery(
         &self,
         index: usize,
         actual: &dyn ProtocolMessage,
-    ) -> StorageDelivery {
+    ) -> RedisDelivery {
         if !self.prepare_redis_storage {
-            return StorageDelivery::default();
+            return RedisDelivery::default();
         }
         let exchange = &self.core.exchanges[index];
         let Some((source, response)) = messages(exchange) else {
-            return StorageDelivery::default();
+            return RedisDelivery::default();
         };
         let case = exchange
             .source
@@ -153,10 +153,10 @@ impl Inventory {
         if exchange.source.source == ReplaySource::Case
             && case.is_none_or(|storage| !storage.has_value_policy)
         {
-            return StorageDelivery::default();
+            return RedisDelivery::default();
         }
         let Some(actual) = request(actual) else {
-            return StorageDelivery::default();
+            return RedisDelivery::default();
         };
         let is_case = exchange.source.source == ReplaySource::Case;
         let run = &self.redis_storage.run;
@@ -197,21 +197,21 @@ impl Inventory {
                     Some(receipt.value.as_ref()?.source_argument())
                 },
             );
-            StorageDelivery {
+            RedisDelivery {
                 reads,
                 writes: Vec::new(),
             }
         } else {
-            StorageDelivery {
+            RedisDelivery {
                 writes: delivered_writes(source, actual, projection, self.event_session || is_case),
                 reads: Vec::new(),
             }
         }
     }
 
-    pub fn wait_for_storage_delivery(
+    pub(super) fn wait_for_redis_delivery(
         &self,
-        delivery: &StorageDelivery,
+        delivery: &RedisDelivery,
     ) -> Result<Option<WaitRegistration>> {
         for link in &delivery.reads {
             let Some(exchange) = self.core.exchanges.get(link.writer) else {
@@ -234,10 +234,10 @@ impl Inventory {
         Ok(None)
     }
 
-    pub fn publish_storage_delivery(
+    pub(super) fn publish_redis_delivery(
         &mut self,
         index: usize,
-        delivery: &StorageDelivery,
+        delivery: &RedisDelivery,
         completed_at: tokio::time::Instant,
     ) {
         if self.event_session {
@@ -279,10 +279,10 @@ impl Inventory {
         self.redis_storage.cases.remove(case);
     }
 
-    pub(super) fn storage_values(
+    pub(super) fn redis_storage_values(
         &self,
         index: usize,
-        delivery: &StorageDelivery,
+        delivery: &RedisDelivery,
         response: &PreparedMessage,
     ) -> Result<BTreeMap<String, StoredValue>> {
         let endpoint = &self.core.exchanges[index].native.endpoint;

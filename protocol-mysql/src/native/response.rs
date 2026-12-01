@@ -215,6 +215,6 @@ impl MessageEncoder for ResponseMessage {
     }
 }
 
-fn location(row: usize, column: usize) -> String {
+pub(super) fn location(row: usize, column: usize) -> String {
     format!("/rows/{row}/{column}")
 }

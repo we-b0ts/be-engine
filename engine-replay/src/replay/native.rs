@@ -14,9 +14,10 @@ mod http_request_time;
 mod redis_storage;
 mod report;
 pub mod request;
+mod storage;
 mod stored;
-pub use redis_storage::StorageDelivery;
 pub use report::ProtocolReport;
+pub use storage::{StorageDelivery, StorageReceipt};
 pub use stored::{LoadedResponse, ResponsePreparation};
 
 #[derive(Debug)]
@@ -36,6 +37,7 @@ pub struct Inventory {
     captures: BTreeMap<(String, Uuid), Option<usize>>,
     optional_references: BTreeMap<String, BTreeSet<ProtocolRef>>,
     redis_storage: redis_storage::Storage,
+    mysql_storage: BTreeMap<Endpoint, traffic_protocol_mysql::native::readback::Storage>,
     redis_rpc_bindings: traffic_protocol_redis::native::RpcBindings,
     prepare_redis_storage: bool,
     pub(crate) event_session: bool,
@@ -74,6 +76,7 @@ impl Inventory {
             captures: Default::default(),
             optional_references: Default::default(),
             redis_storage: Default::default(),
+            mysql_storage: Default::default(),
             redis_rpc_bindings: Default::default(),
             prepare_redis_storage: true,
             event_session: false,

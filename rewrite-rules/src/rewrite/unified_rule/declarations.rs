@@ -43,6 +43,13 @@ pub fn merge_with_replacements(
                         current.pattern == table.pattern,
                         "existing MySQL table pattern cannot be changed by an additive proposal"
                     );
+                    if !table.row_key.is_empty() {
+                        ensure!(
+                            current.row_key.is_empty() || current.row_key == table.row_key,
+                            "existing MySQL row key cannot be changed by an additive proposal"
+                        );
+                        current.row_key.clone_from(&table.row_key);
+                    }
                     for (column, field) in &table.fields {
                         let canonical = current
                             .fields

@@ -128,7 +128,7 @@ fn managed_session_reads_reuse_the_set_value_after_exchange_eviction() -> Result
         inventory.core.finish(1, &claim, || Ok(())),
         admission::Finish::Committed(())
     ));
-    inventory.publish_storage_delivery(1, &write, tokio::time::Instant::now());
+    inventory.publish_storage_delivery(1, write, Default::default(), tokio::time::Instant::now());
 
     let check = |inventory: &Inventory, index, expected: &[u8]| -> Result<()> {
         let actual = inventory.core.exchanges[index].native.request().unwrap();

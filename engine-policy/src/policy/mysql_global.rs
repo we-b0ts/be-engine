@@ -32,8 +32,15 @@ impl MysqlPolicy {
                 "MySQL table pattern requires an ASCII table identifier with an optional * wildcard"
             );
             ensure!(
-                !table.fields.is_empty() && table.fields.len() <= 4096,
-                "MySQL table requires 1..4096 scalar fields"
+                (!table.fields.is_empty() || !table.row_key.is_empty())
+                    && table.fields.len() <= 4096,
+                "MySQL table requires scalar fields or a row_key, with at most 4096 fields"
+            );
+            let mut key = std::collections::BTreeSet::new();
+            ensure!(
+                table.row_key.len() <= 16 && table.row_key.iter().all(|column|
+                    identifier(column) && key.insert(column.to_ascii_lowercase())),
+                "MySQL row_key accepts up to 16 distinct column identifiers"
             );
             for (column, field) in &table.fields {
                 ensure!(
@@ -63,6 +70,12 @@ impl MysqlPolicy {
                 if !patterns_overlap(&left.pattern, &right.pattern) {
                     continue;
                 }
+                ensure!(
+                    left.row_key.is_empty()
+                        || right.row_key.is_empty()
+                        || left.row_key == right.row_key,
+                    "overlapping MySQL table patterns assign different row keys"
+                );
                 for (column, field) in &left.fields {
                     for (other, contract) in &right.fields {
                         ensure!(
@@ -74,6 +87,13 @@ impl MysqlPolicy {
             }
         }
         Ok(())
+    }
+
+    pub fn row_key(&self, table: &str) -> Option<&[String]> {
+        self.tables
+            .values()
+            .find(|decl| !decl.row_key.is_empty() && wildcard(&decl.pattern, table))
+            .map(|decl| decl.row_key.as_slice())
     }
 
     #[allow(dead_code)]
@@ -168,6 +188,29 @@ fn overlaps(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_key_roundtrips_without_field_rules_and_conflicting_keys_are_rejected() {
+        let policy = super::super::parse_and_compile_policy(
+            "format: traffic-policy/v3\nmysql:\n  tables:\n    parts: {pattern: part_*, row_key: [tenant, number]}\n"
+        ).unwrap();
+        let mysql = policy.mysql.unwrap();
+        assert_eq!(mysql.row_key("part_17").unwrap(), ["tenant", "number"]);
+        assert_eq!(mysql.row_key("other"), None);
+        let yaml = serde_yaml::to_string(&mysql).unwrap();
+        assert_eq!(mysql, serde_yaml::from_str(&yaml).unwrap());
+        for invalid in [
+            "tables: {a: {pattern: part_*, row_key: [k, K]}}",
+            "tables: {a: {pattern: part_*, row_key: [k]}, b: {pattern: part_1, row_key: [j]}}",
+        ] {
+            assert!(
+                serde_yaml::from_str::<MysqlPolicy>(invalid)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn physical_table_patterns_apply_without_an_authored_database() {

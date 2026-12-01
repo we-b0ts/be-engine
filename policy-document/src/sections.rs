@@ -22,7 +22,12 @@ pub struct MysqlPolicy {
 #[serde(deny_unknown_fields)]
 pub struct GlobalMysqlTable {
     pub pattern: String,
-    #[serde(deserialize_with = "traffic_policy_schema::strict_map::unique_map")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_key: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "traffic_policy_schema::strict_map::unique_map"
+    )]
     pub fields: BTreeMap<String, GlobalField>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

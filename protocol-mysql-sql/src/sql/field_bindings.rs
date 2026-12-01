@@ -11,6 +11,8 @@ use sqlparser::{
 };
 use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc};
 mod cache;
+mod point_write;
+pub use point_write::PointWrite;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldIdentity {
@@ -325,6 +327,7 @@ pub struct FieldAnalysis {
     pub unresolved_database: bool,
     pub bindings: Vec<FieldBinding>,
     pub projections: Option<Vec<Option<FieldIdentity>>>,
+    pub point_write: Option<PointWrite>,
     projection_labels: Option<Vec<String>>,
 }
 
@@ -346,6 +349,7 @@ fn analyze_shape(shape: &str, database: Option<&str>) -> Option<FieldAnalysis> {
         unresolved_database: database.is_none()
             && tables.iter().any(|table| table.database.is_none()),
         bindings,
+        point_write: point_write::resolve(&statement, &tables, database),
         projections: projection_statement(&statement, &tables, database),
         projection_labels: match &statement {
             Statement::Query(query) => match query.body.as_ref() {

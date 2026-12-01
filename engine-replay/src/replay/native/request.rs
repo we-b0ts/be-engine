@@ -125,6 +125,7 @@ pub struct ResponsePlan {
     pub output: Box<dyn traffic_protocol::output::OutputStream>,
     pub comparison: Comparison,
     pub identity: IdentityDecision,
+    pub storage_receipt: super::StorageReceipt,
 }
 
 impl ResponsePlan {
@@ -133,6 +134,7 @@ impl ResponsePlan {
             output: Box::new(traffic_protocol::output::SingleOutput::new(packet.bytes)),
             comparison: packet.comparison,
             identity: packet.identity,
+            storage_receipt: Default::default(),
         }
     }
 }
@@ -233,7 +235,8 @@ impl Inventory {
         };
         let scope = self.scope(index);
         let clocks = self.clocks(index, observed, true);
-        let storage_values = self.storage_values(index, storage, response)?;
+        let storage_values = self.storage_values(index, storage, response, encoder)?;
+        let storage_receipt = storage.receipt(encoder);
         let mut rendered = response.render_delivery_with_prepared_documents(
             clocks,
             self.contracts.metadata(),
@@ -278,6 +281,7 @@ impl Inventory {
             output: response,
             comparison: rendered.comparison,
             identity: proposed,
+            storage_receipt,
         })
     }
 }

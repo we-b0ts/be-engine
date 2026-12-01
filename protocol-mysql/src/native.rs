@@ -12,6 +12,7 @@ use crate::{message::RequestMessage, recorded::RecordedMysqlExchange};
 
 mod evidence;
 mod prepared;
+pub mod readback;
 mod recording;
 mod response;
 mod server;

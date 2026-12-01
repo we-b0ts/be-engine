@@ -92,6 +92,10 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn native_request_auth(&self) -> Option<crate::auth::Matcher> {
         None
     }
+    /// Optional unique column tuple for physical row readback.
+    fn storage_row_key(&self, _protocol: ProtocolId, _table: &str) -> Option<&[String]> {
+        None
+    }
     fn native_request_projection(
         &self,
         _protocol: ProtocolId,

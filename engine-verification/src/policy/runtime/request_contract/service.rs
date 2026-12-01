@@ -143,6 +143,10 @@ impl ValueRuleHost for RequestContracts {
         self.global_json()
             .and_then(crate::policy::CompiledJsonPolicy::auth_matcher)
     }
+    fn storage_row_key(&self, protocol: ProtocolId, table: &str) -> Option<&[String]> {
+        (protocol.as_str() == "mysql").then_some(())?;
+        self.compiled.as_ref()?.mysql.as_ref()?.row_key(table)
+    }
     fn native_request_projection(
         &self,
         protocol: ProtocolId,

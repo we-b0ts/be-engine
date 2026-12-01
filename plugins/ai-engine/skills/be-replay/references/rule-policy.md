@@ -21,6 +21,15 @@ MySQL request literals use the shared scalar and document codecs. Known
 timestamps preserve their offset to the request clock with a two-second
 tolerance. A date-only value has one day of tolerance at calendar precision.
 
+MySQL can read back a matched Target assignment when the recorded result
+contains the same physical row, column and Source value. A single-row UPDATE
+can supply the row key from its equality predicates. For a known unique key,
+including a composite key, declare it once on the physical table pattern.
+Single-row INSERT can use that declaration when all key values are explicit.
+For example, `mysql.tables.items: {pattern: items, row_key: [tenant, number]}`
+identifies two columns together. Independent connections see the Target value
+after commit. The writer can read its own pending values before commit.
+
 ```yaml
 time:
   epoch_window_days: 120
