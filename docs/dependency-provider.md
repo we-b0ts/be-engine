@@ -246,6 +246,9 @@ Socket.IO 原生输入、通知和 ACK 驱动保留实际输入与交付证据�
 Redis 的连接 reader 可以在首个响应等待期间继续接纳同连接的后续请求，writer 保持 RESP 回复顺序。
 MySQL 结果集按逻辑 Headers、Row、End 交付，相邻行可在一次 flush 后批量发布回执。
 批量发布只覆盖连续同依赖 Part，遇到其他请求、依赖或 terminal 时停止。
+Fast Session Replay 在完整结果集的所有行写出后，可立即向同一连接发送最终 EOF。
+成功 flush 后，连接就能接收下一条请求。调度器在原录制位置核销这次 EOF 回执。
+列定义结束、游标和后续结果集、SQL 成功或错误应答各自保留原有的交付顺序。
 
 ## HTTP response rewrite 与规则
 

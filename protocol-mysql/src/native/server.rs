@@ -917,7 +917,7 @@ mod tests {
             [
                 OutputBoundary::Headers,
                 OutputBoundary::Part,
-                OutputBoundary::End
+                OutputBoundary::FramingEnd
             ]
         );
     }

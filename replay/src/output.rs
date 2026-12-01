@@ -104,10 +104,12 @@ impl<'a> Cursor<'a> {
                 );
             }
             OutputBoundary::End
+            | OutputBoundary::FramingEnd
             | OutputBoundary::TargetStop
             | OutputBoundary::ClientTermination => {
                 ensure!(
-                    boundary == OutputBoundary::End || self.sequence.is_some(),
+                    matches!(boundary, OutputBoundary::End | OutputBoundary::FramingEnd)
+                        || self.sequence.is_some(),
                     "native termination requires recorded headers and parts"
                 );
                 ensure!(
@@ -140,7 +142,8 @@ impl<'a> Cursor<'a> {
         let expected = match boundary {
             OutputBoundary::Headers => EventKind::ResponseHeaders,
             OutputBoundary::Part => EventKind::ResponsePart,
-            OutputBoundary::End => EventKind::ResponseEnd,
+            OutputBoundary::FramingEnd if sequence.reserve_framing_end()? => return Ok(()),
+            OutputBoundary::End | OutputBoundary::FramingEnd => EventKind::ResponseEnd,
             OutputBoundary::TargetStop => return sequence.wait_target_stop().await,
             OutputBoundary::ClientTermination => return sequence.wait_client_termination().await,
         };
@@ -186,9 +189,10 @@ impl<'a> Cursor<'a> {
                 }
             }
             OutputBoundary::End
+            | OutputBoundary::FramingEnd
             | OutputBoundary::TargetStop
             | OutputBoundary::ClientTermination => {
-                if boundary == OutputBoundary::End {
+                if matches!(boundary, OutputBoundary::End | OutputBoundary::FramingEnd) {
                     flush(writer, output, boundary).await?;
                 }
                 self.ended = true;

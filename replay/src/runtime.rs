@@ -14,6 +14,7 @@ mod frontier;
 pub use frontier::FrontierWait;
 use frontier::FrontierWaiters;
 mod message_batch;
+mod wire_receipts;
 pub use message_batch::{MessageBatch, PublishedMessageBatch};
 
 const MAX_PENDING_REQUESTS: usize = 256;
@@ -396,6 +397,13 @@ impl SequenceRuntime {
                 && state.scheduler.event_gates.remove(&sequence),
             "event gate is stale or already released"
         );
+        if !state.scheduler.flushed_framing_ends.is_empty() {
+            let previous = state.scheduler.previous();
+            state.scheduler.drain_receipts();
+            if previous != state.scheduler.previous() && self.tracks_progress() {
+                state.record_progress();
+            }
+        }
         let notifications = state.notifications(true);
         drop(state);
         self.notify(notifications);
@@ -577,15 +585,19 @@ enum Delivery {
         after_target_exit: bool,
         not_before: Option<Instant>,
     },
-    TerminalPublished(DeliveryTicket),
+    FramingEnd,
+    TerminalPublished(u64),
     Finished,
     Failed,
 }
 
 impl Delivery {
     fn refresh(&mut self, scheduler: &SequenceScheduler) {
-        if let Self::TerminalPublished(ticket) = *self
-            && scheduler.receipt_published(ticket)
+        if let Self::TerminalPublished(dependency) = *self
+            && matches!(
+                scheduler.slot_status(dependency),
+                None | Some(crate::SlotState::Consumed)
+            )
         {
             *self = Self::Finished;
         }
@@ -788,93 +800,6 @@ impl SequenceClaim {
         }
     }
 
-    /// Publish only after successful native write/flush or observed termination.
-    /// A completed operation can await its recorded commit position while the
-    /// framework continues accepting causally subsequent requests.
-    pub fn publish(&self) -> Result<()> {
-        self.publish_parts(1)
-    }
-    pub fn consecutive_parts(&self, limit: usize) -> usize {
-        {
-            let delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
-            if limit == 0
-                || !matches!(
-                    *delivery,
-                    Delivery::Reserved {
-                        source: SourceEvent {
-                            kind: EventKind::ResponsePart,
-                            ..
-                        },
-                        ..
-                    }
-                )
-            {
-                return 0;
-            }
-            if self.0.runtime.session_timing
-                || self
-                    .0
-                    .runtime
-                    .fast_gap_cap
-                    .is_some_and(|cap| !cap.is_zero())
-            {
-                return 1;
-            }
-            self.0
-                .runtime
-                .state
-                .lock()
-                .expect("sequence runtime poisoned")
-                .scheduler
-                .consecutive_parts(self.0.dependency, limit)
-                .max(1)
-        }
-    }
-    pub fn publish_parts(&self, count: usize) -> Result<()> {
-        let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
-        let Delivery::Reserved {
-            mut ticket, source, ..
-        } = *delivery
-        else {
-            anyhow::bail!("sequence output has no reserved wire delivery");
-        };
-        let mut state = self
-            .0
-            .runtime
-            .state
-            .lock()
-            .expect("sequence runtime poisoned");
-        ensure!(
-            count > 0
-                && (count == 1
-                    || state.scheduler.consecutive_parts(self.0.dependency, count) == count),
-            "wire receipt crosses a recorded output barrier"
-        );
-        let previous = state.scheduler.previous();
-        state.scheduler.finish_delivery(ticket, true)?;
-        for _ in 1..count {
-            ticket = state
-                .scheduler
-                .reserve_delivery(self.0.dependency)?
-                .context("contiguous output reservation is unavailable")?;
-            state.scheduler.finish_delivery(ticket, true)?;
-        }
-        let progressed = state.scheduler.previous() != previous;
-        if progressed && self.0.runtime.tracks_progress() {
-            state.record_progress();
-        }
-        *delivery = if source.kind.is_terminal() {
-            Delivery::TerminalPublished(ticket)
-        } else {
-            Delivery::Waiting
-        };
-        delivery.refresh(&state.scheduler);
-        let notifications = state.notifications(progressed);
-        drop(state);
-        drop(delivery);
-        self.0.runtime.notify(notifications);
-        Ok(())
-    }
     pub fn complete(&self) -> bool {
         let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
         let state = self
@@ -905,7 +830,7 @@ impl Drop for Claim {
         // position arrives, even after the connection releases its claim.
         if matches!(
             *self.delivery.get_mut().expect("sequence delivery poisoned"),
-            Delivery::Waiting | Delivery::Reserved { .. }
+            Delivery::Waiting | Delivery::Reserved { .. } | Delivery::FramingEnd
         ) {
             self.runtime.abort();
         }

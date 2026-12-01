@@ -7,6 +7,8 @@ pub const CLIENT_MULTI_RESULTS: u32 = 0x0002_0000;
 pub const CLIENT_PLUGIN_AUTH: u32 = 0x0008_0000;
 
 pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
+pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
+pub const SERVER_STATUS_CURSOR_EXISTS: u16 = 0x0040;
 pub const MYSQL_REPLAY_AUTH_PLUGIN: &[u8] = b"mysql_native_password";
 pub const MYSQL_REPLAY_AUTH_PLUGIN_DATA_1: &[u8; 8] = b"replay01";
 pub const MYSQL_REPLAY_AUTH_PLUGIN_DATA_2: &[u8; 12] = b"replay-seed2";

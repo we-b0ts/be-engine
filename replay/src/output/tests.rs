@@ -11,6 +11,8 @@ use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 use traffic_protocol::output::{OutputChunk, SingleOutput};
 
+mod framing_end;
+
 struct Output {
     parts: usize,
     chunks: VecDeque<OutputChunk>,

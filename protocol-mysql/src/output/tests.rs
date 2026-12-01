@@ -33,7 +33,7 @@ async fn native_resultsets_expose_finite_headers_rows_and_the_real_protocol_end(
                 OutputBoundary::Headers,
                 OutputBoundary::Part,
                 OutputBoundary::Part,
-                OutputBoundary::End
+                OutputBoundary::FramingEnd
             ]
         );
         assert_eq!(complete, [false, false, true, true, true, true]);
@@ -66,6 +66,34 @@ fn response_output(
     encoding: ResultRowEncoding,
 ) -> ResponseOutput<'_> {
     super::response(response, encoding, 3)
+}
+
+#[test]
+fn only_the_final_resultset_marks_its_eof_as_framing() {
+    let mut response = recorded("resultset");
+    response.rows.clear();
+    for (flags, end) in [
+        (0, OutputBoundary::FramingEnd),
+        (
+            crate::types::SERVER_MORE_RESULTS_EXISTS,
+            OutputBoundary::End,
+        ),
+        (
+            crate::types::SERVER_STATUS_CURSOR_EXISTS,
+            OutputBoundary::End,
+        ),
+    ] {
+        response.server_status = Some(flags);
+        let mut output = response_output(&response, ResultRowEncoding::Text);
+        assert_eq!(output.part_count(), 0);
+        let mut boundaries = Vec::new();
+        while let Some(chunk) = output.next().unwrap() {
+            if chunk.complete {
+                boundaries.push(chunk.boundary);
+            }
+        }
+        assert_eq!(boundaries, [OutputBoundary::Headers, end]);
+    }
 }
 
 #[tokio::test]

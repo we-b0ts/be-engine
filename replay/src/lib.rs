@@ -1,5 +1,5 @@
 //! Prepared event order and finite delivery transactions, independent of protocols.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use anyhow::{Result, bail, ensure};
@@ -301,6 +301,7 @@ pub struct SequenceScheduler {
     generation: u64,
     pending_delivery: HashMap<u64, (DeliveryTicket, bool)>,
     early_replies: HashMap<u64, DeliveryTicket>,
+    flushed_framing_ends: HashSet<u64>,
     event_gates: std::collections::BTreeSet<u64>,
     diagnosis: Option<(usize, u64)>,
     failed: bool,
@@ -335,10 +336,6 @@ impl SequenceScheduler {
         }
         count
     }
-    fn receipt_published(&self, ticket: DeliveryTicket) -> bool {
-        !self.pending_delivery.contains_key(&ticket.id)
-    }
-
     pub fn new(plan: Arc<SequencePlan>) -> Self {
         let count = plan.dependency_count();
         Self {
@@ -349,6 +346,7 @@ impl SequenceScheduler {
             generation: 0,
             pending_delivery: HashMap::new(),
             early_replies: HashMap::new(),
+            flushed_framing_ends: HashSet::new(),
             event_gates: Default::default(),
             diagnosis: None,
             failed: false,
@@ -484,6 +482,35 @@ impl SequenceScheduler {
             return;
         }
         while let Some(next) = self.event_at(self.cursor) {
+            let dependency = next.source.dependency_sequence;
+            if !self.flushed_framing_ends.is_empty()
+                && self.flushed_framing_ends.contains(&dependency)
+            {
+                if self.event_is_gated(next.source.sequence) {
+                    break;
+                }
+                match next.source.kind {
+                    EventKind::ResponseEndStarted => {
+                        self.advance();
+                        continue;
+                    }
+                    EventKind::ResponseEnd => {
+                        self.flushed_framing_ends.remove(&dependency);
+                        self.set_slot(dependency, SlotState::Consumed);
+                        self.advance();
+                        continue;
+                    }
+                    // A previously flushed row or header may still be waiting for
+                    // its recorded receipt on the far side of another request.
+                    EventKind::ResponsePart | EventKind::ResponseHeaders
+                        if self.pending_delivery.contains_key(&next.delivery_id()) => {}
+                    _ => {
+                        self.set_slot(dependency, SlotState::Failed);
+                        self.failed = true;
+                        break;
+                    }
+                }
+            }
             if !self.early_replies.is_empty()
                 && matches!(
                     next.source.kind,

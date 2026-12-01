@@ -12,6 +12,9 @@ pub enum OutputBoundary {
     Headers,
     Part,
     End,
+    /// A successful result's wire terminator can follow its complete payload
+    /// in fast Session Replay. Its recorded End still needs a flush receipt.
+    FramingEnd,
     /// The peer ended the response before a normal protocol end marker.
     ClientTermination,
     /// An engine-observed process stop. This boundary carries no wire bytes.
