@@ -248,6 +248,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 }
                 if session_trace
                     && new_mappings > 0
+                    && (preference == RequestPreference::Normal
+                        || context.request.replay_read_keys().is_some())
                     && self.has_closer_concurrent_request(
                         &self.exchanges[index],
                         &forms,

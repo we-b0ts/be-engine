@@ -119,8 +119,9 @@ async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Resu
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_hour_of_source_time_can_collapse_to_one_target_scheduler_turn() -> Result<()> {
-    let (fixture, mut a, mut b) = publishes_with_gap(3_600_000_000, None).await?;
+async fn nine_milliseconds_of_source_time_can_collapse_to_one_target_scheduler_turn() -> Result<()>
+{
+    let (fixture, mut a, mut b) = publishes_with_gap(9_218, None).await?;
     let start = Instant::now();
     let limit = start + Duration::from_secs(2);
     let state = &fixture.runtime.state;

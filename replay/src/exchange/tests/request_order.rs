@@ -279,7 +279,7 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
 }
 
 #[test]
-fn a_new_mapping_previews_only_the_next_eight_shape_postings() -> Result<()> {
+fn a_new_mapping_previews_every_shape_posting_inside_ten_milliseconds() -> Result<()> {
     let mut inventory = ExchangeInventory::<PermissiveValues>::default();
     inventory.enable_streaming()?;
     let runtime = SequenceRuntime::streaming_session(None, []);
@@ -289,7 +289,7 @@ fn a_new_mapping_previews_only_the_next_eight_shape_postings() -> Result<()> {
         .attach_run(SequenceBinding::streaming_session(runtime.clone()));
     let mut stream = Vec::new();
     for (i, value) in [
-        "head", "first", "x", "x", "x", "x", "x", "x", "eighth", "ninth",
+        "head", "first", "x", "x", "x", "x", "x", "x", "eighth", "ninth", "outside",
     ]
     .into_iter()
     .enumerate()
@@ -304,7 +304,11 @@ fn a_new_mapping_previews_only_the_next_eight_shape_postings() -> Result<()> {
         )?;
         for (at, kind) in [(seq, EventKind::Request), (seq + 1, EventKind::ResponseEnd)] {
             let mut entry = event(at, seq, kind);
-            entry.source.offset_micros = i as u64 * 3_600_000_000;
+            entry.source.offset_micros = match i {
+                9 => 10_000,
+                10 => 10_001,
+                _ => i as u64 * 1_000,
+            };
             stream.push(entry);
         }
     }
@@ -315,7 +319,8 @@ fn a_new_mapping_previews_only_the_next_eight_shape_postings() -> Result<()> {
         ("first", true, false, 0),
         ("first", false, true, 1),
         ("eighth", false, true, 8),
-        ("ninth", false, false, 8),
+        ("ninth", false, true, 9),
+        ("outside", false, false, 9),
     ] {
         let visits = std::cell::Cell::new(0);
         let selection = inventory.select_ranked_request(

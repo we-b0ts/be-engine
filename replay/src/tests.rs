@@ -212,6 +212,50 @@ async fn session_driver_and_dependency_receipts_share_the_contiguous_frontier() 
     assert!(runtime.complete());
 }
 
+#[tokio::test(start_paused = true)]
+async fn fast_primary_dispatch_spacing_uses_the_last_ingress_even_across_other_events() {
+    use tokio::time::{Duration, Instant, advance};
+    let primary = |sequence, offset_micros| SourceEvent {
+        offset_micros,
+        ..event(sequence, 0, EventKind::PrimaryRequest)
+    };
+    let runtime = SequenceRuntime::with_session_timing(
+        SequencePlan::compile([
+            primary(1, 0),
+            event(2, 0, EventKind::PrimaryResponseEnd),
+            primary(3, 3_000),
+            primary(4, 3_600_000_000),
+            primary(5, 3_600_000_000),
+            primary(6, 3_601_000_000),
+        ])
+        .unwrap(),
+        Some(Duration::ZERO),
+        [],
+    );
+    let start = Instant::now();
+    assert_eq!(runtime.driver_due(1), None);
+    runtime.commit_driver(1).unwrap();
+    advance(Duration::from_millis(2)).await;
+    runtime.commit_driver(2).unwrap();
+    assert_eq!(
+        runtime.driver_due(3),
+        Some(start + Duration::from_millis(3))
+    );
+    assert!(runtime.commit_driver(3).is_err());
+    advance(Duration::from_millis(1)).await;
+    runtime.commit_driver(3).unwrap();
+    assert_eq!(
+        runtime.driver_due(4),
+        Some(start + Duration::from_millis(8))
+    );
+    advance(Duration::from_millis(5)).await;
+    runtime.commit_driver(4).unwrap();
+    runtime.commit_driver(5).unwrap();
+    advance(Duration::from_millis(12)).await;
+    runtime.commit_driver(6).unwrap();
+    assert!(runtime.complete());
+}
+
 #[tokio::test]
 async fn headers_and_body_started_before_one_source_flush_keep_separate_receipts() {
     let runtime = SequenceRuntime::new(

@@ -37,12 +37,6 @@ pub(super) fn admit<P: ReplayProtocolSet>(
         reason: "waiting for a closer Target request".into(),
     };
     let pending = &session.pending_requests;
-    if prefer_nearby {
-        let until = pending.begin_arbitration(current.index, &session.runtime);
-        if tokio::time::Instant::now() < until {
-            return Err(waiting(Some(until)));
-        }
-    }
     // The exact Target request can already be parked even when its competitor's
     // own Source request is well outside the lookahead window.
     for peer in pending.candidates(
@@ -88,6 +82,12 @@ pub(super) fn admit<P: ReplayProtocolSet>(
                 "prefer already parked Target request"
             );
             return Err(waiting(None));
+        }
+    }
+    if prefer_nearby {
+        let until = pending.begin_arbitration(current.index, &session.runtime);
+        if tokio::time::Instant::now() < until {
+            return Err(waiting(Some(until)));
         }
     }
     Ok(())

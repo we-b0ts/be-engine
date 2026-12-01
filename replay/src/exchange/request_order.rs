@@ -2,7 +2,7 @@
 use super::*;
 
 pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(5);
-const MATCH_CANDIDATES: usize = 8;
+const SOURCE_MATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(10);
 
 #[derive(Clone, Copy)]
 pub(super) enum ExactRequestWindow {
@@ -32,8 +32,7 @@ pub(super) fn compare_request<R: RuleRuntime>(
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
-    /// Preview only. Fast Replay can compress arbitrarily distant Source times.
-    /// Seek by shape and inspect a bounded number of later postings.
+    /// Seek only the indexed shapes inside the inclusive Source time window.
     pub(super) fn has_better_nearby_request(
         &self,
         index: usize,
@@ -51,15 +50,18 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         {
             return Ok(false);
         }
-        let Some((runtime, published_end)) = self.lifecycle.sequence.request_window(index) else {
+        let Some(window) = self
+            .lifecycle
+            .sequence
+            .request_window_end(index, SOURCE_MATCH_WINDOW)
+        else {
             return Ok(false);
         };
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
         let mut inspected = 0;
         for next in candidates
             .after(index)
-            .take_while(|next| *next <= published_end)
-            .take(MATCH_CANDIDATES)
+            .take_while(|next| *next <= window.end)
         {
             inspected += 1;
             let exchange = &self.exchanges[next];
@@ -102,7 +104,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 return Ok(true);
             }
         }
-        let refilling = inspected < MATCH_CANDIDATES && runtime.refill_request_window(index as u64);
+        let refilling = window.refilling;
         tracing::trace!(
             head = index,
             inspected,
