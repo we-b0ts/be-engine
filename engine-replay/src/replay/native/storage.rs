@@ -46,9 +46,7 @@ impl Inventory {
         let exchange = &self.core.exchanges[index];
         match exchange.protocol.as_str() {
             "mysql" if self.event_session => {
-                if let Some(source) = exchange.native.request().and_then(mysql_request)
-                    && let Some(actual) = mysql_request(actual)
-                {
+                if let Some(source) = exchange.native.request().and_then(mysql_request) {
                     return StorageDelivery::Mysql(readback::prepare(
                         source,
                         actual,

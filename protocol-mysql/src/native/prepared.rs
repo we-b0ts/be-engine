@@ -179,6 +179,10 @@ pub(super) struct PreparedExecution {
 }
 
 impl ProtocolMessage for PreparedExecution {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn command_name(&self) -> Option<&str> {
         self.request.command_name()
     }
@@ -234,5 +238,44 @@ impl ProtocolMessage for TextExecution {
             })
             .collect::<Vec<_>>();
         Ok(json!({"command":"COM_QUERY", "database":self.database, "values":values}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::readback::{self, Change, Statement};
+
+    #[test]
+    fn native_prepared_execution_exposes_bound_assignments_for_readback() {
+        let source = RequestMessage {
+            command: "COM_QUERY".into(),
+            sql: Some("UPDATE notes SET stamp='old' WHERE id=7".into()),
+            database: Some("app".into()),
+            username: None,
+            params: None,
+        };
+        let sql = "UPDATE notes SET stamp=? WHERE id=?";
+        let params: Vec<_> = serde_json::from_value(json!([
+            {"kind":"string", "value":"new"}, {"kind":"integer", "value":7}
+        ]))
+        .unwrap();
+        let target = PreparedExecution {
+            text: TextExecution {
+                database: source.database.clone(),
+                username: None,
+                tokens: crate::sql_match::materialize(sql, &params).unwrap(),
+            },
+            request: RequestMessage {
+                command: "COM_STMT_EXECUTE".into(),
+                sql: Some(sql.into()),
+                params: Some(params),
+                ..source.clone()
+            },
+        };
+        assert!(matches!(
+            readback::prepare(&source, &target, 0, |_| None),
+            Statement::Change(Change::Row(_))
+        ));
     }
 }

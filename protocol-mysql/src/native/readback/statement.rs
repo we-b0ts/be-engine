@@ -8,6 +8,7 @@ use crate::{
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
+use traffic_protocol::message::ProtocolMessage;
 
 pub enum Statement {
     Read,
@@ -117,7 +118,7 @@ fn point_change(
 
 pub fn prepare(
     source: &RequestMessage,
-    target: &RequestMessage,
+    target: &dyn ProtocolMessage,
     index: usize,
     row_key: impl Fn(&str) -> Option<Vec<String>>,
 ) -> Statement {
@@ -158,7 +159,14 @@ pub fn prepare(
             "rollback" if crate::savepoint::parse(sql).is_some() => return Statement::RollbackTo,
             "rollback" => return Statement::Rollback,
             "update" | "insert" => {
-                if let Some(change) = point_change(source, target, index, row_key) {
+                let target = target.as_any().and_then(|message| {
+                    message.downcast_ref::<RequestMessage>().or_else(|| {
+                        message
+                            .downcast_ref::<crate::native::prepared::PreparedExecution>()
+                            .map(|execution| &execution.request)
+                    })
+                });
+                if let Some(change) = target.and_then(|r| point_change(source, r, index, row_key)) {
                     return Statement::Change(change);
                 }
             }
