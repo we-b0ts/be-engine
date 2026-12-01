@@ -35,7 +35,7 @@ pub(in crate::replay) struct Source {
     cancelled_starts: BTreeSet<u64>,
     pending_cancellations: HashMap<u64, u64>,
     unscheduled_admissions: BTreeSet<u64>,
-    timer_anchors: BTreeMap<u64, timers::TimerAnchor>,
+    timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
     mandatory_count: usize,
     mandatory_seen: usize,
     at: Option<u64>,
@@ -71,7 +71,7 @@ impl Source {
         root: &Path,
         summary: SessionSummary,
         mandatory_count: usize,
-        timer_anchors: BTreeMap<u64, timers::TimerAnchor>,
+        timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
         reader: Arc<std::sync::Mutex<RecordReader>>,
     ) -> Result<(Self, StreamEvent)> {
         let mut timeline = Box::new(session_timeline::read_for_replay(root)?) as Tape<_>;
@@ -155,13 +155,15 @@ impl Source {
     }
 
     fn validate_anchor(&mut self, event: SourceEvent) -> Result<()> {
-        if let Some((&sequence, &anchor)) = self.timer_anchors.first_key_value()
+        if let Some((&sequence, anchors)) = self.timer_anchors.first_key_value()
             && sequence <= event.sequence
         {
-            let kind = anchor.kind();
             ensure!(
-                sequence == event.sequence && kind == event.kind,
-                "Replay timer anchor {sequence} does not identify a {kind:?} in the Source session"
+                sequence == event.sequence
+                    && anchors.iter().all(|anchor| anchor.accepts(event.kind)),
+                "Replay timer anchors {anchors:?} do not match Source event {:?} at sequence {}",
+                event.kind,
+                event.sequence
             );
             self.timer_anchors.pop_first();
         }
@@ -449,14 +451,18 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     let root = state.root_dir.clone();
     let anchors = state.timers.stream_session_anchors(TIMER_SCOPE)?;
     let cap = control::input_timing::source_fast_cap(state).map(std::time::Duration::from_millis);
-    let gates = anchors
-        .iter()
-        .filter_map(|(&sequence, anchor)| anchor.gates_event().then_some(sequence));
+    let gates = anchors.iter().filter_map(|(&sequence, anchors)| {
+        anchors
+            .iter()
+            .any(|anchor| anchor.gates_event())
+            .then_some(sequence)
+    });
     let runtime = SequenceRuntime::streaming_session(cap, gates);
     let providers = state.providers.clone();
     let (source, first) = tokio::task::spawn_blocking(move || {
         let retained_requests = anchors
             .values()
+            .flatten()
             .filter_map(|anchor| match *anchor {
                 timers::TimerAnchor::BeforeRequest(sequence) => Some(sequence),
                 _ => None,

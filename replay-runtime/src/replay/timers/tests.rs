@@ -154,7 +154,10 @@ impl Fixture {
         }
     }
 
-    async fn for_session(checkpoint: serde_json::Value, events: &[(u64, u64, EventKind)]) -> Self {
+    async fn for_session(
+        checkpoints: Vec<serde_json::Value>,
+        events: &[(u64, u64, EventKind)],
+    ) -> Self {
         let mut fixture = Self::new().await;
         let config = ReplayTimerConfig {
             plan_path: fixture._dir.path().join("session-timers.json"),
@@ -162,7 +165,7 @@ impl Fixture {
         };
         tokio::fs::write(
             &config.plan_path,
-            serde_json::json!({ "cases": { (session::TIMER_SCOPE): [checkpoint] } }).to_string(),
+            serde_json::json!({ "cases": { (session::TIMER_SCOPE): checkpoints } }).to_string(),
         )
         .await
         .unwrap();
@@ -198,10 +201,10 @@ impl Fixture {
 
     async fn awaiting_cancellation() -> Self {
         let mut fixture = Self::for_session(
-            serde_json::json!({
+            vec![serde_json::json!({
                 "site": "probe", "stream": "sse", "occurrence": 1,
                 "consumed_through": 0, "cancel_before_event": 50
-            }),
+            })],
             &[
                 (10, 0, EventKind::SessionSourceStart),
                 (20, 0, EventKind::PrimaryRequest),
@@ -255,6 +258,13 @@ impl Fixture {
         )
         .await
         .unwrap();
+    }
+
+    async fn replace_client(&mut self) -> BufReader<UnixStream> {
+        let next = UnixStream::connect(self._dir.path().join("timers.sock"))
+            .await
+            .unwrap();
+        std::mem::replace(&mut self.client, BufReader::new(next))
     }
 
     async fn outcome(&mut self) -> Outcome {
@@ -331,10 +341,10 @@ async fn timer_wakes_at_the_existing_frontier_and_releases_only_the_real_request
 #[tokio::test]
 async fn session_exit_wait_wakes_after_real_push_and_requires_timer_completion() {
     let mut fixture = Fixture::for_session(
-        serde_json::json!({
+        vec![serde_json::json!({
             "site": "exit", "stream": "sse", "occurrence": 1,
             "consumed_through": 0, "before_event": 50
-        }),
+        })],
         &[
             (10, 0, EventKind::SessionSourceStart),
             (20, 0, EventKind::SessionStop),
@@ -430,6 +440,83 @@ async fn session_cancellation_leaves_the_push_live_and_settles_on_peer_close() {
     assert_eq!(events[0]["kind"], "timer_start");
     assert_eq!(events[1]["kind"], "timer_target_cancelled");
     assert_eq!(events[1]["cancel_before_event"], 50);
+}
+
+#[tokio::test]
+async fn process_exit_waits_for_each_registered_background_timer_to_cancel() {
+    let mut checkpoints: Vec<_> = ["worker-a", "worker-b", "never-polled"]
+        .into_iter()
+        .map(|site| {
+            serde_json::json!({
+                "site": site, "stream": "sse", "occurrence": 1,
+                "consumed_through": 0, "cancel_before_event": 50
+            })
+        })
+        .collect();
+    checkpoints.push(serde_json::json!({
+        "site": "drain", "stream": "sse", "occurrence": 1,
+        "consumed_through": 0, "before_event": 50
+    }));
+    let mut fixture = Fixture::for_session(
+        checkpoints,
+        &[
+            (10, 0, EventKind::SessionSourceStart),
+            (40, 0, EventKind::SessionStop),
+            (50, 0, EventKind::SessionSourceExit),
+        ],
+    )
+    .await;
+    fixture.sequence.commit_driver(10).unwrap();
+    let state = fixture.runtime.state.clone();
+    let mut receipts = state.lock().await.timers.receipts.subscribe();
+    fixture.register("worker-a", 0).await;
+    timeout(Duration::from_secs(2), receipts.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut first = fixture.replace_client().await;
+    fixture.register("worker-b", 0).await;
+    timeout(Duration::from_secs(2), receipts.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    fixture.sequence.commit_driver(40).unwrap();
+    let mut second = fixture.replace_client().await;
+    fixture.register("drain", 0).await;
+    assert_eq!(fixture.outcome().await, Outcome::Wake);
+    write_frame(fixture.client.get_mut(), &Completion::End)
+        .await
+        .unwrap();
+    let wait = serde_json::from_value(serde_json::json!({
+        "command": "session_wait", "sequence": 50
+    }))
+    .unwrap();
+    assert_eq!(session::control(&wait, state.clone()).await["ok"], true);
+
+    let commit = serde_json::from_value(serde_json::json!({
+        "command": "session_commit", "sequence": 50
+    }))
+    .unwrap();
+    let mut driver = tokio::spawn(async move { session::control(&commit, state).await });
+    first.get_mut().shutdown().await.unwrap();
+    timeout(Duration::from_secs(2), receipts.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        timeout(Duration::from_millis(20), &mut driver)
+            .await
+            .is_err()
+    );
+    second.get_mut().shutdown().await.unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), driver)
+            .await
+            .unwrap()
+            .unwrap()["ok"],
+        true
+    );
+    assert!(fixture.sequence.complete());
 }
 
 #[tokio::test]

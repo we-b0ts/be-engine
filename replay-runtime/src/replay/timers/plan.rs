@@ -81,11 +81,16 @@ impl Anchor {
         }
     }
 
-    pub(in crate::replay) fn kind(self) -> EventKind {
+    pub(in crate::replay) fn accepts(self, kind: EventKind) -> bool {
         match self {
-            Self::BeforeRequest(_) => EventKind::Request,
-            Self::BeforeEvent(_) => EventKind::SessionSourceExit,
-            Self::CancelBeforeEvent(_) => EventKind::PrimaryResponseEnd,
+            Self::BeforeRequest(_) => kind == EventKind::Request,
+            Self::BeforeEvent(_) => kind == EventKind::SessionSourceExit,
+            Self::CancelBeforeEvent(_) => {
+                matches!(
+                    kind,
+                    EventKind::PrimaryResponseEnd | EventKind::SessionSourceExit
+                )
+            }
         }
     }
 
@@ -114,7 +119,7 @@ impl Plan {
                 valid_name(case) && !checkpoints.is_empty(),
                 "invalid Case entry in Replay timer plan"
             );
-            let mut anchors = BTreeSet::new();
+            let mut wake_anchors = BTreeSet::new();
             let mut timers = BTreeSet::new();
             for checkpoint in checkpoints {
                 ensure!(
@@ -125,7 +130,8 @@ impl Plan {
                     "invalid Replay timer checkpoint for Case {case}"
                 );
                 ensure!(
-                    anchors.insert(checkpoint.anchor.sequence())
+                    (!checkpoint.anchor.gates_event()
+                        || wake_anchors.insert(checkpoint.anchor.sequence()))
                         && timers.insert((
                             &checkpoint.site,
                             &checkpoint.stream,
@@ -167,25 +173,26 @@ impl Plan {
             ensure!(
                 sequence
                     .event(anchor.sequence())
-                    .is_some_and(|event| event.kind == anchor.kind()),
-                "Replay timer anchor {} does not identify a {:?} in the Source session",
-                anchor.sequence(),
-                anchor.kind()
+                    .is_some_and(|event| anchor.accepts(event.kind)),
+                "Replay timer {anchor:?} does not identify a compatible Source session event"
             );
         }
         Ok(())
     }
 
-    pub(super) fn stream_session_anchors(&self, scope: &str) -> Result<BTreeMap<u64, Anchor>> {
+    pub(super) fn stream_session_anchors(&self, scope: &str) -> Result<BTreeMap<u64, Vec<Anchor>>> {
         ensure!(
             self.cases.keys().all(|case| case == scope),
             "session Replay timer plan must use the {scope:?} scope"
         );
-        Ok(self
-            .checkpoints(scope)
-            .iter()
-            .map(|step| (step.anchor.sequence(), step.anchor))
-            .collect())
+        let mut anchors = BTreeMap::<_, Vec<_>>::new();
+        for step in self.checkpoints(scope) {
+            anchors
+                .entry(step.anchor.sequence())
+                .or_default()
+                .push(step.anchor);
+        }
+        Ok(anchors)
     }
 }
 

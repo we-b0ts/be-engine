@@ -1,4 +1,4 @@
-//! A cancelled wait is verified after the primary response has been observed.
+//! Verify each Target wait cancelled by a recorded response or process exit.
 use super::super::{ReplayProtocolSet, RuntimeState};
 use super::{TimerEventKind, Timers};
 use anyhow::{Context, Result, bail};
@@ -13,22 +13,23 @@ impl Timers {
         sequence: u64,
         epoch: u64,
     ) -> Result<Option<watch::Receiver<()>>> {
-        let Some(active) = self
-            .active
-            .as_ref()
-            .filter(|active| active.cancel_checkpoints.contains(&sequence))
-        else {
+        let Some(active) = self.active.as_ref() else {
             return Ok(None);
         };
-        match active.stages.get(&sequence) {
-            // The competing result can win before Tokio polls the wait.
-            None => Ok(None),
-            Some(&(actual, TimerEventKind::TargetCancelled)) if actual == epoch => Ok(None),
-            Some(&(actual, TimerEventKind::Start)) if actual == epoch => {
-                Ok(Some(self.receipts.subscribe()))
+        let Some(checkpoints) = active.cancel_checkpoints.get(&sequence) else {
+            return Ok(None);
+        };
+        let mut pending = false;
+        for &index in checkpoints {
+            match active.stages[index] {
+                // The competing result can win before Tokio polls the wait.
+                None => {}
+                Some((actual, TimerEventKind::TargetCancelled)) if actual == epoch => {}
+                Some((actual, TimerEventKind::Start)) if actual == epoch => pending = true,
+                _ => bail!("Target timer did not cancel at Source sequence {sequence}"),
             }
-            _ => bail!("Target timer did not cancel at Source sequence {sequence}"),
         }
+        Ok(pending.then(|| self.receipts.subscribe()))
     }
 }
 

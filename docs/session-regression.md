@@ -383,8 +383,9 @@ checks. After they pass, the coordinator runs one final Replay using the same
 commit, inputs, and recording. [Pre-final validation and Replay](../plugins/ai-engine/skills/be-replay/references/coordinator.md#pre-final-validation-and-replay)
 
 Session Replay advances recorded I/O on the shared timeline as soon as its
-matching request, delivery receipt, or timer gate allows it. Recorded intervals
-add zero delay. Target execution and actual I/O still take real time.
+matching request, delivery receipt, or timer gate allows it. In fast mode,
+adjacent primary HTTP dispatches retain up to 5 ms of their Source interval.
+Target execution and actual I/O take real time.
 Replay timer anchors refer to Source sequences. The engine can wake a graceful
 shutdown wait at `source_exit`, after earlier events and final background
 notifications have completed. [Replay timer mechanics](replay-timers.md)

@@ -73,6 +73,13 @@ checks the cancellation when committing the verified response. A wait that
 was never polled can be absent when the competing input wins first. Closing
 the scope or timing out while the wait is still registered fails the check.
 
+For a periodic background task, bind each repeat to the first request of that
+iteration. When Source shuts down during the final sleep, use the recorded
+`source_exit` sequence for its `cancel_before_event`. Multiple workers can
+share that boundary. Replay verifies cancellation for each registered wait
+before committing the exit. A `before_event` shutdown wake may share the same
+exit with those cancellations.
+
 Managed Session runs with a timer plan add `x-traffic-e2e-source-sequence` to
 each primary HTTP request. A Target timer site can use that header value as
 its stream identity and count wait occurrences from one within the request.
@@ -100,7 +107,8 @@ older attempt's inferred strategies. If the retry fails later, its matched
 prefix verifies the earlier gap. Outstanding Target repairs still require
 their own delivery. A passing attempt also requires the same plan at delivery.
 
-Session Replay uses fast timing with zero recorded intervals.
+In fast Session Replay, adjacent primary HTTP dispatches retain up to 5 ms
+of their Source interval.
 Direct Session Replay uses `traffic-e2e replay --session-events` with
 `--timer-plan` and `--timer-socket`. A Session plan uses `cases.session` for
 the scope. See [Source session regression](session-regression.md).
