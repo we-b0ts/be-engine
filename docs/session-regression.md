@@ -67,6 +67,11 @@ client close before advancing.
 Dependency outputs can wait for their recorded position while other events
 advance. The Session uses `project.replay.case_no_progress_timeout_ms` for
 stalls in the global sequence.
+For a primary HTTP exchange, `project.replay.request_timeout_allowance_seconds`
+bounds the cumulative time spent waiting for its recorded response events.
+The exchange can remain open while the engine delivers other sequences.
+Readiness probes and recorded HTTP timeout cancellations measure their deadline
+from request dispatch.
 A server notification stays available as capture evidence if its peer connection
 closes before any bytes are written. Replay schedules only delivered
 notifications. A partial notification write leaves the capture incomplete.

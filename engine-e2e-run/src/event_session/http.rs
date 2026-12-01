@@ -106,15 +106,15 @@ impl<'a> Http<'a> {
         } else {
             self.config.target_request_timeout
         };
-        let deadline = Instant::now() + timeout;
-        let task = tokio::spawn(request_target(outbound, deadline, probe));
+        let budget = ResponseBudget::new(timeout, probe);
+        let task = tokio::spawn(request_target(outbound, budget.dispatch_deadline, probe));
         self.exchanges.insert(
             id,
             Exchange {
                 request,
                 headers,
                 sent_at,
-                deadline,
+                budget,
                 probe,
                 incoming: Some(task),
                 response: None,
@@ -132,7 +132,7 @@ impl<'a> Http<'a> {
             .incoming
             .take()
             .context("duplicate primary response headers")?;
-        let response = join(incoming, exchange.deadline).await?;
+        let response = join(incoming, &mut exchange.budget).await?;
         let actual = response.response.status().as_u16();
         let expected_status = expected["status"]
             .as_u64()
@@ -168,7 +168,9 @@ impl<'a> Http<'a> {
             .response
             .as_mut()
             .context("response part preceded HTTP headers")?;
-        tokio::time::timeout_at(exchange.deadline, response.part(part, expected))
+        exchange
+            .budget
+            .wait(response.part(part, expected))
             .await
             .context("Target primary HTTP body did not arrive before its deadline")?
     }
@@ -182,7 +184,9 @@ impl<'a> Http<'a> {
             .response
             .as_mut()
             .context("response trailers preceded HTTP headers")?;
-        tokio::time::timeout_at(exchange.deadline, response.trailers(expected))
+        exchange
+            .budget
+            .wait(response.trailers(expected))
             .await
             .context("Target primary HTTP trailers did not arrive before their deadline")?
     }
@@ -196,7 +200,9 @@ impl<'a> Http<'a> {
             .response
             .take()
             .context("response end preceded HTTP headers")?;
-        tokio::time::timeout_at(exchange.deadline, response.end())
+        exchange
+            .budget
+            .wait(response.end())
             .await
             .context("Target primary HTTP response did not end before its deadline")??;
         response.verify(Verification {
@@ -230,7 +236,9 @@ impl<'a> Http<'a> {
                     .incoming
                     .take()
                     .context("request failure followed response headers")?;
-                let result = tokio::time::timeout_at(exchange.deadline, wait_task(incoming))
+                let result = exchange
+                    .budget
+                    .wait(wait_task(incoming))
                     .await
                     .context("Target primary request remained pending instead of failing")??;
                 ensure!(
@@ -244,13 +252,15 @@ impl<'a> Http<'a> {
                     .response
                     .as_mut()
                     .context("response reset has no observed HTTP headers")?;
-                tokio::time::timeout_at(exchange.deadline, response.expect_reset())
+                exchange
+                    .budget
+                    .wait(response.expect_reset())
                     .await
                     .context("Target response remained pending instead of resetting")?
             }
             "source_response_timeout" => {
                 let result = if let Some(response) = exchange.response.as_mut() {
-                    tokio::time::timeout_at(exchange.deadline, response.end())
+                    tokio::time::timeout_at(exchange.budget.dispatch_deadline, response.end())
                         .await
                         .is_err()
                 } else {
@@ -258,7 +268,7 @@ impl<'a> Http<'a> {
                         .incoming
                         .take()
                         .context("missing pending HTTP request")?;
-                    tokio::time::timeout_at(exchange.deadline, wait_task(incoming))
+                    tokio::time::timeout_at(exchange.budget.dispatch_deadline, wait_task(incoming))
                         .await
                         .is_err()
                 };
@@ -284,7 +294,7 @@ struct Exchange {
     request: Value,
     headers: response::Headers,
     sent_at: DateTime<Utc>,
-    deadline: Instant,
+    budget: ResponseBudget,
     probe: bool,
     incoming: Option<JoinHandle<Result<Opened>>>,
     response: Option<Response>,
@@ -311,8 +321,38 @@ impl Drop for Connection {
     }
 }
 
-async fn join(task: JoinHandle<Result<Opened>>, deadline: Instant) -> Result<Opened> {
-    tokio::time::timeout_at(deadline, wait_task(task))
+/// Only waits at this exchange's own Source events consume its response allowance.
+/// Readiness and explicitly recorded timeouts have a wall deadline from dispatch.
+struct ResponseBudget {
+    dispatch_deadline: Instant,
+    remaining: Option<Duration>,
+}
+
+impl ResponseBudget {
+    fn new(timeout: Duration, probe: bool) -> Self {
+        Self {
+            dispatch_deadline: Instant::now() + timeout,
+            remaining: (!probe).then_some(timeout),
+        }
+    }
+
+    async fn wait<F: Future>(
+        &mut self,
+        event: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        let Some(remaining) = &mut self.remaining else {
+            return tokio::time::timeout_at(self.dispatch_deadline, event).await;
+        };
+        let start = Instant::now();
+        let result = tokio::time::timeout_at(start + *remaining, event).await;
+        *remaining = remaining.saturating_sub(start.elapsed());
+        result
+    }
+}
+
+async fn join(task: JoinHandle<Result<Opened>>, budget: &mut ResponseBudget) -> Result<Opened> {
+    budget
+        .wait(wait_task(task))
         .await
         .context("Target primary HTTP response headers timed out")??
 }

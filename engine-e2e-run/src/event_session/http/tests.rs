@@ -7,6 +7,31 @@ use tokio::{
     net::TcpListener,
 };
 
+#[tokio::test(start_paused = true)]
+async fn interleaved_sequences_do_not_exhaust_the_shared_response_allowance() {
+    let mut budget = ResponseBudget::new(Duration::from_secs(30), false);
+    tokio::time::advance(Duration::from_secs(33)).await;
+    budget
+        .wait(tokio::time::sleep(Duration::from_secs(20)))
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(60)).await;
+
+    let start = Instant::now();
+    assert!(budget.wait(std::future::pending::<()>()).await.is_err());
+    assert!(start.elapsed().abs_diff(Duration::from_secs(10)) <= Duration::from_millis(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_budget_starts_at_dispatch() {
+    let mut budget = ResponseBudget::new(Duration::from_secs(30), true);
+    tokio::time::advance(Duration::from_secs(33)).await;
+
+    let start = Instant::now();
+    assert!(budget.wait(std::future::pending::<()>()).await.is_err());
+    assert!(start.elapsed() <= Duration::from_millis(1));
+}
+
 #[tokio::test]
 async fn primary_stream_observes_source_parts_across_target_chunks() {
     let mut response = target_stream().await;
