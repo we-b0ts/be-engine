@@ -9,6 +9,8 @@ use traffic_protocol::{
     message::ProtocolMessage,
 };
 
+use traffic_replay::fifo::{FifoConnection, FifoRequest};
+
 mod autocommit;
 mod early_reply;
 mod message_batch;
@@ -25,7 +27,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         host: target.host,
         port: target.port,
     };
-    let (protocol, session, event_session, request_projection) = {
+    let (protocol, session, event_session, fifo, request_projection) = {
         let state = state.lock().await;
         let entry = state.providers.connection_provider(connection_protocol)?;
         let session = entry
@@ -42,6 +44,11 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
             entry.kind.id(),
             session,
             state.session_events.is_some(),
+            state
+                .session_events
+                .as_ref()
+                .filter(|s| s.runtime.is_streaming())
+                .map(|s| FifoConnection::new(s.runtime.clone())),
             state.native.event_session_request_projection(),
         )
     };
@@ -51,6 +58,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         protocol,
         endpoint,
         event_session,
+        fifo,
         request_projection,
         reported: Arc::new(AtomicBool::new(false)),
         delivered: Default::default(),
@@ -94,6 +102,7 @@ pub(super) struct Host<P: ReplayProtocolSet> {
     protocol: ProtocolId,
     endpoint: Endpoint,
     event_session: bool,
+    fifo: Option<Arc<FifoConnection>>,
     request_projection: Option<Arc<dyn crate::replay::policy::ValueRuleHost>>,
     reported: Arc<AtomicBool>,
     delivered: Arc<
@@ -380,6 +389,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                             run_owned,
                             storage: Default::default(),
                             early_read: false,
+                            fifo: None,
                         };
                         return Ok(Box::new(Delivery {
                             ready_to_write: false,
@@ -457,13 +467,37 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         self.execute_required(message, None, None, None)
     }
 
+    fn execute_fifo(
+        &self,
+        message: Arc<dyn ProtocolMessage>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        let arrival = Arrival {
+            observed: Utc::now(),
+            fifo: self.fifo.as_ref().map(FifoConnection::request),
+        };
+        self.execute_required(message, None, None, Some(arrival))
+    }
+
     fn execute_observed(
         &self,
         message: Arc<dyn ProtocolMessage>,
         observed: chrono::DateTime<Utc>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
-        self.execute_required(message, None, None, Some(observed))
+        self.execute_required(
+            message,
+            None,
+            None,
+            Some(Arrival {
+                observed,
+                fifo: None,
+            }),
+        )
     }
+}
+
+struct Arrival {
+    observed: chrono::DateTime<Utc>,
+    fifo: Option<FifoRequest>,
 }
 
 impl<P: ReplayProtocolSet> Host<P> {
@@ -519,7 +553,7 @@ impl<P: ReplayProtocolSet> Host<P> {
         message: Arc<dyn ProtocolMessage>,
         binding: Option<Option<traffic_model::recording::ProtocolRef>>,
         request_session: Option<RequestSession>,
-        observed: Option<chrono::DateTime<Utc>>,
+        arrival: Option<Arrival>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
         Box::pin(async move {
             self.execute_request(
@@ -527,7 +561,7 @@ impl<P: ReplayProtocolSet> Host<P> {
                 binding,
                 request_session,
                 request::RequestAdmission::Required,
-                observed,
+                arrival,
             )
             .await?
             .context("required native delivery missing")
@@ -540,10 +574,13 @@ impl<P: ReplayProtocolSet> Host<P> {
         binding: Option<Option<traffic_model::recording::ProtocolRef>>,
         request_session: Option<RequestSession>,
         admission: request::RequestAdmission,
-        observed: Option<chrono::DateTime<Utc>>,
+        arrival: Option<Arrival>,
     ) -> Result<Option<Box<dyn ResponseDelivery>>> {
         let started = tokio::time::Instant::now();
-        let observed = observed.unwrap_or_else(Utc::now);
+        let Arrival { observed, fifo } = arrival.unwrap_or_else(|| Arrival {
+            observed: Utc::now(),
+            fifo: None,
+        });
         let message = if let Some(policy) = &self.request_projection {
             policy.native_request_projection(self.protocol, &self.endpoint, message, None)?
         } else {
@@ -588,6 +625,7 @@ impl<P: ReplayProtocolSet> Host<P> {
             observed,
             bytes,
             diagnostics: Default::default(),
+            fifo,
         };
         let matched = admission::request::execute(
             &self.state,

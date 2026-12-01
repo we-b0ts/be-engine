@@ -212,7 +212,12 @@ impl SequenceRuntime {
             state.record_progress();
         }
         let mut notifications = state.notifications(true);
-        notifications.requests |= was_empty;
+        // A FIFO predecessor may be awaiting a prepared reply while the
+        // current event is output. Recheck on refill of its requested span.
+        notifications.requests |= was_empty
+            || state
+                .early_reply_buffer_until
+                .is_some_and(|(end, _)| state.scheduler.cursor < end && state.pending != 0);
         drop(state);
         self.notify(notifications);
         result

@@ -3,15 +3,16 @@ use std::sync::Mutex;
 
 use anyhow::Context;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     sync::{
+        OwnedSemaphorePermit,
         mpsc::{self, error::TryRecvError},
         oneshot,
     },
 };
 use traffic_protocol::connection::{
-    ConnectionIo, MessageBatchFramer, NativeFuture, OutputIo, RequestHost, ResponseDelivery,
-    ResponseFramer,
+    ConnectionIo, MessageBatchFramer, NativeFuture, OutputIo, RequestHost, RequestInput,
+    ResponseDelivery, ResponseFramer,
 };
 
 use super::{
@@ -19,6 +20,9 @@ use super::{
     *,
 };
 use crate::{RedisCommand, pubsub::frame};
+
+mod admission;
+use admission::{FIFO_DEPTH, admit_in_wire_order, read_commands};
 
 pub(super) struct Server {
     pub limit: usize,
@@ -45,6 +49,8 @@ impl Default for Metadata {
 struct Session {
     metadata: Metadata,
     subscriptions: Subscriptions<ProtocolRef>,
+    watching: bool,
+    transaction: bool,
 }
 
 enum Reply {
@@ -56,6 +62,8 @@ struct Pending {
     command: RedisCommand,
     reply: Reply,
     written: oneshot::Sender<()>,
+    _input: Box<dyn RequestInput>,
+    _capacity: Option<OwnedSemaphorePermit>,
 }
 
 struct Emission {
@@ -73,99 +81,20 @@ impl ServerSession for Server {
         Box::pin(async move {
             let session = Mutex::new(Session::default());
             let (reader, mut writer) = tokio::io::split(io);
-            let (tx, rx) = mpsc::channel(1);
+            let (submit, admissions) = mpsc::channel(1);
+            let (tx, rx) = mpsc::channel(FIFO_DEPTH);
             tokio::try_join!(
-                admit(
+                read_commands(
                     crate::BufferedReader::new(reader, self.limit),
                     &*host,
                     &session,
-                    tx
+                    submit
                 ),
+                admit_in_wire_order(admissions, tx),
                 deliver(&mut writer, &*host, &session, rx),
             )?;
             Ok(())
         })
-    }
-}
-
-async fn admit(
-    mut reader: crate::BufferedReader<impl AsyncRead + Unpin>,
-    host: &dyn RequestHost,
-    session: &Mutex<Session>,
-    tx: mpsc::Sender<Pending>,
-) -> Result<()> {
-    loop {
-        // Idle listeners have no input reservation. Once bytes arrive, retain
-        // ownership through parsing and delivery of this request.
-        if reader.buffer.is_empty() {
-            let mut first = [0];
-            if reader.inner.read(&mut first).await? == 0 {
-                return Ok(());
-            }
-            reader.buffer.extend_from_slice(&first);
-        }
-        let _input = host.begin_input().await?;
-        let frame = crate::read_frame(&mut reader)
-            .await?
-            .context("Redis input closed during a frame")?;
-        let command = crate::redis_command(&frame.raw)?;
-        ensure!(
-            !crate::builtins::redis_is_unsupported(&command),
-            "Redis command mode is unavailable in native serving"
-        );
-        let (mut metadata, anchor) = {
-            let session = session.lock().expect("Redis session");
-            (
-                session.metadata.clone(),
-                session.subscriptions.anchors().into_iter().next(),
-            )
-        };
-        ensure!(
-            metadata.version == 2,
-            "Redis native serving currently requires RESP2"
-        );
-        let local = if anchor.is_none() || command.name == "QUIT" {
-            crate::builtins::redis_builtin(
-                &command,
-                &mut metadata.version,
-                &mut metadata.database,
-                &mut metadata.username,
-            )
-        } else {
-            None
-        };
-        let reply = if let Some(response) = local {
-            Reply::Local(response.into(), metadata)
-        } else {
-            let request = Arc::new(RequestMessage {
-                command: command.name.clone(),
-                args: command.args.iter().cloned().map(Bytes::from).collect(),
-                resp_version: metadata.version,
-                database: metadata.database,
-                username: metadata.username,
-            });
-            let delivery = if anchor.is_some() || crate::is_pubsub_command(&command.name) {
-                host.execute_bound(request, anchor).await?
-            } else {
-                host.execute(request).await?
-            };
-            Reply::Recorded(delivery)
-        };
-        let quit = command.name == "QUIT";
-        let (written, delivered) = oneshot::channel();
-        tx.send(Pending {
-            command,
-            reply,
-            written,
-        })
-        .await
-        .map_err(|_| anyhow::anyhow!("Redis writer closed"))?;
-        delivered
-            .await
-            .context("Redis writer stopped before completing a reply")?;
-        if quit {
-            return Ok(());
-        }
     }
 }
 
@@ -226,7 +155,7 @@ async fn deliver(
                 }
             }, if reply.is_some() => {
                 ready?;
-                let Pending { command, reply: output, written } = reply.take().expect("ready reply");
+                let Pending { command, reply: output, written, _input, _capacity } = reply.take().expect("ready reply");
                 let quit = command.name == "QUIT";
                 match output {
                     Reply::Local(bytes, metadata) => {
@@ -279,6 +208,7 @@ async fn write_reply(
         command,
         confirmation: None,
         reset: false,
+        control_succeeded: false,
     };
     delivery.write(writer, &mut framer).await?;
 
@@ -288,6 +218,18 @@ async fn write_reply(
         session
             .subscriptions
             .apply(confirmation, reference.clone())?;
+    }
+    if framer.control_succeeded {
+        match framer.command.name.as_str() {
+            "WATCH" => session.watching = true,
+            "UNWATCH" => session.watching = false,
+            "MULTI" => session.transaction = true,
+            "EXEC" | "DISCARD" => {
+                session.watching = false;
+                session.transaction = false;
+            }
+            _ => {}
+        }
     }
     if framer.reset {
         *session = Session::default();
@@ -309,10 +251,16 @@ struct ReplyFramer<'a> {
     command: RedisCommand,
     confirmation: Option<Confirmation>,
     reset: bool,
+    control_succeeded: bool,
 }
 
 impl ResponseFramer for ReplyFramer<'_> {
     fn frame(&mut self, bytes: Bytes) -> Result<Bytes> {
+        self.control_succeeded = match self.command.name.as_str() {
+            "WATCH" | "UNWATCH" | "MULTI" | "DISCARD" => bytes == b"+OK\r\n".as_slice(),
+            "EXEC" => !bytes.starts_with(b"-") || bytes.starts_with(b"-EXECABORT"),
+            _ => false,
+        };
         self.reset = self.command.name == "RESET" && bytes == b"+RESET\r\n".as_slice();
         self.confirmation = self
             .session

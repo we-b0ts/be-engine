@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
 use traffic_model::{
     attribution::DependencyOwner,
@@ -27,6 +27,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        Self::load(false).await
+    }
+
+    async fn load(with_policy: bool) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let local = directory.path().join(".traffic-e2e/local");
         let key = local.join(crate::test_support::LOCAL_ENCRYPTION_KEY_FROM_LOCAL);
@@ -59,6 +63,22 @@ impl Fixture {
             address,
         )
         .await?;
+        if with_policy {
+            let path = directory.path().join(".traffic-e2e/policy.yaml");
+            std::fs::write(
+                &path,
+                crate::config::SourceTrafficPolicyConfig::empty().render()?,
+            )?;
+            let policy = traffic_engine_verification::policy::runtime::ReplayPolicyRuntime::load_with_sources(
+                &path, &Default::default(), false,
+            )?;
+            runtime
+                .state
+                .lock()
+                .await
+                .native
+                .install_contracts(std::sync::Arc::new(policy.request_contracts))?;
+        }
         let timeline = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
         Ok(Self {
             directory,
@@ -81,6 +101,9 @@ impl Fixture {
         state.stream_timing = Some(ReplayStreamTiming::Fast);
         state.native.prepare_event_session();
         let contracts = state.native.contracts.clone();
+        state
+            .native
+            .configure_event_session_request_projection(Some(contracts.clone()));
         state.native.configure_streaming_contracts(contracts)?;
         state.native.core.enable_streaming()?;
         state.native.configure_session_identities(records.len())?;
@@ -282,6 +305,135 @@ async fn a_foreign_waiter_timing_out_reports_the_request_pending_on_the_expected
     drop((resource, foreign));
     let _ = resource_task.await?;
     let _ = foreign_task.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fifo_prefix_replies_on_its_own_socket_before_the_next_dependent_get() -> Result<()> {
+    let fixture = Fixture::load(true).await?;
+    let get_lane = Uuid::new_v4();
+    let mut get2 = exchange(get_lane, "GET", &["second"], SECOND, "bulk_string");
+    get2.0["sequence"] = json!(2);
+    get2.1 = ProtocolRef::connection("redis", get_lane, 2);
+    fixture
+        .install_schedule(
+            vec![
+                exchange(get_lane, "GET", &["first"], FIRST, "bulk_string"),
+                get2,
+                exchange(Uuid::new_v4(), "INCR", &["counter"], b":1\r\n", "integer"),
+                exchange(
+                    Uuid::new_v4(),
+                    "SET",
+                    &["lease", "recorded-token"],
+                    b"+OK\r\n",
+                    "simple_string",
+                ),
+                exchange(Uuid::new_v4(), "INCR", &["counter"], b":2\r\n", "integer"),
+            ],
+            |s| {
+                vec![
+                    s[0],
+                    s[1],
+                    s[2],
+                    s[3],
+                    s[6],
+                    s[9],
+                    event(11, 4, EventKind::ResponseEndStarted, None),
+                    event(12, 4, EventKind::ResponseEnd, Some(11)),
+                    s[12],
+                    event(14, 7, EventKind::ResponseEndStarted, None),
+                    event(15, 7, EventKind::ResponseEnd, Some(14)),
+                    event(16, 10, EventKind::ResponseEndStarted, None),
+                    event(17, 10, EventKind::ResponseEnd, Some(16)),
+                    event(18, 13, EventKind::ResponseEndStarted, None),
+                    event(19, 13, EventKind::ResponseEnd, Some(18)),
+                ]
+            },
+        )
+        .await?;
+    let (mut other, other_task) = fixture.connect().await?;
+    let (mut pooled, pooled_task) = fixture.connect().await?;
+    let incr = traffic_protocol_redis::encode_array(&[b"INCR", b"counter"]);
+    other.write_all(&incr).await?;
+    let set = traffic_protocol_redis::encode_array(&[b"SET", b"lease", b"target-token"]);
+    pooled.write_all(&[incr, set].concat()).await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), pooled.read_u8())
+            .await
+            .is_err()
+    );
+    pooled
+        .write_all(&traffic_protocol_redis::encode_array(&[b"GET", b"first"]))
+        .await?;
+    receive(&mut pooled, b":1\r\n")
+        .await
+        .context("same-socket increment")?;
+    receive(&mut pooled, b"+OK\r\n")
+        .await
+        .context("generated lease token")?;
+    receive(&mut pooled, FIRST).await.context("expected GET")?;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), other.read_u8())
+            .await
+            .is_err()
+    );
+    request(&mut pooled, &["GET", "second"], SECOND).await;
+    receive(&mut other, b":2\r\n").await?;
+    drop((pooled, other));
+    pooled_task.await??;
+    other_task.await??;
+    assert!(fixture.timeline.complete());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_fifo_anchor_can_be_a_write_with_a_later_recorded_reply() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install_schedule(
+            vec![
+                exchange(
+                    Uuid::new_v4(),
+                    "SET",
+                    &["lease", "v"],
+                    b"+OK\r\n",
+                    "simple_string",
+                ),
+                exchange(Uuid::new_v4(), "GET", &["after"], SECOND, "bulk_string"),
+                exchange(Uuid::new_v4(), "INCR", &["counter"], b":1\r\n", "integer"),
+            ],
+            |s| {
+                vec![
+                    s[0],
+                    s[3],
+                    s[6],
+                    event(8, 1, EventKind::ResponseEndStarted, None),
+                    event(9, 1, EventKind::ResponseEnd, Some(8)),
+                    event(10, 4, EventKind::ResponseEndStarted, None),
+                    event(11, 4, EventKind::ResponseEnd, Some(10)),
+                    event(12, 7, EventKind::ResponseEndStarted, None),
+                    event(13, 7, EventKind::ResponseEnd, Some(12)),
+                ]
+            },
+        )
+        .await?;
+    let (mut client, serving) = fixture.connect().await?;
+    client
+        .write_all(
+            &[
+                traffic_protocol_redis::encode_array(&[b"INCR", b"counter"]),
+                traffic_protocol_redis::encode_array(&[b"SET", b"lease", b"v"]),
+            ]
+            .concat(),
+        )
+        .await?;
+    receive(&mut client, b":1\r\n+OK\r\n").await?;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+    request(&mut client, &["GET", "after"], SECOND).await;
+    drop(client);
+    serving.await??;
+    assert!(fixture.timeline.complete());
     Ok(())
 }
 
@@ -505,7 +657,8 @@ async fn a_pooled_read_can_cross_its_source_lane_and_disjoint_key_writes() -> Re
 }
 
 #[tokio::test]
-async fn an_early_read_keeps_independent_protocols_at_their_source_frontier() -> Result<()> {
+async fn a_fifo_read_waits_for_its_anchor_and_leaves_other_protocols_at_the_source_frontier()
+-> Result<()> {
     for sql in [
         "SELECT id FROM items WHERE id = 7",
         "SELECT id FROM items WHERE id = 7 FOR UPDATE",
@@ -589,9 +742,23 @@ async fn an_early_read_keeps_independent_protocols_at_their_source_frontier() ->
                 b"lease:second",
             ]))
             .await?;
-        receive(&mut early, SECOND).await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), early.read_u8())
+                .await
+                .is_err()
+        );
         assert_eq!(fixture.timeline.progress().matched, 0);
-        serving.abort();
+        early
+            .write_all(&traffic_protocol_redis::encode_array(&[
+                b"GET",
+                b"lease:first",
+            ]))
+            .await?;
+        receive(&mut early, SECOND).await?;
+        receive(&mut early, FIRST).await?;
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+        drop(early);
+        serving.await??;
     }
     Ok(())
 }

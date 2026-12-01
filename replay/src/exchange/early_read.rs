@@ -1,13 +1,8 @@
 //! Exact reads can advance a pooled wire without advancing the Source frontier.
 use super::request_order::ExactRequestWindow;
 use super::*;
-use crate::{EventKind, SourceEvent, early_reply::EarlyReply};
+use crate::{EventKind, SourceEvent, early_reply::ReplyOrder};
 use traffic_protocol::{connection::RecordedInput, message::ReplayReadKeys};
-
-pub struct EarlyReadClaim {
-    index: usize,
-    reply: EarlyReply,
-}
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
     pub fn select_early_read(
@@ -16,7 +11,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         context: MatchContext<'_, R>,
         clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
         validate: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
-    ) -> Result<Option<(SelectedExchange<R::Comparison>, EarlyReadClaim)>> {
+    ) -> Result<Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)>> {
         if head.kind != EventKind::Request
             || context.session.is_some()
             || context.request_session.is_some()
@@ -60,7 +55,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 let Some(reply) = self
                     .lifecycle
                     .sequence
-                    .plan_early_reply(u64::try_from(candidate.index)?)
+                    .plan_early_reply(u64::try_from(candidate.index)?, ReplyOrder::IndependentRead)
                 else {
                     return Ok(None);
                 };
@@ -110,7 +105,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 let index = candidate.index;
                 Ok(Some((
                     SelectedExchange { index, comparison },
-                    EarlyReadClaim { index, reply },
+                    EarlyReplyClaim { index, reply },
                 )))
             },
         )?;
@@ -150,7 +145,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         claim: &crate::SequenceClaim,
         delivery_ready: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        let Some(reply) = claim.plan_admitted_early_reply() else {
+        let Some(reply) = claim.plan_admitted_early_reply(ReplyOrder::IndependentRead) else {
             return Ok(false);
         };
         let exchange = &self.exchanges[index];
@@ -211,16 +206,5 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 ..
             } => *allows_independent_reads,
         }
-    }
-
-    pub fn claim_early_read(&mut self, claim: EarlyReadClaim) -> Result<ClaimTicket> {
-        let exchange = &mut self.exchanges[claim.index];
-        tracing::debug!(
-            head = claim.reply.head,
-            dependency = claim.index,
-            "reserve exact early reply"
-        );
-        self.lifecycle
-            .claim_early_reply(claim.index, &mut exchange.status, claim.reply)
     }
 }

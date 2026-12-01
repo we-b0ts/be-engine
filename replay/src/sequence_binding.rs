@@ -135,8 +135,9 @@ impl SequenceBinding {
     pub(crate) fn plan_early_reply(
         &self,
         dependency: u64,
+        order: crate::early_reply::ReplyOrder,
     ) -> Option<crate::early_reply::EarlyReply> {
-        self.session_run()?.1.plan_early_reply(dependency)
+        self.session_run()?.1.plan_early_reply(dependency, order)
     }
 
     pub(crate) fn request_early_read_window(&self, head: crate::SourceEvent) {

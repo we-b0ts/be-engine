@@ -223,6 +223,15 @@ pub trait RequestHost: Send + Sync {
         request: Arc<dyn ProtocolMessage>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>>;
 
+    /// Submit an ordinary request in physical wire order. The provider may
+    /// poll several admissions concurrently and writes their replies in FIFO order.
+    fn execute_fifo(
+        &self,
+        request: Arc<dyn ProtocolMessage>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        self.execute(request)
+    }
+
     /// Match using the request arrival observed by the protocol driver, before
     /// reading its payload or waiting for host admission.
     fn execute_observed(

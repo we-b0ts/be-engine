@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+pub mod fifo;
 pub mod index;
 pub mod output;
 pub mod preparation;

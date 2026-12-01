@@ -3765,6 +3765,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "futures-util",
  "redis-protocol",
  "serde",
  "serde_json",

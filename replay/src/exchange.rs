@@ -37,7 +37,8 @@ use crate::{
 };
 
 mod early_read;
-pub use early_read::EarlyReadClaim;
+mod fifo_reply;
+use crate::early_reply::EarlyReply;
 
 #[derive(Debug, Clone)]
 pub struct SourceContext {
@@ -171,6 +172,11 @@ pub enum Selection<C = bool> {
     LaneBlocked { candidate: usize, blocker: usize },
     SessionUnverified,
     NotFound,
+}
+
+pub struct EarlyReplyClaim {
+    index: usize,
+    reply: EarlyReply,
 }
 
 pub struct MatchContext<'a, R: RuleRuntime = ExactRules> {
@@ -900,6 +906,17 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         self.sessions
             .bind(exchange.protocol, &exchange.native.endpoint, lane, owner)?;
         self.claim(index)
+    }
+
+    pub fn claim_early_reply(&mut self, claim: EarlyReplyClaim) -> Result<ClaimTicket> {
+        let exchange = &mut self.exchanges[claim.index];
+        tracing::debug!(
+            head = claim.reply.head,
+            dependency = claim.index,
+            "reserve recorded early reply"
+        );
+        self.lifecycle
+            .claim_early_reply(claim.index, &mut exchange.status, claim.reply)
     }
 
     pub fn claim(&mut self, index: usize) -> Result<ClaimTicket> {

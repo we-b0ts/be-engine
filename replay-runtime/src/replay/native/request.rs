@@ -226,6 +226,18 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 });
                 let found = early
                     .map(|head| {
+                        if let Some(position) = &self.fifo {
+                            let Some(anchor) = position.predecessor_of() else {
+                                return Ok(None);
+                            };
+                            return native.core.select_fifo_predecessor(
+                                anchor,
+                                head,
+                                match_context(self, native, observation.case.as_deref()),
+                                clocks,
+                                validate,
+                            );
+                        }
                         native.core.select_early_read(
                             head,
                             match_context(self, native, observation.case.as_deref()),
@@ -282,8 +294,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         {
             return Err(missing());
         }
+        let at_head = early.is_none();
         let ticket = match (early, self.session) {
-            (Some(claim), _) => state.native.core.claim_early_read(claim)?,
+            (Some(claim), _) => state.native.core.claim_early_reply(claim)?,
             (None, Some(owner)) => state.native.core.claim_bound(index, owner)?,
             (None, None) => state.native.core.claim(index)?,
         };
@@ -335,6 +348,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         {
             session.policy_inferences.merge(trace);
         }
+        if at_head && let Some(position) = &self.fifo {
+            position.matched_head(index);
+        }
         Ok(Matched {
             index,
             ticket,
@@ -345,6 +361,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             run_owned,
             storage,
             early_read,
+            fifo: self.fifo.take(),
         })
     }
 

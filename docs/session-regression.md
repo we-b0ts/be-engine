@@ -384,6 +384,12 @@ Replay timer anchors refer to Source sequences. The engine can wake a graceful
 shutdown wait at `source_exit`, after earlier events and final background
 notifications have completed. [Replay timer mechanics](replay-timers.md)
 
+Session Replay holds early ordinary requests until a Target request matches the
+current Source event. On a pipelined FIFO connection this also releases earlier
+requests on that wire once each matches its own recorded exchange. Responses
+are written in Target wire order and verified at their original Source events.
+[Dependency SDK connection requirements](dependency-provider.md#target-sdk-的-replay-连接模式)
+
 Replay keeps identity mappings for the full session so later events can
 refer to the same translated values. The sealed mandatory dependency count sets the
 identity count budget, and retained values share a fixed memory limit.

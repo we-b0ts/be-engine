@@ -15,6 +15,7 @@ pub struct Request {
     pub observed: DateTime<Utc>,
     pub bytes: usize,
     pub diagnostics: diagnosis::CandidateDiagnostics,
+    pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub struct Matched {
     pub run_owned: bool,
     pub storage: super::StorageDelivery,
     pub early_read: bool,
+    pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
 
 pub struct Rejected {

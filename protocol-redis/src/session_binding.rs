@@ -168,7 +168,7 @@ impl ConnectionScopes {
     }
 }
 
-fn pool_compatible(command: &str, args: &[Vec<u8>]) -> bool {
+pub(crate) fn pool_compatible(command: &str, args: &[Vec<u8>]) -> bool {
     // Data and script-cache state belongs to the server, not a physical socket.
     // Read/write access classification is insufficient: WAIT, blocking reads,
     // client introspection and SCRIPT DEBUG can depend on the connection.

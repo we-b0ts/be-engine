@@ -1,6 +1,6 @@
 //! Keep early replies in the normal delivery and cancellation lifecycle.
 use super::*;
-use crate::early_reply::{EarlyReply, MAX_EVENTS, MAX_SOURCE_GAP_MICROS};
+use crate::early_reply::{EarlyReply, MAX_EVENTS, MAX_SOURCE_GAP_MICROS, ReplyOrder};
 
 impl SequenceRuntime {
     pub fn needs_stream_refill(&self, low_water: usize) -> bool {
@@ -53,7 +53,11 @@ impl SequenceRuntime {
             .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
-    pub(crate) fn plan_early_reply(&self, dependency: u64) -> Option<EarlyReply> {
+    pub(crate) fn plan_early_reply(
+        &self,
+        dependency: u64,
+        order: ReplyOrder,
+    ) -> Option<EarlyReply> {
         if !self.streaming || self.fast_gap_cap.is_none() {
             return None;
         }
@@ -61,7 +65,7 @@ impl SequenceRuntime {
         if state.message_batch_reserved {
             return None;
         }
-        state.scheduler.plan_early_reply(dependency)
+        state.scheduler.plan_early_reply(dependency, order)
     }
 
     pub(crate) fn claim_early_reply(self: &Arc<Self>, plan: EarlyReply) -> Result<SequenceClaim> {
@@ -107,10 +111,22 @@ impl SequenceClaim {
         self.0.runtime.subscribe()
     }
 
-    pub(crate) fn plan_admitted_early_reply(&self) -> Option<EarlyReply> {
+    pub fn reserve_fifo_reply(&self) -> Result<bool> {
+        match self.plan_admitted_early_reply(ReplyOrder::Fifo) {
+            Some(plan) => self.reserve_admitted_early_reply(plan),
+            None => {
+                if let Some(head) = self.0.runtime.expected() {
+                    self.0.runtime.request_early_read_window(head);
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    pub(crate) fn plan_admitted_early_reply(&self, order: ReplyOrder) -> Option<EarlyReply> {
         self.0
             .early_reply_possible
-            .then(|| self.0.runtime.plan_early_reply(self.0.dependency))
+            .then(|| self.0.runtime.plan_early_reply(self.0.dependency, order))
             .flatten()
     }
 
@@ -167,7 +183,9 @@ mod tests {
     async fn settles_a_flushed_reply_only_at_its_source_position() -> Result<()> {
         let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
         runtime.push_stream(schedule(), true)?;
-        let plan = runtime.plan_early_reply(4).unwrap();
+        let plan = runtime
+            .plan_early_reply(4, ReplyOrder::IndependentRead)
+            .unwrap();
         let early = runtime.claim_early_reply(plan)?;
         let deadline = Instant::now() + Duration::from_secs(1);
         early.wait_delivery(deadline).await?;
@@ -188,7 +206,11 @@ mod tests {
     async fn dropped_early_claim_does_not_advance_past_an_unwritten_request() -> Result<()> {
         let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
         runtime.push_stream(schedule(), true)?;
-        let early = runtime.claim_early_reply(runtime.plan_early_reply(4).unwrap())?;
+        let early = runtime.claim_early_reply(
+            runtime
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .unwrap(),
+        )?;
         let first = runtime.admit(1)?;
         first
             .wait_delivery(Instant::now() + Duration::from_secs(1))
@@ -206,11 +228,19 @@ mod tests {
         let fast = Some(Duration::ZERO);
         let gated = SequenceRuntime::streaming_session(fast, [5]);
         gated.push_stream(schedule(), true)?;
-        assert!(gated.plan_early_reply(4).is_none());
+        assert!(
+            gated
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
 
         let timed = SequenceRuntime::streaming_session(None, []);
         timed.push_stream(schedule(), true)?;
-        assert!(timed.plan_early_reply(4).is_none());
+        assert!(
+            timed
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
 
         let driver = SequenceRuntime::streaming_session(fast, []);
         let mut events = schedule();
@@ -218,15 +248,27 @@ mod tests {
         events[5] = event(6, 4, EventKind::ResponseEndStarted, None);
         events.push(event(7, 4, EventKind::ResponseEnd, Some(6)));
         driver.push_stream(events, true)?;
-        assert!(driver.plan_early_reply(4).is_none());
+        assert!(
+            driver
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
 
         let incomplete = SequenceRuntime::streaming_session(fast, []);
         let mut events = schedule();
         let receipt = events.pop().unwrap();
         incomplete.push_stream(events, false)?;
-        assert!(incomplete.plan_early_reply(4).is_none());
+        assert!(
+            incomplete
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
         incomplete.push_stream(vec![receipt], true)?;
-        assert!(incomplete.plan_early_reply(4).is_some());
+        assert!(
+            incomplete
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_some()
+        );
         Ok(())
     }
 
@@ -257,7 +299,11 @@ mod tests {
         tail.extend([request, start, receipt]);
         runtime.push_stream(tail, true)?;
         assert!(!runtime.needs_stream_refill(3));
-        assert!(runtime.plan_early_reply(80).is_some());
+        assert!(
+            runtime
+                .plan_early_reply(80, ReplyOrder::IndependentRead)
+                .is_some()
+        );
         assert_eq!(runtime.progress().matched, 0);
         Ok(())
     }

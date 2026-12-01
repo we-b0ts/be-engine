@@ -8,6 +8,12 @@ use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent
 pub(crate) const MAX_EVENTS: usize = 4096;
 pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplyOrder {
+    IndependentRead,
+    Fifo,
+}
+
 /// A proof about one immutable buffered span at a particular frontier.
 pub(crate) struct EarlyReply {
     pub(crate) head: u64,
@@ -18,7 +24,11 @@ pub(crate) struct EarlyReply {
 }
 
 impl SequenceScheduler {
-    pub(crate) fn plan_early_reply(&self, dependency: u64) -> Option<EarlyReply> {
+    pub(crate) fn plan_early_reply(
+        &self,
+        dependency: u64,
+        order: ReplyOrder,
+    ) -> Option<EarlyReply> {
         let head = self.expected()?;
         if self.failed || head.dependency_sequence == dependency {
             return None;
@@ -26,7 +36,8 @@ impl SequenceScheduler {
         let slot = self.slot_status(dependency)?;
         let mut admitted = match slot {
             SlotState::Available
-                if head.kind == EventKind::Request && head.sequence < dependency =>
+                if (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
+                    && head.sequence < dependency =>
             {
                 false
             }
@@ -67,7 +78,9 @@ impl SequenceScheduler {
                     EventKind::ResponseEnd => {
                         let start = start?;
                         return (entry.receipt_start == Some(start.sequence)
-                            && (slot == SlotState::Available || crossed_request))
+                            && (order == ReplyOrder::Fifo
+                                || slot == SlotState::Available
+                                || crossed_request))
                             .then_some(EarlyReply {
                                 head: head.sequence,
                                 start,
@@ -81,7 +94,7 @@ impl SequenceScheduler {
                 continue;
             }
             // The driver still starts these requests and verifies their outputs
-            // at the Source frontier. Only the native read can reply early.
+            // at the Source frontier. Only the reserved exchange can reply early.
             if matches!(
                 event.kind,
                 EventKind::PrimaryRequest
@@ -107,7 +120,9 @@ impl SequenceScheduler {
                 return None;
             }
             crossed_request |= event.kind == EventKind::Request;
-            crossed.insert(event.dependency_sequence);
+            if order == ReplyOrder::IndependentRead {
+                crossed.insert(event.dependency_sequence);
+            }
         }
         tracing::debug!(
             head = head.sequence,
