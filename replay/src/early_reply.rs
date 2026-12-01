@@ -14,13 +14,31 @@ pub(crate) enum ReplyOrder {
     Fifo,
 }
 
-/// A proof about one immutable buffered span at a particular frontier.
+/// A proof about one immutable buffered span, checked before a wire reservation.
 pub(crate) struct EarlyReply {
     pub(crate) head: u64,
     pub(crate) start: SourceEvent,
     pub(crate) receipt: SourceEvent,
     pub(crate) crossed: HashSet<u64>,
     slot: SlotState,
+    order: ReplyOrder,
+}
+
+impl EarlyReply {
+    fn covers_frontier(&self, sequence: u64) -> bool {
+        if self.order == ReplyOrder::IndependentRead {
+            return sequence == self.head;
+        }
+        // A FIFO prefix was authorized by a real match on this wire. As other
+        // wires advance, the remaining events are a suffix of the checked span.
+        // Once our own request or output is current, ordinary delivery owns it.
+        let ordered_event = if self.slot == SlotState::Available {
+            self.receipt.dependency_sequence
+        } else {
+            self.start.sequence
+        };
+        (self.head..ordered_event).contains(&sequence)
+    }
 }
 
 impl SequenceScheduler {
@@ -87,6 +105,7 @@ impl SequenceScheduler {
                                 receipt: event,
                                 crossed,
                                 slot,
+                                order,
                             });
                     }
                     _ => return None,
@@ -132,16 +151,29 @@ impl SequenceScheduler {
         None
     }
 
-    pub(crate) fn reserve_early_reply(&mut self, plan: EarlyReply) -> Result<DeliveryTicket> {
+    pub(crate) fn reserve_early_reply(
+        &mut self,
+        plan: EarlyReply,
+    ) -> Result<Option<DeliveryTicket>> {
         let dependency = plan.receipt.dependency_sequence;
-        ensure!(
-            !self.failed
-                && self
-                    .expected()
-                    .is_some_and(|head| head.sequence == plan.head)
-                && self.slot_status(dependency) == Some(plan.slot),
-            "early response no longer has its proven Source window"
-        );
+        ensure!(!self.failed, "Replay sequence has failed");
+        let Some(head) = self
+            .expected()
+            .filter(|head| plan.covers_frontier(head.sequence))
+        else {
+            return Ok(None);
+        };
+        if self.slot_status(dependency) != Some(plan.slot) {
+            return Ok(None);
+        }
+        if plan.head != head.sequence {
+            tracing::debug!(
+                preview = plan.head,
+                head = head.sequence,
+                dependency,
+                "reserve FIFO reply after Source progress"
+            );
+        }
         self.generation = self
             .generation
             .checked_add(1)
@@ -154,6 +186,6 @@ impl SequenceScheduler {
         self.pending_delivery.insert(ticket.id, (ticket, false));
         self.early_replies.insert(dependency, ticket);
         self.set_slot(dependency, SlotState::Delivering);
-        Ok(ticket)
+        Ok(Some(ticket))
     }
 }
