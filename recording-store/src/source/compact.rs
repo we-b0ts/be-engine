@@ -13,6 +13,7 @@ use std::{
 };
 use uuid::Uuid;
 
+use super::recording::ReadPurpose;
 use super::segment_window::SegmentWindow;
 
 pub(super) fn is_compact(path: &Path) -> bool {
@@ -57,7 +58,6 @@ pub(super) struct Reader {
     payload_dir_opened: Cell<bool>,
     segment: RefCell<Option<Segment>>,
     replay_segments: Option<RefCell<SegmentWindow>>,
-    verified_payloads: bool,
 }
 
 #[derive(Debug)]
@@ -94,10 +94,12 @@ impl Reader {
             .parent()
             .context("compact dependency has no recording root")?
             .to_owned();
-        let streaming_manifest = is_session(path)
-            .then(|| super::recording::manifest(path).map(|(_, manifest)| manifest))
-            .transpose()?;
-        let (terms, stamp) = if replay && streaming_manifest.is_none() {
+        let session = is_session(path);
+        let manifest = (session
+            || replay && root.join(traffic_model::recording::MANIFEST_FILE).is_file())
+        .then(|| super::recording::manifest(path).map(|(_, manifest)| manifest))
+        .transpose()?;
+        let (terms, stamp) = if replay && !session {
             (ReadTerms::open_for_replay(&root)?, None)
         } else {
             let (terms, stamp) = ReadTerms::open(&root)?;
@@ -110,8 +112,8 @@ impl Reader {
             } else {
                 SegmentWindow::new_copying(root.clone())
             };
-            RefCell::new(match &streaming_manifest {
-                Some(manifest) => window.with_seal(manifest),
+            RefCell::new(match &manifest {
+                Some(manifest) => window.with_manifest(manifest, ReadPurpose::Replay),
                 None => window,
             })
         });
@@ -123,7 +125,6 @@ impl Reader {
             payload_dir_opened: Cell::new(false),
             segment: RefCell::new(None),
             replay_segments,
-            verified_payloads: streaming_manifest.is_some(),
         })
     }
 
@@ -161,10 +162,8 @@ impl Reader {
     }
 
     fn read_payload(&self, reference: &PayloadRef) -> Result<Vec<u8>> {
-        if let Some(window) = &self.replay_segments
-            && self.verified_payloads
-        {
-            return Ok(window.borrow_mut().read(reference)?.to_vec());
+        if let Some(window) = &self.replay_segments {
+            return Ok(window.borrow_mut().read(reference)?.into());
         }
         let mut segment = self.segment.borrow_mut();
         if segment

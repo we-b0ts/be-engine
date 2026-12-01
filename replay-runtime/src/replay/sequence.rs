@@ -151,6 +151,6 @@ pub(super) fn load(source: &Path) -> Result<Option<Source>> {
     if let Some(index) = crate::dependency_index::recording::event_index_for_replay(source)? {
         return Ok(Some(Source::Indexed(Box::new(index))));
     }
-    let records = crate::dependency_index::recording::events(source)?;
+    let records = crate::dependency_index::recording::events_for_replay(source)?;
     SequenceCatalog::try_prepare(records).map(|catalog| Some(Source::Inline(catalog)))
 }

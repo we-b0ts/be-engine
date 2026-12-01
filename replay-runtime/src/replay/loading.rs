@@ -93,10 +93,12 @@ async fn load_state<P: ReplayProtocolSet>(
                 tokio::task::spawn_blocking(move || -> Result<String> {
                     let path = source.join(crate::dependency::observation::MANIFEST_FILE);
                     let bytes = std::fs::read(&path)?;
+                    let manifest = serde_json::from_slice(&bytes)?;
+                    crate::dependency_index::recording::check_payload_sizes(&source, &manifest)?;
                     Ok(crate::policy_evidence::digest(&bytes))
                 })
                 .await
-                .context("recording authentication task failed")??,
+                .context("recording inventory preparation task failed")??,
             )
         } else {
             None

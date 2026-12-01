@@ -74,7 +74,7 @@ impl Source {
         timer_anchors: BTreeMap<u64, timers::TimerAnchor>,
         reader: Arc<std::sync::Mutex<RecordReader>>,
     ) -> Result<(Self, StreamEvent)> {
-        let mut timeline = Box::new(session_timeline::read(root)?) as Tape<_>;
+        let mut timeline = Box::new(session_timeline::read_for_replay(root)?) as Tape<_>;
         let first = match timeline.next().transpose()? {
             Some(SessionTimelineEvent::Primary(event)) => driver_event(event),
             _ => anyhow::bail!("Session timeline does not start with Source launch"),

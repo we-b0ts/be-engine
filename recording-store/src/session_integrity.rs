@@ -82,8 +82,16 @@ impl Chunks {
 }
 
 /// Open the Source timeline. Each chunk is verified before it enters Replay.
-/// Historical ledgers authenticate the complete recording before access.
+/// For evidence, historical ledgers authenticate the complete recording before access.
 pub fn events(root: &Path, manifest: &RecordingManifest) -> Result<Box<dyn Read + Send>> {
+    events_with(root, manifest, recording::ReadPurpose::Evidence)
+}
+
+pub(crate) fn events_with(
+    root: &Path,
+    manifest: &RecordingManifest,
+    purpose: recording::ReadPurpose,
+) -> Result<Box<dyn Read + Send>> {
     if manifest.schema == SESSION_RECORDING_SCHEMA {
         return open(root, manifest, session::FILE, INDEX);
     }
@@ -92,7 +100,7 @@ pub fn events(root: &Path, manifest: &RecordingManifest) -> Result<Box<dyn Read 
         .iter()
         .find(|identity| identity.path == session::FILE)
         .context("sealed recording has no session event stream")?;
-    recording::authenticate(root)?;
+    recording::authenticate_files(root, purpose)?;
     Ok(Box::new(open_file(
         &root.join(session::FILE),
         identity.length,

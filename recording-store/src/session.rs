@@ -20,7 +20,10 @@ use uuid::Uuid;
 
 use crate::{
     format::{INLINE_BYTES, PayloadRef},
-    source::{recording, segment_window::SegmentWindow},
+    source::{
+        recording::{self, ReadPurpose},
+        segment_window::SegmentWindow,
+    },
 };
 
 pub const FILE: &str = "events.tsv";
@@ -252,7 +255,7 @@ impl ReplayEvents {
 /// The sealed payload files must remain unchanged while the reader or any of
 /// its returned byte slices are live.
 pub unsafe fn read_for_replay(root: &Path) -> Result<ReplayEvents> {
-    open(root, |root| {
+    open(root, ReadPurpose::Replay, |root| {
         // SAFETY: the caller maintains the lifetime of the immutable segments.
         unsafe { SegmentWindow::new(root) }
     })
@@ -260,6 +263,7 @@ pub unsafe fn read_for_replay(root: &Path) -> Result<ReplayEvents> {
 
 fn open(
     root: &Path,
+    purpose: ReadPurpose,
     open_segments: impl FnOnce(std::path::PathBuf) -> SegmentWindow,
 ) -> Result<ReplayEvents> {
     let (root, manifest) = recording::manifest(root)?;
@@ -274,10 +278,10 @@ fn open(
             .any(|file| file.path == FILE && file.length > 0),
         "sealed recording has no session events"
     );
-    let input = crate::session_integrity::events(&root, &manifest)?;
+    let input = crate::session_integrity::events_with(&root, &manifest, purpose)?;
     Ok(ReplayEvents {
         input: BufReader::new(input),
-        segments: open_segments(root).with_seal(&manifest),
+        segments: open_segments(root).with_manifest(&manifest, purpose),
         run_id: manifest.run_id,
         recording_id: manifest.run_epoch,
         source_python_hash_seed: manifest.source_python_hash_seed,
@@ -301,7 +305,7 @@ pub fn evidence_events_from(
     root: &Path,
     first_sequence: u64,
 ) -> Result<impl Iterator<Item = Result<RecordedEvent<SessionEvent>>> + use<>> {
-    let mut events = open(root, SegmentWindow::new_copying)?;
+    let mut events = open(root, ReadPurpose::Evidence, SegmentWindow::new_copying)?;
     events.first_sequence = first_sequence;
     Ok(events.map(|event| {
         let RecordedEvent {

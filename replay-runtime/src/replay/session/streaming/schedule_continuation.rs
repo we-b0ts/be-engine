@@ -19,7 +19,7 @@ pub(super) fn collect(
             continuations.insert(decision.sequence, facts);
         }
     }
-    session_records::visit_connection_tails(
+    session_records::visit_connection_tails_for_replay(
         root,
         continuations.keys().copied().collect(),
         |anchor, record| {

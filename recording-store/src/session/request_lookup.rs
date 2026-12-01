@@ -43,7 +43,8 @@ pub fn first_primary_request(
     );
     let mut input =
         BufReader::with_capacity(64 * 1024, session_integrity::events(&root, &manifest)?);
-    let mut segments = SegmentWindow::new_copying(root).with_seal(&manifest);
+    let mut segments =
+        SegmentWindow::new_copying(root).with_manifest(&manifest, recording::ReadPurpose::Evidence);
     let mut row = Vec::new();
     let mut previous = (0, 0);
     let mut saw_source_start = false;

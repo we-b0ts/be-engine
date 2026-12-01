@@ -75,7 +75,8 @@ pub fn primary_dispatch_window(
     };
     let mut scanner = WindowScanner {
         epoch: manifest.run_epoch,
-        segments: SegmentWindow::new_copying(root).with_seal(&manifest),
+        segments: SegmentWindow::new_copying(root)
+            .with_manifest(&manifest, recording::ReadPurpose::Evidence),
         primary_requests: BTreeMap::new(),
         active_admissions: BTreeMap::new(),
         unscheduled: summary.unscheduled_admissions.into_iter().collect(),

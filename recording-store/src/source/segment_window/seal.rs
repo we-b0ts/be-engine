@@ -1,5 +1,5 @@
-//! Reuse a successful whole-file check when a late range reopens an unchanged segment.
-use crate::source::FileStamp;
+//! Replay reads sealed ranges. Evidence readers also authenticate their contents.
+use crate::source::{FileStamp, recording::ReadPurpose};
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,6 +9,36 @@ use std::{
     time::SystemTime,
 };
 use traffic_model::recording::LedgerFileIdentity;
+
+#[derive(Debug)]
+pub(super) enum SegmentCheck {
+    Length(u64),
+    Digest(SegmentSeal),
+}
+
+impl SegmentCheck {
+    pub(super) fn new(identity: &LedgerFileIdentity, purpose: ReadPurpose) -> Self {
+        match purpose {
+            ReadPurpose::Replay => Self::Length(identity.length),
+            ReadPurpose::Evidence => Self::Digest(SegmentSeal::new(identity.clone())),
+        }
+    }
+
+    pub(super) fn check(&self, path: &str, file: &File, metadata: &Metadata) -> Result<()> {
+        match self {
+            Self::Length(expected) => check_length(path, *expected, metadata.len()),
+            Self::Digest(seal) => seal.verify(file, metadata, SystemTime::now()),
+        }
+    }
+}
+
+pub(super) fn check_length(path: &str, expected: u64, actual: u64) -> Result<()> {
+    ensure!(
+        actual == expected,
+        "sealed payload length changed: {path} (expected {expected}, found {actual})"
+    );
+    Ok(())
+}
 
 #[derive(Debug)]
 pub(super) struct SegmentSeal {
@@ -32,10 +62,7 @@ impl SegmentSeal {
     ) -> Result<()> {
         let path = &self.identity.path;
         let length = metadata.len();
-        ensure!(
-            length == self.identity.length,
-            "sealed payload length changed: {path}"
-        );
+        check_length(path, self.identity.length, length)?;
         let stamp = FileStamp::from_metadata(metadata);
         let mut verified = self.verified.lock().expect("payload segment verification");
         if verified.as_ref() == Some(&stamp) {

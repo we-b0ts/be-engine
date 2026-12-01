@@ -24,7 +24,24 @@ pub fn observation_path(root: &Path) -> PathBuf {
 /// the supplied admission anchors. Other connection payloads stay unloaded.
 pub fn visit_connection_tails(
     root: &Path,
+    anchors: BTreeSet<u64>,
+    observe: impl FnMut(u64, &Value) -> Result<()>,
+) -> Result<()> {
+    visit_tails(root, anchors, recording::ReadPurpose::Evidence, observe)
+}
+
+pub fn visit_connection_tails_for_replay(
+    root: &Path,
+    anchors: BTreeSet<u64>,
+    observe: impl FnMut(u64, &Value) -> Result<()>,
+) -> Result<()> {
+    visit_tails(root, anchors, recording::ReadPurpose::Replay, observe)
+}
+
+fn visit_tails(
+    root: &Path,
     mut anchors: BTreeSet<u64>,
+    purpose: recording::ReadPurpose,
     mut observe: impl FnMut(u64, &Value) -> Result<()>,
 ) -> Result<()> {
     if anchors.is_empty() {
@@ -35,7 +52,7 @@ pub fn visit_connection_tails(
         manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
         "expected a sealed Source Session"
     );
-    recording::authenticate(&root)?;
+    recording::authenticate_files(&root, purpose)?;
     let mut lanes = BTreeMap::<Vec<u8>, BTreeMap<Vec<u8>, u64>>::new();
     for path in [root.join(session::FILE), observation_path(&root)] {
         let mut records = RecordStream::open_for_replay(&path)?;

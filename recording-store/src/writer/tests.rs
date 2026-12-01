@@ -13,6 +13,8 @@ use traffic_model::{
 };
 use uuid::Uuid;
 
+mod replay_payloads;
+
 pub(crate) fn write_session_manifest(
     root: &Path,
     epoch: Uuid,

@@ -53,7 +53,12 @@ impl RecordStream {
         } else if compact::is_session(&source.path) {
             let (root, manifest) = super::recording::manifest(&source.path)?;
             let input: Box<dyn Read + Send> = if source.path.ends_with(crate::session::FILE) {
-                crate::session_integrity::events(&root, &manifest)?
+                let purpose = if verify {
+                    super::recording::ReadPurpose::Evidence
+                } else {
+                    super::recording::ReadPurpose::Replay
+                };
+                crate::session_integrity::events_with(&root, &manifest, purpose)?
             } else {
                 Box::new(File::open(&source.path)?)
             };

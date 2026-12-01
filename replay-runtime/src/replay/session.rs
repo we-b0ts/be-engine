@@ -281,7 +281,7 @@ pub(super) fn plan(
         manifest.semantic_inventory.total_mandatory,
     );
     let mut unseen_preludes = driver_preludes;
-    let events = session_timeline::read(root)?.filter_map(|row| match row {
+    let events = session_timeline::read_for_replay(root)?.filter_map(|row| match row {
         Err(error) => Some(Err(error)),
         Ok(SessionTimelineEvent::Primary(event)) => {
             Some(Ok(SessionPlanEvent::Driver(driver_event(event))))

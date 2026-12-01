@@ -724,10 +724,12 @@ number, byte offset and byte length. Segments roll over before the next value
 once they reach 32 MiB. A value that crosses the threshold stays together.
 The dependency writer rejects truncated bodies.
 
-Replay prepares event plans from the selected dependency sequences. The
-ordinary Replay read path uses the persisted locations and validates their
-bounds. Explicit artifact verification and protected evidence readers use the
-seal and content identities.
+Replay checks the size of each payload segment against the manifest once at
+startup. Primary and dependency events then read the recorded byte ranges,
+including when a late request reopens an earlier segment. Each opened segment
+must be a regular file with its declared length, and each range must fit.
+Payload SHA-256 verification belongs to explicit artifact verification and
+protected evidence reads. Session timeline chunks retain their own checksums.
 
 The writer appends startup, process, shutdown, and unattributed scope locators
 as binary files under `indexes/` during recording. Finalization seals these
