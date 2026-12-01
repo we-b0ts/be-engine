@@ -1,8 +1,10 @@
 //! Byte access to immutable payload segments with a two-segment forward window.
 
+mod seal;
+
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use sha2::{Digest, Sha256};
+use seal::SegmentSeal;
 use std::{
     collections::BTreeMap,
     ffi::CString,
@@ -10,7 +12,7 @@ use std::{
     fs::{File, OpenOptions},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+        unix::fs::{FileExt, OpenOptionsExt},
     },
     path::PathBuf,
     ptr::NonNull,
@@ -22,7 +24,7 @@ use std::{
 };
 
 use crate::format::{PayloadRef, SEGMENT_BYTES};
-use traffic_model::recording::{LedgerFileIdentity, RecordingManifest, SESSION_RECORDING_SCHEMA};
+use traffic_model::recording::{RecordingManifest, SESSION_RECORDING_SCHEMA};
 
 // A single value may take a segment past the rollover target. Larger files
 // still support positional reads without expanding the mapping budget.
@@ -37,7 +39,7 @@ pub(crate) struct SegmentWindow {
     current: Option<Segment>,
     next: Option<(u64, JoinHandle<Result<Segment>>)>,
     mapped: Arc<AtomicUsize>,
-    identities: Option<Arc<BTreeMap<String, LedgerFileIdentity>>>,
+    identities: Option<Arc<BTreeMap<String, SegmentSeal>>>,
 }
 
 impl SegmentWindow {
@@ -72,7 +74,7 @@ impl SegmentWindow {
                     .files
                     .iter()
                     .filter(|identity| identity.path.starts_with("payload/"))
-                    .map(|identity| (identity.path.clone(), identity.clone()))
+                    .map(|identity| (identity.path.clone(), SegmentSeal::new(identity.clone())))
                     .collect(),
             ));
         }
@@ -206,7 +208,7 @@ impl Segment {
         number: u64,
         slots: Option<&Arc<AtomicUsize>>,
         prefault: bool,
-        identities: Option<&BTreeMap<String, LedgerFileIdentity>>,
+        identities: Option<&BTreeMap<String, SegmentSeal>>,
     ) -> Result<Self> {
         let path = PayloadRef::path(number);
         let name = CString::new(path.strip_prefix("payload/").expect("payload segment path"))?;
@@ -230,29 +232,10 @@ impl Segment {
         );
         let length = metadata.len();
         if let Some(identities) = identities {
-            let identity = identities
+            let seal = identities
                 .get(&path)
                 .context("recording seal omits payload segment")?;
-            ensure!(
-                length == identity.length,
-                "sealed payload length changed: {path}"
-            );
-            let mut hash = Sha256::new();
-            let mut offset = 0;
-            let mut buffer = [0; 64 * 1024];
-            while offset < length {
-                let len = (length - offset).min(buffer.len() as u64) as usize;
-                file.read_exact_at(&mut buffer[..len], offset)?;
-                hash.update(&buffer[..len]);
-                offset += len as u64;
-            }
-            let after = file.metadata()?;
-            ensure!(
-                format!("{:x}", hash.finalize()) == identity.sha256
-                    && (metadata.ctime(), metadata.ctime_nsec())
-                        == (after.ctime(), after.ctime_nsec()),
-                "sealed payload changed: {path}"
-            );
+            seal.verify(&file, &metadata, std::time::SystemTime::now())?;
         }
         let mut segment = Self {
             number,
