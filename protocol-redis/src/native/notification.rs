@@ -203,6 +203,10 @@ impl NotificationMessage {
         })
     }
 
+    pub(super) fn publication_payload(&self) -> Option<&Bytes> {
+        (self.push.kind != RedisSubscriptionKind::ShardChannel).then_some(&self.push.payload)
+    }
+
     pub(super) fn channel(&self) -> &Bytes {
         &self.push.channel
     }

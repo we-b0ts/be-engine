@@ -368,9 +368,10 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             state.native.core.fail(index, &ticket);
             return Err(error.into());
         }
-        if let Err(error) = state
-            .native
-            .bind_callback_request(index, self.message.as_ref())
+        if let Err(error) =
+            state
+                .native
+                .observe_session_request(index, self.message.as_ref(), at_head)
         {
             state.native.core.fail(index, &ticket);
             return Err(error.into());

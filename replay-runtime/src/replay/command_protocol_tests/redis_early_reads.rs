@@ -1,3 +1,5 @@
+mod publish_echo;
+
 use super::*;
 use anyhow::{Context, Result};
 use serde_json::json;

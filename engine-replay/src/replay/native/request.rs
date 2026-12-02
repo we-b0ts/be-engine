@@ -191,6 +191,7 @@ impl Inventory {
                 if let Some(source) = source {
                     self.observe_prepared_rules(std::mem::take(&mut source.observed_rules));
                     if let Some(packet) = source.packet.take()
+                        && !self.may_deliver_redis_echo(index)
                         && self.event_session
                         && storage.is_empty()
                         && packet
@@ -284,11 +285,19 @@ impl Inventory {
             && exchange.protocol.as_str() == "redis"
             && exchange.native.request().is_none()
         {
-            self.redis_rpc_bindings.translate_callback(
-                &exchange.native.endpoint,
-                encoder,
-                &mut rendered.values,
-            )?;
+            let echo = exchange.source.capture.as_ref().and_then(|capture| {
+                self.redis_publications
+                    .delivery(&exchange.native.endpoint, capture, encoder)
+            });
+            if let Some(payload) = echo {
+                rendered.values.insert("/payload".into(), payload);
+            } else {
+                self.redis_rpc_bindings.translate_callback(
+                    &exchange.native.endpoint,
+                    encoder,
+                    &mut rendered.values,
+                )?;
+            }
         }
         let response = encoder.output(&rendered.values)?;
         Ok(ResponsePlan {

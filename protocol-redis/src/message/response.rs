@@ -5,6 +5,7 @@ use redis_protocol::resp2::types::BytesFrame as Frame;
 pub struct ResponseMessage {
     frame: Frame,
     original: Bytes,
+    pub(crate) published_until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl ResponseMessage {
@@ -18,11 +19,20 @@ impl ResponseMessage {
         Ok(Self {
             frame,
             original: bytes,
+            published_until: None,
         })
+    }
+
+    pub(crate) fn published_to_subscribers(&self) -> bool {
+        matches!(self.frame, Frame::Integer(count) if count > 0)
     }
 }
 
 impl ProtocolMessage for ResponseMessage {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn position_kind(&self) -> &'static str {
         "redis.response"
     }

@@ -337,9 +337,20 @@ impl LoadedResponse {
 }
 
 impl Inventory {
+    pub(super) fn may_deliver_redis_echo(&self, index: usize) -> bool {
+        let exchange = &self.core.exchanges[index];
+        exchange.native.request().is_none()
+            && exchange.protocol.as_str() == "redis"
+            && exchange.source.capture.as_ref().is_some_and(|capture| {
+                self.redis_publications
+                    .covers(&exchange.native.endpoint, capture)
+            })
+    }
+
     pub(super) fn owns_stable_source(&self, index: usize, source: &StableSource) -> bool {
         self.event_session
             && index == source.index
+            && !self.may_deliver_redis_echo(index)
             && Arc::ptr_eq(&self.contracts, &source.contracts)
             && Arc::ptr_eq(
                 &self.core.exchanges[index].native.response,
