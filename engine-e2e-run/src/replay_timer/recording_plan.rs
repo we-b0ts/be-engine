@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -137,10 +138,7 @@ impl RecordingPlan {
         input: Option<&[u8]>,
     ) -> Result<(Self, Vec<u8>)> {
         check_id(id)?;
-        let path = root
-            .join(PLAN_ROOT)
-            .join(id)
-            .join("inferred.json");
+        let path = root.join(PLAN_ROOT).join(id).join("inferred.json");
         let mut plan = object(input)?;
         let policy = plan
             .get("reviewed_policy")
@@ -247,7 +245,10 @@ impl RecordingPlan {
             bytes.len() <= MAX_BYTES,
             "inferred recording timer plan is too large"
         );
-        fs::create_dir_all(self.path.parent().unwrap())?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(self.path.parent().unwrap())?;
         crate::store::atomic_write(&self.path, &bytes)
     }
 }
