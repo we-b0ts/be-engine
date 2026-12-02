@@ -26,11 +26,18 @@ pub(crate) struct SourceTimers {
 
 impl SourceTimers {
     pub(crate) fn gates(&self, event: SourceEvent) -> bool {
-        self.learned.contains_key(&event.sequence)
-            || self
-                .waiting
-                .first_key_value()
-                .is_some_and(|(&(deadline, _), _)| deadline <= event.offset_micros)
+        self.learned.contains_key(&event.sequence) || self.deadline_due(event.offset_micros)
+    }
+
+    pub(crate) fn gates_window(&self, from: u64, end: SourceEvent) -> bool {
+        self.deadline_due(end.offset_micros)
+            || self.learned.range(from..=end.sequence).next().is_some()
+    }
+
+    fn deadline_due(&self, offset: u64) -> bool {
+        self.waiting
+            .first_key_value()
+            .is_some_and(|(&(deadline, _), _)| deadline <= offset)
     }
 
     pub(super) fn stop(&mut self) {

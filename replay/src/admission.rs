@@ -218,10 +218,19 @@ impl Lifecycle {
         index: usize,
         status: &mut ReplayExchangeStatus,
         reply: crate::early_reply::EarlyReply,
-    ) -> anyhow::Result<ClaimTicket> {
-        anyhow::ensure!(status.is_available(), "early read is already claimed");
-        let sequence = self.sequence.claim_early_reply(reply)?;
-        Ok(self.register_claim(index, status, ClaimKind::Response, Some(sequence)))
+    ) -> anyhow::Result<Option<ClaimTicket>> {
+        if !status.is_available() {
+            return Ok(None);
+        }
+        let Some(sequence) = self.sequence.claim_early_reply(reply)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.register_claim(
+            index,
+            status,
+            ClaimKind::Response,
+            Some(sequence),
+        )))
     }
 
     fn register_claim(

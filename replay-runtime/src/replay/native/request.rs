@@ -338,7 +338,11 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         }
         let at_head = early.is_none();
         let ticket = match (early, self.session) {
-            (Some(claim), _) => state.native.core.claim_early_reply(claim)?,
+            (Some(claim), _) => state
+                .native
+                .core
+                .claim_early_reply(claim)?
+                .ok_or_else(missing)?,
             (None, Some(owner)) => state.native.core.claim_bound(index, owner)?,
             (None, None) => state.native.core.claim(index)?,
         };

@@ -163,7 +163,10 @@ impl SequenceScheduler {
         else {
             return Ok(None);
         };
-        if self.slot_status(dependency) != Some(plan.slot) {
+        // A Target timer can register after the immutable span was checked.
+        if self.slot_status(dependency) != Some(plan.slot)
+            || self.source_timers.gates_window(head.sequence, plan.receipt)
+        {
             return Ok(None);
         }
         if plan.head != head.sequence {

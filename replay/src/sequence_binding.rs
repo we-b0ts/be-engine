@@ -158,7 +158,7 @@ impl SequenceBinding {
     pub(crate) fn claim_early_reply(
         &self,
         reply: crate::early_reply::EarlyReply,
-    ) -> Result<SequenceClaim> {
+    ) -> Result<Option<SequenceClaim>> {
         let (run, _) = self
             .session_run()
             .context("early reply has no live Session")?;

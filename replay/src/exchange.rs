@@ -756,7 +756,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         self.claim(index)
     }
 
-    pub fn claim_early_reply(&mut self, claim: EarlyReplyClaim) -> Result<ClaimTicket> {
+    /// A concurrent frontier advance can invalidate the preview before admission.
+    /// In that case the request remains unclaimed and can be selected again.
+    pub fn claim_early_reply(&mut self, claim: EarlyReplyClaim) -> Result<Option<ClaimTicket>> {
         let exchange = &mut self.exchanges[claim.index];
         tracing::debug!(
             head = claim.reply.head,
