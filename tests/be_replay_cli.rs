@@ -7,6 +7,8 @@ use traffic_recording_store::writer::{JsonlBufferSettings, JsonlWriterPool, Ledg
 
 #[path = "be_replay_cli/delegation.rs"]
 mod delegation;
+#[path = "be_replay_cli/timer_corrections.rs"]
+mod timer_corrections;
 #[path = "be_replay_cli/worktrees.rs"]
 mod worktrees;
 use delegation::{assert_dispatch, bind_delivery, register_task};

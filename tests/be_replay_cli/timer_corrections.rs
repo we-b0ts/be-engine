@@ -1,0 +1,77 @@
+use super::*;
+
+#[tokio::test]
+async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_git_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    seal_events(&recording_dir(root)).await;
+    let attempt = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(attempt.clone(), 5);
+    let report = Path::new(attempt["report"].as_str().unwrap());
+    fs::create_dir_all(report.parent().unwrap()).unwrap();
+    fs::write(report.with_file_name("replay-timer-plan.json"), "{}").unwrap();
+    let observed =
+        json!({"site":"poll","stream":"main","occurrence":1,"consumed_through":0,"wake_at":3});
+    fs::write(
+        report.with_file_name("replay-report-inferred-timers.jsonl"),
+        format!("{observed}\n"),
+    )
+    .unwrap();
+    let dispatch = assignments(root);
+    assert_dispatch(&dispatch, "policy_review_required", "issue-analyst");
+    let task = &dispatch["action"]["details"]["task"];
+    let corrections = root.join(format!(
+        ".traffic-e2e/local/timer-plans/{RECORDING_ID}/reviewed.yaml"
+    ));
+    let mut review = json!({"task_id":task["task_id"],"agent_handle":"timer-analyst","timer_review":{
+        "recording_id":RECORDING_ID, "evidence":task["timer_review"]["evidence"],
+        "assessment":"The poll callback wakes at seq 3 in this attempt; the matching Source read starts at seq 5.",
+        "disposition":{"kind":"approved"},"corrections":[{"observed":observed,"wake_at":5}]}});
+    assert!(!plan(root, review.clone()).status.success());
+    register_task(root, &dispatch, "timer-analyst");
+    for (pointer, invalid) in [
+        ("/timer_review/recording_id", json!(OTHER_RECORDING_ID)),
+        ("/timer_review/evidence", json!("stale")),
+        ("/timer_review/corrections/0/observed/wake_at", json!(1)),
+        ("/timer_review/corrections/0/wake_at", json!(998)),
+    ] {
+        let mut wrong = review.clone();
+        *wrong.pointer_mut(pointer).unwrap() = invalid;
+        assert!(!plan(root, wrong).status.success());
+        assert!(!corrections.exists());
+    }
+    let git_state = git(root, &["status", "--porcelain"]);
+    let ready = successful(plan(root, review.clone()));
+    assert_eq!(
+        ready["action"]["details"]["reason"],
+        "reviewed_timer_corrections"
+    );
+    assert_eq!(ready["action"]["command"], json!(["run"]));
+    let saved = fs::read(&corrections).unwrap();
+    let config: Value = serde_yaml::from_slice(&saved).unwrap();
+    assert_eq!(config["learned"][0]["wake_at"], 5);
+    assert_eq!(git_state, git(root, &["status", "--porcelain"]));
+    let modified = fs::metadata(&corrections).unwrap().modified().unwrap();
+    assert_eq!(ready, successful(plan(root, review.clone())));
+    assert_eq!(
+        modified,
+        fs::metadata(&corrections).unwrap().modified().unwrap()
+    );
+    assert_eq!(ready["action"], assignments(root)["action"]);
+
+    // Restore the post-acceptance, pre-publication state on disk to exercise recovery.
+    let round_path = active_round_file(root);
+    let mut round: Value = serde_json::from_slice(&fs::read(&round_path).unwrap()).unwrap();
+    round["workflow"]["timer_review"]["delivery"]["publishing"] = json!(true);
+    fs::write(&round_path, serde_json::to_vec(&round).unwrap()).unwrap();
+    fs::remove_file(&corrections).unwrap();
+    assert_eq!(ready["action"], assignments(root)["action"]);
+    assert_eq!(saved, fs::read(&corrections).unwrap());
+    let next = run_attempt_with_invalid_source(root, &["run"]);
+    assert_ne!(attempt["attempt_id"], next["attempt_id"]);
+    assert!(!plan(root, review.take()).status.success());
+}

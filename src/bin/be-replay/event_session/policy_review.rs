@@ -581,6 +581,12 @@ pub(crate) struct PreparedReview {
 }
 
 impl PreparedReview {
+    pub(super) fn publication(&self) -> Option<super::timer_review::delivery::Document> {
+        self.yaml.as_ref().map(|yaml| {
+            super::timer_review::delivery::Document::new(self.original.as_deref(), yaml.clone())
+        })
+    }
+
     pub(crate) fn publish(self, root: &Path) -> Result<bool> {
         let path = ledger_path(root)?;
         ensure!(
@@ -628,7 +634,7 @@ fn read_inference(
     )
 }
 
-fn read_optional(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+pub(super) fn read_optional(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

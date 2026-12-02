@@ -1,4 +1,7 @@
 //! Review recording-scoped timer evidence with the first observable mismatch.
+mod corrections;
+pub(super) mod delivery;
+
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -30,6 +33,8 @@ pub(crate) struct Checkpoint {
     /// Retain the analyst's evidence even for an empty runtime journal.
     assessment: String,
     disposition: PolicyDisposition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) delivery: Option<delivery::Delivery>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +43,15 @@ pub(crate) struct Submission {
     evidence: String,
     assessment: String,
     disposition: PolicyDisposition,
+    recording_id: Option<String>,
+    #[serde(default)]
+    corrections: Vec<corrections::Correction>,
+}
+
+impl Submission {
+    pub(super) fn has_corrections(&self) -> bool {
+        !self.corrections.is_empty()
+    }
 }
 
 pub(super) struct Pending {
@@ -190,28 +204,23 @@ impl Pending {
         let prior = round.workflow.timer_review.as_ref();
         let prior_through = prior.map_or(0, |review| review.through_seq);
         let mismatched = !attempt.passed || attempt.events.first_deferred_sequence().is_some();
-        let extended = mismatched && through_seq > prior_through;
+        let recheck = mismatched
+            && prior.is_some_and(|review| {
+                review.through_seq == through_seq && review.corrected_previous_attempt(attempt)
+            });
+        let review_prefix = mismatched && (through_seq > prior_through || recheck);
         let configuration = attempt.timer_plan_fingerprint.clone();
         let changed_configuration =
             prior.is_some_and(|review| review.configuration != configuration);
-        ensure!(
-            Path::new(&round.recording_id)
-                .file_name()
-                .and_then(|n| n.to_str())
-                == Some(&round.recording_id),
-            "invalid recording ID"
-        );
-        let record_dir = root
-            .join(".traffic-e2e/local/timer-plans")
-            .join(&round.recording_id);
+        let record_dir = delivery::directory(root, &round.recording_id)?;
         let mut details = json!({
             "through_seq":through_seq, "previously_reviewed_through":prior_through,
             "frozen_plan":reports.join(FROZEN), "inferred_decisions":reports.join(JOURNAL),
-            "corrections_file":root.join(".traffic-e2e/timer-plans").join(format!("{}.yaml", round.recording_id)),
+            "recording_id":round.recording_id, "corrections_file":record_dir.join("reviewed.yaml"),
             "inferred_plan":record_dir.join("inferred.json"),
         });
         let known_digest = if live {
-            if !extended && !changed_configuration {
+            if !review_prefix && !changed_configuration {
                 return Ok(None);
             }
             None
@@ -233,9 +242,9 @@ impl Pending {
                 &cache_key,
                 prior,
                 journal.is_some(),
-                extended || changed_configuration,
+                review_prefix || changed_configuration,
             )?;
-            if delta.count == 0 && !extended && !changed_configuration {
+            if delta.count == 0 && !review_prefix && !changed_configuration {
                 return Ok(None);
             }
             details["new_decisions"] = json!(delta.count);
@@ -255,10 +264,7 @@ impl Pending {
         }))
     }
 
-    pub(super) fn prepare(
-        self,
-        submission: Submission,
-    ) -> Result<(Checkpoint, Option<PolicyFinding>)> {
+    fn validate_receipt(&self, submission: &Submission) -> Result<()> {
         ensure!(
             self.details["evidence"].as_str() == Some(submission.evidence.as_str()),
             "timer review evidence changed; inspect current status"
@@ -268,6 +274,14 @@ impl Pending {
                 && !submission.assessment.chars().any(char::is_control),
             "timer review needs a concise evidence-backed assessment"
         );
+        Ok(())
+    }
+
+    pub(super) fn prepare(
+        self,
+        submission: Submission,
+    ) -> Result<(Checkpoint, Option<PolicyFinding>)> {
+        self.validate_receipt(&submission)?;
         let finding = match submission.disposition {
             PolicyDisposition::Approved { .. } => None,
             _ => Some(PolicyFinding::new(
@@ -288,6 +302,7 @@ impl Pending {
                 configuration: self.configuration,
                 assessment: submission.assessment,
                 disposition: submission.disposition,
+                delivery: None,
             },
             finding,
         ))

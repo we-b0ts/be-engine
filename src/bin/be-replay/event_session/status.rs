@@ -76,6 +76,16 @@ pub(super) fn round_status(
     pretty: bool,
 ) -> Result<()> {
     let mut round = round;
+    if !needs_switch
+        && round
+            .workflow
+            .timer_review
+            .as_ref()
+            .is_some_and(|review| review.publishing())
+    {
+        let lock = repo.lock_round_for_update()?;
+        round = super::timer_review::delivery::finish(repo, &lock, require_round(repo)?)?;
+    }
     let recording = round_recording(repo, &round, None)?;
     let mut status = current_attempt(repo, &round, &recording)?;
     let mut configuration = if status.state == E2eEventSessionState::Running {
@@ -130,6 +140,22 @@ pub(super) fn attempt_action(
 
     let mut state_label = json!(state);
     let mismatch = attempt.and_then(mismatch_sequence);
+    if matches!(state, Failed | Passed)
+        && let Some(attempt) = attempt
+        && let Some(review) = &round.workflow.timer_review
+        && review.accepted_corrections(&repo.root, &round.recording_id, attempt)?
+    {
+        let output = json!({
+            "kind":"advance_required", "command":["run"],
+            "summary":"Verify the approved recording-local timer corrections in Replay.",
+            "details":{"reason":"reviewed_timer_corrections","target_commit":repo.head}
+        });
+        return Ok(AttemptAction {
+            state: state_label,
+            output,
+            task: None,
+        });
+    }
     let window_retry = if let (Failed, Some(failed), Some(_)) = (state, attempt, mismatch)
         && let Some(pending_gaps) = round
             .workflow

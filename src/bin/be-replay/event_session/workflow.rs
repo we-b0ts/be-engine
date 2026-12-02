@@ -24,6 +24,7 @@ use super::policy_review::PendingReview;
 use super::status::{
     attempt_action, configuration_action, mismatch_sequence, round_status, timer_review_sequence,
 };
+use super::timer_review::delivery as timer_delivery;
 
 pub(super) async fn replay(
     root: &Path,
@@ -55,6 +56,15 @@ pub(super) async fn replay(
         round.validate_run_key(run_key.as_deref())?;
         round
     };
+    if round
+        .workflow
+        .timer_review
+        .as_ref()
+        .is_some_and(|review| review.publishing())
+    {
+        round = timer_delivery::finish(&repo, &lock, round)?;
+        require_committed_configuration(&repo.root)?;
+    }
     let recording = round_recording(&repo, &round, id)?;
     let current = current_attempt(&repo, &round, &recording)?;
     round = sync_round(&repo, &lock, round, &recording, &current)?;
@@ -84,8 +94,11 @@ pub(super) async fn replay(
         .as_ref()
         .and_then(|attempt| round.workflow.candidate_commit(attempt))
     {
+        let verified_config_only = action.output["details"]["reason"]
+            == "reviewed_timer_corrections"
+            && execution_identity::configuration_only_between(&repo.root, candidate, &repo.head)?;
         ensure!(
-            candidate == repo.head,
+            candidate == repo.head || verified_config_only,
             "restore the registered Target candidate {candidate}"
         );
     }
@@ -139,13 +152,30 @@ pub(super) fn plan(
     max_implementers: Option<usize>,
     pretty: bool,
 ) -> Result<()> {
-    let plan: Plan = serde_json::from_slice(&fs::read(path)?).context("parse Replay plan")?;
+    let raw = fs::read(path)?;
+    let plan: Plan = serde_json::from_slice(&raw).context("parse Replay plan")?;
+    let receipt = plan
+        .timer_review
+        .as_ref()
+        .filter(|review| review.has_corrections())
+        .map(|_| timer_delivery::receipt_digest(&raw))
+        .transpose()?;
     let repo = Repository::load(root)?;
     let lock = repo.lock_round_for_update()?;
-    require_committed_configuration(&repo.root)?;
     let mut round = require_round(&repo)?;
     let recording = round_recording(&repo, &round, id)?;
+    round = timer_delivery::finish(&repo, &lock, round)?;
     let current = current_attempt(&repo, &round, &recording)?;
+    if let Some(receipt) = &receipt
+        && round
+            .workflow
+            .timer_review
+            .as_ref()
+            .is_some_and(|review| review.received(current.attempt.as_ref(), receipt))
+    {
+        return print_action(&repo, &round, &recording, &current, pretty);
+    }
+    require_committed_configuration(&repo.root)?;
     update_round(&repo, &mut round, &recording, &current)?;
     let task = if plan.lookahead.is_some() {
         current.attempt.as_ref().and_then(|attempt| {
@@ -196,9 +226,20 @@ pub(super) fn plan(
             timer_review_sequence(attempt),
             false,
         )?;
+        let mut correction_delivery = false;
         let timer_finding = match (timers, plan.timer_review) {
-            (Some(timers), Some(submission)) => {
-                let (checkpoint, finding) = timers.prepare(submission)?;
+            (Some(mut timers), Some(submission)) => {
+                let delivery = timers.stage_corrections(
+                    &repo.root,
+                    &recording.id,
+                    attempt,
+                    &submission,
+                    receipt.as_deref(),
+                    reviewed.as_ref(),
+                )?;
+                correction_delivery = delivery.is_some();
+                let (mut checkpoint, finding) = timers.prepare(submission)?;
+                checkpoint.delivery = delivery;
                 round.workflow.timer_review = Some(checkpoint);
                 finding
             }
@@ -228,9 +269,14 @@ pub(super) fn plan(
         // Persist repair work before publishing reusable approvals.
         let round = repo.save_round(&lock, round)?;
         repo.check_checkout(&lock)?;
-        if let Some(reviewed) = reviewed {
-            reviewed.publish(&repo.root)?;
-        }
+        let round = if correction_delivery {
+            timer_delivery::finish(&repo, &lock, round)?
+        } else {
+            if let Some(reviewed) = reviewed {
+                reviewed.publish(&repo.root)?;
+            }
+            round
+        };
         return print_action(&repo, &round, &recording, &current, pretty);
     }
     let catalog = match (plan.apis, plan.ownership, plan.lookahead) {

@@ -332,6 +332,33 @@ sequences. The engine remembers the analyst's decisions for this recording.
 Include a `policy_review` object only when the task also has pending value
 indices. [Timer analysis](issue-analyst.md#review-automatically-inferred-strategies)
 
+For a timing correction, include the task's `recording_id` and a
+`corrections` array inside `timer_review`. The following example moves an
+observed wake to the Source sequence that triggered the matching read.
+
+```json
+{
+  "recording_id": "recording-id-from-status",
+  "evidence": "timer-evidence-digest-from-status",
+  "assessment": "The Source read starts at seq 45. The Target polling timer woke at seq 42 before its recorded predecessor completed.",
+  "disposition": {"kind":"approved"},
+  "corrections": [{
+    "observed": {"site":"poll","stream":"refresh","occurrence":1,"consumed_through":0,"wake_at":42},
+    "wake_at": 45
+  }]
+}
+```
+
+Keep the complete observed row from the current attempt's
+`frozen_plan.learned` or `inferred_decisions`. Use one new `wake_at` or a
+`cancelled` object with Source `after_seq` and/or `before_seq` bounds.
+The engine verifies each anchor against the selected recording and merges
+the approved occurrences into
+`.traffic-e2e/local/timer-plans/<recording-id>/reviewed.yaml`. Follow the
+returned run action. Resubmitting the same receipt for the same attempt
+returns its current action. Unchanged approvals leave the plan untouched.
+Target implementation repairs follow the normal commit and candidate flow.
+
 After the attempt finalizes, refresh `status` and submit the findings with
 `be-replay plan --findings FILE`. If the evidence changes during
 finalization, have the analyst confirm the entries in the finalized file.

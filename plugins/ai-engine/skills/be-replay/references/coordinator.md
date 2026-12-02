@@ -76,9 +76,11 @@ incomplete artifacts to the responsible role for correction. For an API
 grouping delivery, the engine writes the catalog and requests its commit
 before implementation dispatch. For a strategy review delivery, commit any
 updates to `.traffic-e2e/policy-reviewed.yaml` at the configuration commit
-action. If the timer assessment identifies missing instrumentation or an incorrect
-wake boundary, assign the Target code or recording-specific timer correction to the
-owning implementer and verify the committed candidate in Replay. Use `handoff.policy_findings` to track defects and
+action. For an incorrect optimistic timer boundary, submit the analyst's
+`timer_review.corrections` with the same `plan --findings` receipt. The
+engine writes the recording-local reviewed plan and returns `advance_required`
+for Replay. Missing Target instrumentation goes to the owning implementer for
+a code change, commit, and Replay. Use `handoff.policy_findings` to track defects and
 `handoff.policy_findings.items` in `status --with-assignments` for their
 evidence and IDs. Send every decision
 to the assigned API or job implementer alongside existing work. For

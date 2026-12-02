@@ -79,10 +79,15 @@ or a library timeout that bypassed `brz-replay`. An empty journal still needs
 this check. Refer to Source/Target paths and the relevant sequence in your
 assessment. Use the same review delivery for timer evidence and value decisions.
 
-Approve a consistent plan. Use `target_defect` with an owner for an omitted
-SDK registration or a recording-specific correction. The implementer commits
-the Target change or the correction in `corrections_file` and verifies the
-new candidate. `inferred_plan` is the engine's recording-local cache.
+Approve a consistent plan. For an incorrect inferred boundary, return the
+recording ID and `corrections` in the approval. Copy each `observed` row from
+the current frozen plan or decision journal, specify its corrected Source
+`wake_at` or `cancelled` bounds, and cite the supporting Source sequences
+in the assessment. The engine verifies and publishes the approved rows to
+`corrections_file`. The next Replay uses this recording-local plan.
+Use `target_defect` with an owner for an omitted SDK registration. The
+implementer commits the code repair and verifies the new candidate.
+`inferred_plan` is the engine's automatically learned recording-local cache.
 Use `engine_gap` for evidence of an engine defect when the Target registered
 the wait and the engine handled its boundary incorrectly.
 
