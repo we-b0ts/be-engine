@@ -1,7 +1,7 @@
 //! Bounded lookup of primary request locations without reading response payloads.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io::{BufRead, BufReader},
     ops::RangeInclusive,
     path::Path,
@@ -31,32 +31,44 @@ pub struct PrimaryRoute {
     pub path: String,
 }
 
-/// Read completion offsets for request-scoped timers without opening HTTP bodies.
+/// Read each request-scoped timer's lower bound without opening HTTP bodies.
+/// Requests still open at Source Stop are bounded by Stop itself.
 pub fn primary_completion_offsets(root: &Path) -> Result<BTreeMap<u64, u64>> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
         manifest.capture_complete,
         "Source session capture is incomplete"
     );
-    let mut input = BufReader::with_capacity(
+    read_completion_offsets(BufReader::with_capacity(
         64 * 1024,
         session_integrity::events_with(&root, &manifest, recording::ReadPurpose::Replay)?,
-    );
+    ))
+}
+
+fn read_completion_offsets(mut input: impl BufRead) -> Result<BTreeMap<u64, u64>> {
     let mut completions = BTreeMap::new();
+    let mut open = HashSet::new();
     let mut row = Vec::new();
     while input.read_until(b'\n', &mut row)? != 0 {
         let (sequence, offset, kind, fields) = parse_prefix(&row)?;
         match primary_kind(kind) {
-            Some(PrimaryEventKind::Stop) => break,
+            Some(PrimaryEventKind::PrimaryRequest) => {
+                open.insert(sequence);
+            }
+            Some(PrimaryEventKind::Stop) => {
+                completions.extend(open.into_iter().map(|request| (request, offset)));
+                break;
+            }
             Some(PrimaryEventKind::PrimaryCancel | PrimaryEventKind::PrimaryResponseEnd) => {
                 let request = super::linked_request_sequence(
                     fields.split(|&b| b == b'\t').next().unwrap_or_default(),
                     sequence,
                 )?;
                 ensure!(
-                    completions.insert(request, offset).is_none(),
-                    "duplicate completion of primary request {request}"
+                    open.remove(&request),
+                    "completion at {sequence} has no open primary request {request}"
                 );
+                completions.insert(request, offset);
             }
             _ => {}
         }
@@ -141,4 +153,31 @@ pub(super) fn read_primary_route(
         method: request.method,
         path: uri.path().to_owned(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_open_requests_receive_the_stop_offset() -> Result<()> {
+        let rows = "1\t0\tsource_start\n\
+                    2\t1\tprimary_request\n\
+                    3\t1\tprimary_request\n\
+                    4\t2\tprimary_response_end\t2\n\
+                    5\t3\tprimary_request\n\
+                    6\t4\tprimary_cancel\t5\n\
+                    7\t5\tprimary_request\n";
+        assert_eq!(
+            read_completion_offsets(rows.as_bytes())?,
+            [(2, 2), (5, 4)].into()
+        );
+        let stopped =
+            format!("{rows}8\t9\tstop\n9\t10\tprimary_response_end\t3\n10\t11\tprimary_request\n");
+        assert_eq!(
+            read_completion_offsets(stopped.as_bytes())?,
+            [(2, 2), (3, 9), (5, 4), (7, 9)].into()
+        );
+        Ok(())
+    }
 }

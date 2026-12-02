@@ -101,12 +101,18 @@ impl Timers {
                 registration.site
             )
         })?;
-        let completed = policy.primary_completions.get(&stream).with_context(|| {
-            format!("missing primary completion for reviewed timer stream {stream}")
+        let boundary = policy.primary_completions.get(&stream).with_context(|| {
+            format!(
+                "timer site {:?} stream {stream} has no Source primary completion or request open at Stop",
+                registration.site
+            )
         })?;
         // Multiple events can share a microsecond. A strictly later Source time
-        // ensures the completion itself has been delivered before this wake.
-        Ok(adjusted.max(completed.saturating_add(1).saturating_sub(registered_at)))
+        // lets completion commit before the wake, or Stop release an open wait.
+        let after = boundary
+            .checked_add(1)
+            .context("primary timer boundary exceeds the Source clock")?;
+        Ok(adjusted.max(after.saturating_sub(registered_at)))
     }
 }
 
@@ -131,10 +137,63 @@ mod tests {
         assert_eq!(timers.reviewed_delay(&request, 10_000, 2_000)?, 8_000);
         request.stream = "41".into();
         assert_eq!(timers.reviewed_delay(&request, 10_000, 2_000)?, 11_001);
+        request.stream = "42".into();
+        let error = timers.reviewed_delay(&request, 10_000, 2_000).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("stream 42 has no Source primary")
+        );
         request.stream = "unknown".into();
         assert!(timers.reviewed_delay(&request, 10_000, 2_000).is_err());
         request.site = "unreviewed".into();
         assert_eq!(timers.reviewed_delay(&request, 10_000, 2_000)?, 10_000);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reviewed_request_open_at_stop_is_released_without_a_wake() -> Result<()> {
+        use traffic_replay::{EventKind, SequenceRuntime, SourceEvent, StreamEvent};
+
+        let mut policy: ReviewedPolicy = serde_json::from_value(json!({
+            "version":1, "sites":{"expiry":{"not_before":"primary_completion"}}
+        }))?;
+        policy.primary_completions.insert(12, 5_000);
+        let mut timers = Timers::default();
+        timers.plan.reviewed_policy = Some(policy);
+        let request: Registration = serde_json::from_value(json!({
+            "version":1, "case_id":"session", "site":"expiry", "stream":"12",
+            "occurrence":1, "consumed_through":0, "delay_micros":1
+        }))?;
+        let runtime = SequenceRuntime::streaming_session(Some(std::time::Duration::ZERO), []);
+        let event = |sequence, offset_micros, kind| StreamEvent {
+            source: SourceEvent {
+                sequence,
+                offset_micros,
+                dependency_sequence: 0,
+                kind,
+            },
+            receipt_start: None,
+        };
+        runtime.push_stream(
+            vec![
+                event(12, 100, EventKind::PrimaryRequest),
+                event(17, 5_000, EventKind::SessionStop),
+                event(19, 5_000, EventKind::SessionSourceExit),
+            ],
+            true,
+        )?;
+        runtime.commit_driver(12)?;
+        let mut timer = runtime
+            .register_source_timer(timers.allows_stall_wake("expiry"), |offset| {
+                timers.reviewed_delay(&request, 1, offset)
+            })?
+            .context("expected a registered timer")?;
+        assert!(!runtime.source_timer_due(17));
+        runtime.commit_driver(17)?;
+        assert!(timer.reached().await.is_none());
+        runtime.commit_driver(19)?;
+        assert!(runtime.complete());
         Ok(())
     }
 }
