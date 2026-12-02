@@ -58,6 +58,8 @@ pub(super) struct Workflow {
     task_registration: Option<Registration>,
     #[serde(skip_serializing_if = "PolicyFindings::is_empty")]
     policy_findings: PolicyFindings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) timer_review: Option<crate::event_session::timer_review::Checkpoint>,
 }
 
 impl Default for Workflow {
@@ -72,6 +74,7 @@ impl Default for Workflow {
             rule_plans: RulePlans::default(),
             task_registration: None,
             policy_findings: PolicyFindings::default(),
+            timer_review: None,
         }
     }
 }
@@ -127,6 +130,7 @@ pub(super) struct Plan {
     pub apis: Option<Vec<ApiGrouping>>,
     pub ownership: Option<Ownership>,
     pub lookahead: Option<Vec<WindowFinding>>,
+    pub timer_review: Option<crate::event_session::timer_review::Submission>,
     pub policy_review: Option<crate::event_session::policy_review::ReviewSubmission>,
 }
 

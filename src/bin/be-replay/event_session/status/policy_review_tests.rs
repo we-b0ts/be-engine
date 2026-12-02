@@ -484,3 +484,6 @@ fn outgoing_http_repairs_dispatch_and_keep_the_first_owner_when_response_repairs
     assert_eq!(details["response_repairs"]["count"], 1);
     assert_eq!(failed.task.unwrap().id(), running.task.unwrap().id());
 }
+
+#[path = "timer_review_tests.rs"]
+mod timer_review_tests;

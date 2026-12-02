@@ -21,7 +21,9 @@ use crate::{
 };
 
 use super::policy_review::PendingReview;
-use super::status::{attempt_action, configuration_action, mismatch_sequence, round_status};
+use super::status::{
+    attempt_action, configuration_action, mismatch_sequence, round_status, timer_review_sequence,
+};
 
 pub(super) async fn replay(
     root: &Path,
@@ -163,7 +165,7 @@ pub(super) fn plan(
     if let Some(max_implementers) = max_implementers {
         round.workflow.set_max_implementers(max_implementers)?;
     }
-    if let Some(submission) = plan.policy_review {
+    if plan.policy_review.is_some() || plan.timer_review.is_some() {
         ensure!(
             task.is_policy_review() && plan.apis.is_none() && plan.lookahead.is_none(),
             "policy review belongs to the current analysis task"
@@ -181,9 +183,28 @@ pub(super) fn plan(
             .context("policy review has no Replay attempt")?;
         let pending = PendingReview::load(&repo.root, attempt, false, |key| {
             round.workflow.policy_decided(key)
-        })?
-        .context("no new automatic strategies remain to review")?;
-        let mut reviewed = pending.prepare(&submission)?;
+        })?;
+        let mut reviewed = match (pending, plan.policy_review) {
+            (Some(pending), Some(submission)) => Some(pending.prepare(&submission)?),
+            (None, None) => None,
+            _ => anyhow::bail!("supply policy_review for the current pending value strategies"),
+        };
+        let timers = super::timer_review::Pending::load(
+            &repo.root,
+            &round,
+            attempt,
+            timer_review_sequence(attempt),
+            false,
+        )?;
+        let timer_finding = match (timers, plan.timer_review) {
+            (Some(timers), Some(submission)) => {
+                let (checkpoint, finding) = timers.prepare(submission)?;
+                round.workflow.timer_review = Some(checkpoint);
+                finding
+            }
+            (None, None) => None,
+            _ => anyhow::bail!("supply timer_review for the current pending timer evidence"),
+        };
         if let Some(mut owner) = plan.ownership {
             ensure!(
                 round.ungrouped_apis() == 0 && failed_sequence(&current) == Some(owner.seq),
@@ -196,13 +217,20 @@ pub(super) fn plan(
             &repo.root,
             &repo.head,
             attempt,
-            std::mem::take(&mut reviewed.findings),
+            reviewed
+                .as_mut()
+                .into_iter()
+                .flat_map(|v| std::mem::take(&mut v.findings))
+                .chain(timer_finding)
+                .collect(),
         )?;
         repo.reserve_worktrees(&lock, &mut round)?;
         // Persist repair work before publishing reusable approvals.
         let round = repo.save_round(&lock, round)?;
         repo.check_checkout(&lock)?;
-        reviewed.publish(&repo.root)?;
+        if let Some(reviewed) = reviewed {
+            reviewed.publish(&repo.root)?;
+        }
         return print_action(&repo, &round, &recording, &current, pretty);
     }
     let catalog = match (plan.apis, plan.ownership, plan.lookahead) {
@@ -230,6 +258,14 @@ pub(super) fn plan(
                         round.workflow.policy_decided(key)
                     })?
                     .is_none()
+                        && super::timer_review::Pending::load(
+                            &repo.root,
+                            &round,
+                            attempt,
+                            timer_review_sequence(attempt),
+                            false,
+                        )?
+                        .is_none()
                 }
                 _ => false,
             };

@@ -46,8 +46,9 @@ Use the Source revision from the recording handoff and the canonical Target's
 current commit. For `ownership_required`, pass the attempt, failed sequence,
 and any evidence references already available. For `lookahead_ownership_required`,
 pass the task identity and Source window. For `policy_review_required`, pass
-the attempt, inference evidence, pending indices, and the failed sequence
-when present. Dispatch as soon as `status` requests it so the analyst can
+the attempt, failed sequence, pending value indices and `timer_review` details
+when present. The same analyst can investigate timer coverage and event ownership
+in parallel with Replay finalization. A timer review can be the only pending item. Dispatch as soon as `status` requests it so the analyst can
 start while a failed attempt finalizes. For `integration_required`, use
 `status --with-assignments` to obtain every ready window fix and rule plan.
 Pass those commit and rule plan IDs, canonical base, current attempt, and
@@ -75,7 +76,9 @@ incomplete artifacts to the responsible role for correction. For an API
 grouping delivery, the engine writes the catalog and requests its commit
 before implementation dispatch. For a strategy review delivery, commit any
 updates to `.traffic-e2e/policy-reviewed.yaml` at the configuration commit
-action. Use `handoff.policy_findings` to track defects and
+action. If the timer assessment identifies missing instrumentation or an incorrect
+wake boundary, assign the Target code or recording-specific timer correction to the
+owning implementer and verify the committed candidate in Replay. Use `handoff.policy_findings` to track defects and
 `handoff.policy_findings.items` in `status --with-assignments` for their
 evidence and IDs. Send every decision
 to the assigned API or job implementer alongside existing work. For

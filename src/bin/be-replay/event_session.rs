@@ -4,10 +4,12 @@ use anyhow::Result;
 use clap::Subcommand;
 use traffic_e2e::session;
 
+mod evidence;
 pub(super) mod policy_review;
 mod rule;
 mod status;
 mod target;
+pub(crate) mod timer_review;
 mod workflow;
 
 #[derive(Debug, Subcommand)]

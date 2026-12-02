@@ -179,11 +179,19 @@ pub(super) fn attempt_action(
             let review = PendingReview::load(&repo.root, attempt, state == Running, |key| {
                 round.workflow.policy_decided(key)
             })?;
+            let timers = super::timer_review::Pending::load(
+                &repo.root,
+                round,
+                attempt,
+                timer_review_sequence(attempt),
+                state == Running,
+            )?;
             let response_repairs = attempt.events.deferred_findings.as_ref();
             let http_header_repairs = attempt.events.deferred_http_header_findings.as_ref();
             let ownership_required = round.ungrouped_apis() == 0
                 && seq.is_some_and(|seq| round.workflow.failure_owner(seq).is_none());
             if review.is_some()
+                || timers.is_some()
                 || ownership_required
                     && (response_repairs.is_some() || http_header_repairs.is_some())
             {
@@ -199,6 +207,9 @@ pub(super) fn attempt_action(
                     details["pending_count"] = json!(review.count());
                     details["pending_indices"] = json!(review.indices());
                     details["truncated"] = json!(review.truncated());
+                }
+                if let Some(timers) = timers {
+                    details["timer_review"] = timers.details;
                 }
                 if let Some(repair) = response_repairs {
                     details["response_repairs"] = json!(repair);
@@ -659,6 +670,20 @@ struct Expected<'a> {
     kind: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dependency_sequence: Option<u64>,
+}
+
+pub(super) fn timer_review_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {
+    if is_engine_failure(attempt) {
+        return None;
+    }
+    mismatch(attempt)
+        .map(|(_, seq)| seq)
+        .or_else(|| attempt.events.first_deferred_sequence())
+        .or_else(|| {
+            (attempt.passed && attempt.events.complete)
+                .then_some(attempt.events.last_sequence)
+                .flatten()
+        })
 }
 
 pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {

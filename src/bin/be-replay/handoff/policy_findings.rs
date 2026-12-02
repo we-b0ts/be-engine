@@ -15,7 +15,7 @@ use traffic_e2e::{
 };
 
 use super::{Fix, Ownership, WorkItem, Workflow, is_ancestor, validate_scope};
-use crate::event_session::policy_review::ReviewTrace;
+use crate::event_session::{policy_review::ReviewTrace, timer_review::FROZEN};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -59,9 +59,11 @@ struct Observation {
 }
 
 impl Observation {
-    fn new(attempt: &E2eEventSessionResult, seq: u64) -> Self {
+    fn new(attempt: &E2eEventSessionResult, seq: u64, timer: bool) -> Self {
         let finalized = policy_inference_path(&attempt.report);
-        let inference_file = if finalized.is_file() {
+        let inference_file = if timer {
+            attempt.report.with_file_name(FROZEN)
+        } else if finalized.is_file() {
             finalized
         } else {
             policy_inference_preview_path(&attempt.report)
@@ -109,6 +111,10 @@ impl PolicyFinding {
             engine_revision: None,
             observation: None,
         })
+    }
+
+    fn is_timer(&self) -> bool {
+        self.strategy["kind"] == "timer_plan"
     }
 
     fn is_pending_check(&self) -> bool {
@@ -282,7 +288,7 @@ impl Workflow {
                         .unwrap_or_else(|| build_info::ENGINE_FINGERPRINT.to_owned()),
                 );
             }
-            finding.observation = Some(Observation::new(attempt, finding.seq));
+            finding.observation = Some(Observation::new(attempt, finding.seq, finding.is_timer()));
             self.policy_findings.checked_findings.remove(&finding.id);
             self.policy_findings
                 .open
@@ -327,10 +333,21 @@ impl Workflow {
         if !self.policy_findings_need_check(attempt) {
             return Ok(false);
         }
-        let Some(trace) = ReviewTrace::finalized(root, attempt)? else {
+        let trace = ReviewTrace::finalized(root, attempt)?;
+        if trace.is_none()
+            && !self
+                .policy_findings
+                .open
+                .values()
+                .any(PolicyFinding::is_timer)
+        {
             return Ok(false);
-        };
-        let observed = trace.observations()?;
+        }
+        let observed = trace
+            .as_ref()
+            .map(ReviewTrace::observations)
+            .transpose()?
+            .unwrap_or_default();
         let mut verified = Vec::new();
         let mut reopen = Vec::new();
         let mut candidates = BTreeMap::new();
@@ -363,10 +380,27 @@ impl Workflow {
                         })
                 }
             };
-            if let Some(sample) = observed.get(id) {
-                finding.observation =
-                    Some(Observation::new(attempt, sample.unwrap_or(finding.seq)));
-                if reached && changed {
+            let timer = finding.is_timer();
+            let (sample, complete_evidence) = if timer {
+                // A timer repair is verified by crossing its original failure frontier.
+                let failed_at = attempt
+                    .events
+                    .failure
+                    .as_ref()
+                    .and_then(|failure| failure.pointer("/expected/sequence"))
+                    .and_then(Value::as_u64);
+                (failed_at.filter(|seq| *seq == finding.seq), true)
+            } else if let Some(trace) = &trace {
+                (
+                    observed.get(id).map(|s| s.unwrap_or(finding.seq)),
+                    !trace.truncated,
+                )
+            } else {
+                continue;
+            };
+            if let Some(seq) = sample {
+                finding.observation = Some(Observation::new(attempt, seq, timer));
+                if changed && (reached || timer) {
                     if matches!(finding.disposition, PolicyDisposition::TargetDefect { .. })
                         && let Some(owner) = &finding.owner
                     {
@@ -376,7 +410,7 @@ impl Workflow {
                         finding.engine_revision.clone_from(&attempt.engine_revision);
                     }
                 }
-            } else if reached && changed && !trace.truncated {
+            } else if reached && changed && complete_evidence {
                 verified.push(id.clone());
             }
         }

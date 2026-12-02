@@ -302,11 +302,35 @@ or hyphens.
 ### Review automatic strategies
 
 Dispatch `policy_review_required` at the first mismatch when Replay has new
-strategies to review, or when all events have matched. The task provides a
+strategies or timer evidence to review, or when all events have matched with new value strategies or timer decisions. For value strategies the task provides a
 local `inference_file`, its `evidence` digest, and `pending_indices` into
 the file's `entries` array. Only the supplied indices require a decision.
 When `ownership_required` is true, the same analyst can also return the
 failed event's ownership.
+
+If the task contains `timer_review`, return a sibling `timer_review` object in
+the same `--findings` receipt. Include its finalized evidence digest, an
+assessment referring to the actual code and sequence, and a disposition. This
+example routes a missing timer registration to its job owner.
+
+```json
+{
+  "task_id": "task-id-from-status",
+  "agent_handle": "registered-analyst",
+  "timer_review": {
+    "evidence": "timer-evidence-digest-from-status",
+    "assessment": "At seq 42 the Target polling loop uses a Tokio interval for the next recorded dependency read. Its site is absent from the frozen plan and the attempt journal.",
+    "disposition": {"kind": "target_defect", "scope": "job:cache-refresh", "group": "cache-refresh"}
+  }
+}
+```
+
+Use `{"kind":"approved"}` for a reviewed prefix whose I/O-relevant Target
+waits are covered. Review newly reached sequences and the entries in
+`changes_file`, including newly registered timers at previously reviewed
+sequences. The engine remembers the analyst's decisions for this recording.
+Include a `policy_review` object only when the task also has pending value
+indices. [Timer analysis](issue-analyst.md#review-automatically-inferred-strategies)
 
 After the attempt finalizes, refresh `status` and submit the findings with
 `be-replay plan --findings FILE`. If the evidence changes during

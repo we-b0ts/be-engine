@@ -42,7 +42,7 @@ with the group that owns the subsystem. [Ownership format](session-regression.md
 
 ## Review automatically inferred strategies
 
-For `policy_review_required`, read `inference_file` and review the zero-based
+When `policy_review_required` includes `inference_file`, read it and review the zero-based
 `pending_indices` in its `entries` array. Use each sample sequence to locate
 the Source value and available Target observations. Check whether the
 inferred time, signature, or ID comparison preserves the Source behavior.
@@ -70,6 +70,21 @@ sequences in the finding. When the task also
 requests ownership, include an `ownership` finding for its failed sequence.
 The coordinator submits the findings after Replay finalizes.
 [Strategy review receipt](session-regression.md#review-automatic-strategies)
+
+When the task includes `timer_review`, compare the attempt's frozen plan and
+new `changes_file` decisions against the Source sequence and Target code.
+Check the newly reached Source interval for timers whose wake or cancellation
+can change observable I/O, including a Target wait implemented with raw Tokio
+or a library timeout that bypassed `brz-replay`. An empty journal still needs
+this check. Refer to Source/Target paths and the relevant sequence in your
+assessment. Use the same review delivery for timer evidence and value decisions.
+
+Approve a consistent plan. Use `target_defect` with an owner for an omitted
+SDK registration or a recording-specific correction. The implementer commits
+the Target change or the correction in `corrections_file` and verifies the
+new candidate. `inferred_plan` is the engine's recording-local cache.
+Use `engine_gap` for evidence of an engine defect when the Target registered
+the wait and the engine handled its boundary incorrectly.
 
 When the task includes `response_repairs` or `http_header_repairs`, use the
 evidence files to locate optional-value and HTTP header differences. Find the

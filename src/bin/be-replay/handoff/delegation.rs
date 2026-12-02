@@ -187,6 +187,7 @@ impl Task {
                 task["requirement"] = if (task["response_repairs"].is_object()
                     || task["http_header_repairs"].is_object())
                     && task["pending_count"] == 0
+                    && task.get("timer_review").is_none()
                 {
                     json!("ownership_required")
                 } else {
