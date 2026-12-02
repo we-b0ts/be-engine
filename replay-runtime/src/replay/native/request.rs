@@ -398,11 +398,13 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         if at_head && let Some(position) = &self.fifo {
             position.matched_head(index);
         }
-        if ranked && selected.new_mappings > 0 {
+        if ranked {
             tracing::trace!(
-                head = index,
-                count = selected.new_mappings,
-                "admitted new request mappings"
+                protocol = self.protocol.as_str(),
+                source_seq = recorded_sequence,
+                target_observation_id = observation.observation_id.map(tracing::field::display),
+                new_mappings = selected.new_mappings,
+                "admitted dependency request"
             );
         }
         Ok(Matched {
