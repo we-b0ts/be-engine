@@ -533,6 +533,44 @@ async fn session_without_stop_verifies_each_explicit_exit_cancellation() {
 }
 
 #[tokio::test]
+async fn session_commit_rechecks_a_deadline_registered_while_waiting_for_cancellation() {
+    let mut fixture = Fixture::awaiting_cancellation().await;
+    let state = fixture.runtime.state.clone();
+    let mut receipts = state.lock().await.timers.receipts.subscribe();
+    let mut explicit = fixture.replace_client().await;
+    let request = serde_json::from_value(serde_json::json!({
+        "command": "session_commit", "sequence": 50
+    }))
+    .unwrap();
+    let mut commit = Box::pin(session::control(&request, state));
+    tokio::select! {
+        biased;
+        value = &mut commit => panic!("commit before cancellation: {value}"),
+        () = std::future::ready(()) => {}
+    }
+    fixture.register_delay("new_wait", 0, Some(10)).await;
+    assert_eq!(fixture.outcome().await, Outcome::Wake);
+    explicit.get_mut().shutdown().await.unwrap();
+    timeout(Duration::from_secs(2), receipts.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::select! {
+        biased;
+        value = &mut commit => panic!("commit before optimistic wait's receipt: {value}"),
+        () = std::future::ready(()) => {}
+    }
+    write_frame(fixture.client.get_mut(), &Completion::End)
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), commit).await.unwrap()["ok"],
+        true
+    );
+    assert!(fixture.sequence.complete());
+}
+
+#[tokio::test]
 async fn session_scope_abort_does_not_satisfy_target_cancellation() {
     let mut fixture = Fixture::awaiting_cancellation().await;
     let state = fixture.runtime.state.clone();

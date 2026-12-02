@@ -38,45 +38,40 @@ pub(in crate::replay) async fn settle_cancellation<'a, P: ReplayProtocolSet>(
     shared: &'a Mutex<RuntimeState<P>>,
     sequence: u64,
 ) -> Result<MutexGuard<'a, RuntimeState<P>>> {
-    // An SDK may register a deadline after session_wait authorized a driver
-    // event, while the driver is still doing I/O. Its actual commit must wait
-    // for the newly due timer just like a driver approaching the event afresh.
-    let session = state
-        .session_events
-        .as_ref()
-        .expect("timer checkpoint belongs to a Source session");
-    let runtime = session.runtime.clone();
-    if runtime.source_timer_due(sequence) {
-        let until = Instant::now() + session.no_progress_timeout;
-        let mut changes = runtime.subscribe();
-        while runtime.source_timer_due(sequence) {
+    let mut deadline = None;
+    loop {
+        let session = state
+            .session_events
+            .as_ref()
+            .expect("timer checkpoint belongs to a Source session");
+        // A wait can register while the driver is doing I/O after session_wait,
+        // or while we release the lock to settle another timer at this event.
+        if session.runtime.source_timer_due(sequence) {
+            let mut changes = session.runtime.subscribe();
+            if !session.runtime.source_timer_due(sequence) {
+                continue;
+            }
+            let until =
+                *deadline.get_or_insert_with(|| Instant::now() + session.no_progress_timeout);
             drop(state);
             timeout_at(until, changes.changed())
                 .await
                 .with_context(|| {
                     format!("optimistic timer delivery timed out at Source sequence {sequence}")
                 })??;
-            state = shared.lock().await;
+        } else if let Some(mut wait) = state
+            .timers
+            .awaiting_cancellation(sequence, state.admission_epoch)?
+        {
+            let until =
+                *deadline.get_or_insert_with(|| Instant::now() + session.no_progress_timeout);
+            drop(state);
+            timeout_at(until, wait.changed()).await.with_context(|| {
+                format!("Target timer cancellation timed out at Source sequence {sequence}")
+            })??;
+        } else {
+            return Ok(state);
         }
-    }
-    let mut deadline = None;
-    while let Some(mut wait) = state
-        .timers
-        .awaiting_cancellation(sequence, state.admission_epoch)?
-    {
-        let until = *deadline.get_or_insert_with(|| {
-            Instant::now()
-                + state
-                    .session_events
-                    .as_ref()
-                    .expect("timer checkpoint belongs to a Source session")
-                    .no_progress_timeout
-        });
-        drop(state);
-        timeout_at(until, wait.changed()).await.with_context(|| {
-            format!("Target timer cancellation timed out at Source sequence {sequence}")
-        })??;
         state = shared.lock().await;
     }
-    Ok(state)
 }
