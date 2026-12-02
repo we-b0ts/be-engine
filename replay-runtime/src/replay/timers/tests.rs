@@ -160,16 +160,17 @@ impl Fixture {
         checkpoints: Vec<serde_json::Value>,
         events: &[(u64, u64, EventKind)],
     ) -> Self {
-        Self::for_session_with_learned(checkpoints, vec![], events).await
+        Self::for_session_with_decisions(checkpoints, vec![], vec![], events).await
     }
-    async fn for_session_with_learned(
+    async fn for_session_with_decisions(
         checkpoints: Vec<serde_json::Value>,
         learned: Vec<serde_json::Value>,
+        inferred: Vec<serde_json::Value>,
         events: &[(u64, u64, EventKind)],
     ) -> Self {
         let mut fixture = Self::new().await;
         let config = ReplayTimerConfig {
-            plan_path: (!checkpoints.is_empty() || !learned.is_empty())
+            plan_path: (!checkpoints.is_empty() || !learned.is_empty() || !inferred.is_empty())
                 .then(|| fixture._dir.path().join("session-timers.json")),
             socket_path: fixture._dir.path().join("timers.sock"),
         };
@@ -183,7 +184,8 @@ impl Fixture {
             }
             tokio::fs::write(
                 path,
-                serde_json::json!({ "cases": cases, "learned": learned }).to_string(),
+                serde_json::json!({ "cases": cases, "learned": learned, "inferred": inferred })
+                    .to_string(),
             )
             .await
             .unwrap();
@@ -796,7 +798,7 @@ async fn pending_long_waits_allow_a_new_short_deadline_and_appear_only_on_nearby
         report["failure"]["optimistic_timer_wakes"][0]["stalled_request_micros"]
             .as_u64()
             .unwrap()
-            >= 19_990
+            >= 9_990
     );
     drop(long_waits);
 }

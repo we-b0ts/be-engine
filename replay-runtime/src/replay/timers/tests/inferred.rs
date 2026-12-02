@@ -65,7 +65,8 @@ async fn inferred_decision_log_records_confirmed_wakes_and_live_cancellations() 
         assert_eq!(
             *row,
             serde_json::json!({"site":"confirmed", "stream":"sse", "occurrence":1,
-            "consumed_through": index+1, "wake_at":20})
+            "consumed_through": index+1, "wake_at":20,
+            "wake_window":{"earliest_offset_micros":0,"latest_offset_micros":10021}})
         );
     }
     assert_eq!(

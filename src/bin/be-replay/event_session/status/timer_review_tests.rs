@@ -110,7 +110,8 @@ fn empty_timer_evidence_dispatches_at_mismatch_and_shares_the_value_review() -> 
 fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result<()> {
     let target = tempfile::tempdir()?;
     let (repo, mut round, attempt) = fixture(target.path(), false);
-    let initial = wake("refresh", 5);
+    let mut initial = wake("refresh", 5);
+    initial["wake_window"] = json!({"earliest_offset_micros":10,"latest_offset_micros":20});
     set_reports(&attempt, json!({}), std::slice::from_ref(&initial))?;
     let view = |round: &Round, attempt: &E2eEventSessionResult| {
         action(&repo, round, E2eEventSessionState::Failed, attempt).output["details"]["task"]["timer_review"].clone()
@@ -126,7 +127,7 @@ fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result
     )?;
 
     let mut new = retry(&attempt)?;
-    set_reports(&new, json!({"learned":[initial]}), &[])?;
+    set_reports(&new, json!({"inferred":[initial]}), &[])?;
     assert!(view(&round, &new).is_null());
     new.events.failure.as_mut().unwrap()["expected"]["sequence"] = json!(8);
     assert!(view(&round, &new).is_null());
@@ -134,7 +135,7 @@ fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result
     let added = wake("new-site", 5);
     set_reports(
         &new,
-        json!({"learned":[initial]}),
+        json!({"inferred":[initial]}),
         std::slice::from_ref(&added),
     )?;
     let new_view = view(&round, &new);
@@ -153,7 +154,7 @@ fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result
     let mut next = retry(&new)?;
     set_reports(
         &next,
-        json!({"learned":[initial, added]}),
+        json!({"inferred":[initial],"learned":[added]}),
         std::slice::from_ref(&revised),
     )?;
     let change = view(&round, &next);

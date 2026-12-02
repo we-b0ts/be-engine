@@ -13,9 +13,17 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     publish_mismatch(attempt.clone(), 5);
     let report = Path::new(attempt["report"].as_str().unwrap());
     fs::create_dir_all(report.parent().unwrap()).unwrap();
-    fs::write(report.with_file_name("replay-timer-plan.json"), "{}").unwrap();
     let observed =
         json!({"site":"poll","stream":"main","occurrence":1,"consumed_through":0,"wake_at":3});
+    let inferred = json!({
+        "site":"reconnect","stream":"main","occurrence":1,"consumed_through":0,"wake_at":5,
+        "wake_window":{"earliest_offset_micros":0,"latest_offset_micros":50_000}
+    });
+    fs::write(
+        report.with_file_name("replay-timer-plan.json"),
+        serde_json::to_vec(&json!({"inferred":[inferred]})).unwrap(),
+    )
+    .unwrap();
     fs::write(
         report.with_file_name("replay-report-inferred-timers.jsonl"),
         format!("{observed}\n"),
@@ -29,8 +37,9 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     ));
     let mut review = json!({"task_id":task["task_id"],"agent_handle":"timer-analyst","timer_review":{
         "recording_id":RECORDING_ID, "evidence":task["timer_review"]["evidence"],
-        "assessment":"The poll callback wakes at seq 3 in this attempt; the matching Source read starts at seq 5.",
-        "disposition":{"kind":"approved"},"corrections":[{"observed":observed,"wake_at":5}]}});
+        "assessment":"The Source read and reconnect both start at seq 5.",
+        "disposition":{"kind":"approved"},
+        "corrections":[{"observed":observed,"wake_at":5},{"observed":inferred,"wake_at":5}]}});
     assert!(!plan(root, review.clone()).status.success());
     register_task(root, &dispatch, "timer-analyst");
     for (pointer, invalid) in [
@@ -38,6 +47,10 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
         ("/timer_review/evidence", json!("stale")),
         ("/timer_review/corrections/0/observed/wake_at", json!(1)),
         ("/timer_review/corrections/0/wake_at", json!(998)),
+        (
+            "/timer_review/corrections/1/observed/wake_window/latest_offset_micros",
+            json!(60_000),
+        ),
     ] {
         let mut wrong = review.clone();
         *wrong.pointer_mut(pointer).unwrap() = invalid;
@@ -54,6 +67,10 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     let saved = fs::read(&corrections).unwrap();
     let config: Value = serde_yaml::from_slice(&saved).unwrap();
     assert_eq!(config["learned"][0]["wake_at"], 5);
+    assert_eq!(
+        config["learned"][1],
+        json!({"site":"reconnect","stream":"main","occurrence":1,"consumed_through":0,"wake_at":5}),
+    );
     assert_eq!(git_state, git(root, &["status", "--porcelain"]));
     let modified = fs::metadata(&corrections).unwrap().modified().unwrap();
     assert_eq!(ready, successful(plan(root, review.clone())));

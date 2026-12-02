@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::{
     Registration,
-    learned::{Index, Learned},
+    learned::{Action, Index, Learned},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,8 @@ pub(super) struct Plan {
     pub(super) reviewed_policy: Option<super::reviewed::ReviewedPolicy>,
     #[serde(default)]
     pub(super) learned: Learned,
+    #[serde(default, deserialize_with = "Learned::inferred")]
+    inferred: Learned,
     #[serde(skip)]
     case_indices: BTreeMap<String, Index<usize>>,
 }
@@ -163,6 +165,11 @@ impl Plan {
                         &checkpoint.stream,
                         checkpoint.occurrence,
                     );
+                    plan.inferred.remove(
+                        &checkpoint.site,
+                        &checkpoint.stream,
+                        checkpoint.occurrence,
+                    );
                 }
             }
         }
@@ -181,9 +188,16 @@ impl Plan {
         Some((index, &self.cases[&registration.case_id][index]))
     }
 
+    pub(super) fn session_action(&self, registration: &Registration) -> Result<Option<Action>> {
+        match self.learned.lookup(registration)? {
+            Some(action) => Ok(Some(action)),
+            None => self.inferred.lookup(registration),
+        }
+    }
+
     pub(super) fn validate_case(&self, case: &str, sequence: Option<&SequencePlan>) -> Result<()> {
         ensure!(
-            self.learned.is_empty(),
+            self.learned.is_empty() && self.inferred.is_empty(),
             "learned timer decisions require Session Replay"
         );
         for checkpoint in self.checkpoints(case) {
@@ -208,7 +222,11 @@ impl Plan {
         let stop = sequence
             .events()
             .find(|event| event.kind == EventKind::SessionStop);
-        for at in self.learned.wake_sequences() {
+        for at in self
+            .learned
+            .wake_sequences()
+            .chain(self.inferred.wake_sequences())
+        {
             ensure!(
                 stop.is_some_and(|event| event.sequence < at) || sequence.event(at).is_some(),
                 "learned timer has no Source event at {at}"
@@ -235,7 +253,11 @@ impl Plan {
             "session Replay timer plan must use the {scope:?} scope"
         );
         let mut anchors = BTreeMap::<_, Vec<_>>::new();
-        for at in self.learned.wake_sequences() {
+        for at in self
+            .learned
+            .wake_sequences()
+            .chain(self.inferred.wake_sequences())
+        {
             anchors
                 .entry(at)
                 .or_insert_with(|| vec![Anchor::LearnedAt(at)]);

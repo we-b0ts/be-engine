@@ -247,7 +247,9 @@ mod tests {
         drop(gate);
 
         let read = plan();
-        let wait = runtime.register_source_timer(false, |_| Ok(4))?.unwrap();
+        let wait = runtime
+            .register_source_timer(false, None, |_| Ok(4))?
+            .unwrap();
         assert!(runtime.claim_early_reply(read)?.is_none());
         drop(wait);
 

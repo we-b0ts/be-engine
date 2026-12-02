@@ -185,7 +185,7 @@ mod tests {
         )?;
         runtime.commit_driver(12)?;
         let mut timer = runtime
-            .register_source_timer(timers.allows_stall_wake("expiry"), |offset| {
+            .register_source_timer(timers.allows_stall_wake("expiry"), None, |offset| {
                 timers.reviewed_delay(&request, 1, offset)
             })?
             .context("expected a registered timer")?;

@@ -4,7 +4,7 @@ use std::{fs::File, io::Write, path::Path, sync::Arc};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use tokio::sync::{Mutex, watch};
-use traffic_replay::SequenceRuntime;
+use traffic_replay::{SequenceRuntime, SourceWakeWindow};
 
 use super::super::{ReplayProtocolSet, RuntimeState};
 use super::Registration;
@@ -28,6 +28,8 @@ struct Row<'a> {
     stream: &'a str,
     occurrence: u64,
     consumed_through: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wake_window: Option<SourceWakeWindow>,
     #[serde(flatten)]
     decision: Decision,
 }
@@ -59,12 +61,18 @@ impl Journal {
         Ok(Self(file.into_std().await))
     }
 
-    fn append(&mut self, registration: &Registration, decision: Decision) -> Result<()> {
+    fn append(
+        &mut self,
+        registration: &Registration,
+        decision: Decision,
+        wake_window: Option<SourceWakeWindow>,
+    ) -> Result<()> {
         let mut line = serde_json::to_vec(&Row {
             site: &registration.site,
             stream: &registration.stream,
             occurrence: registration.occurrence,
             consumed_through: registration.consumed_through,
+            wake_window,
             decision,
         })?;
         line.push(b'\n');
@@ -82,6 +90,7 @@ pub(super) async fn record<P: ReplayProtocolSet>(
     scope: &watch::Receiver<()>,
     request: &Registration,
     wake_at: Option<u64>,
+    wake_window: Option<SourceWakeWindow>,
 ) -> Result<()> {
     let mut state = state.lock().await;
     if state.finalized_at.is_some()
@@ -111,7 +120,7 @@ pub(super) async fn record<P: ReplayProtocolSet>(
             before_seq: progress.expected.map(|e| e.sequence),
         },
     };
-    if let Err(error) = journal.append(request, decision) {
+    if let Err(error) = journal.append(request, decision, wake_window) {
         session.fail_engine(None, &format!("write inferred timer evidence: {error:#}"));
         return Err(error);
     }

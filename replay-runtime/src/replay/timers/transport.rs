@@ -162,29 +162,42 @@ async fn serve_wait<P: ReplayProtocolSet>(
         );
         let epoch = state.admission_epoch;
         let lease = state.timers.register(&request, epoch, sequence.clone())?;
-        let learned = if lease.is_none() && state.session_events.is_some() {
-            state.timers.plan.learned.lookup(&request)?.map(|action| {
-                super::learned::Wait::new(
+        let action = if lease.is_none() && state.session_events.is_some() {
+            state.timers.plan.session_action(&request)?
+        } else {
+            None
+        };
+        let (learned, cached_window) = match action {
+            Some(super::learned::Action::InferredWake { window, .. })
+                if request.delay_micros.is_some() =>
+            {
+                (None, window)
+            }
+            Some(action) => (
+                Some(super::learned::Wait::new(
                     sequence.clone().expect("live timer sequence"),
                     state.timers.changed.subscribe(),
                     action,
-                )
-            })
-        } else {
-            None
+                )),
+                None,
+            ),
+            None => (None, None),
         };
         let optimistic = if lease.is_none()
             && learned.is_none()
             && let (Some(delay), Some(seq)) = (request.delay_micros, sequence)
         {
-            seq.register_source_timer(state.timers.allows_stall_wake(&request.site), |offset| {
-                state.timers.reviewed_delay(&request, delay, offset)
-            })?
+            seq.register_source_timer(
+                state.timers.allows_stall_wake(&request.site),
+                cached_window,
+                |offset| state.timers.reviewed_delay(&request, delay, offset),
+            )?
             .map(|timer| super::optimistic::Wait {
                 timer,
                 scope: state.timers.changed.subscribe(),
                 sequence: seq,
                 delay_micros: delay,
+                reused_window: cached_window.is_some(),
             })
         } else {
             None

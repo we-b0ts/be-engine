@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite};
 use tokio::sync::watch;
 use tokio::time::timeout;
-use traffic_replay::{LearnedTimerGate, SequenceRuntime};
+use traffic_replay::{LearnedTimerGate, SequenceRuntime, SourceWakeWindow};
 
 use super::{
     Registration,
@@ -63,13 +63,27 @@ struct Row {
     occurrence: u64,
     consumed_through: u64,
     wake_at: Option<u64>,
+    wake_window: Option<SourceWakeWindow>,
     cancelled: Option<Cancelled>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     WakeAt(u64),
+    InferredWake {
+        wake_at: u64,
+        window: Option<SourceWakeWindow>,
+    },
     AwaitCancellation,
+}
+
+impl Action {
+    fn wake_sequence(self) -> Option<u64> {
+        match self {
+            Self::WakeAt(seq) | Self::InferredWake { wake_at: seq, .. } => Some(seq),
+            Self::AwaitCancellation => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -81,15 +95,34 @@ pub(super) struct Learned {
 impl TryFrom<Vec<Row>> for Learned {
     type Error = anyhow::Error;
     fn try_from(rows: Vec<Row>) -> Result<Self> {
+        Self::from_rows(rows, false)
+    }
+}
+
+impl Learned {
+    pub(super) fn inferred<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        Self::from_rows(Vec::<Row>::deserialize(decoder)?, true).map_err(serde::de::Error::custom)
+    }
+
+    fn from_rows(rows: Vec<Row>, inferred: bool) -> Result<Self> {
         let mut learned = Self::default();
         for row in rows {
             ensure!(
                 valid_name(&row.site) && valid_name(&row.stream) && row.occurrence > 0,
                 "invalid learned Replay timer key"
             );
-            let action = match (row.wake_at, row.cancelled) {
-                (Some(seq), None) if seq > 0 => Action::WakeAt(seq),
-                (None, Some(bounds))
+            let action = match (row.wake_at, row.cancelled, row.wake_window) {
+                (Some(seq), None, window) if seq > 0 && inferred => {
+                    if let Some(window) = window {
+                        window.validate()?;
+                    }
+                    Action::InferredWake {
+                        wake_at: seq,
+                        window,
+                    }
+                }
+                (Some(seq), None, None) if seq > 0 => Action::WakeAt(seq),
+                (None, Some(bounds), None)
                     if bounds.after_seq != Some(0)
                         && bounds.before_seq != Some(0)
                         && bounds
@@ -116,9 +149,6 @@ impl TryFrom<Vec<Row>> for Learned {
         }
         Ok(learned)
     }
-}
-
-impl Learned {
     pub(super) fn remove(&mut self, site: &str, stream: &str, occurrence: u64) {
         if let Some(stream) = self
             .entries
@@ -136,10 +166,7 @@ impl Learned {
             .values()
             .flat_map(|streams| streams.values())
             .flat_map(|occurrences| occurrences.values())
-            .filter_map(|(_, action)| match action {
-                Action::WakeAt(seq) => Some(*seq),
-                Action::AwaitCancellation => None,
-            })
+            .filter_map(|(_, action)| action.wake_sequence())
     }
 
     pub(super) fn lookup(&self, request: &Registration) -> Result<Option<Action>> {
@@ -171,10 +198,9 @@ impl Wait {
         scope: watch::Receiver<()>,
         action: Action,
     ) -> Self {
-        let gate = match action {
-            Action::WakeAt(seq) => sequence.hold_learned_timer(seq),
-            Action::AwaitCancellation => None,
-        };
+        let gate = action
+            .wake_sequence()
+            .and_then(|at| sequence.hold_learned_timer(at));
         Self {
             sequence,
             scope,
@@ -189,10 +215,7 @@ impl Wait {
         read: &mut (impl AsyncBufRead + Unpin),
         write: &mut (impl AsyncWrite + Unpin),
     ) -> Result<()> {
-        let at = match self.action {
-            Action::WakeAt(seq) => seq,
-            Action::AwaitCancellation => u64::MAX,
-        };
+        let at = self.action.wake_sequence().unwrap_or(u64::MAX);
         tracing::debug!(site = %request.site, stream = %request.stream, occurrence = request.occurrence,
             learned = ?self.action, "reusing recorded timer decision");
         loop {

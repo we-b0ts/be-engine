@@ -69,6 +69,14 @@ struct Delta {
     known_digest: String,
 }
 
+#[derive(Deserialize)]
+struct FrozenPlan {
+    #[serde(default)]
+    learned: Vec<Value>,
+    #[serde(default)]
+    inferred: Vec<Value>,
+}
+
 fn digest(value: &impl Serialize) -> Result<String> {
     Ok(policy_evidence::digest(&serde_json::to_vec(value)?))
 }
@@ -141,17 +149,11 @@ fn index(
         }
         Ok(())
     };
-    let mut frozen: Value =
-        serde_json::from_reader(BufReader::new(File::open(reports.join(FROZEN))?))?;
-    let plan = frozen
-        .as_object_mut()
-        .context("invalid frozen timer plan")?;
-    if let Some(rows) = plan.remove("learned") {
-        for row in
-            serde_json::from_value::<Vec<Value>>(rows).context("invalid learned timer plan")?
-        {
-            observe(row)?;
-        }
+    let frozen: Value = serde_json::from_reader(BufReader::new(File::open(reports.join(FROZEN))?))?;
+    ensure!(frozen.is_object(), "invalid frozen timer plan");
+    let plan: FrozenPlan = serde_json::from_value(frozen).context("invalid frozen timer plan")?;
+    for row in plan.learned.into_iter().chain(plan.inferred) {
+        observe(row)?;
     }
     if has_journal {
         for line in BufReader::new(File::open(reports.join(JOURNAL))?).lines() {

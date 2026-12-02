@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::FrozenPlan;
 use crate::event_session::policy_review::read_optional;
 
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
@@ -46,7 +47,34 @@ struct Decision {
     cancelled: Option<Cancelled>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WakeWindow {
+    earliest_offset_micros: u64,
+    latest_offset_micros: u64,
+}
+
 impl Decision {
+    fn from_observed(raw: &Value) -> Result<Self> {
+        let mut row = raw.clone();
+        let window = row
+            .as_object_mut()
+            .and_then(|fields| fields.remove("wake_window"));
+        let decision: Self =
+            serde_json::from_value(row).context("invalid observed timer decision")?;
+        decision.validate()?;
+        if let Some(window) = window {
+            let window: WakeWindow =
+                serde_json::from_value(window).context("invalid observed timer wake window")?;
+            ensure!(
+                decision.wake_at.is_some()
+                    && window.earliest_offset_micros <= window.latest_offset_micros,
+                "invalid observed timer wake window"
+            );
+        }
+        Ok(decision)
+    }
+
     fn key(&self) -> Key {
         (self.site.clone(), self.stream.clone(), self.occurrence)
     }
@@ -118,19 +146,22 @@ pub(super) fn check_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct FrozenPlan {
-    #[serde(default)]
-    learned: Vec<Value>,
-}
-
-fn require_observed(frozen: &Path, journal: &Path, mut missing: HashSet<&Value>) -> Result<()> {
+fn require_observed<'a>(
+    frozen: &Path,
+    journal: &Path,
+    mut missing: HashSet<&'a Value>,
+) -> Result<HashSet<&'a Value>> {
     let raw = read_optional(frozen, MAX_PLAN_BYTES)?.context("missing frozen timer plan")?;
-    for row in serde_json::from_slice::<FrozenPlan>(&raw)?.learned {
+    let plan: FrozenPlan = serde_json::from_slice(&raw)?;
+    for row in plan.learned {
         missing.remove(&row);
     }
+    let mut inferred = HashSet::new();
+    for row in plan.inferred {
+        inferred.extend(missing.take(&row));
+    }
     if missing.is_empty() {
-        return Ok(());
+        return Ok(inferred);
     }
     // Source attempts can contain many completed timers. Stream only until the
     // requested observations are found, with bounded memory per journal row.
@@ -157,10 +188,9 @@ fn require_observed(frozen: &Path, journal: &Path, mut missing: HashSet<&Value>)
                     bytes.len() as u64 <= MAX_ROW_BYTES,
                     "oversized timer decision row"
                 );
-                missing.remove(
-                    &serde_json::from_slice::<Value>(&bytes)
-                        .context("read recorded timer decision")?,
-                );
+                let row: Value =
+                    serde_json::from_slice(&bytes).context("read recorded timer decision")?;
+                inferred.extend(missing.take(&row));
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -170,7 +200,7 @@ fn require_observed(frozen: &Path, journal: &Path, mut missing: HashSet<&Value>)
         missing.is_empty(),
         "timer correction must quote an exact decision from this attempt's frozen plan or journal"
     );
-    Ok(())
+    Ok(inferred)
 }
 
 pub(super) fn prepare(
@@ -199,14 +229,21 @@ pub(super) fn prepare(
         }
     }
 
+    let inferred = if corrections.is_empty() {
+        HashSet::new()
+    } else {
+        require_observed(
+            frozen,
+            journal,
+            corrections.iter().map(|row| &row.observed).collect(),
+        )?
+    };
     let mut proposed = BTreeSet::new();
     let mut anchors = BTreeSet::new();
     let mut rows = Vec::with_capacity(corrections.len());
     let mut changed = false;
     for correction in corrections {
-        let observed: Decision = serde_json::from_value(correction.observed.clone())
-            .context("invalid observed timer decision")?;
-        observed.validate()?;
+        let observed = Decision::from_observed(&correction.observed)?;
         let corrected = Decision {
             wake_at: correction.wake_at,
             cancelled: correction.cancelled.clone(),
@@ -233,18 +270,16 @@ pub(super) fn prepare(
             "the reviewed timer occurrence changed since this attempt"
         );
         rows.push(serde_json::to_value(&corrected)?);
-        if prior.unwrap_or(&observed) != &corrected {
+        let pins_inferred = prior.is_none()
+            && observed.wake_at.is_some()
+            && inferred.contains(&correction.observed);
+        if prior.unwrap_or(&observed) != &corrected || pins_inferred {
             overrides.insert(key, corrected);
             changed = true;
         }
     }
 
     if !corrections.is_empty() {
-        require_observed(
-            frozen,
-            journal,
-            corrections.iter().map(|row| &row.observed).collect(),
-        )?;
         verify(&anchors)?;
     }
     let yaml = if changed {
@@ -355,6 +390,34 @@ mod tests {
                 .is_none()
         );
         assert!(!files.plan.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn an_inferred_wake_can_be_pinned_at_its_observed_sequence() -> Result<()> {
+        let legacy = decision("a", 8);
+        let mut observed = decision("b", 9);
+        observed["wake_window"] = json!({"earliest_offset_micros":10,"latest_offset_micros":20});
+        let files = Files::new(&[], &[])?;
+        fs::write(
+            &files.frozen,
+            json!({"inferred":[legacy, observed]}).to_string(),
+        )?;
+        let patch = files.prepare(
+            json!([{"observed":legacy,"wake_at":8},{"observed":observed,"wake_at":9}]),
+            &[8, 9],
+        )?;
+        let exact = json!([legacy, decision("b", 9)]);
+        assert_eq!(json!(patch.rows), exact);
+        assert_eq!(
+            serde_yaml::from_str::<Value>(&patch.yaml.unwrap())?,
+            json!({"version":1,"learned":exact})
+        );
+        assert!(
+            files
+                .prepare(json!([{"observed":decision("b",9),"wake_at":9}]), &[9])
+                .is_err()
+        );
         Ok(())
     }
 

@@ -23,22 +23,23 @@ For Target API selection, cancellation and shared deadlines, see
 
 ## Session clock
 
-In a fast Session, Replay adds the remaining duration to the last committed
-Source event's time. It wakes the Target before matching the first event
-that reaches that deadline. Dropping a wait cancels it. Waking a timer alone
-never verifies a dependency. The report retains recent `optimistic_timer_wakes`
-with the registration sequence, duration, deadline and wake sequence. Use
-these when an observed mismatch could be caused by early or late work.
+In a fast Session, an inferred wait uses the Source events immediately before
+and after its SDK registration. Replay adds the remaining duration to both
+event times, then extends each end of the interval by 10 ms. When Replay
+advances normally, it wakes the Target at the predicted deadline, constrained
+to the interval. Dropping the wait cancels it. The report retains recent
+`optimistic_timer_wakes` with the registration sequence, duration, wake window
+and actual wake sequence.
 For the complete registration and wake timeline, enable
 `traffic_replay_runtime::replay::timers::optimistic=debug` in `RUST_LOG`
 for a diagnostic run.
-If a dependency request is waiting for the timer itself, the Source cursor
-can remain just short of the deadline. While the same dependency request
-stays pending, elapsed wall time can cover this difference. The report
-records that elapsed time as `stalled_request_micros`. Replay still requires
-the actual Target request and verifies it at the same sequence. A reviewed
-`not_before` boundary always requires the recorded event.
-An older SDK without a duration uses the Tokio deadline for unplanned waits.
+When Replay is waiting for a Target dependency request, an inferred timer can
+wake once the lower bound is reached. The clock starts from the current Source
+event and includes elapsed wall time while that request remains pending. The
+report records the elapsed part as `stalled_request_micros`. Replay verifies
+the actual Target request at the same sequence. A reviewed `not_before` boundary
+always requires the recorded event. Older SDKs supply a Tokio deadline for
+unplanned waits and can still reuse an existing recorded wake sequence.
 
 ## Reuse decisions for one recording
 
@@ -47,10 +48,11 @@ Managed Replay writes each newly observed timer decision to the private
 finalization it merges decisions from the verified prefix into
 `.traffic-e2e/local/timer-plans/<recording-id>/inferred.json`. A cancelled
 wait records the surrounding Source positions. Failed and uncommitted
-boundaries stay available as diagnostic evidence. A second run loads the
-saved decisions by site, stream and occurrence. Additional occurrences
-continue to use the Source clock. The recording epoch prevents reusing a plan
-if a different recording is installed under the same name.
+boundaries stay available as diagnostic evidence. A second run looks up the
+saved interval by site, stream and occurrence. For an older cached `wake_at`, the
+current registration supplies the interval and a verified wake upgrades the
+cache. Each new occurrence uses the Source clock. The recording epoch prevents
+reusing a plan if a different recording is installed under the same name.
 
 When the analyst finds an incorrect wake position, submit the observed row,
 its corrected sequence and a short explanation in the current policy review
@@ -72,8 +74,10 @@ learned:
 ```
 
 Each attempt saves its effective input as `replay-timer-plan.json` beside the
-report. Recording-specific corrections override cached decisions for the same
-wait. Reusable timing adjustments are configured per site as described below.
+report. Its `inferred` entries retain the observed `wake_at` and `wake_window`.
+Recording-specific corrections supply an exact sequence or cancellation boundary
+under `learned` and take precedence for that wait. Reusable timing adjustments
+are configured per site as described below.
 
 When the Target analyst establishes a repeatable timing difference, commit
 the correction to `.traffic-e2e/timer-policy.yaml`. A site can adjust the

@@ -106,7 +106,7 @@ pub(super) fn with_corrections(
             plan["cases"].as_object_mut().unwrap().remove("session");
         }
     }
-    let mut decisions = take_learned(&mut plan)?;
+    let mut decisions = take_rows(&mut plan, "learned")?;
     decisions.extend(overrides);
     plan["learned"] = json!(decisions.into_values().collect::<Vec<_>>());
     Ok(Some(serde_json::to_vec(&plan)?))
@@ -121,13 +121,21 @@ fn object(bytes: Option<&[u8]>) -> Result<Value> {
     Ok(plan)
 }
 
-fn take_learned(plan: &mut Value) -> Result<Entries> {
-    let rows = plan.as_object_mut().unwrap().remove("learned");
+fn take_rows(plan: &mut Value, field: &str) -> Result<Entries> {
+    let rows = plan.as_object_mut().unwrap().remove(field);
     index(
         rows.map(serde_json::from_value)
             .transpose()?
             .unwrap_or_default(),
     )
+}
+
+fn adds_wake_window(previous: &Value, next: &Value) -> bool {
+    previous["wake_at"].is_u64()
+        && previous["wake_window"].is_null()
+        && next["wake_at"].is_u64()
+        && next["wake_window"].is_object()
+        && previous["consumed_through"] == next["consumed_through"]
 }
 
 impl RecordingPlan {
@@ -156,11 +164,24 @@ impl RecordingPlan {
         } else {
             Entries::new()
         };
-        let explicit = take_learned(&mut plan)?;
-        if !entries.is_empty() || !explicit.is_empty() {
-            let mut effective: Entries = entries.clone();
-            effective.extend(explicit);
-            plan["learned"] = json!(effective.into_values().collect::<Vec<_>>());
+        let explicit = take_rows(&mut plan, "learned")?;
+        let mut inferred = entries.clone();
+        inferred.extend(take_rows(&mut plan, "inferred")?);
+        let checkpoints: BTreeSet<_> = plan
+            .pointer("/cases/session")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|step| key(step).ok())
+            .collect();
+        inferred.retain(|identity, _| {
+            !explicit.contains_key(identity) && !checkpoints.contains(identity)
+        });
+        if !inferred.is_empty() {
+            plan["inferred"] = json!(inferred.into_values().collect::<Vec<_>>());
+        }
+        if !explicit.is_empty() {
+            plan["learned"] = json!(explicit.into_values().collect::<Vec<_>>());
         }
         let frozen = serde_json::to_vec(&plan)?;
         ensure!(
@@ -212,7 +233,12 @@ impl RecordingPlan {
                 continue;
             }
             let k = key(&row)?;
-            if self.entries.contains_key(&k) || conflicts.contains(&k) {
+            if self
+                .entries
+                .get(&k)
+                .is_some_and(|previous| !adds_wake_window(previous, &row))
+                || conflicts.contains(&k)
+            {
                 continue;
             }
             if let Some(prev) = new.get(&k) {
@@ -261,6 +287,12 @@ mod tests {
         json!({"site":"poll","stream":"a","occurrence":n,"consumed_through":0,"wake_at":seq})
     }
 
+    fn wake_window(n: u64, seq: u64) -> Value {
+        let mut row = wake(n, seq);
+        row["wake_window"] = json!({"earliest_offset_micros":10,"latest_offset_micros":20});
+        row
+    }
+
     #[test]
     fn a_newly_instrumented_timer_extends_an_already_verified_prefix() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -279,7 +311,7 @@ mod tests {
 
         let (_, next) = RecordingPlan::load(root, "recording", epoch, None)?;
         assert_eq!(
-            serde_json::from_slice::<Value>(&next)?["learned"],
+            serde_json::from_slice::<Value>(&next)?["inferred"],
             json!([new, old])
         );
         Ok(())
@@ -299,7 +331,8 @@ mod tests {
         cache.update(root, Some(30), false)?;
         let (_, plan) = RecordingPlan::load(root, "one", epoch, None)?;
         let restored: Value = serde_json::from_slice(&plan)?;
-        assert_eq!(restored["learned"], json!([wake(1, 11)]));
+        assert_eq!(restored["inferred"], json!([wake(1, 11)]));
+        assert!(restored.get("learned").is_none());
         for (id, other) in [("two", epoch), ("one", Uuid::new_v4())] {
             let (_, bytes) = RecordingPlan::load(root, id, other, None)?;
             assert_eq!(serde_json::from_slice::<Value>(&bytes)?, json!({}));
@@ -311,11 +344,60 @@ mod tests {
             serde_yaml::to_string(&json!({"version":1,"learned":[wake(1,15)]}))?,
         )?;
         let old = json!({"cases":{"session":[{"site":"poll","stream":"a","occurrence":1,"consumed_through":0,"before_request":12}]}});
-        let inputs = with_corrections(root, "one", Some(serde_json::to_vec(&old)?))?;
+        let old_bytes = serde_json::to_vec(&old)?;
+        let (_, legacy) = RecordingPlan::load(root, "one", epoch, Some(&old_bytes))?;
+        assert_eq!(serde_json::from_slice::<Value>(&legacy)?, old);
+        let inputs = with_corrections(root, "one", Some(old_bytes))?;
         let (_, frozen) = RecordingPlan::load(root, "one", epoch, inputs.as_deref())?;
         let corrected: Value = serde_json::from_slice(&frozen)?;
         assert_eq!(corrected["learned"], json!([wake(1, 15)]));
         assert!(corrected.pointer("/cases/session").is_none());
+        assert!(corrected.get("inferred").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn verified_windows_upgrade_legacy_wakes_and_stay_stable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let epoch = Uuid::new_v4();
+        let journal = root.join(DECISIONS);
+        let record = |rows: &[Value]| -> Result<()> {
+            let lines: Vec<_> = rows.iter().map(Value::to_string).collect();
+            fs::write(&journal, lines.join("\n"))?;
+            Ok(())
+        };
+        let load = || RecordingPlan::load(root, "one", epoch, None);
+        let (cache, _) = load()?;
+        record(&[wake(1, 11), wake(2, 12), wake(3, 13), wake(4, 14)])?;
+        cache.update(root, Some(30), false)?;
+
+        let (cache, _) = load()?;
+        let mut shifted = wake_window(4, 16);
+        shifted["consumed_through"] = json!(1);
+        record(&[
+            wake_window(1, 15),
+            wake_window(2, 31),
+            wake_window(3, 16),
+            wake_window(3, 17),
+            shifted,
+        ])?;
+        cache.update(root, Some(30), false)?;
+
+        let (cache, frozen) = load()?;
+        let inferred = json!([wake_window(1, 15), wake(2, 12), wake(3, 13), wake(4, 14)]);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frozen)?["inferred"],
+            inferred
+        );
+
+        record(&[wake_window(1, 19)])?;
+        cache.update(root, Some(30), false)?;
+        let (_, frozen) = load()?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frozen)?["inferred"],
+            inferred
+        );
         Ok(())
     }
 }
