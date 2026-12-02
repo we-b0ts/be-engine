@@ -213,8 +213,8 @@ async fn session_driver_and_dependency_receipts_share_the_contiguous_frontier() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn fast_primary_dispatch_spacing_uses_the_last_ingress_even_across_other_events() {
-    use tokio::time::{Duration, Instant, advance};
+async fn fast_primary_dispatch_advances_without_spacing_between_ingress_events() {
+    use tokio::time::{Duration, Instant};
     let primary = |sequence, offset_micros| SourceEvent {
         offset_micros,
         ..event(sequence, 0, EventKind::PrimaryRequest)
@@ -233,26 +233,11 @@ async fn fast_primary_dispatch_spacing_uses_the_last_ingress_even_across_other_e
         [],
     );
     let start = Instant::now();
-    assert_eq!(runtime.driver_due(1), None);
-    runtime.commit_driver(1).unwrap();
-    advance(Duration::from_millis(2)).await;
-    runtime.commit_driver(2).unwrap();
-    assert_eq!(
-        runtime.driver_due(3),
-        Some(start + Duration::from_millis(3))
-    );
-    assert!(runtime.commit_driver(3).is_err());
-    advance(Duration::from_millis(1)).await;
-    runtime.commit_driver(3).unwrap();
-    assert_eq!(
-        runtime.driver_due(4),
-        Some(start + Duration::from_millis(8))
-    );
-    advance(Duration::from_millis(5)).await;
-    runtime.commit_driver(4).unwrap();
-    runtime.commit_driver(5).unwrap();
-    advance(Duration::from_millis(12)).await;
-    runtime.commit_driver(6).unwrap();
+    for sequence in 1..=6 {
+        assert_eq!(runtime.driver_due(sequence), None);
+        runtime.commit_driver(sequence).unwrap();
+    }
+    assert_eq!(Instant::now(), start);
     assert!(runtime.complete());
 }
 

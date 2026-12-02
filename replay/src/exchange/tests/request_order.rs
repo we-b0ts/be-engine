@@ -279,7 +279,7 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
 }
 
 #[test]
-fn a_new_mapping_previews_every_shape_posting_inside_ten_milliseconds() -> Result<()> {
+fn a_new_mapping_waits_for_a_later_match_verified_without_new_mappings() -> Result<()> {
     let mut inventory = ExchangeInventory::<PermissiveValues>::default();
     inventory.enable_streaming()?;
     let runtime = SequenceRuntime::streaming_session(None, []);
@@ -305,8 +305,8 @@ fn a_new_mapping_previews_every_shape_posting_inside_ten_milliseconds() -> Resul
         for (at, kind) in [(seq, EventKind::Request), (seq + 1, EventKind::ResponseEnd)] {
             let mut entry = event(at, seq, kind);
             entry.source.offset_micros = match i {
-                9 => 10_000,
-                10 => 10_001,
+                9 => 100_000,
+                10 => 100_001,
                 _ => i as u64 * 1_000,
             };
             stream.push(entry);
@@ -314,13 +314,14 @@ fn a_new_mapping_previews_every_shape_posting_inside_ten_milliseconds() -> Resul
     }
     inventory.seal();
     runtime.push_stream(stream, true)?;
-    for (target, known, prefer, comparisons) in [
-        ("head", false, false, 0),
-        ("first", true, false, 0),
-        ("first", false, true, 1),
-        ("eighth", false, true, 8),
-        ("ninth", false, true, 9),
-        ("outside", false, false, 9),
+    for (target, known, required_mappings, later, comparisons) in [
+        ("head", false, 0, None, 0),
+        ("first", true, 0, None, 0),
+        ("first", false, 0, Some(3), 1),
+        ("first", false, 1, None, 9),
+        ("eighth", false, 0, Some(17), 8),
+        ("ninth", false, 0, Some(19), 9),
+        ("outside", false, 0, None, 9),
     ] {
         let visits = std::cell::Cell::new(0);
         let selection = inventory.select_ranked_request(
@@ -339,15 +340,20 @@ fn a_new_mapping_previews_every_shape_posting_inside_ten_milliseconds() -> Resul
                 if e.index != 1 {
                     visits.set(visits.get() + 1);
                 }
-                Ok(if known { 0 } else { *compared })
+                Ok(if known {
+                    0
+                } else {
+                    *compared + required_mappings
+                })
             },
             |_, _| Ok(()),
         )?;
-        assert_eq!(
-            matches!(selection, Selection::PreferNearby(_)),
-            prefer,
-            "{target}"
-        );
+        let candidate = match selection {
+            Selection::PreferLater { later, .. } => Some(later),
+            Selection::Matched(_) => None,
+            _ => panic!("expected an eligible request for {target}"),
+        };
+        assert_eq!(candidate, later, "{target}");
         assert_eq!(visits.get(), comparisons, "{target}");
     }
     Ok(())

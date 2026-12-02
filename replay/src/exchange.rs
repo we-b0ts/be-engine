@@ -175,8 +175,11 @@ pub struct SelectedExchange<C = bool> {
 
 pub enum Selection<C = bool> {
     Matched(Box<SelectedExchange<C>>),
-    /// A provisional head match awaits a closer candidate or its bounded Source refill.
-    PreferNearby(Box<SelectedExchange<C>>),
+    /// A later Source request matches without the head's proposed identity mappings.
+    PreferLater {
+        current: Box<SelectedExchange<C>>,
+        later: usize,
+    },
     LaneBlocked {
         candidate: usize,
         blocker: usize,

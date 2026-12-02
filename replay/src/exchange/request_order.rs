@@ -1,8 +1,9 @@
 //! Keep optimistic comparisons from consuming a different concurrent request.
 use super::*;
 
-pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(5);
-const SOURCE_MATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(10);
+pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+const SOURCE_MATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
+const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(super) enum ExactRequestWindow {
@@ -32,38 +33,36 @@ pub(super) fn compare_request<R: RuleRuntime>(
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
-    /// Seek only the indexed shapes inside the inclusive Source time window.
-    pub(super) fn has_better_nearby_request(
+    /// Find a later eligible request that requires no new identity correspondences.
+    pub(super) fn preferred_later_request(
         &self,
         index: usize,
         forms: &RequestForms<'_>,
         context: &MatchContext<'_, R>,
-        current_cost: usize,
         clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
         cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
-    ) -> Result<bool> {
+    ) -> Result<Option<usize>> {
         let head = &self.exchanges[index];
         if context.session.is_some()
             || context.lane.is_some()
             || head.session_step.is_some()
             || !head.source.source.is_run_owned()
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(window) = self
             .lifecycle
             .sequence
             .request_window_end(index, SOURCE_MATCH_WINDOW)
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
-        let mut inspected = 0;
         for next in candidates
             .after(index)
             .take_while(|next| *next <= window.end)
+            .take(MAX_LATER_REQUEST_CANDIDATES)
         {
-            inspected += 1;
             let exchange = &self.exchanges[next];
             if exchange.session_step.is_some()
                 || exchange
@@ -92,26 +91,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             };
             let compared =
                 compare_request(exchange, prepared, form.message, context, clocks, true)?;
-            if R::passed(&compared)
-                && cost(exchange, &compared).is_ok_and(|other| other < current_cost)
-            {
-                tracing::debug!(
-                    head = index,
-                    candidate = next,
-                    inspected,
-                    "closer Source request"
-                );
-                return Ok(true);
+            if R::passed(&compared) && cost(exchange, &compared).is_ok_and(|cost| cost == 0) {
+                return Ok(Some(next));
             }
         }
-        let refilling = window.refilling;
-        tracing::trace!(
-            head = index,
-            inspected,
-            refilling,
-            "no closer published Source request"
-        );
-        Ok(refilling)
+        Ok(None)
     }
 
     pub(super) fn has_closer_concurrent_request(

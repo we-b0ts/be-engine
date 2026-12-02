@@ -25,7 +25,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
     request: &Request,
     observation: &admission::RequestAdmission,
     current: &SelectedExchange<Comparison>,
-    prefer_nearby: bool,
+    later: Option<usize>,
 ) -> Result<(), Rejected> {
     let Some(session) = &state.session_events else {
         return Ok(());
@@ -75,7 +75,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             },
         )? {
             // Wake the winner, and retry on cancellation even if no timer was armed.
-            pending.begin_arbitration(current.index, &session.runtime);
+            pending.begin_arbitration(current.index, later, &session.runtime);
             tracing::debug!(
                 head = current.index,
                 current_cost = current.new_mappings,
@@ -84,8 +84,8 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             return Err(waiting(None));
         }
     }
-    if prefer_nearby {
-        let until = pending.begin_arbitration(current.index, &session.runtime);
+    if let Some(later) = later {
+        let until = pending.begin_arbitration(current.index, Some(later), &session.runtime);
         if tokio::time::Instant::now() < until {
             return Err(waiting(Some(until)));
         }

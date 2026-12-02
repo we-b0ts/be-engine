@@ -119,18 +119,18 @@ async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Resu
 }
 
 #[tokio::test(start_paused = true)]
-async fn nine_milliseconds_of_source_time_can_collapse_to_one_target_scheduler_turn() -> Result<()>
-{
-    let (fixture, mut a, mut b) = publishes_with_gap(9_218, None).await?;
+async fn a_verified_later_match_waits_for_the_head_past_five_milliseconds() -> Result<()> {
+    let (fixture, mut a, mut b) = publishes_with_gap(40_000, None).await?;
     let start = Instant::now();
     let limit = start + Duration::from_secs(2);
     let state = &fixture.runtime.state;
     let mut early = Box::pin(execute(state, &mut b, limit));
     assert!(futures_util::poll!(&mut early).is_pending());
-    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::time::advance(Duration::from_millis(20)).await;
+    assert!(futures_util::poll!(&mut early).is_pending());
     let matched = execute(state, &mut a, limit).await?;
     assert_eq!(matched.index, 1);
-    assert_eq!(Instant::now() - start, Duration::from_millis(1));
+    assert_eq!(Instant::now() - start, Duration::from_millis(20));
     Ok(())
 }
 
@@ -147,15 +147,15 @@ async fn expiry_rechecks_parked_peers_and_cancellation_releases_the_original_mat
     };
     let mut early = Box::pin(execute(state, &mut b, start + Duration::from_secs(2)));
     assert!(futures_util::poll!(&mut early).is_pending());
-    for ms in 1..=5 {
-        tokio::time::advance(Duration::from_millis(1)).await;
+    for advance_ms in [1, 48, 1] {
+        tokio::time::advance(Duration::from_millis(advance_ms)).await;
         fixture.timeline.wake_requests();
-        assert!(futures_util::poll!(&mut early).is_pending(), "at {ms} ms");
+        assert!(futures_util::poll!(&mut early).is_pending());
     }
     drop(observed.pending.take());
     let matched = early.await?;
     assert_eq!(matched.index, 1);
-    assert_eq!(Instant::now() - start, Duration::from_millis(5));
+    assert_eq!(Instant::now() - start, Duration::from_millis(50));
     Ok(())
 }
 
@@ -170,6 +170,6 @@ async fn a_lone_candidate_retries_once_at_the_shared_deadline() -> Result<()> {
     )
     .await?;
     assert_eq!(matched.index, 1);
-    assert_eq!(Instant::now() - start, Duration::from_millis(5));
+    assert_eq!(Instant::now() - start, Duration::from_millis(50));
     Ok(())
 }

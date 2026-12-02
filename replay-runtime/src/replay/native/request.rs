@@ -222,12 +222,12 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let (mut selected, early) = match selected {
             Selection::Matched(selected) => {
                 if ranked && selected.new_mappings > 0 {
-                    arbitration::admit(state, self, observation, &selected, false)?;
+                    arbitration::admit(state, self, observation, &selected, None)?;
                 }
                 (*selected, None)
             }
-            Selection::PreferNearby(current) => {
-                arbitration::admit(state, self, observation, &current, true)?;
+            Selection::PreferLater { current, later } => {
+                arbitration::admit(state, self, observation, &current, Some(later))?;
                 (*current, None)
             }
             Selection::LaneBlocked { blocker, .. } => {

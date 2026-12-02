@@ -53,7 +53,6 @@ struct State {
     pending: usize,
     pending_bytes: usize,
     progressed_at: Option<Instant>,
-    last_primary_dispatch: Option<(u64, Instant)>,
     session_stopped: bool,
     target_exited: bool,
     frontier_waiters: FrontierWaiters,
@@ -191,7 +190,6 @@ impl SequenceRuntime {
                 pending: 0,
                 pending_bytes: 0,
                 progressed_at: None,
-                last_primary_dispatch: None,
                 session_stopped: false,
                 target_exited: false,
                 frontier_waiters: FrontierWaiters::default(),
@@ -292,17 +290,7 @@ impl SequenceRuntime {
             .scheduler
             .expected()
             .filter(|event| event.sequence == sequence && event.kind.is_scheduled_driver_input())?;
-        let due = state.event_due(next, self.fast_gap_cap);
-        if self.session_timing
-            && self.fast_gap_cap.is_some()
-            && next.kind == EventKind::PrimaryRequest
-            && let Some((offset, dispatched)) = state.last_primary_dispatch
-        {
-            // Intervening dependency events can consume part or all of this interval.
-            let gap = Duration::from_micros(next.offset_micros.saturating_sub(offset));
-            return due.max(Some(dispatched + gap.min(Duration::from_millis(5))));
-        }
-        due
+        state.event_due(next, self.fast_gap_cap)
     }
 
     pub fn commit_driver(&self, sequence: u64) -> Result<()> {
@@ -330,9 +318,6 @@ impl SequenceRuntime {
         }
         state.target_exited |= event.is_some_and(|e| e.kind == EventKind::SessionSourceExit);
         state.record_progress();
-        if let Some(event) = event.filter(|e| e.kind == EventKind::PrimaryRequest) {
-            state.last_primary_dispatch = state.progressed_at.map(|now| (event.offset_micros, now));
-        }
         let notifications = state.notifications(true);
         drop(state);
         self.notify(notifications);

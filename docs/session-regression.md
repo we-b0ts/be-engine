@@ -384,9 +384,9 @@ checks. After they pass, the coordinator runs one final Replay using the same
 commit, inputs, and recording. [Pre-final validation and Replay](../plugins/ai-engine/skills/be-replay/references/coordinator.md#pre-final-validation-and-replay)
 
 Session Replay advances recorded I/O on the shared timeline as soon as its
-matching request, delivery receipt, or timer gate allows it. In fast mode,
-adjacent primary HTTP dispatches retain up to 5 ms of their Source interval.
-Target execution and actual I/O take real time.
+matching request, delivery receipt, or timer gate allows it. Fast mode dispatches
+primary HTTP requests as soon as their Source seq is ready. Target execution and
+actual I/O take real time.
 An unplanned Target SDK wait uses the Source session clock. A mismatch can
 include nearby optimistic timer wakes for diagnosis. Target-owned timer
 corrections can be shared by multiple recordings. [Replay timer mechanics](replay-timers.md)

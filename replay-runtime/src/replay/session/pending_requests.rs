@@ -102,6 +102,7 @@ impl PendingRequests {
     pub(in crate::replay) fn begin_arbitration(
         &self,
         head: usize,
+        later: Option<usize>,
         runtime: &Arc<SequenceRuntime>,
     ) -> Instant {
         let mut queue = self.queue.lock().expect("pending requests");
@@ -111,6 +112,12 @@ impl PendingRequests {
             return grace.until;
         }
         let until = Instant::now() + REQUEST_MATCH_GRACE;
+        tracing::debug!(
+            head,
+            later,
+            wait_ms = REQUEST_MATCH_GRACE.as_millis() as u64,
+            "opened dependency request arbitration"
+        );
         queue.grace = Some(Grace {
             head,
             until,

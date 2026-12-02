@@ -69,7 +69,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         )?;
         Ok(matches!(
             selection,
-            Selection::Matched(_) | Selection::PreferNearby(_)
+            Selection::Matched(_) | Selection::PreferLater { .. }
         ))
     }
 
@@ -218,14 +218,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 }
                 if preference != RequestPreference::Normal
                     && new_mappings > 0
-                    && self.has_better_nearby_request(
-                        index,
-                        &forms,
-                        &context,
-                        new_mappings,
-                        &clocks,
-                        &cost,
-                    )?
+                    && let Some(later) =
+                        self.preferred_later_request(index, &forms, &context, &clocks, &cost)?
                 {
                     // An exact later read may depend on an intervening write.
                     // Keep it on the existing read/receipt admission path.
@@ -240,11 +234,14 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     {
                         return Ok(Selection::NotFound);
                     }
-                    return Ok(Selection::PreferNearby(Box::new(SelectedExchange {
-                        index,
-                        comparison,
-                        new_mappings,
-                    })));
+                    return Ok(Selection::PreferLater {
+                        current: Box::new(SelectedExchange {
+                            index,
+                            comparison,
+                            new_mappings,
+                        }),
+                        later,
+                    });
                 }
                 if session_trace
                     && new_mappings > 0

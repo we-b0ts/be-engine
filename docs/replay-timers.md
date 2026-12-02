@@ -180,8 +180,6 @@ older attempt's inferred strategies. If the retry fails later, its matched
 prefix verifies the earlier gap. Outstanding Target repairs still require
 their own delivery. A passing attempt also requires the same plan at delivery.
 
-In fast Session Replay, adjacent primary HTTP dispatches retain up to 5 ms
-of their Source interval.
 Direct Session Replay uses `traffic-e2e replay --session-events` with
 `--timer-socket` and an optional `--timer-plan`. A Session plan uses `cases.session` for
 the scope. See [Source session regression](session-regression.md).
