@@ -2,6 +2,7 @@
 mod checkpoint;
 mod inference;
 pub(in crate::replay) use inference::Journal as InferenceJournal;
+mod learned;
 mod optimistic;
 pub(super) use optimistic::{OptimisticWake, RecentWakes};
 mod plan;
@@ -193,17 +194,7 @@ impl Timers {
         epoch: u64,
         sequence: Option<Arc<SequenceRuntime>>,
     ) -> Result<Option<Lease>> {
-        let Some((checkpoint_index, step)) = self
-            .plan
-            .checkpoints(&registration.case_id)
-            .iter()
-            .enumerate()
-            .find(|(_, step)| {
-                step.site == registration.site
-                    && step.stream == registration.stream
-                    && step.occurrence == registration.occurrence
-            })
-        else {
+        let Some((checkpoint_index, step)) = self.plan.checkpoint(registration) else {
             return Ok(None);
         };
         ensure!(

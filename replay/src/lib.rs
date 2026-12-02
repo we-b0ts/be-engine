@@ -32,8 +32,8 @@ mod catalog;
 pub use catalog::{SequenceCatalog, SessionPlanEvent};
 mod runtime;
 pub use runtime::{
-    FrontierWait, MessageBatch, PendingRequest, PublishedMessageBatch, SequenceClaim,
-    SequenceProgress, SequenceRuntime, SourceTimerWait,
+    FrontierWait, LearnedTimerGate, MessageBatch, PendingRequest, PublishedMessageBatch,
+    SequenceClaim, SequenceProgress, SequenceRuntime, SourceTimerWait,
 };
 mod stream;
 pub use stream::StreamEvent;

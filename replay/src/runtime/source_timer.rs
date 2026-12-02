@@ -19,20 +19,24 @@ struct Registration {
 pub(crate) struct SourceTimers {
     next_id: u64,
     waiting: BTreeMap<Key, Registration>,
-    stopped: bool,
+    pub(super) stopped: bool,
     checking_stalls: bool,
+    pub(super) learned: BTreeMap<u64, usize>,
 }
 
 impl SourceTimers {
     pub(crate) fn gates(&self, event: SourceEvent) -> bool {
-        self.waiting
-            .first_key_value()
-            .is_some_and(|(&(deadline, _), _)| deadline <= event.offset_micros)
+        self.learned.contains_key(&event.sequence)
+            || self
+                .waiting
+                .first_key_value()
+                .is_some_and(|(&(deadline, _), _)| deadline <= event.offset_micros)
     }
 
     pub(super) fn stop(&mut self) {
         self.stopped = true;
         self.waiting.clear();
+        self.learned.clear();
     }
 
     pub(super) fn at_frontier(&mut self, expected: SourceEvent) {
@@ -219,12 +223,7 @@ impl Drop for SourceTimerWait {
             .is_some()
             && was_due
         {
-            let previous = state.scheduler.previous();
-            state.scheduler.drain_receipts();
-            if previous != state.scheduler.previous() {
-                state.record_progress();
-            }
-            let notifications = state.notifications(true);
+            let notifications = state.settle_timer_release();
             drop(state);
             self.runtime.notify(notifications);
         }

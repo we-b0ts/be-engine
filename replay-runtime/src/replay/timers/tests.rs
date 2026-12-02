@@ -1,3 +1,5 @@
+mod learned;
+
 use super::super::{
     ReplayControlRequest, ReplayRuntime, session, write_test_recording_network_manifest,
 };
@@ -158,16 +160,30 @@ impl Fixture {
         checkpoints: Vec<serde_json::Value>,
         events: &[(u64, u64, EventKind)],
     ) -> Self {
+        Self::for_session_with_learned(checkpoints, vec![], events).await
+    }
+    async fn for_session_with_learned(
+        checkpoints: Vec<serde_json::Value>,
+        learned: Vec<serde_json::Value>,
+        events: &[(u64, u64, EventKind)],
+    ) -> Self {
         let mut fixture = Self::new().await;
         let config = ReplayTimerConfig {
-            plan_path: (!checkpoints.is_empty())
+            plan_path: (!checkpoints.is_empty() || !learned.is_empty())
                 .then(|| fixture._dir.path().join("session-timers.json")),
             socket_path: fixture._dir.path().join("timers.sock"),
         };
         if let Some(path) = &config.plan_path {
+            let mut cases = serde_json::Map::new();
+            if !checkpoints.is_empty() {
+                cases.insert(
+                    session::TIMER_SCOPE.into(),
+                    serde_json::Value::Array(checkpoints),
+                );
+            }
             tokio::fs::write(
                 path,
-                serde_json::json!({ "cases": { (session::TIMER_SCOPE): checkpoints } }).to_string(),
+                serde_json::json!({ "cases": cases, "learned": learned }).to_string(),
             )
             .await
             .unwrap();

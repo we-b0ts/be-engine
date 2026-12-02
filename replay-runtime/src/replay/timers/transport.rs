@@ -146,7 +146,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
             && request.occurrence != 0,
         "invalid Replay timer registration"
     );
-    let (lease, optimistic, _pending_wait) = {
+    let (lease, learned, optimistic, _pending_wait) = {
         let mut state = state.lock().await;
         let sequence = timer_sequence(&state, &request.case_id);
         if sequence.as_ref().is_some_and(|seq| seq.session_stopped()) {
@@ -162,7 +162,19 @@ async fn serve_wait<P: ReplayProtocolSet>(
         );
         let epoch = state.admission_epoch;
         let lease = state.timers.register(&request, epoch, sequence.clone())?;
+        let learned = if lease.is_none() && state.session_events.is_some() {
+            state.timers.plan.learned.lookup(&request)?.map(|action| {
+                super::learned::Wait::new(
+                    sequence.clone().expect("live timer sequence"),
+                    state.timers.changed.subscribe(),
+                    action,
+                )
+            })
+        } else {
+            None
+        };
         let optimistic = if lease.is_none()
+            && learned.is_none()
             && let (Some(delay), Some(seq)) = (request.delay_micros, sequence)
         {
             seq.register_source_timer(state.timers.allows_stall_wake(&request.site), |offset| {
@@ -177,7 +189,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
         } else {
             None
         };
-        if lease.is_none() && optimistic.is_none() {
+        if lease.is_none() && learned.is_none() && optimistic.is_none() {
             drop(state);
             return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
         }
@@ -191,9 +203,12 @@ async fn serve_wait<P: ReplayProtocolSet>(
             }
             bail!(reason);
         };
-        (lease, optimistic, permit)
+        (lease, learned, optimistic, permit)
     };
     drop(handshake);
+    if let Some(wait) = learned {
+        return wait.drive(&request, read, write).await;
+    }
     let Some(mut lease) = lease else {
         let wait = optimistic.expect("wait was scheduled on the Source clock");
         return super::optimistic::drive(wait, &request, read, write, state).await;

@@ -11,8 +11,10 @@ use tokio::{
 
 mod early_reply;
 mod frontier;
+mod learned_timer;
 pub use frontier::FrontierWait;
 use frontier::FrontierWaiters;
+pub use learned_timer::LearnedTimerGate;
 mod source_timer;
 pub use source_timer::SourceTimerWait;
 pub(crate) use source_timer::SourceTimers;
@@ -405,6 +407,11 @@ impl SequenceRuntime {
     pub fn event_is_gated(&self, sequence: u64) -> bool {
         let state = self.state.lock().expect("sequence runtime poisoned");
         state.scheduler.event_gates.contains(&sequence)
+            || state
+                .scheduler
+                .source_timers
+                .learned
+                .contains_key(&sequence)
             || state.scheduler.expected().is_some_and(|event| {
                 event.sequence == sequence && state.scheduler.source_timers.gates(event)
             })
