@@ -191,8 +191,8 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
         (5, "a", "first", "2026-01-01T00:00:00Z"),
         (8, "b", "second", "2026-01-01T00:00:00.056Z"),
         (10, "same-lane", "first", "2026-01-01T00:00:00.057Z"),
-        (12, "far", "second", "2026-01-01T00:00:01Z"),
-        (14, "outside", "second", "2026-01-01T00:00:01.000001Z"),
+        (12, "far", "third", "2026-01-01T00:00:01Z"),
+        (14, "outside", "fourth", "2026-01-01T00:00:01.000001Z"),
     ] {
         register_request(&mut inventory, sequence, request, Some(lane), started_at)?;
     }
@@ -218,7 +218,7 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
     for (value, later_seq) in [
         ("b", Some(8)),
         ("a", None),
-        ("same-lane", Some(10)),
+        ("same-lane", None),
         ("far", Some(12)),
         ("outside", None),
         ("unknown", None),
@@ -299,7 +299,7 @@ fn a_new_mapping_waits_for_a_later_match_verified_without_new_mappings() -> Resu
             &mut inventory,
             seq,
             value,
-            Some("lane"),
+            Some(&format!("connection-{i}")),
             "2026-01-01T00:00:00Z",
         )?;
         for (at, kind) in [(seq, EventKind::Request), (seq + 1, EventKind::ResponseEnd)] {

@@ -3,6 +3,7 @@ use bytes::Bytes;
 use serde_json::json;
 use traffic_protocol::message::ProtocolMessage;
 
+mod concurrent_reads;
 mod driver_prelude;
 mod prepared_execution;
 mod semantic_tx;

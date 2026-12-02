@@ -4,6 +4,7 @@ use crate::replay::{ReplayControlRequest, ReplayDependencyLoading, ReplayLifecyc
 use serde_json::json;
 use traffic_protocol_mysql::{MysqlPacket, read_packet, write_packet};
 
+mod concurrent_reads;
 mod semantic_session;
 
 const READ: &str = "SELECT id FROM notes WHERE id = 7";
@@ -209,7 +210,7 @@ async fn packet(client: &mut TcpStream) -> Option<MysqlPacket> {
         .unwrap()
 }
 
-async fn query(client: &mut TcpStream, sql: &str) -> Option<MysqlPacket> {
+async fn send_query(client: &mut TcpStream, sql: &str) {
     let mut payload = vec![3];
     payload.extend_from_slice(sql.as_bytes());
     write_packet(
@@ -221,6 +222,10 @@ async fn query(client: &mut TcpStream, sql: &str) -> Option<MysqlPacket> {
     )
     .await
     .unwrap();
+}
+
+async fn query(client: &mut TcpStream, sql: &str) -> Option<MysqlPacket> {
+    send_query(client, sql).await;
     packet(client).await
 }
 

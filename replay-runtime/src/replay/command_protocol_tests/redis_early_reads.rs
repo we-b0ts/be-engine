@@ -1,3 +1,4 @@
+mod concurrent_connections;
 mod publish_echo;
 
 use super::*;
@@ -21,14 +22,14 @@ const SECOND: &[u8] = b"$1\r\nb\r\n";
 const EMPTY_SCAN: &[u8] = b"*2\r\n$1\r\n0\r\n*0\r\n";
 const CONFIRMED: &[u8] = b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n";
 
-struct Fixture {
+pub(super) struct Fixture {
     directory: tempfile::TempDir,
-    runtime: ReplayRuntime,
-    timeline: std::sync::Arc<SequenceRuntime>,
+    pub(super) runtime: ReplayRuntime,
+    pub(super) timeline: std::sync::Arc<SequenceRuntime>,
 }
 
 impl Fixture {
-    async fn new() -> Result<Self> {
+    pub(super) async fn new() -> Result<Self> {
         Self::load(false).await
     }
 
@@ -98,6 +99,16 @@ impl Fixture {
         records: Vec<(Value, ProtocolRef, EventKind)>,
         arrange: impl FnOnce(Vec<StreamEvent>) -> Vec<StreamEvent>,
     ) -> Result<()> {
+        self.install_session_schedule(records, Some(ReplaySessionStep::InTransaction), arrange)
+            .await
+    }
+
+    pub(super) async fn install_session_schedule(
+        &self,
+        records: Vec<(Value, ProtocolRef, EventKind)>,
+        resultset_step: Option<ReplaySessionStep>,
+        arrange: impl FnOnce(Vec<StreamEvent>) -> Vec<StreamEvent>,
+    ) -> Result<()> {
         let mut state = self.runtime.state.lock().await;
         state.active_case_id = None;
         state.stream_timing = Some(ReplayStreamTiming::Fast);
@@ -144,7 +155,11 @@ impl Fixture {
                 ordinal,
                 &mut Default::default(),
                 &secrets,
-                streamed.then_some(ReplaySessionStep::InTransaction),
+                if streamed {
+                    resultset_step.clone()
+                } else {
+                    None
+                },
             )?;
             stream.push(event(sequence, sequence, kind, None));
             if streamed {

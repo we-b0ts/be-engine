@@ -1,8 +1,13 @@
-//! Bounded query classification for optional session cleanup, independent of
-//! SQL equivalence. Ordinary SELECT expressions are accepted without a function
-//! or expression whitelist; common locking and side-effect forms remain strict.
+//! Bounded SQL effect classification for session cleanup and concurrent reads.
+//! Cleanup accepts general read expressions. Cross-connection delivery also
+//! requires direct tables and side-effect-free scalar expressions.
 use crate::sql::{self, Token};
-use sqlparser::{ast::Statement, dialect::MySqlDialect, parser::Parser};
+use sqlparser::{
+    ast::{Expr, Query, SetExpr, Statement, TableFactor, visit_expressions},
+    dialect::MySqlDialect,
+    parser::Parser,
+};
+use std::ops::ControlFlow;
 
 const MAX_SQL_BYTES: usize = 1024 * 1024;
 const MAX_TOKENS: usize = 64 * 1024;
@@ -15,6 +20,54 @@ pub enum Effect {
 }
 
 pub fn classify(sql: &str) -> Effect {
+    classify_with(sql, MAX_TOKENS, |_| true)
+}
+
+/// Restrict speculative Replay to direct table reads with ordinary scalar
+/// expressions. Unknown functions can mutate storage or session state.
+pub fn is_concurrent_table_read(sql: &str) -> bool {
+    const MAX_BYTES: usize = 16 * 1024;
+    const MAX_READ_TOKENS: usize = 1024;
+    sql.len() <= MAX_BYTES
+        && classify_with(sql, MAX_READ_TOKENS, plain_table_read) == Effect::ReadOnly
+}
+
+fn plain_table_read(query: &Query) -> bool {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    query.with.is_none()
+        && select.into.is_none()
+        && select.select_modifiers.is_none()
+        && !select.from.is_empty()
+        && select.from.iter().all(|table| {
+            std::iter::once(&table.relation)
+                .chain(table.joins.iter().map(|join| &join.relation))
+                .all(|relation| matches!(relation, TableFactor::Table { args: None, .. }))
+        })
+        && visit_expressions(query, |expr| match expr {
+            Expr::Identifier(_)
+            | Expr::CompoundIdentifier(_)
+            | Expr::Value(_)
+            | Expr::Nested(_)
+            | Expr::BinaryOp { .. }
+            | Expr::UnaryOp { .. }
+            | Expr::Tuple(_)
+            | Expr::IsNull(_)
+            | Expr::IsNotNull(_)
+            | Expr::IsTrue(_)
+            | Expr::IsNotTrue(_)
+            | Expr::IsFalse(_)
+            | Expr::IsNotFalse(_)
+            | Expr::InList { .. }
+            | Expr::Between { .. }
+            | Expr::Like { .. } => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(()),
+        })
+        .is_continue()
+}
+
+fn classify_with(sql: &str, max_tokens: usize, accepts: impl FnOnce(&Query) -> bool) -> Effect {
     if sql.len() > MAX_SQL_BYTES {
         return Effect::Unknown;
     }
@@ -24,7 +77,7 @@ pub fn classify(sql: &str) -> Effect {
     // must still be provable as read-only, or its session cleanup can never be
     // allowed. Both limits remain explicit so classification stays bounded.
     let Some((tokens, spans)) =
-        sql::tokens_with_spans(sql).filter(|(tokens, _)| tokens.len() <= MAX_TOKENS)
+        sql::tokens_with_spans(sql).filter(|(tokens, _)| tokens.len() <= max_tokens)
     else {
         return Effect::Unknown;
     };
@@ -63,6 +116,7 @@ pub fn classify(sql: &str) -> Effect {
         || query.format_clause.is_some()
         || !query.pipe_operators.is_empty()
         || has_session_effect(&tokens)
+        || !accepts(query)
     {
         return Effect::Unknown;
     }

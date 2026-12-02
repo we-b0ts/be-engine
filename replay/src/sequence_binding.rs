@@ -136,6 +136,13 @@ impl SequenceBinding {
             })
     }
 
+    pub(crate) fn concurrent_read_window(
+        &self,
+        head: crate::SourceEvent,
+    ) -> Option<crate::stream::RequestWindow> {
+        self.session_run()?.1.concurrent_read_window(head)
+    }
+
     pub(crate) fn is_streaming_session(&self) -> bool {
         self.session_run()
             .is_some_and(|(_, runtime)| runtime.is_streaming())

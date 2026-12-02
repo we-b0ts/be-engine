@@ -9,14 +9,35 @@ async fn publishes() -> Result<(Fixture, Request, Request)> {
     publishes_with_gap(0, None).await
 }
 
+async fn recorded_request(fixture: &Fixture, index: usize) -> Request {
+    let state = fixture.runtime.state.lock().await;
+    let exchange = &state.native.core.exchanges[index];
+    let RecordedInput::Request(message) = &exchange.native.input else {
+        unreachable!()
+    };
+    Request {
+        protocol: exchange.protocol,
+        endpoint: exchange.native.endpoint.clone(),
+        message: message.clone(),
+        session: None,
+        lane: None,
+        request_session: None,
+        session_owner: None,
+        admission: RequestAdmission::Required,
+        observed: chrono::Utc::now(),
+        bytes: 20,
+        diagnostics: Default::default(),
+        fifo: None,
+    }
+}
+
 async fn publishes_with_gap(
     gap_micros: u64,
     other_endpoint: Option<&str>,
 ) -> Result<(Fixture, Request, Request)> {
     let fixture = Fixture::load(true).await?;
-    let lane = Uuid::new_v4();
     let mut later = exchange(
-        lane,
+        Uuid::new_v4(),
         "PUBLISH",
         &["items", r#"{"item":"b"}"#],
         b":2\r\n",
@@ -25,13 +46,11 @@ async fn publishes_with_gap(
     if let Some(host) = other_endpoint {
         later.0["target_host"] = json!(host);
     }
-    later.0["sequence"] = json!(2);
-    later.1 = ProtocolRef::connection("redis", lane, 2);
     fixture
         .install_schedule(
             vec![
                 exchange(
-                    lane,
+                    Uuid::new_v4(),
                     "PUBLISH",
                     &["items", r#"{"item":"a"}"#],
                     b":1\r\n",
@@ -47,31 +66,125 @@ async fn publishes_with_gap(
             },
         )
         .await?;
-    let state = fixture.runtime.state.lock().await;
-    let request = |index| {
-        let exchange = &state.native.core.exchanges[index];
-        let RecordedInput::Request(message) = &exchange.native.input else {
-            unreachable!()
-        };
-        Request {
-            protocol: exchange.protocol,
-            endpoint: exchange.native.endpoint.clone(),
-            message: message.clone(),
-            session: None,
-            lane: None,
-            request_session: None,
-            session_owner: None,
-            admission: RequestAdmission::Required,
-            observed: chrono::Utc::now(),
-            bytes: 20,
-            diagnostics: Default::default(),
-            fifo: None,
-        }
-    };
-    let (a, mut b) = (request(1), request(4));
+    let a = recorded_request(&fixture, 1).await;
+    let mut b = recorded_request(&fixture, 4).await;
     b.endpoint = a.endpoint.clone();
-    drop(state);
     Ok((fixture, a, b))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_publish_cannot_delay_the_head_past_its_first_unmatched_command() -> Result<()> {
+    for same_lane in [true, false] {
+        let fixture = Fixture::load(true).await?;
+        let head_lane = Uuid::new_v4();
+        let lane = if same_lane { head_lane } else { Uuid::new_v4() };
+        let mut records = vec![exchange(
+            head_lane,
+            "PUBLISH",
+            &["items", r#"{"item":"a"}"#],
+            b":1\r\n",
+            "integer",
+        )];
+        if !same_lane {
+            records.push(exchange(lane, "GET", &["lock"], FIRST, "bulk_string"));
+        }
+        let mut later = exchange(
+            lane,
+            "PUBLISH",
+            &["items", r#"{"item":"b"}"#],
+            b":2\r\n",
+            "integer",
+        );
+        later.0["sequence"] = json!(2);
+        later.1 = ProtocolRef::connection("redis", lane, 2);
+        let later_seq = records.len() * 3 + 1;
+        records.push(later);
+        fixture.install(records).await?;
+
+        let mut arrived = recorded_request(&fixture, later_seq).await;
+        let start = Instant::now();
+        let matched = execute(
+            &fixture.runtime.state,
+            &mut arrived,
+            start + Duration::from_secs(2),
+        )
+        .await?;
+        assert_eq!(matched.index, 1);
+        assert_eq!(Instant::now(), start);
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_reads_and_fifo_claims_wait_for_a_different_command_on_the_source_socket()
+-> Result<()> {
+    for fifo in [false, true] {
+        let fixture = Fixture::new().await?;
+        let lane = Uuid::new_v4();
+        let mut later = exchange(lane, "GET", &["third"], SECOND, "bulk_string");
+        later.0["sequence"] = json!(2);
+        later.1 = ProtocolRef::connection("redis", lane, 2);
+        fixture
+            .install(vec![
+                exchange(
+                    Uuid::new_v4(),
+                    "HSCAN",
+                    &["first", "0"],
+                    EMPTY_SCAN,
+                    "array",
+                ),
+                exchange(lane, "HSCAN", &["second", "0"], EMPTY_SCAN, "array"),
+                later,
+            ])
+            .await?;
+        let mut arrived = recorded_request(&fixture, 7).await;
+        let mut head = recorded_request(&fixture, 1).await;
+        if fifo {
+            let wire = traffic_replay::fifo::FifoConnection::new(fixture.timeline.clone());
+            arrived.fifo = Some(wire.request());
+            head.fifo = Some(wire.request());
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut early = Box::pin(execute(&fixture.runtime.state, &mut arrived, deadline));
+        assert!(futures_util::poll!(&mut early).is_pending());
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 1);
+        if fifo {
+            let admission = execute(&fixture.runtime.state, &mut head, deadline).await?;
+            assert_eq!(admission.index, 1);
+            assert!(futures_util::poll!(&mut early).is_pending());
+            assert_eq!(fixture.timeline.expected().unwrap().sequence, 2);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_decoded_fifo_peer_delays_a_mapping_only_while_a_better_request_is_live() -> Result<()> {
+    for better in [false, true] {
+        let (fixture, head, mut arrived) =
+            publishes_with_gap(30_000, Some("other-cache.internal")).await?;
+        let wire = traffic_replay::fifo::FifoConnection::new(fixture.timeline.clone());
+        arrived.fifo = Some(wire.decoded_request(arrived.message.clone(), arrived.observed.into()));
+        let message = if better {
+            &head.message
+        } else {
+            &arrived.message
+        };
+        let peer = wire.decoded_request(message.clone(), head.observed.into());
+        let start = Instant::now();
+        let mut pending = Box::pin(execute(
+            &fixture.runtime.state,
+            &mut arrived,
+            start + Duration::from_secs(2),
+        ));
+        if better {
+            assert!(futures_util::poll!(&mut pending).is_pending());
+            drop(peer);
+        }
+        assert_eq!(pending.await?.index, 1);
+        assert_eq!(Instant::now(), start);
+    }
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

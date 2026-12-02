@@ -9,6 +9,7 @@ const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
 pub(super) enum ExactRequestWindow {
     Nearby,
     EarlyRead,
+    Concurrent { through: usize },
 }
 
 pub(super) fn compare_request<R: RuleRuntime>(
@@ -74,6 +75,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     .lifecycle
                     .live_status(next, exchange.status)
                     .is_available()
+                || !self.source_lane_ready(next)
                 || !self.sessions.accepts(
                     exchange.protocol,
                     &exchange.native.endpoint,
@@ -133,7 +135,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     lane,
                     context.session,
                 )
-                || self.lane_blocker(index).is_some()
+                || !self.source_lane_ready(index)
             {
                 continue;
             }
@@ -238,22 +240,39 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             &dyn ProtocolMessage,
         ) -> Result<Option<T>>,
     ) -> Result<Option<(u64, T)>> {
-        let (max_candidates, max_source_gap_micros) = match window {
-            ExactRequestWindow::Nearby => (32, 100_000),
-            ExactRequestWindow::EarlyRead => (128, crate::early_reply::MAX_SOURCE_GAP_MICROS),
+        let (through, max_candidates, max_source_gap_micros) = match window {
+            ExactRequestWindow::Nearby => (usize::MAX, MAX_LATER_REQUEST_CANDIDATES, 100_000),
+            ExactRequestWindow::EarlyRead => {
+                (usize::MAX, 128, crate::early_reply::MAX_SOURCE_GAP_MICROS)
+            }
+            ExactRequestWindow::Concurrent { through } => (
+                through,
+                MAX_LATER_REQUEST_CANDIDATES,
+                crate::early_reply::MAX_SOURCE_GAP_MICROS,
+            ),
         };
-        let (Some(head_lane), Some(head_capture)) =
-            (head.native.lane.as_deref(), head.source.capture.as_ref())
-        else {
+        let Some(head_capture) = &head.source.capture else {
             return Ok(None);
         };
-        if !self.lifecycle.sequence.is_streaming_session() {
+        if head.native.lane.is_none() || !self.lifecycle.sequence.is_streaming_session() {
             return Ok(None);
         }
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
-        let can_share_source_lane = matches!(window, ExactRequestWindow::EarlyRead)
-            || context.request.replay_read_keys().is_some();
-        for index in candidates.after(head.index).take(max_candidates) {
+        if matches!(window, ExactRequestWindow::Concurrent { .. })
+            && candidates
+                .clone()
+                .after(head.index)
+                .nth(max_candidates)
+                .is_some_and(|index| index <= through)
+        {
+            // A sibling with a different reply could be beyond the proof budget.
+            return Ok(None);
+        }
+        for index in candidates
+            .after(head.index)
+            .take_while(|&index| index <= through)
+            .take(max_candidates)
+        {
             let exchange = &self.exchanges[index];
             let (Some(lane), Some(capture), Some(prepared)) = (
                 exchange.native.lane.as_deref(),
@@ -262,8 +281,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             ) else {
                 continue;
             };
-            if (!can_share_source_lane && lane == head_lane)
-                || !capture.semantic_required
+            if !capture.semantic_required
                 || capture
                     .started_at
                     .signed_duration_since(head_capture.started_at)
@@ -274,6 +292,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     .lifecycle
                     .live_status(index, exchange.status)
                     .is_available()
+                || !self.source_lane_ready(index)
                 || !self.sessions.accepts(
                     exchange.protocol,
                     &exchange.native.endpoint,

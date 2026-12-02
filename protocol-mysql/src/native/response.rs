@@ -79,6 +79,51 @@ impl ProtocolMessage for ResponseMessage {
         Some(self)
     }
 
+    fn replay_read_witness_bytes(&self) -> Option<usize> {
+        let response = &self.response;
+        if !self.replay_is_concurrent_read_result()
+            || response.columns.len() > 128
+            || response.rows.len().saturating_mul(response.columns.len()) > 256
+        {
+            return None;
+        }
+        let mut bytes = std::mem::size_of::<Self>()
+            + response.status.capacity()
+            + response.columns.capacity() * std::mem::size_of::<crate::model::MysqlColumn>()
+            + response.rows.capacity() * std::mem::size_of::<Vec<crate::model::MysqlValue>>();
+        for column in &response.columns {
+            bytes += column.name.capacity()
+                + column.family.capacity()
+                + column.sql_type.capacity()
+                + [
+                    &column.database,
+                    &column.table,
+                    &column.table_alias,
+                    &column.column,
+                ]
+                .into_iter()
+                .flatten()
+                .map(String::capacity)
+                .sum::<usize>();
+        }
+        for row in &response.rows {
+            bytes += row.capacity() * std::mem::size_of::<crate::model::MysqlValue>();
+            for cell in row {
+                bytes += cell.kind.capacity()
+                    + cell
+                        .raw
+                        .as_ref()
+                        .map_or(0, |raw| raw.encoding.capacity() + raw.data.capacity());
+                match &cell.value {
+                    Some(Value::String(value)) => bytes += value.capacity(),
+                    Some(Value::Array(_) | Value::Object(_)) => return None,
+                    _ => (),
+                }
+            }
+        }
+        Some(bytes)
+    }
+
     fn project(&self) -> Result<ProjectedMessage> {
         let mut values = BTreeMap::new();
         let rows = self
@@ -176,6 +221,38 @@ impl ProtocolMessage for ResponseMessage {
 }
 
 impl MessageEncoder for ResponseMessage {
+    fn replay_is_concurrent_read_result(&self) -> bool {
+        // ResponseMessage::new accepted the complete rows and column definitions.
+        // A result may change per-query index diagnostics. It must end in the
+        // original transaction mode with a single terminal EOF and no extra state.
+        const TRANSACTION_FLAGS: u16 = 0x0001 | crate::types::SERVER_STATUS_AUTOCOMMIT | 0x2000;
+        let plain_status = self
+            .source_status_before
+            .zip(self.response.server_status)
+            .is_some_and(|(before, after)| {
+                (before | after) & !(TRANSACTION_FLAGS | crate::types::SERVER_QUERY_INDEX_FLAGS)
+                    == 0
+                    && (before ^ after) & TRANSACTION_FLAGS == 0
+            });
+        self.response.status == "resultset"
+            && self.response.error_code.is_none()
+            && self.response.error_message.is_none()
+            && self.response.affected_rows.is_none()
+            && self.response.last_insert_id.is_none()
+            && plain_status
+    }
+
+    fn replay_equivalent_read_result(&self, other: &dyn MessageEncoder) -> bool {
+        other
+            .as_any()
+            .and_then(|other| other.downcast_ref::<Self>())
+            .is_some_and(|other| {
+                self.replay_is_concurrent_read_result()
+                    && self.source_status_before == other.source_status_before
+                    && self.response == other.response
+            })
+    }
+
     fn encode(&self, values: &BTreeMap<String, Bytes>) -> Result<Bytes> {
         let projection = self.project()?;
         ensure!(

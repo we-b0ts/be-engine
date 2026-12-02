@@ -54,6 +54,18 @@ impl ProtocolMessage for RequestMessage {
         self.independent_read_keys()
     }
 
+    fn replay_read_witness_bytes(&self) -> Option<usize> {
+        // Ignore writes and bound the work even for an unusually wide HMGET.
+        self.independent_read_keys()?;
+        (self.args.len() <= 64).then(|| {
+            std::mem::size_of::<Self>()
+                + self.command.capacity()
+                + self.username.as_ref().map_or(0, String::capacity)
+                + self.args.capacity() * std::mem::size_of::<Bytes>()
+                + self.args.iter().map(Bytes::len).sum::<usize>()
+        })
+    }
+
     fn replay_writes_single_cache_key(&self) -> bool {
         self.writes_single_cache_key()
     }

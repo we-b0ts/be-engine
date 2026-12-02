@@ -17,6 +17,18 @@ impl State {
 }
 
 impl SequenceRuntime {
+    pub(crate) fn concurrent_read_window(
+        &self,
+        head: SourceEvent,
+    ) -> Option<crate::stream::RequestWindow> {
+        self.fast_gap_cap?;
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        if state.scheduler.expected() != Some(head) || state.scheduler.event_is_gated(head) {
+            return None;
+        }
+        state.scheduler.concurrent_read_window(head)
+    }
+
     pub fn needs_stream_refill(&self, low_water: usize) -> bool {
         let state = self.state.lock().expect("sequence runtime poisoned");
         state.scheduler.buffered() <= low_water || state.awaiting_requested_window()

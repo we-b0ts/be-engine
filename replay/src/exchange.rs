@@ -38,9 +38,12 @@ use crate::{
     rules::{ExactRules, RuleRuntime},
 };
 
+mod concurrent_read;
 mod early_read;
 mod fifo_reply;
+mod read_witness;
 use crate::early_reply::EarlyReply;
+use read_witness::ReadWitnesses;
 
 #[derive(Debug, Clone)]
 pub struct SourceContext {
@@ -69,6 +72,7 @@ pub struct PreparedExchange<R: RuleRuntime = ExactRules> {
     /// Immediately preceding native admission in the sealed Source stream.
     pub previous_stream_input: Option<u64>,
     lane_id: Uuid,
+    concurrent_read: std::sync::OnceLock<bool>,
 }
 
 impl<R: RuleRuntime> std::fmt::Debug for PreparedExchange<R> {
@@ -125,6 +129,7 @@ pub struct ExchangeInventory<R: RuleRuntime = ExactRules> {
     pub sessions: SessionBindings,
     candidates: CandidateIndex<CandidateKey>,
     lanes: LaneIndex,
+    read_witnesses: ReadWitnesses,
     lane_ids: HashMap<LaneIdentity, Uuid>,
     cases: CaseMembership,
     references: BTreeMap<String, BTreeMap<ProtocolRef, Option<usize>>>,
@@ -149,6 +154,7 @@ impl<R: RuleRuntime> Default for ExchangeInventory<R> {
             sessions: Default::default(),
             candidates: Default::default(),
             lanes: Default::default(),
+            read_witnesses: Default::default(),
             lane_ids: Default::default(),
             cases: Default::default(),
             references: Default::default(),
@@ -191,6 +197,12 @@ pub enum Selection<C = bool> {
 pub struct EarlyReplyClaim {
     index: usize,
     reply: EarlyReply,
+}
+
+impl EarlyReplyClaim {
+    pub fn source_head(&self) -> u64 {
+        self.reply.head
+    }
 }
 
 pub struct MatchContext<'a, R: RuleRuntime = ExactRules> {
@@ -392,6 +404,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             session_step: None,
             previous_stream_input: None,
             lane_id,
+            concurrent_read: Default::default(),
         });
         Ok(index)
     }
@@ -558,6 +571,10 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             !(session && status == ReplayExchangeStatus::Responding
                 || Lifecycle::satisfies(status, exchange.source.source, Barrier::Admitted))
         })
+    }
+
+    fn source_lane_ready(&self, index: usize) -> bool {
+        self.lane_blocker(index).is_none()
     }
 
     /// An early observation can wait only while a later compatible request
@@ -788,8 +805,13 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         ticket: &ClaimTicket,
         commit: impl FnOnce() -> Result<T>,
     ) -> Finish<T> {
-        self.lifecycle
-            .finish(ticket, &mut self.exchanges[index].status, commit)
+        let result = self
+            .lifecycle
+            .finish(ticket, &mut self.exchanges[index].status, commit);
+        if matches!(result, Finish::Committed(_)) && self.exchanges.is_streaming() {
+            self.read_witnesses.remember(&self.exchanges[index]);
+        }
+        result
     }
 
     pub fn fail(&mut self, index: usize, ticket: &ClaimTicket) {

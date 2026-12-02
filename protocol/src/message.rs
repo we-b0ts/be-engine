@@ -133,6 +133,18 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
+    /// An ordinary read eligible for matching across independent Source
+    /// connections. The host still proves request, reply and ordering constraints.
+    fn replay_is_concurrent_read(&self) -> bool {
+        self.replay_read_keys().is_some()
+    }
+
+    /// Cheap bound on the size retained by keeping this native message as a
+    /// completed read witness. Missing estimates keep the exchange in order.
+    fn replay_read_witness_bytes(&self) -> Option<usize> {
+        None
+    }
+
     /// This provider's storage effects cannot change a different protocol's
     /// keyed read. Its command and output still run at their original slots.
     fn replay_has_isolated_storage(&self) -> bool {
@@ -192,6 +204,17 @@ pub trait ProtocolMessage: Send + Sync {
 }
 
 pub trait MessageEncoder: ProtocolMessage {
+    /// This is a successful, complete read reply with no connection control.
+    fn replay_is_concurrent_read_result(&self) -> bool {
+        false
+    }
+
+    /// Whether exchanging these complete read results preserves the native
+    /// rows or values, response termination and connection-local state.
+    fn replay_equivalent_read_result(&self, _other: &dyn MessageEncoder) -> bool {
+        false
+    }
+
     fn stored(&self) -> Option<&dyn StoredMessage> {
         None
     }
@@ -222,6 +245,15 @@ pub trait MessageEncoder: ProtocolMessage {
 /// An immutable response whose native payload is read only at delivery.
 pub trait StoredMessage: Send + Sync {
     fn load(&self) -> Result<std::sync::Arc<dyn MessageEncoder>>;
+
+    /// Decode an optional read witness with a budget on cold Source reads,
+    /// including any out-of-line payloads referenced by the recording.
+    fn load_read_witness(
+        &self,
+        _budget: usize,
+    ) -> Result<Option<std::sync::Arc<dyn MessageEncoder>>> {
+        Ok(None)
+    }
 
     fn source_structure(&self) -> Option<&serde_json::Value> {
         None

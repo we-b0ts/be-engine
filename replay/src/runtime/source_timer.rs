@@ -252,10 +252,16 @@ impl SequenceRuntime {
                     (now - timers.waiting[&key].registered_at >= remaining).then_some(key)
                 })
                 .collect();
+            let released = !due.is_empty();
             for key in due {
                 if let Some(sender) = timers.remove(key).and_then(|r| r.send) {
                     let _ = sender.send((head, Some(elapsed)));
                 }
+            }
+            if released && state.scheduler.has_waiting_early_stream() {
+                let notifications = state.settle_timer_release();
+                drop(state);
+                runtime.notify(notifications);
             }
         }
     }
@@ -288,7 +294,9 @@ impl Drop for SourceTimerWait {
             .scheduler
             .expected()
             .is_some_and(|event| event.offset_micros >= self.key.0);
-        if state.scheduler.source_timers.remove(self.key).is_some() && was_due {
+        if state.scheduler.source_timers.remove(self.key).is_some()
+            && (was_due || state.scheduler.has_waiting_early_stream())
+        {
             let notifications = state.settle_timer_release();
             drop(state);
             self.runtime.notify(notifications);

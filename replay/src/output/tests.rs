@@ -11,6 +11,7 @@ use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 use traffic_protocol::output::{OutputChunk, SingleOutput};
 
+mod concurrent_read;
 mod framing_end;
 
 struct Output {

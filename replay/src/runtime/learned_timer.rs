@@ -59,6 +59,7 @@ impl Drop for LearnedTimerGate {
                     .scheduler
                     .expected()
                     .is_some_and(|head| head.sequence == self.sequence)
+                    || state.scheduler.has_waiting_early_stream()
                 {
                     let notifications = state.settle_timer_release();
                     drop(state);

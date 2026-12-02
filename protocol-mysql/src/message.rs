@@ -129,6 +129,27 @@ impl ProtocolMessage for RequestMessage {
         Some(&self.command)
     }
 
+    fn replay_is_concurrent_read(&self) -> bool {
+        matches!(self.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
+            && self
+                .sql
+                .as_deref()
+                .is_some_and(crate::read_effect::is_concurrent_table_read)
+    }
+
+    fn replay_read_witness_bytes(&self) -> Option<usize> {
+        // The Source text form keeps literals in the SQL string.
+        self.params.is_none().then(|| {
+            std::mem::size_of::<Self>()
+                + self.command.capacity()
+                + [&self.sql, &self.database, &self.username]
+                    .into_iter()
+                    .flatten()
+                    .map(String::capacity)
+                    .sum::<usize>()
+        })
+    }
+
     fn replay_has_isolated_storage(&self) -> bool {
         true
     }

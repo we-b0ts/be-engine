@@ -471,9 +471,13 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &self,
         message: Arc<dyn ProtocolMessage>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        let observed = Utc::now();
         let arrival = Arrival {
-            observed: Utc::now(),
-            fifo: self.fifo.as_ref().map(FifoConnection::request),
+            observed,
+            fifo: self
+                .fifo
+                .as_ref()
+                .map(|wire| wire.decoded_request(message.clone(), observed.into())),
         };
         self.execute_required(message, None, None, Some(arrival))
     }

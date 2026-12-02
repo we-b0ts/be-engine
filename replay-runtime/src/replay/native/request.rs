@@ -64,6 +64,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 arbitration::candidate(self, observation, state.admission_epoch),
             ));
         }
+        if let Some(position) = &self.fifo {
+            position.observed();
+        }
     }
     fn sequence_retry_at(&self, error: &Rejected) -> Option<tokio::time::Instant> {
         if let RejectionKind::PreferRequest(at) = error.kind {
@@ -269,18 +272,29 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 let found = early
                     .map(|head| {
                         if let Some(position) = &self.fifo {
-                            let Some(anchor) = position.predecessor_of() else {
+                            if let Some(anchor) = position.predecessor_of() {
+                                return native.core.select_fifo_predecessor(
+                                    anchor,
+                                    head,
+                                    match_context(self, native, observation.case.as_deref()),
+                                    clocks,
+                                    validate,
+                                );
+                            }
+                            if !position.is_front() {
                                 return Ok(None);
-                            };
-                            return native.core.select_fifo_predecessor(
-                                anchor,
+                            }
+                        } else if self.request_session.is_none()
+                            && let Some(found) = native.core.select_early_read(
                                 head,
                                 match_context(self, native, observation.case.as_deref()),
                                 clocks,
                                 validate,
-                            );
+                            )?
+                        {
+                            return Ok(Some(found));
                         }
-                        native.core.select_early_read(
+                        native.core.select_concurrent_read(
                             head,
                             match_context(self, native, observation.case.as_deref()),
                             clocks,
@@ -337,6 +351,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             return Err(missing());
         }
         let at_head = early.is_none();
+        let early_at_seq = early.as_ref().map(|claim| claim.source_head());
         let ticket = match (early, self.session) {
             (Some(claim), _) => state
                 .native
@@ -395,13 +410,18 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         {
             session.policy_inferences.merge(trace);
         }
-        if at_head && let Some(position) = &self.fifo {
-            position.matched_head(index);
+        if let Some(position) = &self.fifo {
+            if at_head {
+                position.matched_head(index);
+            } else {
+                position.observed();
+            }
         }
         if ranked {
             tracing::trace!(
                 protocol = self.protocol.as_str(),
                 source_seq = recorded_sequence,
+                early_at_seq,
                 target_observation_id = observation.observation_id.map(tracing::field::display),
                 new_mappings = selected.new_mappings,
                 "admitted dependency request"

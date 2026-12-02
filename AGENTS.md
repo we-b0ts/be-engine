@@ -84,12 +84,14 @@ traffic-e2e target exec -- path/to/prebuilt-target
   swap files, `target/`, `data/`, `recordings/`, or `.traffic-e2e/local/`.
 - Use `dependencies.jsonl` for replay-oriented semantic dependency data.
   Use `dependencies-debug.jsonl` only for protocol-level debugging.
-- In Session Replay, park early dependency requests until a Target request
-  matches the current Source slot. For a pipelined FIFO protocol, this match
-  authorizes the same wire's outstanding prefix to reply in Target wire order.
-  Match every predecessor to a distinct recorded exchange using normal value
-  policies. Advance Source events with actual write receipts. Other sockets and
-  connection controls keep their own ordering. See the
+- In Session Replay, match only the first unclaimed request on each recorded
+  connection, including when looking ahead for a better value match. In Fast
+  mode, an exact read on another connection may reply early when the Source
+  requests overlapped and the provider and recorded span establish independence.
+  For a pipelined FIFO protocol, a match at the Source head also authorizes
+  the Target wire's outstanding prefix to reply in wire order. Match every
+  predecessor to a distinct eligible exchange. Advance Source events with
+  actual write receipts. See the
   [dependency integration contract](docs/dependency-provider.md).
 - Preserve MySQL `CLIENT_SSL` behavior end to end: recording terminates TLS on
   both sides for semantic capture, and replay accepts TLS with the replay CA.

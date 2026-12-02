@@ -72,22 +72,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     );
                     return Ok(None);
                 }
-                if let Some(blocker) = self.lanes.blocker(candidate.index, |index| {
-                    let prior = &self.exchanges[index];
-                    !self
-                        .lifecycle
-                        .live_status(index, prior.status)
-                        .is_consumed()
-                        && !reply.crossed.contains(&(index as u64))
-                }) {
-                    tracing::debug!(
-                        head = head.sequence,
-                        candidate = candidate.index,
-                        blocker,
-                        "exact early read reached a Source lane predecessor"
-                    );
-                    return Ok(None);
-                }
                 let comparison =
                     R::compare(prepared, request, clocks(candidate), context.metadata)?;
                 if !R::passed(&comparison)

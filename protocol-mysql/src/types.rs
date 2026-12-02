@@ -7,6 +7,7 @@ pub const CLIENT_MULTI_RESULTS: u32 = 0x0002_0000;
 pub const CLIENT_PLUGIN_AUTH: u32 = 0x0008_0000;
 
 pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
+pub(crate) const SERVER_QUERY_INDEX_FLAGS: u16 = 0x0010 | 0x0020;
 pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
 pub const SERVER_STATUS_CURSOR_EXISTS: u16 = 0x0040;
 pub const MYSQL_REPLAY_AUTH_PLUGIN: &[u8] = b"mysql_native_password";

@@ -66,6 +66,30 @@ async fn sealed_session(root: &Path) -> Result<RecordLocation> {
 }
 
 #[tokio::test]
+async fn optional_read_witness_budgets_the_row_and_all_external_payloads() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let location = sealed_session(directory.path()).await?;
+    let path = directory.path().join(session::FILE);
+    let source = RecordSource::new(
+        &path,
+        FileStamp::read(&path)?,
+        Arc::new(Mutex::new(RecordReader::for_replay(0))),
+    );
+    let row_bytes = usize::try_from(location.length)?;
+    let record = source.reference(location);
+    assert!(record.load_bounded_session_value(row_bytes - 1)?.is_none());
+    // The compact row fits, but its request and reply point to separate ranges.
+    assert!(record.load_bounded_session_value(row_bytes)?.is_none());
+    assert_eq!(
+        record
+            .load_bounded_session_value(row_bytes + 4096)?
+            .unwrap(),
+        record.load_value()?
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn replay_reads_changed_same_size_payloads_while_evidence_detects_the_change() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();

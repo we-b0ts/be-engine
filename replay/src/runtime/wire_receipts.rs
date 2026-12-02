@@ -18,6 +18,10 @@ impl SequenceClaim {
         if state.target_exited
             || state
                 .scheduler
+                .early_replies
+                .contains_key(&self.0.dependency)
+            || state
+                .scheduler
                 .expected()
                 .is_some_and(|event| event.dependency_sequence == self.0.dependency)
         {
@@ -97,8 +101,12 @@ impl SequenceClaim {
                 ensure!(
                     count > 0
                         && (count == 1
-                            || state.scheduler.consecutive_parts(self.0.dependency, count)
-                                == count),
+                            || !state
+                                .scheduler
+                                .early_replies
+                                .contains_key(&self.0.dependency)
+                                && state.scheduler.consecutive_parts(self.0.dependency, count)
+                                    == count),
                     "wire receipt crosses a recorded output barrier"
                 );
                 state.scheduler.finish_delivery(ticket, true)?;

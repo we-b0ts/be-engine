@@ -27,6 +27,10 @@ impl<R: RuleRuntime> Default for ExchangeEntries<R> {
 }
 
 impl<R: RuleRuntime> ExchangeEntries<R> {
+    pub(super) fn is_streaming(&self) -> bool {
+        self.stream.is_some()
+    }
+
     pub fn frozen(&self) -> &[PreparedExchange<R>] {
         &self.frozen
     }

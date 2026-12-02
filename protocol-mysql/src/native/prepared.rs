@@ -189,6 +189,9 @@ impl ProtocolMessage for PreparedExecution {
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         Some(&self.text)
     }
+    fn replay_is_concurrent_read(&self) -> bool {
+        self.request.replay_is_concurrent_read()
+    }
     fn project(&self) -> Result<ProjectedMessage> {
         self.request.project()
     }

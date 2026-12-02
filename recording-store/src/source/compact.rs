@@ -141,6 +141,34 @@ impl Reader {
         })
     }
 
+    pub(super) fn read_bounded(
+        &self,
+        row: &[u8],
+        budget: usize,
+    ) -> Result<Option<serde_json::Value>> {
+        let Some(mut remaining) = budget.checked_sub(row.len()) else {
+            return Ok(None);
+        };
+        let mut exceeds_budget = false;
+        let result =
+            PendingDependency::materialize(row, self.recording_id, &self.terms, |reference| {
+                let Some(next) = usize::try_from(reference.length)
+                    .ok()
+                    .and_then(|length| remaining.checked_sub(length))
+                else {
+                    exceeds_budget = true;
+                    anyhow::bail!("dependency exceeds the read budget");
+                };
+                remaining = next;
+                self.read_payload(reference)
+            });
+        if exceeds_budget {
+            Ok(None)
+        } else {
+            result.map(Some)
+        }
+    }
+
     pub(super) fn read_header(&self, row: &[u8]) -> Result<serde_json::Value> {
         PendingDependency::materialize_header(row, self.recording_id, &self.terms)
     }

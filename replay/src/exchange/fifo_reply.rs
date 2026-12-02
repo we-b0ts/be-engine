@@ -22,6 +22,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     .lifecycle
                     .live_status(index, exchange.status)
                     .is_available()
+                || !self.source_lane_ready(index)
                 || !self.sessions.accepts(
                     context.protocol,
                     context.endpoint,

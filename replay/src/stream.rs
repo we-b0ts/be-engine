@@ -47,7 +47,7 @@ pub(crate) struct StreamWindow {
 #[derive(Debug)]
 struct StreamSlot {
     status: SlotState,
-    recorded_terminal: bool,
+    terminal: Option<u64>,
     open_outputs: usize,
 }
 
@@ -89,7 +89,7 @@ impl StreamWindow {
                 dependency,
                 StreamSlot {
                     status: SlotState::Available,
-                    recorded_terminal: false,
+                    terminal: None,
                     open_outputs: 0,
                 },
             );
@@ -98,7 +98,7 @@ impl StreamWindow {
             let slot = self
                 .slots
                 .get_mut(&dependency)
-                .filter(|slot| !slot.recorded_terminal)
+                .filter(|slot| slot.terminal.is_none())
                 .ok_or_else(|| {
                     anyhow::anyhow!(
                         "Source response has no open request at sequence {}",
@@ -115,7 +115,7 @@ impl StreamWindow {
                     "Source dependency terminated with outstanding outputs"
                 );
                 self.open -= 1;
-                slot.recorded_terminal = true;
+                slot.terminal = Some(source.sequence);
             }
             slot.open_outputs = open_outputs;
             if source.kind.is_started() {
@@ -182,6 +182,24 @@ impl SequenceScheduler {
                 && self.total().is_none()
                 && end < crate::early_reply::MAX_EVENTS,
         })
+    }
+
+    /// Another connection can overlap this request only until its recorded terminal.
+    pub(crate) fn concurrent_read_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+        let stream = self.stream.as_ref()?;
+        let time_limit = head
+            .offset_micros
+            .saturating_add(crate::early_reply::MAX_SOURCE_GAP_MICROS);
+        let mut window = self.request_window_end(head.sequence, time_limit)?;
+        if let Some(limit) = stream.events.get(crate::early_reply::MAX_EVENTS - 1) {
+            window.end = window.end.min(usize::try_from(limit.source.sequence).ok()?);
+            window.refilling = false;
+        }
+        if let Some(terminal) = stream.slots.get(&head.dependency_sequence)?.terminal {
+            window.end = window.end.min(usize::try_from(terminal).ok()?);
+            window.refilling = false;
+        }
+        Some(window)
     }
 
     pub(crate) fn event_at(&self, cursor: usize) -> Option<ScheduledEvent> {

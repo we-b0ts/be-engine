@@ -300,7 +300,7 @@ pub struct SequenceScheduler {
     slots: Vec<SlotState>,
     generation: u64,
     pending_delivery: HashMap<u64, (DeliveryTicket, bool)>,
-    early_replies: HashMap<u64, DeliveryTicket>,
+    early_replies: HashMap<u64, early_reply::EarlyDelivery>,
     flushed_framing_ends: HashSet<u64>,
     event_gates: std::collections::BTreeSet<u64>,
     source_timers: runtime::SourceTimers,
@@ -427,6 +427,11 @@ impl SequenceScheduler {
         let Some(next) = self.event_at(self.cursor) else {
             return Ok(None);
         };
+        if !self.early_replies.is_empty()
+            && let Some(early) = self.early_replies.get_mut(&dependency_sequence)
+        {
+            return Ok(early.reserve_next(next.source, &self.source_timers));
+        }
         if next.source.kind.is_admission()
             || next.source.dependency_sequence != dependency_sequence
             || self.event_is_gated(next.source)
@@ -516,13 +521,15 @@ impl SequenceScheduler {
                 }
             }
             if !self.early_replies.is_empty()
-                && matches!(
-                    next.source.kind,
-                    EventKind::Request | EventKind::ResponseEndStarted
-                )
-                && let Some(ticket) = self.early_replies.get(&next.source.dependency_sequence)
+                && (next.source.kind == EventKind::Request || next.source.kind.is_started())
+                && let Some(early) = self.early_replies.get(&dependency)
             {
-                if self.pending_delivery.get(&ticket.id) != Some(&(*ticket, true)) {
+                let start = if next.source.kind == EventKind::Request {
+                    early.first_start
+                } else {
+                    next.source.sequence
+                };
+                if !matches!(self.pending_delivery.get(&start), Some((_, true))) {
                     break;
                 }
                 self.advance();

@@ -58,16 +58,15 @@ impl State {
             return Ok(None);
         }
         let not_before = self.event_due(
-            plan.start,
+            plan.first_start(),
             Some(cap.context("early replies require fast Replay")?),
         );
-        let source = plan.receipt;
         let Some(ticket) = self.scheduler.reserve_early_reply(plan)? else {
             return Ok(None);
         };
         Ok(Some(Delivery::Reserved {
             ticket,
-            source,
+            source: ticket.receipt,
             after_target_exit: false,
             not_before,
         }))

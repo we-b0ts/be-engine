@@ -455,6 +455,20 @@ impl StoredMessage for Response {
             .response)
     }
 
+    fn load_read_witness(&self, budget: usize) -> Result<Option<Arc<dyn MessageEncoder>>> {
+        let Some(event) = self.reference.load_bounded_session_value(budget)? else {
+            return Ok(None);
+        };
+        let provider = self.providers.provider(self.protocol)?;
+        let native = provider
+            .native_protocol()
+            .context("stored response has no native protocol")?;
+        let secrets = crate::request_headers::SourceSecrets::new(self.reference.source.path());
+        Ok(native
+            .recorded_exchange_with_secrets(&event, &secrets)?
+            .map(|exchange| exchange.response))
+    }
+
     fn source_structure(&self) -> Option<&Value> {
         self.structure.as_ref()
     }

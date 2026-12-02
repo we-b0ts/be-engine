@@ -395,6 +395,10 @@ Session Replay holds early ordinary requests until a Target request matches the
 current Source event. On a pipelined FIFO connection this also releases earlier
 requests on that wire once each matches its own recorded exchange. Responses
 are written in Target wire order and verified at their original Source events.
+Fast Replay can also serve the next exact read on a different Source connection
+when its request overlapped the current request in the recording. The provider
+establishes read and result semantics, and the scheduler verifies the preceding
+requests on that connection, intervening operations and actual write receipts.
 [Dependency SDK connection requirements](dependency-provider.md#target-sdk-的-replay-连接模式)
 
 Replay keeps identity mappings for the full session so later events can
