@@ -321,7 +321,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         &mut self,
         protocol: ProtocolId,
         native: RecordedExchange,
-        source: SourceContext,
+        mut source: SourceContext,
         delivery: R::Delivery,
         (request, response): (Option<R::Prepared>, Option<R::Prepared>),
     ) -> Result<usize> {
@@ -333,7 +333,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             source.source != ReplaySource::Case || source.case_id.is_some(),
             "Case exchange has no owner"
         );
-        let index = self.exchanges.next_index(&source)?;
+        let index = self.exchanges.assign_position(&mut source)?;
         let scope = ScopePartition::new(source.source, source.case_id.as_deref());
         let lane_id = native
             .lane

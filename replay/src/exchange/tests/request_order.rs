@@ -46,6 +46,7 @@ impl RuleRuntime for PermissiveValues {
 fn register_request(
     inventory: &mut ExchangeInventory<PermissiveValues>,
     sequence: u64,
+    position: u64,
     request: &'static str,
     lane: Option<&str>,
     started_at: &str,
@@ -66,7 +67,7 @@ fn register_request(
         SourceContext {
             source: ReplaySource::Startup,
             case_id: None,
-            position: sequence,
+            position,
             capture: Some(CaptureMetadata {
                 transformations: Vec::new(),
                 exchange_id: id,
@@ -142,6 +143,7 @@ fn a_concurrent_exact_request_waits_for_its_source_slot() -> Result<()> {
             register_request(
                 &mut inventory,
                 sequence,
+                sequence,
                 request,
                 None,
                 "2026-01-01T00:00:00Z",
@@ -194,7 +196,14 @@ async fn a_nearby_exact_request_on_another_lane_waits_across_session_barriers() 
         (12, "far", "third", "2026-01-01T00:00:01Z"),
         (14, "outside", "fourth", "2026-01-01T00:00:01.000001Z"),
     ] {
-        register_request(&mut inventory, sequence, request, Some(lane), started_at)?;
+        register_request(
+            &mut inventory,
+            sequence,
+            sequence,
+            request,
+            Some(lane),
+            started_at,
+        )?;
     }
     inventory.seal();
     runtime.push_stream(
@@ -298,6 +307,7 @@ fn a_new_mapping_waits_for_a_later_match_verified_without_new_mappings() -> Resu
         register_request(
             &mut inventory,
             seq,
+            seq,
             value,
             Some(&format!("connection-{i}")),
             "2026-01-01T00:00:00Z",
@@ -356,5 +366,78 @@ fn a_new_mapping_waits_for_a_later_match_verified_without_new_mappings() -> Resu
         assert_eq!(candidate, later, "{target}");
         assert_eq!(visits.get(), comparisons, "{target}");
     }
+    Ok(())
+}
+
+#[test]
+fn session_lookahead_uses_request_order_when_descriptors_complete_out_of_order() -> Result<()> {
+    let mut inventory = ExchangeInventory::<PermissiveValues>::default();
+    inventory.enable_streaming()?;
+    let runtime = SequenceRuntime::streaming_session(None, []);
+    inventory
+        .lifecycle
+        .sequence
+        .attach_run(SequenceBinding::streaming_session(runtime.clone()));
+    for (sequence, completion_row, value, lane) in [
+        (1, 6, "head", "left"),
+        (2, 5, "first", "right"),
+        (3, 4, "second", "right"),
+    ] {
+        register_request(
+            &mut inventory,
+            sequence,
+            completion_row,
+            value,
+            Some(lane),
+            "2026-01-01T00:00:00Z",
+        )?;
+    }
+    inventory.seal();
+    runtime.push_stream(
+        vec![
+            event(1, 1, EventKind::Request),
+            event(2, 2, EventKind::Request),
+            event(3, 3, EventKind::Request),
+            event(4, 3, EventKind::ResponseEnd),
+            event(5, 2, EventKind::ResponseEnd),
+            event(6, 1, EventKind::ResponseEnd),
+        ],
+        true,
+    )?;
+
+    for (target, preferred) in [("first", Some(2)), ("second", None)] {
+        let selected = inventory.select_ranked_request(
+            MatchContext {
+                protocol: PROTOCOL,
+                endpoint: &endpoint(),
+                active_case: None,
+                request: &Message(target),
+                session: None,
+                lane: None,
+                request_session: None,
+                metadata: &(),
+            },
+            |_| (),
+            |_, cost| Ok(*cost),
+            |_, _| Ok(()),
+        )?;
+        let later = match selected {
+            Selection::Matched(head) if head.index == 1 => None,
+            Selection::PreferLater { current, later } if current.index == 1 => Some(later),
+            _ => panic!("expected an eligible head for {target}"),
+        };
+        assert_eq!(later, preferred, "{target}");
+    }
+
+    let _left = inventory.claim(1)?;
+    assert!(matches!(
+        select_request(&inventory, "first")?,
+        Selection::Matched(selected) if selected.index == 2 && selected.comparison == 0
+    ));
+    let _first = inventory.claim(2)?;
+    assert!(matches!(
+        select_request(&inventory, "second")?,
+        Selection::Matched(selected) if selected.index == 3 && selected.comparison == 0
+    ));
     Ok(())
 }

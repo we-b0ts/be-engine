@@ -80,7 +80,7 @@ impl<R: RuleRuntime> ExchangeEntries<R> {
         }
     }
 
-    pub(super) fn next_index(&self, source: &SourceContext) -> Result<usize> {
+    pub(super) fn assign_position(&self, source: &mut SourceContext) -> Result<usize> {
         let Some(stream) = &self.stream else {
             return Ok(self.frozen.len());
         };
@@ -96,6 +96,9 @@ impl<R: RuleRuntime> ExchangeEntries<R> {
                     .is_none_or(|(&last, _)| index > last),
             "Session native exchange is out of order at Source sequence {sequence}"
         );
+        // Session descriptors are stored at completion. Order each connection
+        // by its recorded admissions, even when a later request finishes first.
+        source.position = sequence;
         Ok(index)
     }
 

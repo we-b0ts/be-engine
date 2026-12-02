@@ -53,6 +53,8 @@ sequenceDiagram
 
 Redis 的普通命令可以在同一条物理连接上并发。提供 FIFO 回复的协议接入 Replay 时，驱动可以连续读取完整请求，按到达顺序提交，并通过同一个 writer 按序回包。认证、切库、事务及订阅等改变连接状态的操作必须等前面的回复写完，再按新状态解释后续命令。
 
+如果多个独立调用共用一条 Target FIFO 连接，先发的调用可能还在等自己的 Source 队首，而已经匹配的后发调用又在等这条 Target 连接的队首回包。SDK 的 Replay 模式应让重叠的独立调用各自收到回复。对于 RESP，可以在原连接忙时按需借用另一条物理连接，完成后复用。显式 pipeline 整批留在同一连接上。使用 `brz-redis` 的 Target 在构建 Replay 镜像时启用 Cargo feature `brz-redis/replay`。接入 Memcached 等 FIFO 协议时也应验证首个调用仍在等待、第二个独立调用已能收到回复的场景。
+
 Source 当前期望 A，某条 Target 连接已经送来 X、Y、A。确认 A 后，只有这条连接排在 A 前面的 X、Y 可以到有界的 Source 窗口中查找录制请求。每个请求通过常规值策略比较并独占一个 Source exchange 后，依次回 X、Y、A。引擎暂按并发处理这一段，其他连接的请求各自等待。录制进度在原事件位置核销实际写出的回执。同一录制没有可用匹配或真实写入失败时，回放不能通过。
 
 ## 核心 contract
