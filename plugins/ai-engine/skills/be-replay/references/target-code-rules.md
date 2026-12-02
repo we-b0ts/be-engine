@@ -76,6 +76,15 @@ missing capability. [Implementation delivery](api-implementer-delivery.md)
   `optimistic_timer_wakes` with the Source and Target call paths. If timing
   needs a verified correction, commit the site rule to
   `.traffic-e2e/timer-policy.yaml` so subsequent recordings can reuse it.
+- Keep timer mode selection inside the SDK. Target code uses the same
+  `brz_replay::tokio::time` calls in production and Replay. For a deadline
+  shared by several operations (such as a held lease), create one
+  `Deadline::until` when the operation begins and use its expiry and timeout
+  methods throughout that lifetime. The Target owns the duration, stream
+  identity and ordinary resource checks. Only the SDK reads
+  `BRZ_REPLAY_TIMER_SOCKET`, chooses a clock, registers the wait and manages
+  its cancellation. Target crates must not inspect this environment variable
+  with `option_env!` or at runtime, or implement a local Replay clock.
 - When review finds an observable wait missing from Replay, wrap the actual
   wait and give it a stable site and stream identity. Preserve the occurrence
   numbering of existing sites. The next run reuses known decisions and learns

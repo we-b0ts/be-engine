@@ -7,7 +7,7 @@ both environments. Add the ordinary Cargo dependency:
 
 ```toml
 [dependencies]
-brz-replay = "0.1.2"
+brz-replay = "0.1.3"
 ```
 
 The build environment chooses behavior. Leave `BRZ_REPLAY_TIMER_SOCKET` unset
@@ -17,6 +17,19 @@ during a Replay build compiles in the timer protocol, using its value as the
 default socket address. For a Replay binary, a runtime value can override that
 address. Managed Session Replay enables the socket even when the project
 has no timer plan. The SDK registers the remaining duration for each wait.
+
+For a shared absolute deadline, use `brz_replay::tokio::time::Deadline::until`
+at the start of the operation. For example, a lease can use its Redis key as
+the stream and the original Tokio deadline as its limit:
+
+```rust
+let budget = Deadline::until("lease.ownership", Some(&key), limit);
+let owner = budget.timeout_at(limit, redis.get(&key)).await?;
+```
+
+Use the same handle to check expiry or to bound subsequent operations. Its
+lifetime controls cancellation. Business code chooses the limit and verifies
+the owner. Build mode, registration and clock selection belong to the SDK.
 
 ## Session clock
 
