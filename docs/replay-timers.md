@@ -26,6 +26,9 @@ that reaches that deadline. Dropping a wait cancels it. Waking a timer alone
 never verifies a dependency. The report retains recent `optimistic_timer_wakes`
 with the registration sequence, duration, deadline and wake sequence. Use
 these when an observed mismatch could be caused by early or late work.
+For the complete registration and wake timeline, enable
+`traffic_replay_runtime::replay::timers::optimistic=debug` in `RUST_LOG`
+for a diagnostic run.
 If a dependency request is waiting for the timer itself, the Source cursor
 can remain just short of the deadline. While the same dependency request
 stays pending, elapsed wall time can cover this difference. The report

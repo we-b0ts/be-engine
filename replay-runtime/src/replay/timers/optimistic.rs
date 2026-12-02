@@ -86,6 +86,15 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
         sequence,
         delay_micros,
     } = wait;
+    tracing::debug!(
+        site = %request.site,
+        stream = %request.stream,
+        occurrence = request.occurrence,
+        registered_seq = timer.registered_after.map(|e| e.sequence),
+        registered_offset_micros = timer.registered_after.map_or(0, |e| e.offset_micros),
+        delay_micros, deadline_offset_micros = timer.deadline_micros(),
+        "registered optimistic timer"
+    );
     let event = tokio::select! {
         biased;
         data = read.fill_buf() => {
@@ -118,6 +127,7 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
             .stalled_for()
             .map(|elapsed| elapsed.as_micros().try_into().unwrap_or(u64::MAX)),
     };
+    tracing::debug!(?wake, "delivered optimistic timer wake");
     if let Some(session) = &mut state.lock().await.session_events
         && Arc::ptr_eq(&session.runtime, &sequence)
     {
