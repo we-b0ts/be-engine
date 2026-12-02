@@ -76,6 +76,10 @@ missing capability. [Implementation delivery](api-implementer-delivery.md)
   `optimistic_timer_wakes` with the Source and Target call paths. If timing
   needs a verified correction, commit the site rule to
   `.traffic-e2e/timer-policy.yaml` so subsequent recordings can reuse it.
+- When review finds an observable wait missing from Replay, wrap the actual
+  wait and give it a stable site and stream identity. Preserve the occurrence
+  numbering of existing sites. The next run reuses known decisions and learns
+  the new wait, including when it belongs to an already-reviewed Source prefix.
 - Keep async target code on the repository's established runtime. With Tokio,
   blocking filesystem, process, compression, cryptographic, or CPU-heavy work
   requires bounded admission to `spawn_blocking` or a bounded dedicated pool.

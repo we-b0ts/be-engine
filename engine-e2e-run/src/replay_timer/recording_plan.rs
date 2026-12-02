@@ -261,6 +261,30 @@ mod tests {
     }
 
     #[test]
+    fn a_newly_instrumented_timer_extends_an_already_verified_prefix() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let epoch = Uuid::new_v4();
+        let (plan, _) = RecordingPlan::load(root, "recording", epoch, None)?;
+        let old = wake(1, 25);
+        fs::write(root.join(DECISIONS), old.to_string())?;
+        plan.update(root, Some(100), false)?;
+
+        let (plan, _) = RecordingPlan::load(root, "recording", epoch, None)?;
+        let new = json!({"site":"cache.cleanup","stream":"worker","occurrence":1,
+            "consumed_through":0,"cancelled":{"after_seq":14,"before_seq":19}});
+        fs::write(root.join(DECISIONS), new.to_string())?;
+        plan.update(root, Some(70), false)?;
+
+        let (_, next) = RecordingPlan::load(root, "recording", epoch, None)?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&next)?["learned"],
+            json!([new, old])
+        );
+        Ok(())
+    }
+
+    #[test]
     fn reuses_verified_prefix_respects_overrides_and_isolates_recordings() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
