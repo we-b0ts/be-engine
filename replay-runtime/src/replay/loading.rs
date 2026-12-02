@@ -539,9 +539,7 @@ async fn load_state<P: ReplayProtocolSet>(
         None
     };
     if let Some(session) = &mut state.session_events {
-        session
-            .prepare_http_header_findings(&regular_report)
-            .await?;
+        session.prepare_evidence(&regular_report).await?;
     }
     state.attach_run_sequence();
     for (case, source) in prepared_scopes {

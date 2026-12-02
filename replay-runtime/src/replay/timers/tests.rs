@@ -784,3 +784,5 @@ async fn pending_long_waits_allow_a_new_short_deadline_and_appear_only_on_nearby
     );
     drop(long_waits);
 }
+
+mod inferred;

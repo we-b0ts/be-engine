@@ -103,7 +103,7 @@ impl Fixture {
             [],
         );
         let mut session = Session::new(timeline.clone(), Duration::from_secs(5));
-        session.prepare_http_header_findings(&report).await?;
+        session.prepare_evidence(&report).await?;
         {
             let mut state = runtime.state.lock().await;
             state.active_case_id = None;

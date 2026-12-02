@@ -1,5 +1,7 @@
 //! Target waits attached to the live recorded event frontier.
 mod checkpoint;
+mod inference;
+pub(in crate::replay) use inference::Journal as InferenceJournal;
 mod optimistic;
 pub(super) use optimistic::{OptimisticWake, RecentWakes};
 mod plan;

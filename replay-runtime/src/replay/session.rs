@@ -29,6 +29,7 @@ pub(super) struct Session {
     pub(super) stream_task: Option<tokio::task::AbortHandle>,
     first_failure: Option<Failure>,
     pub(super) timer_wakes: timers::RecentWakes,
+    pub(super) timer_decisions: Option<timers::InferenceJournal>,
     pub(super) pending_requests: pending_requests::PendingRequests,
     first_deferred_response: Option<u64>,
     http_header_findings: Option<http_header_findings::Findings>,
@@ -87,6 +88,7 @@ impl Session {
             stream_task: None,
             first_failure: None,
             timer_wakes: Default::default(),
+            timer_decisions: None,
             pending_requests: Default::default(),
             first_deferred_response: None,
             http_header_findings: None,
@@ -94,8 +96,9 @@ impl Session {
         }
     }
 
-    pub(super) async fn prepare_http_header_findings(&mut self, report: &Path) -> Result<()> {
+    pub(super) async fn prepare_evidence(&mut self, report: &Path) -> Result<()> {
         self.http_header_findings = Some(http_header_findings::Findings::prepare(report).await?);
+        self.timer_decisions = Some(timers::InferenceJournal::prepare(report).await?);
         Ok(())
     }
 

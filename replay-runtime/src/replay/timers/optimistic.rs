@@ -99,7 +99,7 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
         biased;
         data = read.fill_buf() => {
             ensure!(data?.is_empty(), "unexpected frame before optimistic timer wake");
-            return Ok(());
+            return super::inference::record(state, &sequence, &scope, request, None).await;
         }
         result = timer.reached() => result,
         _ = scope.changed() => None,
@@ -134,5 +134,5 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
         session.timer_wakes.push(wake);
     }
     let Completion::End = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
-    Ok(())
+    super::inference::record(state, &sequence, &scope, request, Some(event.sequence)).await
 }
