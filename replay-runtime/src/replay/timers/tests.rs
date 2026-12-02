@@ -699,6 +699,7 @@ async fn socket_only_session_releases_planned_source_time_and_reports_the_real_w
     assert_eq!(evidence[0]["delay_micros"], 8);
     assert_eq!(evidence[0]["deadline_offset_micros"], 18);
     assert_eq!(evidence[0]["wake_seq"], 20);
+    assert!(evidence[0].get("stalled_request_micros").is_none());
     assert!(state.timers.events().is_empty());
 }
 
@@ -751,18 +752,17 @@ async fn pending_long_waits_allow_a_new_short_deadline_and_appear_only_on_nearby
             .await;
         long_waits.push(fixture.replace_client().await);
     }
-    fixture.register_delay("short", 0, Some(10)).await;
+    fixture.register_delay("short", 0, Some(20_000)).await;
     assert_eq!(fixture.outcome().await, Outcome::Wake);
     write_frame(fixture.client.get_mut(), &Completion::End)
         .await
         .unwrap();
-    let mut progress = fixture.sequence.subscribe();
-    timeout(Duration::from_secs(2), async {
-        while fixture.sequence.event_is_gated(20) {
-            progress.changed().await.unwrap();
-        }
-    })
+    timeout(
+        Duration::from_secs(2),
+        tokio::io::AsyncBufReadExt::fill_buf(&mut fixture.client),
+    )
     .await
+    .unwrap()
     .unwrap();
     let mut state = fixture.runtime.state.lock().await;
     let session = state.session_events.as_mut().unwrap();
@@ -775,6 +775,12 @@ async fn pending_long_waits_allow_a_new_short_deadline_and_appear_only_on_nearby
     assert_eq!(
         report["failure"]["optimistic_timer_wakes"][0]["site"],
         "short"
+    );
+    assert!(
+        report["failure"]["optimistic_timer_wakes"][0]["stalled_request_micros"]
+            .as_u64()
+            .unwrap()
+            >= 19_990
     );
     drop(long_waits);
 }

@@ -51,6 +51,14 @@ impl ReviewedPolicy {
 }
 
 impl Timers {
+    pub(super) fn allows_stall_wake(&self, site: &str) -> bool {
+        self.plan
+            .reviewed_policy
+            .as_ref()
+            .and_then(|policy| policy.sites.get(site))
+            .is_none_or(|rule| rule.not_before.is_none())
+    }
+
     pub(in crate::replay) async fn prepare_reviewed(
         &mut self,
         root: &Path,

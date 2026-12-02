@@ -165,7 +165,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
         let optimistic = if lease.is_none()
             && let (Some(delay), Some(seq)) = (request.delay_micros, sequence)
         {
-            seq.register_source_timer(|offset| {
+            seq.register_source_timer(state.timers.allows_stall_wake(&request.site), |offset| {
                 state.timers.reviewed_delay(&request, delay, offset)
             })?
             .map(|timer| super::optimistic::Wait {

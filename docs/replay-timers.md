@@ -26,6 +26,12 @@ that reaches that deadline. Dropping a wait cancels it. Waking a timer alone
 never verifies a dependency. The report retains recent `optimistic_timer_wakes`
 with the registration sequence, duration, deadline and wake sequence. Use
 these when an observed mismatch could be caused by early or late work.
+If a dependency request is waiting for the timer itself, the Source cursor
+can remain just short of the deadline. While the same dependency request
+stays pending, elapsed wall time can cover this difference. The report
+records that elapsed time as `stalled_request_micros`. Replay still requires
+the actual Target request and verifies it at the same sequence. A reviewed
+`not_before` boundary always requires the recorded event.
 An older SDK without a duration uses the Tokio deadline for unplanned waits.
 
 When the Target analyst establishes a repeatable timing difference, commit

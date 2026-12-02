@@ -22,6 +22,8 @@ pub(in crate::replay) struct OptimisticWake {
     deadline_offset_micros: u64,
     wake_seq: u64,
     wake_offset_micros: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stalled_request_micros: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +114,9 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
         deadline_offset_micros: timer.deadline_micros(),
         wake_seq: event.sequence,
         wake_offset_micros: event.offset_micros,
+        stalled_request_micros: timer
+            .stalled_for()
+            .map(|elapsed| elapsed.as_micros().try_into().unwrap_or(u64::MAX)),
     };
     if let Some(session) = &mut state.lock().await.session_events
         && Arc::ptr_eq(&session.runtime, &sequence)
