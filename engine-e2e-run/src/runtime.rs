@@ -79,13 +79,13 @@ pub(super) fn spawn_event_replay(
     config: &ResolvedProjectConfig,
     layout: &RunLayout,
     state: &ActiveRunState,
-    timer: Option<&ManagedTimer>,
+    timer: &ManagedTimer,
 ) -> Result<Child> {
     spawn_replay_command(
         config,
         layout,
         state,
-        timer,
+        Some(timer),
         vec!["--session-events".into()],
         true,
     )

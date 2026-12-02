@@ -191,8 +191,8 @@ async fn run(
     state.source_python_hash_seed = tape.source_python_hash_seed();
     let plan = replay_timer::read_plan(&layout.target_root, tape.run_id())?;
     result.timer_plan_fingerprint = plan.as_deref().map(replay_timer::fingerprint);
-    let timer = plan.as_deref().map(ManagedTimer::stage).transpose()?;
-    let mut replay = runtime::spawn_event_replay(config, layout, &state, timer.as_ref())?;
+    let timer = ManagedTimer::stage(plan.as_deref())?;
+    let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer)?;
     state.replay_pid = replay.id();
     if let Err(error) = store::write_active(layout, &state) {
         runtime::stop_replay_process(&mut state, &mut replay).await;
@@ -213,7 +213,7 @@ async fn run(
             apis.case_status(),
             result,
         )?;
-        runtime::build_target_image(config, layout, timer.is_some()).await
+        runtime::build_target_image(config, layout, true).await
     }
     .await
     {
@@ -224,7 +224,7 @@ async fn run(
         }
     };
     result.target_image_id = Some(image.id.clone());
-    let mut target = Target::new(state, config, layout, image, timer.as_ref(), &ca);
+    let mut target = Target::new(state, config, layout, image, &timer, &ca);
     let live = Mutex::new(DriverProgress {
         phase: E2eEventSessionPhase::StartingTarget,
         apis,
@@ -444,10 +444,21 @@ async fn run_events(
             }
         }
     });
+    let mut stopped = false;
     while let Some(event) = pending.recv().await {
         let RecordedEvent {
             sequence, event, ..
         } = event.context(SourceEventRead)?;
+        if stopped && !matches!(event, ReplayEvent::Event(SessionEvent::SourceExit { .. })) {
+            if let ReplayEvent::Event(SessionEvent::PrimaryRequest { request, .. }) = &event {
+                let mut live = live.lock().expect("Replay driver progress");
+                if let Some(index) = live.apis.identify(request)? {
+                    live.apis.exclude_case(index)?;
+                }
+            }
+            continue;
+        }
+        stopped = stopped || matches!(event, ReplayEvent::Event(SessionEvent::Stop));
         control.wait(sequence).await?;
         let handling = apply(config, control, sequence, target, http, event, live).await;
         if let Err(error) = handling {
@@ -542,6 +553,11 @@ async fn apply(
         }
         SessionEvent::Stop => {
             control.commit(sequence).await?;
+            http.close_at_stop();
+            live.lock()
+                .expect("Replay driver progress")
+                .apis
+                .close_at_stop()?;
             return target.stop().await;
         }
         SessionEvent::SourceExit {
@@ -557,8 +573,7 @@ async fn apply(
                 .expect("Replay driver progress")
                 .apis
                 .identify(&request)?;
-            let timer_stream = target.has_timer_plan().then_some(sequence);
-            let prepared = http.prepare(&request, timer_stream)?;
+            let prepared = http.prepare(&request, Some(sequence))?;
             control.commit(sequence).await?;
             http.start(exchange, request, prepared)?;
             live.lock()

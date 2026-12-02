@@ -293,20 +293,46 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     ledger
         .append_event(&mut files, &recorded(12, output_end(7)))
         .await?;
-    for (sequence, event) in [
-        (13, SessionEvent::Stop),
-        (
-            14,
-            SessionEvent::SourceExit {
-                status: Some(0),
-                forced_by_recorder: false,
-            },
-        ),
-    ] {
-        ledger
-            .append_session_event(&mut files, &recorded(sequence, event))
-            .await?;
-    }
+    ledger
+        .append_session_event(&mut files, &recorded(13, SessionEvent::Stop))
+        .await?;
+    ledger
+        .append_event(
+            &mut files,
+            &recorded(
+                14,
+                CaptureEvent::MessageStarted {
+                    dependency_sequence: 14,
+                },
+            ),
+        )
+        .await?;
+    ledger
+        .append_event(&mut files, &recorded(15, output_end(14)))
+        .await?;
+    ledger
+        .append_dependency(
+            &mut files,
+            dependency(14, "redis_pub_sub_push", &wire),
+            &owner,
+            RecordKind::Message,
+            &RowLayout::default(),
+            None,
+            stamp(16),
+        )
+        .await?;
+    ledger
+        .append_session_event(
+            &mut files,
+            &recorded(
+                17,
+                SessionEvent::SourceExit {
+                    status: Some(0),
+                    forced_by_recorder: false,
+                },
+            ),
+        )
+        .await?;
     // Dependency records can be enqueued in completion order across
     // connections. The earlier admission must still win over the push.
     ledger
@@ -317,11 +343,11 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
             RecordKind::Exchange,
             &RowLayout::default(),
             None,
-            stamp(15),
+            stamp(18),
         )
         .await?;
     ledger
-        .append_event(&mut files, &recorded(16, CaptureEvent::Sealed))
+        .append_event(&mut files, &recorded(19, CaptureEvent::Sealed))
         .await?;
     let mut identities = ledger.seal(&mut files).await?;
     identities.extend(traffic_recording_store::session_schedule::seal(root, Vec::new()).await?);
@@ -338,15 +364,15 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
         sealed: true,
         capture_complete: true,
         coverage: CaptureCoverage {
-            admitted: 2,
-            terminal: 2,
+            admitted: 3,
+            terminal: 3,
             ..Default::default()
         },
-        records: 2,
+        records: 3,
         unattributed_records: 0,
         semantic_inventory: SemanticInventory {
-            total_mandatory: 2,
-            by_owner_kind: [("startup".into(), 2)].into(),
+            total_mandatory: 3,
+            by_owner_kind: [("startup".into(), 3)].into(),
             ..Default::default()
         },
         inputs: Vec::new(),
@@ -361,7 +387,7 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     assert!(!root.join("dependency-locations.bin").exists());
     assert!(recording::event_index_for_replay(root)?.is_none());
 
-    let plan = plan(root, [2, 7].into(), Default::default())?;
+    let plan = plan(root, [2, 7, 14].into(), Default::default())?;
     assert_eq!(
         plan.events()
             .map(|row| (row.sequence, row.kind))
@@ -377,7 +403,7 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
             (11, EventKind::PrimaryCancel),
             (12, EventKind::ResponseEnd),
             (13, EventKind::SessionStop),
-            (14, EventKind::SessionSourceExit),
+            (17, EventKind::SessionSourceExit),
         ]
     );
     let path = recording::dependency_path(root);
@@ -403,7 +429,7 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
     let summary = traffic_recording_store::session_summary::read(root)?;
     let (mut rolling, first) =
-        super::streaming::Source::open(root, summary, 2, Default::default(), reader)?;
+        super::streaming::Source::open(root, summary, 3, Default::default(), reader)?;
     runtime.push_stream(vec![first], false)?;
     assert_eq!(runtime.buffered(), 1);
     assert_eq!(runtime.progress().total, None);
@@ -427,7 +453,9 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     runtime.commit_driver(11)?;
     assert_eq!(runtime.progress().last_sequence, Some(12));
     runtime.commit_driver(13)?;
-    runtime.commit_driver(14)?;
+    assert!(runtime.session_stopped());
+    assert!(!runtime.contains(14));
+    runtime.commit_driver(17)?;
     assert!(runtime.complete());
     Ok(())
 }

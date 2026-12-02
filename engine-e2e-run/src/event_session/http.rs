@@ -282,6 +282,10 @@ impl<'a> Http<'a> {
     pub(super) fn is_empty(&self) -> bool {
         self.exchanges.is_empty()
     }
+
+    pub(super) fn close_at_stop(&mut self) {
+        self.exchanges.clear();
+    }
 }
 
 pub(super) struct PreparedRequest {

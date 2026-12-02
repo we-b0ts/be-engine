@@ -61,8 +61,8 @@ pub(super) struct ReplayArgs {
     /// JSON plan attaching Target timer waits to recorded request events.
     #[arg(long, requires = "timer_socket")]
     timer_plan: Option<PathBuf>,
-    /// Dedicated Unix socket for the Target timer SDK.
-    #[arg(long, requires = "timer_plan")]
+    /// Dedicated Unix socket for the Target timer SDK; Session Replay can use it without a plan.
+    #[arg(long)]
     timer_socket: Option<PathBuf>,
     #[arg(long)]
     dns_listen: Option<SocketAddr>,
@@ -422,13 +422,10 @@ fn resolve(args: ReplayArgs) -> Result<ResolvedReplay> {
         report,
         session,
         control_socket,
-        timers: args
-            .timer_plan
-            .zip(args.timer_socket)
-            .map(|(plan, socket)| ReplayTimerConfig {
-                plan_path: absolute_from(&cwd, &plan),
-                socket_path: absolute_from(&cwd, &socket),
-            }),
+        timers: args.timer_socket.map(|socket| ReplayTimerConfig {
+            plan_path: args.timer_plan.map(|plan| absolute_from(&cwd, &plan)),
+            socket_path: absolute_from(&cwd, &socket),
+        }),
         dns_listen,
         tcp_listen,
         udp_port,

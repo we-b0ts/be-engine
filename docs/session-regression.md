@@ -43,13 +43,15 @@ During shutdown, the recorder closes admission and gives active ingress up to
 15 seconds to finish. It records `primary_cancel` with reason `engine_shutdown`
 for each remaining request and disconnects it before stopping Source. Replay
 disconnects the corresponding Target request at that event's sequence.
-`Stop` requests process shutdown and gives Source up to 15 seconds to exit
-after SIGTERM. Business I/O observed during that grace period stays in scope.
+`Stop` marks the end of business verification. Replay sends the Target its
+stop request and excludes subsequent requests, writes, notifications and
+primary responses from matching. The 15-second Source SIGTERM grace period
+is a process cleanup budget.
 If Source outlasts the deadline, Recorder can finish cleanup with SIGKILL.
 It records the raw exit status and the verified Recorder-forced disposition.
 Recording completeness still depends on the live capture ledger and the normal
-seal checks. Replay matches the recorded shutdown events through Source exit
-and accepts a Target that completes its requested stop with status 0 or 143.
+seal checks. Replay still observes the Target process exit and accepts a
+Target that completes a recorder-forced Source stop with status 0 or 143.
 If an outbound HTTP response is still streaming when Recorder closes the
 retained connection after Source exit, the recorder seals the response prefix
 only when all captured headers and chunks were flushed. Replay delivers that
@@ -57,8 +59,7 @@ prefix at its recorded sequences and leaves the HTTP stream open until the
 recorded stop. Outstanding capture failures make the final `recording-run.json`
 report `failed` and include the sealed capture failure count.
 If Source exits while an outbound HTTP request is still waiting for a response,
-Replay matches the request and settles it at Source exit without sending HTTP
-headers or a body.
+Replay matches any pre-stop request and ends business verification at Stop.
 For an outbound HTTP stream cancelled by Source during the run, Recorder retains
 the headers and chunks with successful flush receipts. A downstream reset, or
 a downstream write-half EOF corroborated by a failed write, supplies the
@@ -386,9 +387,9 @@ Session Replay advances recorded I/O on the shared timeline as soon as its
 matching request, delivery receipt, or timer gate allows it. In fast mode,
 adjacent primary HTTP dispatches retain up to 5 ms of their Source interval.
 Target execution and actual I/O take real time.
-Replay timer anchors refer to Source sequences. The engine can wake a graceful
-shutdown wait at `source_exit`, after earlier events and final background
-notifications have completed. [Replay timer mechanics](replay-timers.md)
+An unplanned Target SDK wait uses the Source session clock. A mismatch can
+include nearby optimistic timer wakes for diagnosis. Target-owned timer
+corrections can be shared by multiple recordings. [Replay timer mechanics](replay-timers.md)
 
 Session Replay holds early ordinary requests until a Target request matches the
 current Source event. On a pipelined FIFO connection this also releases earlier

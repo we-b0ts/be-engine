@@ -11,7 +11,9 @@ const MAX_PLAN_BYTES: usize = 1_048_576;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
+    #[serde(default)]
     cases: BTreeMap<String, Vec<Checkpoint>>,
+    pub(super) reviewed_policy: Option<super::reviewed::ReviewedPolicy>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -113,7 +115,9 @@ impl Plan {
             "Replay timer plan is too large"
         );
         let plan: Self = serde_json::from_slice(&bytes).context("decode Replay timer plan")?;
-        ensure!(!plan.cases.is_empty(), "Replay timer plan has no Cases");
+        if let Some(reviewed) = &plan.reviewed_policy {
+            reviewed.validate()?;
+        }
         for (case, checkpoints) in &plan.cases {
             ensure!(
                 valid_name(case) && !checkpoints.is_empty(),
@@ -168,8 +172,14 @@ impl Plan {
             self.cases.keys().all(|case| case == scope),
             "session Replay timer plan must use the {scope:?} scope"
         );
+        let stop = sequence
+            .events()
+            .find(|event| event.kind == EventKind::SessionStop);
         for checkpoint in self.checkpoints(scope) {
             let anchor = checkpoint.anchor;
+            if stop.is_some_and(|event| anchor.sequence() > event.sequence) {
+                continue;
+            }
             ensure!(
                 sequence
                     .event(anchor.sequence())

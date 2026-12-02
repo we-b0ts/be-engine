@@ -70,6 +70,12 @@ missing capability. [Implementation delivery](api-implementer-delivery.md)
 
 ## Runtime Requirements
 
+- Use `brz_replay::tokio::time` for Target waits that can change observable
+  requests, responses or cancellations. Managed Session Replay schedules
+  these waits against Source time. At a mismatch, compare nearby
+  `optimistic_timer_wakes` with the Source and Target call paths. If timing
+  needs a verified correction, commit the site rule to
+  `.traffic-e2e/timer-policy.yaml` so subsequent recordings can reuse it.
 - Keep async target code on the repository's established runtime. With Tokio,
   blocking filesystem, process, compression, cryptographic, or CPU-heavy work
   requires bounded admission to `spawn_blocking` or a bounded dedicated pool.

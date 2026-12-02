@@ -648,6 +648,8 @@ struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     later_source_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    optimistic_timer_wakes: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<&'static str>,
 }
 
@@ -749,6 +751,7 @@ fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_>> {
     Some(Failure {
         seq,
         expected,
+        optimistic_timer_wakes: failure.and_then(|failure| failure.get("optimistic_timer_wakes")),
         reason: failure
             .and_then(|failure| failure["reason"].as_str())
             .or(attempt.error.as_deref()),

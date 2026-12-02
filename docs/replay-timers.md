@@ -7,7 +7,7 @@ both environments. Add the ordinary Cargo dependency:
 
 ```toml
 [dependencies]
-brz-replay = "0.1"
+brz-replay = "0.1.2"
 ```
 
 The build environment chooses behavior. Leave `BRZ_REPLAY_TIMER_SOCKET` unset
@@ -15,8 +15,37 @@ for normal development and production builds. Those binaries always use
 `tokio::time::sleep_until` with the original deadline. Setting the variable
 during a Replay build compiles in the timer protocol, using its value as the
 default socket address. For a Replay binary, a runtime value can override that
-address. The active Case controls planned waits and directs other waits to
-their original Tokio deadlines.
+address. Managed Session Replay enables the socket even when the project
+has no timer plan. The SDK registers the remaining duration for each wait.
+
+## Session clock
+
+In a fast Session, Replay adds the remaining duration to the last committed
+Source event's time. It wakes the Target before matching the first event
+that reaches that deadline. Dropping a wait cancels it. Waking a timer alone
+never verifies a dependency. The report retains recent `optimistic_timer_wakes`
+with the registration sequence, duration, deadline and wake sequence. Use
+these when an observed mismatch could be caused by early or late work.
+An older SDK without a duration uses the Tokio deadline for unplanned waits.
+
+When the Target analyst establishes a repeatable timing difference, commit
+the correction to `.traffic-e2e/timer-policy.yaml`. A site can adjust the
+Source deadline with a signed millisecond offset. A request-scoped timer
+using the injected primary request sequence as its stream may also set a
+lower bound just after that request completes or is cancelled:
+
+```yaml
+version: 1
+sites:
+  cache.expiry:
+    offset_ms: 20
+  cache.cleanup_after_request:
+    not_before: primary_completion
+```
+
+Each recording supplies its own request boundaries. A recording-specific
+explicit checkpoint takes precedence. At the Source stop signal, business
+matching ends and the Target uses its shutdown lifecycle.
 
 For the managed Target container, build with its fixed in-container path:
 
@@ -73,14 +102,11 @@ checks the cancellation when committing the verified response. A wait that
 was never polled can be absent when the competing input wins first. Closing
 the scope or timing out while the wait is still registered fails the check.
 
-For a periodic background task, bind each repeat to the first request of that
-iteration. When Source shuts down during the final sleep, use the recorded
-`source_exit` sequence for its `cancel_before_event`. Multiple workers can
-share that boundary. Replay verifies cancellation for each registered wait
-before committing the exit. A `before_event` shutdown wake may share the same
-exit with those cancellations.
+An optional recording-specific checkpoint can bind a periodic wait to the
+first request of its iteration. Business timer obligations apply before
+`stop`. Shutdown checkpoints from older plans do not extend business matching.
 
-Managed Session runs with a timer plan add `x-traffic-e2e-source-sequence` to
+Managed Session runs add `x-traffic-e2e-source-sequence` to
 each primary HTTP request. A Target timer site can use that header value as
 its stream identity and count wait occurrences from one within the request.
 
@@ -110,13 +136,13 @@ their own delivery. A passing attempt also requires the same plan at delivery.
 In fast Session Replay, adjacent primary HTTP dispatches retain up to 5 ms
 of their Source interval.
 Direct Session Replay uses `traffic-e2e replay --session-events` with
-`--timer-plan` and `--timer-socket`. A Session plan uses `cases.session` for
+`--timer-socket` and an optional `--timer-plan`. A Session plan uses `cases.session` for
 the scope. See [Source session regression](session-regression.md).
 
 Target passes the active Case ID, site, stream, occurrence and consumed ordinal
 to `brz_replay::tokio::time::sleep_until`. Keep one pinned Future per logical
-wait when using `tokio::select!`. A wait without a matching plan in the active
-Case uses its ordinary Tokio deadline.
+wait when using `tokio::select!`. Standalone Case workflows retain Tokio
+deadlines for waits outside their explicit plan.
 
 Strict Replay still requires every recorded APPEND, EXPIRE and GET to match.
 Combining writes, dropping a poll round or changing the order remains visible

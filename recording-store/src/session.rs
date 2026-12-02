@@ -29,7 +29,9 @@ use crate::{
 pub const FILE: &str = "events.tsv";
 
 mod request_lookup;
-pub use request_lookup::{PrimaryRequestLocation, PrimaryRoute, first_primary_request};
+pub use request_lookup::{
+    PrimaryRequestLocation, PrimaryRoute, first_primary_request, primary_completion_offsets,
+};
 mod window;
 pub use window::{PrimaryDispatchWindow, WindowFailureOwner, primary_dispatch_window};
 

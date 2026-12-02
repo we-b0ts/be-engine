@@ -38,6 +38,27 @@ pub(in crate::replay) async fn settle_cancellation<'a, P: ReplayProtocolSet>(
     shared: &'a Mutex<RuntimeState<P>>,
     sequence: u64,
 ) -> Result<MutexGuard<'a, RuntimeState<P>>> {
+    // An SDK may register a deadline after session_wait authorized a driver
+    // event, while the driver is still doing I/O. Its actual commit must wait
+    // for the newly due timer just like a driver approaching the event afresh.
+    let session = state
+        .session_events
+        .as_ref()
+        .expect("timer checkpoint belongs to a Source session");
+    let runtime = session.runtime.clone();
+    if runtime.source_timer_due(sequence) {
+        let until = Instant::now() + session.no_progress_timeout;
+        let mut changes = runtime.subscribe();
+        while runtime.source_timer_due(sequence) {
+            drop(state);
+            timeout_at(until, changes.changed())
+                .await
+                .with_context(|| {
+                    format!("optimistic timer delivery timed out at Source sequence {sequence}")
+                })??;
+            state = shared.lock().await;
+        }
+    }
     let mut deadline = None;
     while let Some(mut wait) = state
         .timers

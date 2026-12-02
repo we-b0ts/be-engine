@@ -1,0 +1,123 @@
+//! A Target wait without a recorded anchor uses the advancing Source session clock.
+use super::super::{ReplayProtocolSet, RuntimeState};
+use super::transport::{Completion, FRAME_TIMEOUT, Outcome, Registration, read_frame, write_frame};
+use anyhow::{Result, bail, ensure};
+use serde::Serialize;
+use std::{collections::VecDeque, sync::Arc};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite};
+use tokio::sync::{Mutex, watch};
+use tokio::time::timeout;
+use traffic_replay::{SequenceRuntime, SourceTimerWait};
+
+const RETAINED_WAKES: usize = 32;
+
+#[derive(Clone, Debug, Serialize)]
+pub(in crate::replay) struct OptimisticWake {
+    site: String,
+    stream: String,
+    occurrence: u64,
+    registered_seq: Option<u64>,
+    registered_offset_micros: u64,
+    delay_micros: u64,
+    deadline_offset_micros: u64,
+    wake_seq: u64,
+    wake_offset_micros: u64,
+}
+
+#[derive(Debug, Default)]
+pub(in crate::replay) struct RecentWakes(VecDeque<OptimisticWake>);
+
+impl RecentWakes {
+    pub(in crate::replay) fn all(&self) -> Vec<OptimisticWake> {
+        self.0.iter().cloned().collect()
+    }
+
+    pub(in crate::replay) fn near(
+        &self,
+        expected: traffic_replay::SourceEvent,
+        reported_sequence: Option<u64>,
+    ) -> Vec<OptimisticWake> {
+        let through = reported_sequence.map_or(expected.sequence, |seq| seq.min(expected.sequence));
+        let mut recent: Vec<_> = self
+            .0
+            .iter()
+            .rev()
+            .filter(|wake| {
+                wake.wake_seq <= through
+                    && expected
+                        .offset_micros
+                        .checked_sub(wake.wake_offset_micros)
+                        .is_some_and(|elapsed| elapsed <= 2_000_000)
+            })
+            .take(3)
+            .cloned()
+            .collect();
+        recent.reverse();
+        recent
+    }
+
+    fn push(&mut self, wake: OptimisticWake) {
+        if self.0.len() == RETAINED_WAKES {
+            self.0.pop_front();
+        }
+        self.0.push_back(wake);
+    }
+}
+
+pub(super) struct Wait {
+    pub(super) timer: SourceTimerWait,
+    pub(super) scope: watch::Receiver<()>,
+    pub(super) sequence: Arc<SequenceRuntime>,
+    pub(super) delay_micros: u64,
+}
+
+pub(super) async fn drive<P: ReplayProtocolSet>(
+    wait: Wait,
+    request: &Registration,
+    read: &mut (impl AsyncBufRead + Unpin),
+    write: &mut (impl AsyncWrite + Unpin),
+    state: &Arc<Mutex<RuntimeState<P>>>,
+) -> Result<()> {
+    let Wait {
+        mut timer,
+        mut scope,
+        sequence,
+        delay_micros,
+    } = wait;
+    let event = tokio::select! {
+        biased;
+        data = read.fill_buf() => {
+            ensure!(data?.is_empty(), "unexpected frame before optimistic timer wake");
+            return Ok(());
+        }
+        result = timer.reached() => result,
+        _ = scope.changed() => None,
+    };
+    let Some(event) = event else {
+        ensure!(!sequence.failed(), "Replay timer session failed");
+        if sequence.session_stopped() || sequence.complete() {
+            return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+        }
+        bail!("Replay timer scope ended before its deadline");
+    };
+
+    timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::Wake)).await??;
+    let wake = OptimisticWake {
+        site: request.site.clone(),
+        stream: request.stream.clone(),
+        occurrence: request.occurrence,
+        registered_seq: timer.registered_after.map(|e| e.sequence),
+        registered_offset_micros: timer.registered_after.map_or(0, |e| e.offset_micros),
+        delay_micros,
+        deadline_offset_micros: timer.deadline_micros(),
+        wake_seq: event.sequence,
+        wake_offset_micros: event.offset_micros,
+    };
+    if let Some(session) = &mut state.lock().await.session_events
+        && Arc::ptr_eq(&session.runtime, &sequence)
+    {
+        session.timer_wakes.push(wake);
+    }
+    let Completion::End = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
+    Ok(())
+}

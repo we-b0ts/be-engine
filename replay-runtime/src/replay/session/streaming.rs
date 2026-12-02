@@ -38,6 +38,7 @@ pub(in crate::replay) struct Source {
     timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
     mandatory_count: usize,
     mandatory_seen: usize,
+    stopped: bool,
     at: Option<u64>,
 }
 
@@ -101,6 +102,7 @@ impl Source {
             timer_anchors,
             mandatory_count,
             mandatory_seen: 0,
+            stopped: false,
             at: Some(first.sequence),
         };
         source.validate_anchor(first)?;
@@ -199,7 +201,7 @@ impl Source {
                 let reference = self.locate(dependency, runtime)?;
                 self.mandatory_seen += 1;
                 let emission = matches!(event.event, CaptureEvent::MessageStarted { .. });
-                admission = Some(Admission {
+                admission = (!self.stopped).then_some(Admission {
                     sequence: dependency,
                     reference,
                     step,
@@ -330,8 +332,14 @@ impl Source {
                 }
             };
             if let Some(entry) = entry {
-                if let Some(event) = &entry.event {
+                if !self.stopped
+                    && let Some(event) = &entry.event
+                {
                     self.validate_anchor(event.source)?;
+                    if event.source.kind == EventKind::SessionStop {
+                        self.stopped = true;
+                        self.timer_anchors.clear();
+                    }
                 }
                 return Ok(Some(entry));
             }

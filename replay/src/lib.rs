@@ -33,7 +33,7 @@ pub use catalog::{SequenceCatalog, SessionPlanEvent};
 mod runtime;
 pub use runtime::{
     FrontierWait, MessageBatch, PendingRequest, PublishedMessageBatch, SequenceClaim,
-    SequenceProgress, SequenceRuntime,
+    SequenceProgress, SequenceRuntime, SourceTimerWait,
 };
 mod stream;
 pub use stream::StreamEvent;
@@ -303,6 +303,7 @@ pub struct SequenceScheduler {
     early_replies: HashMap<u64, DeliveryTicket>,
     flushed_framing_ends: HashSet<u64>,
     event_gates: std::collections::BTreeSet<u64>,
+    source_timers: runtime::SourceTimers,
     diagnosis: Option<(usize, u64)>,
     failed: bool,
 }
@@ -348,6 +349,7 @@ impl SequenceScheduler {
             early_replies: HashMap::new(),
             flushed_framing_ends: HashSet::new(),
             event_gates: Default::default(),
+            source_timers: Default::default(),
             diagnosis: None,
             failed: false,
         }
@@ -370,7 +372,7 @@ impl SequenceScheduler {
             bail!("driver event {sequence} is not the current Replay event");
         };
         ensure!(
-            !self.event_is_gated(sequence),
+            !self.event_is_gated(event),
             "driver event {sequence} is waiting for a Replay prerequisite"
         );
         before_advance(event)?;
@@ -379,8 +381,8 @@ impl SequenceScheduler {
         Ok(())
     }
 
-    fn event_is_gated(&self, sequence: u64) -> bool {
-        self.event_gates.contains(&sequence)
+    fn event_is_gated(&self, event: SourceEvent) -> bool {
+        self.event_gates.contains(&event.sequence) || self.source_timers.gates(event)
     }
 
     fn previous(&self) -> Option<SourceEvent> {
@@ -408,7 +410,7 @@ impl SequenceScheduler {
         };
         if !next.source.kind.is_admission()
             || next.source.dependency_sequence != dependency_sequence
-            || self.event_is_gated(next.source.sequence)
+            || self.event_is_gated(next.source)
         {
             return Ok(Admission::Waiting(next.source));
         }
@@ -425,7 +427,9 @@ impl SequenceScheduler {
         let Some(next) = self.event_at(self.cursor) else {
             return Ok(None);
         };
-        if next.source.kind.is_admission() || next.source.dependency_sequence != dependency_sequence
+        if next.source.kind.is_admission()
+            || next.source.dependency_sequence != dependency_sequence
+            || self.event_is_gated(next.source)
         {
             return Ok(None);
         }
@@ -482,13 +486,13 @@ impl SequenceScheduler {
             return;
         }
         while let Some(next) = self.event_at(self.cursor) {
+            if self.event_is_gated(next.source) {
+                break;
+            }
             let dependency = next.source.dependency_sequence;
             if !self.flushed_framing_ends.is_empty()
                 && self.flushed_framing_ends.contains(&dependency)
             {
-                if self.event_is_gated(next.source.sequence) {
-                    break;
-                }
                 match next.source.kind {
                     EventKind::ResponseEndStarted => {
                         self.advance();

@@ -1,6 +1,9 @@
 //! Target waits attached to the live recorded event frontier.
 mod checkpoint;
+mod optimistic;
+pub(super) use optimistic::{OptimisticWake, RecentWakes};
 mod plan;
+mod reviewed;
 mod transport;
 
 #[cfg(test)]
@@ -25,7 +28,7 @@ use self::transport::Registration;
 /// Optional timer control for one fast Replay session.
 #[derive(Clone, Debug)]
 pub struct ReplayTimerConfig {
-    pub plan_path: PathBuf,
+    pub plan_path: Option<PathBuf>,
     pub socket_path: PathBuf,
 }
 
@@ -86,7 +89,10 @@ struct Lease {
 impl Timers {
     pub(super) async fn load(config: &ReplayTimerConfig) -> Result<Self> {
         Ok(Self {
-            plan: Plan::load(&config.plan_path).await?,
+            plan: match &config.plan_path {
+                Some(path) => Plan::load(path).await?,
+                None => Plan::default(),
+            },
             ..Self::default()
         })
     }
@@ -128,6 +134,10 @@ impl Timers {
         });
         self.changed.send_replace(());
         self.receipts.send_replace(());
+    }
+
+    pub(super) fn session_stopped(&self) {
+        self.changed.send_replace(());
     }
 
     pub(super) fn epoch_changed(&mut self) {

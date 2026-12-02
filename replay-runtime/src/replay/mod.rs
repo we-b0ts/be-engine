@@ -106,6 +106,10 @@ pub(crate) async fn run<P: ReplayProtocolSet>(
     }
     let timer_state = if let Some(timer) = &timer_config {
         ensure!(
+            session_events || timer.plan_path.is_some(),
+            "Case Replay timers require a timer plan"
+        );
+        ensure!(
             lifecycle.stream_timing == Some(ReplayStreamTiming::Fast),
             "Replay timers require fast stream timing"
         );
@@ -113,7 +117,11 @@ pub(crate) async fn run<P: ReplayProtocolSet>(
             config.control_socket_path.as_ref() != Some(&timer.socket_path),
             "Replay timers require a separate socket from Case control"
         );
-        timers::Timers::load(timer).await?
+        let mut timers = timers::Timers::load(timer).await?;
+        timers
+            .prepare_reviewed(&config.case_dir, session_events)
+            .await?;
+        timers
     } else {
         timers::Timers::default()
     };
@@ -374,7 +382,10 @@ async fn handle_gateway_connection<P: ReplayProtocolSet>(
     state: Arc<Mutex<RuntimeState<P>>>,
     ca: Arc<MitmCa>,
 ) -> Result<()> {
-    let stopping = state.lock().await.async_case_quiescing();
+    let stopping = {
+        let state = state.lock().await;
+        state.async_case_quiescing() || state.managed_acceptance_ended()
+    };
     if stopping {
         crate::dependency::termination::ConnectionControl::new(&stream)?.reset()?;
         return Ok(());

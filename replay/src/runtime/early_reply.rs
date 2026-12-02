@@ -8,8 +8,7 @@ impl SequenceRuntime {
             return;
         }
         let mut state = self.state.lock().expect("sequence runtime poisoned");
-        if state.scheduler.expected() != Some(head) || state.scheduler.event_is_gated(head.sequence)
-        {
+        if state.scheduler.expected() != Some(head) || state.scheduler.event_is_gated(head) {
             return;
         }
         let until = head.offset_micros.saturating_add(MAX_SOURCE_GAP_MICROS);

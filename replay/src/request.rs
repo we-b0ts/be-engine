@@ -133,6 +133,9 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
             drop(state);
             let changed = waiter.wait(until).await;
             state = shared.lock().await;
+            if state.is_finalized() {
+                return Err(adapter.interrupted("Replay session is finalized"));
+            }
             if let Some(reason) = state.cancel_reason(&observation) {
                 result = Err(adapter.interrupted(reason));
                 break;

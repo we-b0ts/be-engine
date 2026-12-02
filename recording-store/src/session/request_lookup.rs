@@ -1,6 +1,7 @@
 //! Bounded lookup of primary request locations without reading response payloads.
 
 use std::{
+    collections::BTreeMap,
     io::{BufRead, BufReader},
     ops::RangeInclusive,
     path::Path,
@@ -28,6 +29,40 @@ pub struct PrimaryRequestLocation {
 pub struct PrimaryRoute {
     pub method: String,
     pub path: String,
+}
+
+/// Read completion offsets for request-scoped timers without opening HTTP bodies.
+pub fn primary_completion_offsets(root: &Path) -> Result<BTreeMap<u64, u64>> {
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(
+        manifest.capture_complete,
+        "Source session capture is incomplete"
+    );
+    let mut input = BufReader::with_capacity(
+        64 * 1024,
+        session_integrity::events_with(&root, &manifest, recording::ReadPurpose::Replay)?,
+    );
+    let mut completions = BTreeMap::new();
+    let mut row = Vec::new();
+    while input.read_until(b'\n', &mut row)? != 0 {
+        let (sequence, offset, kind, fields) = parse_prefix(&row)?;
+        match primary_kind(kind) {
+            Some(PrimaryEventKind::Stop) => break,
+            Some(PrimaryEventKind::PrimaryCancel | PrimaryEventKind::PrimaryResponseEnd) => {
+                let request = super::linked_request_sequence(
+                    fields.split(|&b| b == b'\t').next().unwrap_or_default(),
+                    sequence,
+                )?;
+                ensure!(
+                    completions.insert(request, offset).is_none(),
+                    "duplicate completion of primary request {request}"
+                );
+            }
+            _ => {}
+        }
+        row.clear();
+    }
+    Ok(completions)
 }
 
 /// Return the first non-probe request whose route satisfies the selection.

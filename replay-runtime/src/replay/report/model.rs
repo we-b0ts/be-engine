@@ -8,6 +8,8 @@ pub(crate) struct ReplayReport<S: traffic_replay::report::SessionSnapshot> {
     pub(crate) dependency_sequence_missing: Vec<sequence::MissingDependency>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(in crate::replay) timer_events: Vec<timers::TimerEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::replay) optimistic_timer_wakes: Vec<timers::OptimisticWake>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::replay) session_events: Option<session::Report>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -77,7 +77,7 @@ impl SequenceScheduler {
             };
             let event = entry.source;
             if event.offset_micros - head.offset_micros > MAX_SOURCE_GAP_MICROS
-                || self.event_is_gated(event.sequence)
+                || self.event_is_gated(event)
             {
                 tracing::debug!(
                     head = head.sequence,

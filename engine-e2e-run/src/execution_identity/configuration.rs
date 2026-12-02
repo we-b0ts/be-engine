@@ -130,6 +130,7 @@ fn revisions_match_outside<'a>(
 
 fn configuration_paths(target_root: &Path) -> Result<Vec<String>> {
     let mut paths = vec![
+        crate::replay_timer::POLICY_PATH.to_owned(),
         ".traffic-e2e/project.yaml".to_owned(),
         crate::config::api_catalog::PATH.to_owned(),
         REVIEWED_POLICY_PATH.to_owned(),

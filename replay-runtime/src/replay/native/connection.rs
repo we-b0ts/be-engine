@@ -70,7 +70,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         && !host.reported.swap(true, Ordering::AcqRel)
     {
         let mut state = host.state.lock().await;
-        if state.finalized_at.is_none() {
+        if state.finalized_at.is_none() && !state.managed_acceptance_ended() {
             if let Some(session) = &mut state.session_events {
                 session.fail(None, None, &error.to_string());
             }
@@ -142,7 +142,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         Box::pin(async move {
             let observed = Utc::now();
             let mut state = self.state.lock().await;
-            if state.finalized_at.is_some() {
+            if state.finalized_at.is_some() || state.managed_acceptance_ended() {
                 return Ok(command.reason(None));
             }
             let case = state.active_case_id.clone();
@@ -434,7 +434,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         Box::pin(async move {
             let state = self.state.lock().await;
             ensure!(
-                state.finalized_at.is_none(),
+                state.finalized_at.is_none() && !state.managed_acceptance_ended(),
                 "Replay session is already finalized"
             );
             Ok(
@@ -855,6 +855,10 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 traffic_replay::output::deliver(io, &mut output, matched.ticket.sequence()).await?;
                 let completed_at = tokio::time::Instant::now();
                 let mut state = self.state.lock().await;
+                ensure!(
+                    !state.managed_acceptance_ended(),
+                    "Source session stopped during delivery"
+                );
                 // Keep terminal sequence progress and its admission-visible receipt
                 // under the same lock a waiting request uses to select its event.
                 matched.ticket.try_publish_wire()?;
@@ -919,7 +923,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 self.reported.store(true, Ordering::Release);
                 let reason = error.to_string();
                 let mut state = self.state.lock().await;
-                if state.finalized_at.is_none() {
+                if state.finalized_at.is_none() && !state.managed_acceptance_ended() {
                     let source_sequence = state.native.recorded_sequence(matched.index);
                     if let Some(session) = &mut state.session_events {
                         if response_preparation_failed {

@@ -13,6 +13,9 @@ mod early_reply;
 mod frontier;
 pub use frontier::FrontierWait;
 use frontier::FrontierWaiters;
+mod source_timer;
+pub use source_timer::SourceTimerWait;
+pub(crate) use source_timer::SourceTimers;
 mod message_batch;
 mod window;
 mod wire_receipts;
@@ -49,6 +52,7 @@ struct State {
     pending_bytes: usize,
     progressed_at: Option<Instant>,
     last_primary_dispatch: Option<(u64, Instant)>,
+    session_stopped: bool,
     target_exited: bool,
     frontier_waiters: FrontierWaiters,
     message_batch_reserved: bool,
@@ -63,21 +67,27 @@ struct Notifications {
 
 impl State {
     fn notifications(&mut self, progressed_or_gate_released: bool) -> Notifications {
+        self.notify_source_timers();
         let failed = self.scheduler.failed();
         let expected = self.scheduler.expected();
         Notifications {
-            requests: failed || expected.is_none_or(|event| event.kind == EventKind::Request),
+            requests: failed
+                || self.session_stopped
+                || expected.is_none_or(|event| event.kind == EventKind::Request),
             messages: failed
+                || self.session_stopped
                 || progressed_or_gate_released
                     && expected.is_some_and(|event| event.kind == EventKind::Message),
             frontier: if failed
+                || self.session_stopped
                 || progressed_or_gate_released && (expected.is_some() || self.scheduler.complete())
             {
-                self.frontier_waiters.take_ready(if failed {
-                    u64::MAX
-                } else {
-                    expected.map_or(u64::MAX, |event| event.sequence)
-                })
+                self.frontier_waiters
+                    .take_ready(if failed || self.session_stopped {
+                        u64::MAX
+                    } else {
+                        expected.map_or(u64::MAX, |event| event.sequence)
+                    })
             } else {
                 Vec::new()
             },
@@ -180,6 +190,7 @@ impl SequenceRuntime {
                 pending_bytes: 0,
                 progressed_at: None,
                 last_primary_dispatch: None,
+                session_stopped: false,
                 target_exited: false,
                 frontier_waiters: FrontierWaiters::default(),
                 message_batch_reserved: false,
@@ -310,6 +321,11 @@ impl SequenceRuntime {
         );
         let event = state.scheduler.expected();
         state.scheduler.commit_driver(sequence, before_advance)?;
+        if event.is_some_and(|e| e.kind == EventKind::SessionStop) {
+            state.session_stopped = true;
+            state.scheduler.event_gates.clear();
+            state.scheduler.source_timers.stop();
+        }
         state.target_exited |= event.is_some_and(|e| e.kind == EventKind::SessionSourceExit);
         state.record_progress();
         if let Some(event) = event.filter(|e| e.kind == EventKind::PrimaryRequest) {
@@ -324,7 +340,7 @@ impl SequenceRuntime {
     pub(crate) fn admissible_request(&self) -> Option<SourceEvent> {
         let state = self.state.lock().expect("sequence runtime poisoned");
         state.scheduler.expected().filter(|event| {
-            event.kind == EventKind::Request && !state.scheduler.event_is_gated(event.sequence)
+            event.kind == EventKind::Request && !state.scheduler.event_is_gated(*event)
         })
     }
 
@@ -350,7 +366,7 @@ impl SequenceRuntime {
             else {
                 break;
             };
-            if scheduler.event_is_gated(event.sequence) {
+            if scheduler.event_is_gated(event) {
                 break;
             }
             match event.kind {
@@ -382,16 +398,16 @@ impl SequenceRuntime {
             return None;
         }
         state.scheduler.expected().filter(|event| {
-            event.kind == EventKind::Message && !state.scheduler.event_is_gated(event.sequence)
+            event.kind == EventKind::Message && !state.scheduler.event_is_gated(*event)
         })
     }
 
     pub fn event_is_gated(&self, sequence: u64) -> bool {
-        self.state
-            .lock()
-            .expect("sequence runtime poisoned")
-            .scheduler
-            .event_is_gated(sequence)
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        state.scheduler.event_gates.contains(&sequence)
+            || state.scheduler.expected().is_some_and(|event| {
+                event.sequence == sequence && state.scheduler.source_timers.gates(event)
+            })
     }
 
     /// Accept a prerequisite receipt only while its recorded request is at the frontier.
@@ -450,7 +466,8 @@ impl SequenceRuntime {
     /// A `None` result means it has reached or passed the sequence, or failed.
     pub fn wait_for_frontier(&self, sequence: u64) -> Option<FrontierWait<'_>> {
         let mut state = self.state.lock().expect("sequence runtime poisoned");
-        if !state.scheduler.failed()
+        if !state.session_stopped
+            && !state.scheduler.failed()
             && state.scheduler.expected().map_or_else(
                 || !state.scheduler.complete(),
                 |event| event.sequence < sequence,
@@ -465,6 +482,13 @@ impl SequenceRuntime {
     pub fn wake_requests(&self) {
         self.requests_changed
             .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    pub fn session_stopped(&self) -> bool {
+        self.state
+            .lock()
+            .expect("sequence runtime poisoned")
+            .session_stopped
     }
 
     pub fn failed(&self) -> bool {
@@ -648,6 +672,9 @@ impl SequenceClaim {
             .state
             .lock()
             .expect("sequence runtime poisoned");
+        if state.session_stopped {
+            return;
+        }
         delivery.refresh(&state.scheduler);
         if !matches!(*delivery, Delivery::Finished | Delivery::Failed) {
             state.scheduler.abort();
@@ -739,6 +766,10 @@ impl SequenceClaim {
                     .state
                     .lock()
                     .expect("sequence runtime poisoned");
+                ensure!(
+                    !state.session_stopped,
+                    "Source session stopped during delivery"
+                );
                 delivery.refresh(&state.scheduler);
                 ensure!(
                     !state.scheduler.failed()
@@ -828,6 +859,10 @@ impl SequenceClaim {
     pub async fn wait_complete(&self, deadline: Instant) -> Result<()> {
         let mut changed = self.0.runtime.subscribe();
         while !self.complete() {
+            ensure!(
+                !self.0.runtime.session_stopped(),
+                "Source session stopped during delivery"
+            );
             ensure!(!self.0.runtime.failed(), "sequence delivery failed");
             tokio::time::timeout_at(deadline, changed.changed())
                 .await
@@ -846,7 +881,17 @@ impl Drop for Claim {
             *self.delivery.get_mut().expect("sequence delivery poisoned"),
             Delivery::Waiting | Delivery::Reserved { .. } | Delivery::FramingEnd
         ) {
-            self.runtime.abort();
+            let mut state = self
+                .runtime
+                .state
+                .lock()
+                .expect("sequence runtime poisoned");
+            if !state.session_stopped {
+                state.scheduler.abort();
+                let notifications = state.notifications(false);
+                drop(state);
+                self.runtime.notify(notifications);
+            }
         }
     }
 }

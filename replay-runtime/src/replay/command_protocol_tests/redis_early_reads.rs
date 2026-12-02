@@ -248,6 +248,67 @@ async fn receive(client: &mut TcpStream, expected: &[u8]) -> Result<()> {
 }
 
 #[tokio::test]
+async fn managed_stop_releases_unfinished_io_and_ignores_shutdown_requests() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install_schedule(
+            vec![exchange(
+                Uuid::new_v4(),
+                "GET",
+                &["before"],
+                FIRST,
+                "bulk_string",
+            )],
+            |requests| {
+                vec![
+                    requests[0],
+                    event(2, 0, EventKind::SessionStop, None),
+                    event(3, 1, EventKind::ResponseEndStarted, None),
+                    event(4, 1, EventKind::ResponseEnd, Some(3)),
+                    event(5, 0, EventKind::SessionSourceExit, None),
+                ]
+            },
+        )
+        .await?;
+    let frontier = fixture
+        .timeline
+        .wait_for_frontier(2)
+        .expect("GET is pending");
+    let (mut socket, serving) = fixture.connect().await?;
+    socket
+        .write_all(&traffic_protocol_redis::encode_array(&[b"GET", b"before"]))
+        .await?;
+    tokio::time::timeout(Duration::from_secs(2), frontier.changed()).await?;
+    let commit = |sequence| {
+        let state = fixture.runtime.state.clone();
+        async move {
+            let request =
+                serde_json::from_value(json!({"command":"session_commit", "sequence":sequence}))?;
+            let result = crate::replay::session::control(&request, state).await;
+            anyhow::ensure!(result["ok"] == true, "{result}");
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    commit(2).await?;
+    let (mut late, late_task) = fixture.connect().await?;
+    late.write_all(&traffic_protocol_redis::encode_array(&[
+        b"GET",
+        b"shutdown",
+    ]))
+    .await?;
+    drop((socket, late));
+    for task in [serving, late_task] {
+        // Both native connections can be closed by the Stop boundary.
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await??;
+    }
+    commit(5).await?;
+    assert!(fixture.timeline.complete());
+    let state = fixture.runtime.state.lock().await;
+    assert!(!state.snapshot_report().is_dirty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_foreign_waiter_timing_out_reports_the_request_pending_on_the_expected_endpoint()
 -> Result<()> {
     use traffic_protocol::{ProtocolId, connection::Endpoint};

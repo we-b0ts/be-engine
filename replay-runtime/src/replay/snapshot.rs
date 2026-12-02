@@ -19,6 +19,11 @@ impl<P: ReplayProtocolSet> RuntimeState<P> {
             dependency_protocols: self.native.snapshot(),
             dependency_sequence_missing: self.sequence_missing.clone(),
             timer_events: self.timers.events().to_vec(),
+            optimistic_timer_wakes: self
+                .session_events
+                .as_ref()
+                .map(|session| session.timer_wakes.all())
+                .unwrap_or_default(),
             session_events: self.session_events.as_ref().map(session::Session::report),
             session_dependency_exclusions: self
                 .native

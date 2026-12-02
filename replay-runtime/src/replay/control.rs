@@ -293,7 +293,14 @@ async fn finalize_replay<P: ReplayProtocolSet>(
         tracing::warn!(error=%error,"finalizing incomplete hypothesis evidence");
     }
     let mut state = state.lock().await;
-    if state.has_protocol_io(InFlightScope::All) {
+    // After the managed driver verifies process exit and the full sealed schedule,
+    // sockets from shutdown can still be closing. All pre-Stop receipts are settled.
+    let shutdown_complete = state.managed_acceptance_ended()
+        && state
+            .session_events
+            .as_ref()
+            .is_some_and(|session| session.runtime.complete());
+    if !shutdown_complete && state.has_protocol_io(InFlightScope::All) {
         return (
             serde_json::json!({"ok":false,"complete":false,"error":"cannot finalize Replay while dependency delivery or termination evidence is still in flight"}),
             None,

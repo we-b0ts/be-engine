@@ -51,11 +51,11 @@ async fn session_loads_its_timer_plan_with_default_or_recorded_case_timing() {
 
     let dir = tempfile::tempdir().unwrap();
     let timer = ReplayTimerConfig {
-        plan_path: dir.path().join("timers.json"),
+        plan_path: Some(dir.path().join("timers.json")),
         socket_path: dir.path().join("timers.sock"),
     };
     tokio::fs::write(
-        &timer.plan_path,
+        timer.plan_path.as_ref().unwrap(),
         br#"{"cases":{"session":[{"site":"shutdown","stream":"source","occurrence":1,"consumed_through":0,"before_event":50}]}}"#,
     )
     .await
@@ -102,12 +102,12 @@ impl Fixture {
         .await
         .unwrap();
         let config = ReplayTimerConfig {
-            plan_path: dir.path().join("timers.json"),
+            plan_path: Some(dir.path().join("timers.json")),
             socket_path: dir.path().join("timers.sock"),
         };
         let case = runtime.state.lock().await.active_case_id.clone().unwrap();
         tokio::fs::write(
-            &config.plan_path,
+            config.plan_path.as_ref().unwrap(),
             serde_json::json!({ "cases": { (case.clone()): [{
                 "site": "flush", "stream": "sse", "occurrence": 1,
                 "consumed_through": 1, "before_request": 30
@@ -160,15 +160,18 @@ impl Fixture {
     ) -> Self {
         let mut fixture = Self::new().await;
         let config = ReplayTimerConfig {
-            plan_path: fixture._dir.path().join("session-timers.json"),
+            plan_path: (!checkpoints.is_empty())
+                .then(|| fixture._dir.path().join("session-timers.json")),
             socket_path: fixture._dir.path().join("timers.sock"),
         };
-        tokio::fs::write(
-            &config.plan_path,
-            serde_json::json!({ "cases": { (session::TIMER_SCOPE): checkpoints } }).to_string(),
-        )
-        .await
-        .unwrap();
+        if let Some(path) = &config.plan_path {
+            tokio::fs::write(
+                path,
+                serde_json::json!({ "cases": { (session::TIMER_SCOPE): checkpoints } }).to_string(),
+            )
+            .await
+            .unwrap();
+        }
         let plan =
             SequencePlan::compile(events.iter().map(|&(sequence, dependency_sequence, kind)| {
                 SourceEvent {
@@ -238,6 +241,15 @@ impl Fixture {
     }
 
     async fn register(&mut self, site: &str, consumed_through: u64) {
+        self.register_delay(site, consumed_through, None).await;
+    }
+
+    async fn register_delay(
+        &mut self,
+        site: &str,
+        consumed_through: u64,
+        delay_micros: Option<u64>,
+    ) {
         let state = self.runtime.state.lock().await;
         let case_id = if state.session_events.is_some() {
             session::TIMER_SCOPE.to_owned()
@@ -254,6 +266,7 @@ impl Fixture {
                 stream: "sse".into(),
                 occurrence: 1,
                 consumed_through,
+                delay_micros,
             },
         )
         .await
@@ -339,7 +352,7 @@ async fn timer_wakes_at_the_existing_frontier_and_releases_only_the_real_request
 }
 
 #[tokio::test]
-async fn session_exit_wait_wakes_after_real_push_and_requires_timer_completion() {
+async fn session_without_stop_verifies_its_explicit_exit_wake() {
     let mut fixture = Fixture::for_session(
         vec![serde_json::json!({
             "site": "exit", "stream": "sse", "occurrence": 1,
@@ -347,7 +360,7 @@ async fn session_exit_wait_wakes_after_real_push_and_requires_timer_completion()
         })],
         &[
             (10, 0, EventKind::SessionSourceStart),
-            (20, 0, EventKind::SessionStop),
+            (20, 0, EventKind::SessionReady),
             (30, 30, EventKind::Message),
             (40, 30, EventKind::ResponseEnd),
             (50, 0, EventKind::SessionSourceExit),
@@ -443,7 +456,7 @@ async fn session_cancellation_leaves_the_push_live_and_settles_on_peer_close() {
 }
 
 #[tokio::test]
-async fn process_exit_waits_for_each_registered_background_timer_to_cancel() {
+async fn session_without_stop_verifies_each_explicit_exit_cancellation() {
     let mut checkpoints: Vec<_> = ["worker-a", "worker-b", "never-polled"]
         .into_iter()
         .map(|site| {
@@ -461,7 +474,7 @@ async fn process_exit_waits_for_each_registered_background_timer_to_cancel() {
         checkpoints,
         &[
             (10, 0, EventKind::SessionSourceStart),
-            (40, 0, EventKind::SessionStop),
+            (40, 0, EventKind::SessionReady),
             (50, 0, EventKind::SessionSourceExit),
         ],
     )
@@ -605,4 +618,125 @@ async fn advancing_case_epoch_cancels_wait_without_consuming_anchor() {
     assert!(matches!(fixture.outcome().await, Outcome::Error { .. }));
     assert!(fixture.sequence.admit(2).is_err());
     assert_eq!(fixture.sequence.expected().unwrap().sequence, 30);
+}
+
+#[tokio::test]
+async fn socket_only_session_releases_planned_source_time_and_reports_the_real_wake() {
+    let mut fixture = Fixture::for_session(
+        vec![],
+        &[
+            (10, 0, EventKind::SessionSourceStart),
+            (20, 20, EventKind::Request),
+            (30, 20, EventKind::ResponseEnd),
+            (50, 0, EventKind::SessionSourceExit),
+        ],
+    )
+    .await;
+    fixture.sequence.commit_driver(10).unwrap();
+    fixture.register_delay("unplanned", 3, Some(8)).await;
+    assert_eq!(fixture.outcome().await, Outcome::Wake);
+    assert!(fixture.sequence.event_is_gated(20));
+    let mut changed = fixture.sequence.subscribe();
+    write_frame(fixture.client.get_mut(), &Completion::End)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), async {
+        while fixture.sequence.event_is_gated(20) {
+            changed.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let req = fixture.sequence.admit(20).unwrap();
+    req.wait_delivery(Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    req.publish().unwrap();
+    fixture.sequence.commit_driver(50).unwrap();
+    let state = fixture.runtime.state.lock().await;
+    let evidence =
+        serde_json::to_value(state.session_events.as_ref().unwrap().timer_wakes.all()).unwrap();
+    assert_eq!(evidence[0]["registered_seq"], 10);
+    assert_eq!(evidence[0]["registered_offset_micros"], 10);
+    assert_eq!(evidence[0]["delay_micros"], 8);
+    assert_eq!(evidence[0]["deadline_offset_micros"], 18);
+    assert_eq!(evidence[0]["wake_seq"], 20);
+    assert!(state.timers.events().is_empty());
+}
+
+#[tokio::test]
+async fn stop_releases_pending_wait_and_new_shutdown_wait_uses_wall_clock() {
+    let mut fixture = Fixture::for_session(
+        vec![serde_json::json!({
+            "site": "shutdown", "stream": "sse", "occurrence": 1, "consumed_through": 0,
+            "before_event": 50
+        })],
+        &[
+            (10, 0, EventKind::SessionSourceStart),
+            (30, 0, EventKind::SessionStop),
+            (50, 0, EventKind::SessionSourceExit),
+        ],
+    )
+    .await;
+    fixture.sequence.commit_driver(10).unwrap();
+    fixture
+        .register_delay("background", 0, Some(u64::MAX))
+        .await;
+    let commit = serde_json::from_value(serde_json::json!({
+        "command":"session_commit","sequence":30
+    }))
+    .unwrap();
+    let state = fixture.runtime.state.clone();
+    assert_eq!(session::control(&commit, state).await["ok"], true);
+    assert_eq!(fixture.outcome().await, Outcome::WallClock);
+    let _old = fixture.replace_client().await;
+    fixture.register("shutdown", 0).await;
+    assert_eq!(fixture.outcome().await, Outcome::WallClock);
+}
+
+#[tokio::test]
+async fn pending_long_waits_allow_a_new_short_deadline_and_appear_only_on_nearby_failures() {
+    let mut fixture = Fixture::for_session(
+        vec![],
+        &[
+            (10, 0, EventKind::SessionSourceStart),
+            (20, 20, EventKind::Request),
+            (3_000_030, 20, EventKind::ResponseEnd),
+        ],
+    )
+    .await;
+    fixture.sequence.commit_driver(10).unwrap();
+    let mut long_waits = Vec::new();
+    for _ in 0..65 {
+        fixture
+            .register_delay("background", 0, Some(u64::MAX))
+            .await;
+        long_waits.push(fixture.replace_client().await);
+    }
+    fixture.register_delay("short", 0, Some(10)).await;
+    assert_eq!(fixture.outcome().await, Outcome::Wake);
+    write_frame(fixture.client.get_mut(), &Completion::End)
+        .await
+        .unwrap();
+    let mut progress = fixture.sequence.subscribe();
+    timeout(Duration::from_secs(2), async {
+        while fixture.sequence.event_is_gated(20) {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let mut state = fixture.runtime.state.lock().await;
+    let session = state.session_events.as_mut().unwrap();
+    let mut expected = fixture.sequence.expected().unwrap();
+    assert!(session.timer_wakes.near(expected, Some(10)).is_empty());
+    expected.offset_micros += 2_000_001;
+    assert!(session.timer_wakes.near(expected, None).is_empty());
+    session.fail_request(None, "missing request", None);
+    let report = serde_json::to_value(session.report()).unwrap();
+    assert_eq!(
+        report["failure"]["optimistic_timer_wakes"][0]["site"],
+        "short"
+    );
+    drop(long_waits);
 }
