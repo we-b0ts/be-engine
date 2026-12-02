@@ -342,8 +342,11 @@ impl Inventory {
         exchange.native.request().is_none()
             && exchange.protocol.as_str() == "redis"
             && exchange.source.capture.as_ref().is_some_and(|capture| {
-                self.redis_publications
-                    .covers(&exchange.native.endpoint, capture)
+                self.redis_publications.covers(
+                    &exchange.native.endpoint,
+                    capture,
+                    exchange.previous_stream_input,
+                )
             })
     }
 

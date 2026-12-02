@@ -66,6 +66,8 @@ pub struct PreparedExchange<R: RuleRuntime = ExactRules> {
     pub delivery: R::Delivery,
     pub status: ReplayExchangeStatus,
     pub session_step: Option<ReplaySessionStep>,
+    /// Immediately preceding native admission in the sealed Source stream.
+    pub previous_stream_input: Option<u64>,
     lane_id: Uuid,
 }
 
@@ -385,6 +387,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             delivery,
             status: ReplayExchangeStatus::Available,
             session_step: None,
+            previous_stream_input: None,
             lane_id,
         });
         Ok(index)

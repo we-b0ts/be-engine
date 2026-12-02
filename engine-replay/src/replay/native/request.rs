@@ -286,8 +286,12 @@ impl Inventory {
             && exchange.native.request().is_none()
         {
             let echo = exchange.source.capture.as_ref().and_then(|capture| {
-                self.redis_publications
-                    .delivery(&exchange.native.endpoint, capture, encoder)
+                self.redis_publications.delivery(
+                    &exchange.native.endpoint,
+                    capture,
+                    encoder,
+                    exchange.previous_stream_input,
+                )
             });
             if let Some(payload) = echo {
                 rendered.values.insert("/payload".into(), payload);

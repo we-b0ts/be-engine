@@ -115,20 +115,34 @@ impl PublicationEchoes {
         endpoint: &'a Endpoint,
         sequence: u64,
         started: DateTime<Utc>,
+        preceding_input: Option<u64>,
     ) -> impl Iterator<Item = &'a Publication> {
         self.by_end
-            .range((started, 0)..)
-            .filter_map(move |(_, publication)| {
+            .iter()
+            .filter_map(move |((end, _), publication)| {
                 (self.suppressed_until.is_none_or(|until| started > until)
+                    // The subscriber and publisher use independent sockets. Redis can
+                    // acknowledge PUBLISH just before the subscriber reads its message.
+                    && (*end >= started || preceding_input == Some(publication.sequence))
                     && publication.covers(endpoint, sequence, started))
                 .then_some(publication)
             })
     }
 
     /// A pre-rendered notification packet may need the live, admitted publisher.
-    pub fn covers(&self, endpoint: &Endpoint, capture: &CaptureMetadata) -> bool {
-        self.candidates(endpoint, capture.sequence, capture.started_at)
-            .any(|publication| publication.changed)
+    pub fn covers(
+        &self,
+        endpoint: &Endpoint,
+        capture: &CaptureMetadata,
+        preceding_input: Option<u64>,
+    ) -> bool {
+        self.candidates(
+            endpoint,
+            capture.sequence,
+            capture.started_at,
+            preceding_input,
+        )
+        .any(|publication| publication.changed)
     }
 
     pub fn delivery(
@@ -136,11 +150,17 @@ impl PublicationEchoes {
         endpoint: &Endpoint,
         capture: &CaptureMetadata,
         encoder: &dyn MessageEncoder,
+        preceding_input: Option<u64>,
     ) -> Option<Bytes> {
         let push = encoder.as_any()?.downcast_ref::<NotificationMessage>()?;
         let payload = push.publication_payload()?;
         let mut matches = self
-            .candidates(endpoint, capture.sequence, capture.started_at)
+            .candidates(
+                endpoint,
+                capture.sequence,
+                capture.started_at,
+                preceding_input,
+            )
             .filter(|p| &p.channel == push.channel() && &p.source == payload);
         let target = &matches.next()?.target;
         // Overlapping identical Source publications from different Target

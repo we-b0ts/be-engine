@@ -54,14 +54,20 @@ fn matches_only_exact_messages_in_the_admitted_source_interval() {
     for kind in [b"message".as_slice(), b"pmessage"] {
         let frame = message(kind, b"events", b"source");
         assert_eq!(
-            echoes.delivery(&endpoint(6379), &time, &frame).unwrap(),
+            echoes
+                .delivery(&endpoint(6379), &time, &frame, None)
+                .unwrap(),
             b"target".as_slice()
         );
-        assert!(echoes.delivery(&endpoint(6380), &time, &frame).is_none());
+        assert!(
+            echoes
+                .delivery(&endpoint(6380), &time, &frame, None)
+                .is_none()
+        );
         for (sequence, offset) in [(9, 101), (11, 99), (11, 103)] {
             assert!(
                 echoes
-                    .delivery(&endpoint(6379), &capture(sequence, offset), &frame)
+                    .delivery(&endpoint(6379), &capture(sequence, offset), &frame, None)
                     .is_none()
             );
         }
@@ -71,8 +77,24 @@ fn matches_only_exact_messages_in_the_admitted_source_interval() {
         message(b"message", b"events", b"external"),
         message(b"smessage", b"events", b"source"),
     ] {
-        assert!(echoes.delivery(&endpoint(6379), &time, &frame).is_none());
+        assert!(
+            echoes
+                .delivery(&endpoint(6379), &time, &frame, None)
+                .is_none()
+        );
     }
+    let frame = message(b"message", b"events", b"source");
+    assert_eq!(
+        echoes
+            .delivery(&endpoint(6379), &capture(13, 103), &frame, Some(10))
+            .unwrap(),
+        b"target".as_slice(),
+    );
+    assert!(
+        echoes
+            .delivery(&endpoint(6379), &capture(13, 103), &frame, Some(12))
+            .is_none()
+    );
     echoes.advance(clock(103));
     assert!(echoes.by_end.is_empty());
     assert_eq!(echoes.bytes, 0);
@@ -86,7 +108,7 @@ fn conflicting_publishers_and_evicted_windows_cannot_redirect_a_notification() {
     echoes.insert(clock(104), publication(11, b"second"));
     assert!(
         echoes
-            .delivery(&endpoint(6379), &capture(12, 100), &frame)
+            .delivery(&endpoint(6379), &capture(12, 100), &frame, None)
             .is_none()
     );
     for n in 12..(12 + MAX_OVERLAPPING_PUBLICATIONS as u64) {
@@ -94,7 +116,7 @@ fn conflicting_publishers_and_evicted_windows_cannot_redirect_a_notification() {
     }
     assert!(
         echoes
-            .delivery(&endpoint(6379), &capture(999, 100), &frame)
+            .delivery(&endpoint(6379), &capture(999, 100), &frame, None)
             .is_none()
     );
     let mut next = publication(1000, b"next");
@@ -102,7 +124,7 @@ fn conflicting_publishers_and_evicted_windows_cannot_redirect_a_notification() {
     echoes.insert(clock(110), next);
     assert_eq!(
         echoes
-            .delivery(&endpoint(6379), &capture(1001, 108), &frame)
+            .delivery(&endpoint(6379), &capture(1001, 108), &frame, None)
             .unwrap(),
         b"next".as_slice()
     );
