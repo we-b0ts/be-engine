@@ -749,20 +749,16 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown field `rule`"));
     successful(report(root, window_confirmation(worker, &[5])));
-    assert_eq!(status()["action"]["kind"], "implementation_required");
+    // A confirmation cannot certify that the newer engine fixed the failed frontier.
+    assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
     successful(report(root, gap(7)));
-    let blocked = status();
-    assert_eq!(blocked["failure"]["seq"], 5);
-    assert_eq!(blocked["action"]["details"]["seq"], 7);
+    let retriable = status();
+    assert_eq!(retriable["failure"]["seq"], 5);
+    assert_eq!(retriable["action"]["details"]["pending_engine_gaps"], 2);
     assert_eq!(
-        blocked["session"]["engine_revision"],
+        retriable["session"]["engine_revision"],
         run["engine_revision"]
     );
-    assert_eq!(
-        blocked["action"]["details"]["reported_engine_revision"],
-        blocked["engine_revision"]
-    );
-    assert!(!command(root, &["run"]).status.success());
 
     let publish_inference = |attempt: &Value| {
         let report = Path::new(attempt["report"].as_str().unwrap());
@@ -779,13 +775,7 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
         .unwrap();
     };
     publish_inference(&run);
-    let review = status();
-    assert_dispatch(&review, "policy_review_required", "issue-analyst");
-    let registered = register_task(root, &review, "fixture-policy-analyst");
-    assert_eq!(
-        registered["action"]["details"]["task"]["pending_indices"],
-        json!([0])
-    );
+    assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
 
     // The current failure remains at 5. Sequence 7 is a gap from the previous
     // engine in the lookahead window, represented by an old saved receipt.
@@ -806,7 +796,7 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     assert_eq!(retry["action"]["command"], json!(["run"]));
     assert_eq!(retry["action"]["details"]["target_commit"], head);
     assert_ne!(retry["session"]["target_commit"], head);
-    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
+    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 2);
     assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
     assert!(retry["action"]["details"].get("window").is_none());
     let next = run_attempt_with_invalid_source(root, &["run"]);
@@ -818,12 +808,16 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     let fresh_review = status();
     assert_dispatch(&fresh_review, "policy_review_required", "issue-analyst");
     assert_eq!(
+        fresh_review["action"]["details"]["task"]["pending_indices"],
+        json!([0])
+    );
+    assert_eq!(
         fresh_review["action"]["details"]["task"]["attempt_id"],
         next["attempt_id"]
     );
     assert_ne!(
         fresh_review["action"]["details"]["task"]["task_id"],
-        registered["action"]["details"]["task"]["task_id"]
+        analyst["action"]["details"]["task"]["task_id"]
     );
     assert!(!command(root, &["run"]).status.success());
 }
