@@ -16,6 +16,7 @@ under the same reservation.
    the required [Source collection compatibility](target-code-rules.md#source-collection-compatibility).
    Return any Source-proven [startup inputs](api-implementer-startup-inputs.md)
    to the coordinator.
+   For observable waits and shared deadlines, follow [Target timers](target-timers.md).
 3. Confirm every assigned window sequence by comparing the event's input and
    output formats and checking its Target branch. Implement missing or
    mismatched behavior. Replay evaluates automatic value strategies from

@@ -71,25 +71,11 @@ requests ownership, include an `ownership` finding for its failed sequence.
 The coordinator submits the findings after Replay finalizes.
 [Strategy review receipt](session-regression.md#review-automatic-strategies)
 
-When the task includes `timer_review`, compare the attempt's frozen plan and
-new `changes_file` decisions against the Source sequence and Target code.
-Check the newly reached Source interval for timers whose wake or cancellation
-can change observable I/O, including a Target wait implemented with raw Tokio
-or a library timeout that bypassed `brz-replay`. An empty journal still needs
-this check. Refer to Source/Target paths and the relevant sequence in your
-assessment. Use the same review delivery for timer evidence and value decisions.
-
-Approve a consistent plan. For an incorrect inferred boundary, return the
-recording ID and `corrections` in the approval. Copy each `observed` row from
-the current frozen plan or decision journal, specify its corrected Source
-`wake_at` or `cancelled` bounds, and cite the supporting Source sequences
-in the assessment. The engine verifies and publishes the approved rows to
-`corrections_file`. The next Replay uses this recording-local plan.
-Use `target_defect` with an owner for an omitted SDK registration. The
-implementer commits the code repair and verifies the new candidate.
-`inferred_plan` is the engine's automatically learned recording-local cache.
-Use `engine_gap` for evidence of an engine defect when the Target registered
-the wait and the engine handled its boundary incorrectly.
+For `timer_review`, check coverage and wake or cancellation positions using
+the [Target timers review guide](target-timers.md#review-a-managed-recording).
+Return the timer assessment in the same receipt as any value decisions.
+Use `engine_gap` when the engine mishandled a registered wait despite the
+correct boundary.
 
 When the task includes `response_repairs` or `http_header_repairs`, use the
 evidence files to locate optional-value and HTTP header differences. Find the

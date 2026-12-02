@@ -42,3 +42,6 @@ Replay infers time, authenticated values, and ID correspondences at aligned
 value positions. The coordinator dispatches the analyst to review new
 strategies at the first mismatch or after a full pass. Commit accepted
 strategies in `.traffic-e2e/policy-reviewed.yaml`. [Automatic comparison and review](references/rule-policy.md)
+
+For waits that affect observable I/O or a task with `timer_review`, use the
+[Target timers guide](references/target-timers.md).

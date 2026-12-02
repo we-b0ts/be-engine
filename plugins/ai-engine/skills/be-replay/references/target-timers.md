@@ -1,0 +1,60 @@
+# Target timers
+
+Use `brz_replay::tokio::time` at waits that can change observable I/O. Examples
+include polling a dependency, flushing a batch, reconnecting in the background,
+and expiring a lease before a write. Keep the Source duration, start point,
+resource checks and cancellation condition in the business code. The same
+call runs on Tokio in production and can follow the recording clock in Replay.
+The SDK owns clock selection and the `BRZ_REPLAY_TIMER_SOCKET` environment lookup.
+
+## Choose the call
+
+| When the Source starts the wait | SDK call | Lifetime |
+| --- | --- | --- |
+| A delay starts now, such as retry backoff | `sleep(key, duration).await?` | One wait per retry |
+| The deadline was established earlier, such as a batch flush after the first item | `sleep_until(key, at).await?` | Keep the original Tokio `Instant` across intervening work |
+| Several reads or writes share an expiry, such as a held lease | `Deadline::until(site, Some(stream), at)` | Create one handle at acquisition and use it until release |
+
+For `sleep` and `sleep_until`, construct a `TimerKey` with `case_id: "session"`
+in managed Session Replay. Give the operation a stable `site`, a `stream`
+identifying the logical worker or resource, and a one-based `occurrence` per
+site and stream. Set `consumed_through` to the number of application inputs
+already processed by that stream, or zero for a wait independent of input.
+In a `select!` loop, pin the future once per logical wait. Dropping it cancels
+the registration when the competing input wins.
+
+For a shared deadline (`brz-replay` 0.1.3+), the SDK assigns occurrences.
+Use `expired(caller_limit)` to check expiry and `timeout_at(caller_limit, operation)`
+to guard individual operations. An earlier independent caller limit uses Tokio.
+Dropping one operation keeps the shared deadline active. Release the handle or
+call `cancel()` when the resource is released. `cancel()` restores the original
+Tokio deadline for subsequent calls. A `None` stream selects a wall-clock
+deadline. In controlled mode `remaining(limit)` can return `None` while the
+remaining Source time is unknown. Handle SDK errors through the operation's
+normal failure path.
+
+## Review a managed recording
+
+1. Replay learns from actual SDK registrations as they arrive. For a new wait,
+   it uses the remaining duration and the Source clock to infer a wake position,
+   or records the cancellation. After finalization, it keeps the verified
+   prefix in `.traffic-e2e/local/timer-plans/<recording-id>/inferred.json`.
+   Later attempts reuse those decisions and learn additional registrations.
+2. At the first mismatch or after a full pass, `policy_review_required` can
+   include `timer_review`. Check the attempt's
+   frozen plan and decision journal against the observable Source I/O and Target
+   call path. Check for omitted waits even if the journal is empty. With
+   concurrent workers, use the evidence identifying which worker produced the
+   request. Nearby requests with the same shape can belong to another worker.
+3. For a missing SDK wait, return `target_defect` with its owner. The implementer
+   wraps the actual wait, preserves existing site identities and commits the
+   code repair. The next run learns the new registration even inside a
+   previously reviewed prefix. Approve a consistent plan. To correct a position,
+   return the exact observed row, a Source `wake_at` or `cancelled` boundary,
+   and a short reason grounded in the recording. The coordinator submits the
+   receipt with `be-replay plan --findings FILE`. [Review receipt and examples](session-regression.md#review-automatic-strategies)
+
+The engine saves approved corrections in the same recording directory as
+`reviewed.yaml`. They take precedence over inferred entries for the same wait.
+Both files stay local and out of Git. Submit recording-specific changes through
+the review command. The stable SDK call site remains usable across recordings.
