@@ -11,7 +11,7 @@ use std::{
 use uuid::Uuid;
 
 use super::{fingerprint, read_bounded};
-pub(crate) const OVERRIDES: &str = ".traffic-e2e/timer-plans";
+const PLAN_ROOT: &str = ".traffic-e2e/local/timer-plans";
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const DECISIONS: &str = "replay-report-inferred-timers.jsonl";
 type Key = (String, String, u64);
@@ -75,7 +75,7 @@ pub(super) fn check_id(id: &str) -> Result<()> {
 
 pub(super) fn correction_path(root: &Path, id: &str) -> Result<PathBuf> {
     check_id(id)?;
-    Ok(root.join(OVERRIDES).join(format!("{id}.yaml")))
+    Ok(root.join(PLAN_ROOT).join(id).join("reviewed.yaml"))
 }
 
 pub(super) fn with_corrections(
@@ -138,7 +138,7 @@ impl RecordingPlan {
     ) -> Result<(Self, Vec<u8>)> {
         check_id(id)?;
         let path = root
-            .join(".traffic-e2e/local/timer-plans")
+            .join(PLAN_ROOT)
             .join(id)
             .join("inferred.json");
         let mut plan = object(input)?;

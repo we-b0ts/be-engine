@@ -49,9 +49,13 @@ saved decisions by site, stream and occurrence. Additional occurrences
 continue to use the Source clock. The recording epoch prevents reusing a plan
 if a different recording is installed under the same name.
 
-For an individual correction, commit
-`.traffic-e2e/timer-plans/<recording-id>.yaml` in the Target. Use the actual
-recording seq and the SDK's actual consumed input count. For example:
+When the analyst finds an incorrect wake position, submit the observed row,
+its corrected sequence and a short explanation in the current policy review
+via `be-replay plan --findings`. The coordinator validates the evidence and
+writes `.traffic-e2e/local/timer-plans/<recording-id>/reviewed.yaml`.
+This recording-local change qualifies the next run directly. Commit Target
+code changes when adding instrumentation for a missing wait.
+A saved correction uses the recording seq and the SDK's consumed input count:
 
 ```yaml
 version: 1
