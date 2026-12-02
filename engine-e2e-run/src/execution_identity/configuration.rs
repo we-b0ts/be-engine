@@ -50,7 +50,9 @@ pub fn configuration_changes(target_root: &Path) -> Result<Vec<ConfigurationChan
                 .strip_prefix(&target_prefix)
                 .with_context(|| format!("unexpected configuration path {path:?}"))?;
             ensure!(
-                paths.iter().any(|configured| configured == path),
+                paths
+                    .iter()
+                    .any(|configured| configuration_path_matches(configured, path.as_bytes())),
                 "unexpected configuration path {path:?}"
             );
             Ok(ConfigurationChange {
@@ -77,7 +79,15 @@ pub fn reviewed_policy_only_between(target_root: &Path, from: &str, to: &str) ->
         return Ok(true);
     }
     let target_root = std::fs::canonicalize(target_root)?;
-    revisions_match_outside(&target_root, from, to, [REVIEWED_POLICY_PATH])
+    revisions_match_outside(
+        &target_root,
+        from,
+        to,
+        [
+            REVIEWED_POLICY_PATH,
+            crate::replay_timer::recording_plan::OVERRIDES,
+        ],
+    )
 }
 
 fn revisions_match_outside<'a>(
@@ -124,13 +134,23 @@ fn revisions_match_outside<'a>(
         .all(|path| {
             excluded_paths
                 .iter()
-                .any(|excluded| excluded.as_bytes() == path)
+                .any(|excluded| configuration_path_matches(excluded, path))
         }))
+}
+
+fn configuration_path_matches(configured: &str, path: &[u8]) -> bool {
+    if !Path::new(configured).ends_with(crate::replay_timer::recording_plan::OVERRIDES) {
+        return path == configured.as_bytes();
+    }
+    path.strip_prefix(configured.as_bytes())
+        .and_then(|rest| rest.strip_prefix(b"/"))
+        .is_some_and(|file| file.len() > 5 && file.ends_with(b".yaml") && !file.contains(&b'/'))
 }
 
 fn configuration_paths(target_root: &Path) -> Result<Vec<String>> {
     let mut paths = vec![
         crate::replay_timer::POLICY_PATH.to_owned(),
+        crate::replay_timer::recording_plan::OVERRIDES.to_owned(),
         ".traffic-e2e/project.yaml".to_owned(),
         crate::config::api_catalog::PATH.to_owned(),
         REVIEWED_POLICY_PATH.to_owned(),

@@ -245,6 +245,10 @@ impl ReplayEvents {
         &self.run_id
     }
 
+    pub fn recording_epoch(&self) -> Uuid {
+        self.recording_id
+    }
+
     pub fn source_python_hash_seed(&self) -> Option<u32> {
         self.source_python_hash_seed
     }

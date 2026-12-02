@@ -1,4 +1,6 @@
 //! Freeze the managed Replay timer plan and isolate its Target-only socket.
+pub(crate) mod recording_plan;
+
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{Read as _, Write as _};
@@ -21,7 +23,9 @@ pub(crate) const TARGET_SOCKET: &str = "/traffic-e2e/replay/timer.sock";
 pub(crate) const TARGET_SOCKET_ENV: &str = "BRZ_REPLAY_TIMER_SOCKET";
 
 pub(crate) fn read_plan(root: &Path, recording_id: &str) -> Result<Option<Vec<u8>>> {
-    let plan = resolve_plan(root, recording_id, std::env::var_os(PLAN_ENV).as_deref())?;
+    recording_plan::check_id(recording_id)?;
+    let explicit = resolve_plan(root, recording_id, std::env::var_os(PLAN_ENV).as_deref())?;
+    let plan = recording_plan::with_corrections(root, recording_id, explicit)?;
     let path = root.join(POLICY_PATH);
     if !path.try_exists()? {
         return Ok(plan);
@@ -70,18 +74,19 @@ pub(crate) fn fingerprint(bytes: &[u8]) -> String {
 }
 
 fn read_plan_file(path: &Path) -> Result<Vec<u8>> {
+    read_bounded(path, MAX_PLAN_BYTES)
+}
+
+fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     ensure!(
         fs::metadata(path)?.is_file(),
         "Replay timer plan must be a file"
     );
     let mut bytes = Vec::new();
     File::open(path)?
-        .take(MAX_PLAN_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= MAX_PLAN_BYTES,
-        "Replay timer plan is too large"
-    );
+    ensure!(bytes.len() <= limit, "Replay timer plan is too large");
     Ok(bytes)
 }
 

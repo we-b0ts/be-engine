@@ -191,7 +191,16 @@ async fn run(
     state.source_python_hash_seed = tape.source_python_hash_seed();
     let plan = replay_timer::read_plan(&layout.target_root, tape.run_id())?;
     result.timer_plan_fingerprint = plan.as_deref().map(replay_timer::fingerprint);
-    let timer = ManagedTimer::stage(plan.as_deref())?;
+    let (recording_plan, frozen) = replay_timer::recording_plan::RecordingPlan::load(
+        &layout.target_root,
+        tape.run_id(),
+        tape.recording_epoch(),
+        plan.as_deref(),
+    )?;
+    let reports = layout.active_dir.join("reports");
+    fs::write(reports.join("replay-timer-plan.json"), &frozen)?;
+    let timer = ManagedTimer::stage(Some(&frozen))?;
+    drop(frozen);
     let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer)?;
     state.replay_pid = replay.id();
     if let Err(error) = store::write_active(layout, &state) {
@@ -332,7 +341,11 @@ async fn run(
     target.state.status = status;
     target.state.finished_at = Some(chrono::Utc::now());
     target.cleanup(&mut replay).await;
-    outcome
+    let update = recording_plan.update(&reports, result.events.last_sequence, complete);
+    if let Err(error) = &update {
+        tracing::error!(%error, "could not persist inferred recording timers");
+    }
+    outcome.and(update)
 }
 
 async fn ready(

@@ -37,6 +37,37 @@ the actual Target request and verifies it at the same sequence. A reviewed
 `not_before` boundary always requires the recorded event.
 An older SDK without a duration uses the Tokio deadline for unplanned waits.
 
+## Reuse decisions for one recording
+
+Managed Replay writes each newly observed timer decision to the private
+`replay-report-inferred-timers.jsonl` alongside the attempt report. After
+finalization it merges decisions from the verified prefix into
+`.traffic-e2e/local/timer-plans/<recording-id>/inferred.json`. A cancelled
+wait records the surrounding Source positions. Failed and uncommitted
+boundaries stay available as diagnostic evidence. A second run loads the
+saved decisions by site, stream and occurrence. Additional occurrences
+continue to use the Source clock. The recording epoch prevents reusing a plan
+if a different recording is installed under the same name.
+
+For an individual correction, commit
+`.traffic-e2e/timer-plans/<recording-id>.yaml` in the Target. Use the actual
+recording seq and the SDK's actual consumed input count. For example:
+
+```yaml
+version: 1
+learned:
+  - {site: cache.expiry, stream: worker, occurrence: 2, consumed_through: 0, wake_at: 308}
+  - site: cache.cleanup_after_request
+    stream: "255"
+    occurrence: 1
+    consumed_through: 0
+    cancelled: {after_seq: 309, before_seq: 312}
+```
+
+Each attempt saves its effective input as `replay-timer-plan.json` beside the
+report. Recording-specific corrections override cached decisions for the same
+wait. Reusable timing adjustments are configured per site as described below.
+
 When the Target analyst establishes a repeatable timing difference, commit
 the correction to `.traffic-e2e/timer-policy.yaml`. A site can adjust the
 Source deadline with a signed millisecond offset. A request-scoped timer
