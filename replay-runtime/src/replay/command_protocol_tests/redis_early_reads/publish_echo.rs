@@ -56,6 +56,8 @@ request_matching:
     fields:
       /callback/2: {kind: identity, format: decimal}
       /data/0/request_id: {kind: identity, format: {hex: 32}}
+      /data/0/payload/taskId: {kind: exact}
+      /data/0/payload/workspacePath: {kind: exact}
       /host_id: {kind: identity, format: {hex: 32}}
 "#,
     )?;
@@ -76,6 +78,10 @@ request_matching:
     let source_host = Uuid::new_v4().simple().to_string();
     let target_host = Uuid::new_v4().simple().to_string();
     let publish = |host: &str, task: &str, id: u64| {
+        let mut payload = json!({"taskId": task});
+        if task == "runtime-100002" {
+            payload["workspacePath"] = json!("/work/second");
+        }
         json!({
             "method": "emit", "event": "runtime:rpc", "host_id": host, "binary": false,
             "namespace": "/local-executor", "room": "device", "skip_sid": null,
@@ -83,7 +89,7 @@ request_matching:
             "data": [{
                 "method": "runtime.tasks.transcript",
                 "request_id": Uuid::new_v4().simple().to_string(),
-                "payload": {"taskId": task, "workspacePath": format!("/work/{task}")}
+                "payload": payload
             }]
         })
         .to_string()

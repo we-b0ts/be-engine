@@ -223,10 +223,12 @@ The example seq is evidence for submission. The saved selector applies across
 recordings. Replay loads the committed policy before matching, checks the
 decoded structure and exact values, then applies the declared ID and time
 contracts to their fields. A time rule declares a format and relation and
-uses the dependency request clock. Requests that do not match the Source head
-can wait within the existing Replay deadline. ID correspondences remain local
-to the Replay attempt. The separate timer review handles application waits and
-scheduling decisions.
+uses the dependency request clock. An explicit exact field can be absent in a
+recorded PUBLISH variant. Replay preserves its recorded presence and value.
+ID and time mappings require their field in every selected variant.
+Requests that do not match the Source head can wait within the existing
+Replay deadline. ID correspondences remain local to the Replay attempt.
+The separate timer review handles application waits and scheduling decisions.
 
 For MySQL `COM_QUERY`, use `kind: mysql_query`, the recorded `database`, and
 a `sql` template. Write `?` at literal positions whose values vary across

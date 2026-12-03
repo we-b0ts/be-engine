@@ -1,13 +1,15 @@
 //! Explicit contracts for reusable recorded requests, before candidate admission.
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use traffic_contract::{
     codec::Codec,
     rule::{FieldContract, TimeAnchor},
 };
-use traffic_engine_config::config::reviewed_requests::{RequestPolicies, RequestPolicy};
+use traffic_engine_config::config::reviewed_requests::{
+    RequestPolicies, RequestPolicy, present_publish_fields,
+};
 use traffic_policy_value::{RuleBinding, ValueRule};
 use traffic_protocol::{connection::RecordedExchange, message::ProtocolMessage};
 use traffic_protocol_mysql::message::RequestMessage as MysqlRequest;
@@ -103,19 +105,13 @@ fn redis_bindings(
             pointer: pointer.to_owned(),
         }
     };
-    if fields.is_empty() {
-        return Ok(Some(vec![binding("", FieldContract::Exact)]));
+    let mut bindings = Vec::new();
+    for field in present_publish_fields(fields, &message) {
+        let (pointer, contract) = field.with_context(|| format!("reviewed request policy {id}"))?;
+        bindings.push(binding(pointer, contract.clone()));
     }
-    fields
-        .iter()
-        .map(|(pointer, field)| {
-            let selected = message.pointer(pointer);
-            ensure!(
-                selected.is_some_and(|v| !v.is_array() && !v.is_object()),
-                "reviewed request policy {id} requires a scalar at {pointer}"
-            );
-            Ok(binding(pointer, field.clone()))
-        })
-        .collect::<Result<Vec<_>>>()
-        .map(Some)
+    if bindings.is_empty() {
+        bindings.push(binding("", FieldContract::Exact));
+    }
+    Ok(Some(bindings))
 }

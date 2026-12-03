@@ -12,6 +12,22 @@ use super::REVIEWED_POLICY_PATH;
 
 pub type RequestPolicies = BTreeMap<String, RequestPolicy>;
 
+/// Exact fields use the recorded presence. Mapping contracts require a value.
+pub fn present_publish_fields<'a>(
+    fields: &'a BTreeMap<String, FieldContract>,
+    message: &'a Value,
+) -> impl Iterator<Item = Result<(&'a str, &'a FieldContract)>> {
+    fields
+        .iter()
+        .filter_map(move |(pointer, field)| match message.pointer(pointer) {
+            Some(value) if !value.is_array() && !value.is_object() => {
+                Some(Ok((pointer.as_str(), field)))
+            }
+            None if matches!(field, FieldContract::Exact) => None,
+            _ => Some(Err(anyhow::anyhow!("requires a scalar at {pointer}"))),
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RequestPolicy {
@@ -200,13 +216,8 @@ impl RequestPolicy {
             self.matches_publish(&channel.decode()?, &message),
             "reviewed request policy does not select the recorded example"
         );
-        for pointer in fields.keys() {
-            ensure!(
-                message
-                    .pointer(pointer)
-                    .is_some_and(|v| !v.is_array() && !v.is_object()),
-                "recorded PUBLISH requires a scalar at {pointer}"
-            );
+        for field in present_publish_fields(fields, &message) {
+            field.context("recorded PUBLISH")?;
         }
         Ok(())
     }
