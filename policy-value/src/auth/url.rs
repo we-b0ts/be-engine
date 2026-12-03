@@ -33,7 +33,7 @@ pub(super) fn signed_query_candidate(raw: &str, has_keys: bool) -> bool {
         return false;
     };
     members.any(|member| {
-        let (name, value) = member.split_once('=').map_or((member, ""), |pair| pair);
+        let (name, value) = member.split_once('=').unwrap_or((member, ""));
         if presigned_marker(name) {
             return true;
         }

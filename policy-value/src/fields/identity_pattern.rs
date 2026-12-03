@@ -11,6 +11,8 @@ const MAX_PATTERN_BYTES: usize = 2048;
 const MAX_PATTERNS: usize = 16;
 const MAX_CAPTURES: usize = 16;
 
+type IdentityPatternMatch<'a> = (&'a IdentityPattern, Vec<(&'a str, Span)>);
+
 #[derive(Clone)]
 pub struct IdentityPattern {
     source: String,
@@ -80,7 +82,7 @@ impl IdentityPattern {
     pub(crate) fn select<'a>(
         patterns: &'a [Self],
         value: &str,
-    ) -> Result<Option<(&'a Self, Vec<(&'a str, Span)>)>> {
+    ) -> Result<Option<IdentityPatternMatch<'a>>> {
         let mut selected = None;
         for pattern in patterns {
             if let Some(captures) = pattern.captures(value)? {

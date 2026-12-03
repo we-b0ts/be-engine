@@ -536,7 +536,7 @@ fn stopped_http_prefix_requires_managed_session_and_consistent_evidence() {
 }
 
 #[tokio::test]
-async fn stopped_http_prefix_waits_through_the_session_without_writing_chunked_eof() {
+async fn stopped_http_prefix_ends_at_session_stop_without_writing_chunked_eof() {
     use EventKind::*;
     use std::time::Duration;
     use tokio::io::AsyncBufReadExt;
@@ -604,16 +604,6 @@ async fn stopped_http_prefix_waits_through_the_session_without_writing_chunked_e
     assert_eq!(&first, b"7\r\ndata: a\r\n");
     assert_eq!(runtime.expected().unwrap().kind, SessionStop);
     runtime.commit_driver(7).unwrap();
-    let mut second = [0; 16];
-    client.read_exact(&mut second).await.unwrap();
-    assert_eq!(&second, b"b\r\n\n\ndata: b\n\n\r\n");
-    assert_eq!(runtime.expected().unwrap().kind, SessionSourceExit);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), client.read_u8())
-            .await
-            .is_err()
-    );
-    runtime.commit_driver(10).unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(1), client.read(&mut [0; 1]))
             .await
@@ -621,7 +611,10 @@ async fn stopped_http_prefix_waits_through_the_session_without_writing_chunked_e
             .unwrap(),
         0
     );
-    task.await.unwrap().unwrap();
+    let error = task.await.unwrap().unwrap_err();
+    assert_eq!(error.to_string(), "Source session stopped during delivery");
+    assert_eq!(runtime.expected().unwrap().kind, SessionSourceExit);
+    runtime.commit_driver(10).unwrap();
     assert!(runtime.complete());
 }
 
@@ -739,7 +732,7 @@ async fn cancelled_http_prefix_waits_for_target_disconnect() {
 }
 
 #[tokio::test]
-async fn source_exit_before_headers_emits_no_http_response() {
+async fn session_stop_before_headers_emits_no_http_response() {
     use EventKind::*;
     use std::time::Duration;
 
@@ -801,9 +794,10 @@ async fn source_exit_before_headers_emits_no_http_response() {
     );
     assert_eq!(runtime.expected().unwrap().kind, SessionStop);
     runtime.commit_driver(3).unwrap();
-    runtime.commit_driver(4).unwrap();
     assert_eq!(client.read(&mut [0; 1]).await.unwrap(), 0);
-    task.await.unwrap().unwrap();
+    let error = task.await.unwrap().unwrap_err();
+    assert_eq!(error.to_string(), "Source session stopped during delivery");
+    runtime.commit_driver(4).unwrap();
     assert!(runtime.complete());
 }
 

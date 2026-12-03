@@ -161,11 +161,11 @@ impl PublicationEchoes {
                 capture.started_at,
                 preceding_input,
             )
-            .filter(|p| &p.channel == push.channel() && &p.source == payload);
+            .filter(|p| p.channel == push.channel() && p.source == payload);
         let target = &matches.next()?.target;
         // Overlapping identical Source publications from different Target
         // publishers do not prove which one supplied this subscriber's message.
-        (target != payload && matches.all(|p| &p.target == target)).then(|| target.clone())
+        (target != payload && matches.all(|p| p.target == target)).then(|| target.clone())
     }
 }
 

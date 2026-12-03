@@ -185,17 +185,17 @@ pub(super) fn attempt_action(
     let review_after_retry = attempt
         .and_then(|attempt| attempt.engine_revision.as_deref())
         .is_some_and(|revision| revision != build_info::ENGINE_FINGERPRINT)
-        && match window_retry {
-            Some((_, None)) => true,
-            Some((
-                1..,
-                Some(
-                    EngineRetryBlocker::MissingAttemptIdentity
-                    | EngineRetryBlocker::EngineAlreadyTried,
-                ),
-            )) => true,
-            _ => false,
-        };
+        && matches!(
+            window_retry,
+            Some((_, None))
+                | Some((
+                    1..,
+                    Some(
+                        EngineRetryBlocker::MissingAttemptIdentity
+                            | EngineRetryBlocker::EngineAlreadyTried,
+                    ),
+                ))
+        );
     if let Some(attempt) = attempt
         && !review_after_retry
         && timer_retry.is_none()

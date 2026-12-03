@@ -127,12 +127,25 @@ async fn timeout_terminates_starting_child_and_runtime_exit_is_reported() {
     let fixture = Fixture::new(&[8100]);
     fixture.settings(serde_json::json!({"ports": [8100], "stall": true}));
     let mut forwards = PortForwards::default();
-    assert!(
-        forwards
-            .prepare(&fixture.config, Duration::from_millis(150))
-            .await
-            .is_err()
-    );
+    let timeout = Duration::from_secs(5);
+    let error = {
+        let prepare = forwards.prepare(&fixture.config, timeout);
+        tokio::pin!(prepare);
+        let stalled = fixture.temp.path().join("forward-stalled");
+        tokio::select! {
+            result = &mut prepare => panic!("port-forward did not reach startup: {result:?}"),
+            () = async {
+                while !stalled.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        tokio::time::pause();
+        tokio::time::advance(timeout).await;
+        tokio::time::resume();
+        prepare.await.unwrap_err()
+    };
+    assert!(format!("{error:#}").contains("port-forward readiness timed out"));
     forwards.shutdown().await.unwrap();
     fixture.settings(serde_json::json!({"ports": [8100]}));
     let mut forwards = PortForwards::default();
@@ -254,6 +267,7 @@ if settings.get('fail_port') == port:
     print('private-token: must not appear in public diagnostics', file=sys.stderr)
     sys.exit(3)
 if settings.get('stall'):
+    (root / 'forward-stalled').touch()
     time.sleep(60)
 if settings.get('helper'):
     helper = '''import json, signal, socket, sys, time

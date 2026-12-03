@@ -177,9 +177,13 @@ fn prefetched_pattern_delivery_reuses_whole_values_and_named_captures() {
     );
     let observed = prefetched.rendered.comparison.identity_pairs();
     for (source, target) in [(source_link, target_link), ("source", "target")] {
-        assert!(observed.iter().any(|pair| {
-            pair.source == json!(source).to_string() && pair.target == json!(target).to_string()
-        }));
+        let source = json!(source).to_string();
+        let target = json!(target).to_string();
+        assert!(
+            observed
+                .iter()
+                .any(|pair| pair.source == source && pair.target == target)
+        );
     }
 }
 

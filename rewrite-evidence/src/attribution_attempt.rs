@@ -113,7 +113,7 @@ impl ActualAttempt {
         }
         let remaining =
             crate::protocols::replay::report::evidence::build_dependency_evidence(&self.report);
-        if remaining
+        let has_remaining_failures = remaining
             .case_event_counts
             .values()
             .any(|counts| counts.values().any(|count| *count > 0))
@@ -125,10 +125,7 @@ impl ActualAttempt {
                 .is_some_and(|rules| !rules.is_empty())
             || self.report["case_execution_failures"]
                 .as_array()
-                .is_some_and(|failures| !failures.is_empty())
-        {
-            return Ok(false);
-        }
-        Ok(true)
+                .is_some_and(|failures| !failures.is_empty());
+        Ok(!has_remaining_failures)
     }
 }

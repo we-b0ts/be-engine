@@ -46,7 +46,7 @@ pub(super) enum LoadedResponseKind {
 }
 
 pub(super) struct PreparedSource {
-    pub(super) message: PreparedMessage,
+    pub(super) message: Box<PreparedMessage>,
     pub(super) observed_rules: BTreeSet<String>,
     pub(super) packet: Option<PreparedPacket>,
 }
@@ -212,7 +212,7 @@ impl ResponsePreparation {
                         _ => None,
                     };
                     source = Some(PreparedSource {
-                        message,
+                        message: Box::new(message),
                         observed_rules,
                         packet,
                     });

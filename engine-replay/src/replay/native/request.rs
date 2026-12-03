@@ -223,7 +223,7 @@ impl Inventory {
         let exchange = &self.core.exchanges[index];
         let prepared;
         let (response, encoder) = if let (Some(source), Some(encoder)) = (source, loaded) {
-            (&source.message, encoder)
+            (source.message.as_ref(), encoder)
         } else if let Some(encoder) = loaded {
             let (clocks, delivered) = stored::recorded_clocks(
                 self.contracts.as_ref(),
