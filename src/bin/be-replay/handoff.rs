@@ -15,6 +15,7 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 mod api_backlog;
+mod api_cases;
 mod api_grouping;
 mod confirmation;
 pub(crate) mod coordinator;
@@ -52,6 +53,8 @@ pub(super) struct Workflow {
     groups: Groups,
     max_implementers: usize,
     window: Option<Window>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_cases: Option<api_cases::ApiCases>,
     failure: Option<Failure>,
     owners: BTreeMap<String, Ownership>,
     candidate: Option<Candidate>,
@@ -72,6 +75,7 @@ impl Default for Workflow {
             groups: Groups::default(),
             max_implementers: DEFAULT_IMPLEMENTERS,
             window: None,
+            api_cases: None,
             failure: None,
             owners: BTreeMap::new(),
             candidate: None,
@@ -151,6 +155,10 @@ struct Candidate {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Receipt {
+    SetupResolved {
+        attempt_id: Uuid,
+        target_commit: String,
+    },
     TaskDispatch {
         task_id: String,
         agent_handle: String,
@@ -287,6 +295,11 @@ impl Workflow {
                     .as_ref()
                     .is_some_and(|window| window.coverage.is_some())
         })
+    }
+
+    pub fn active_failure_attempt(&self) -> Option<Uuid> {
+        self.window.as_ref()?;
+        Some(self.failure.as_ref()?.attempt_id)
     }
 
     pub fn observe_failure(
@@ -430,10 +443,10 @@ impl Workflow {
         self.groups.consume_lookahead(group, sequences);
     }
 
-    pub fn ready_integration(&self, owner: Option<&Ownership>) -> Option<usize> {
+    pub fn ready_integration(&self, failed: Option<&E2eEventSessionResult>) -> Option<usize> {
         let ready = self.groups.ready_fixes().count() + self.rule_plans.pending().count();
         (ready > 0
-            && (owner.is_none() || self.window_ready())
+            && failed.is_none_or(|attempt| self.window_ready_for_candidate(attempt))
             && !self.policy_checks_pending()
             && self
                 .policy_findings
@@ -452,7 +465,7 @@ impl Workflow {
             .as_ref()
             .is_some_and(|failure| Some(failure.attempt_id) == attempt_uuid(attempt).ok())
             && self.window.is_some()
-            && (!self.window_ready() || self.window_changes_ready())
+            && (!self.window_ready_for_candidate(attempt) || self.window_changes_ready())
         {
             return None;
         }
@@ -481,6 +494,18 @@ impl Workflow {
         receipt: Receipt,
     ) -> Result<Vec<ApiConfirmation>> {
         match receipt {
+            Receipt::SetupResolved {
+                attempt_id,
+                target_commit,
+            } => {
+                ensure!(
+                    attempt.is_some_and(|a| attempt_uuid(a).ok() == Some(attempt_id))
+                        && target_commit == head,
+                    "setup resolution must match the failed attempt and current Target commit"
+                );
+                self.coordinator.resolve_setup(attempt_id, target_commit);
+                Ok(Vec::new())
+            }
             Receipt::TaskDispatch {
                 task_id,
                 agent_handle,
@@ -736,7 +761,7 @@ impl Workflow {
             "candidate must advance the Target revision {previous}"
         );
         if seq.is_some() {
-            self.require_window_candidate(&candidate)?;
+            self.require_window_candidate(&candidate, attempt)?;
         }
         let ready: Vec<_> = self
             .groups

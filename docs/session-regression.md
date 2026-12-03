@@ -126,8 +126,7 @@ also include its Target commit and `engine_revision`. The top-level
 `engine_revision` identifies the current CLI. `failure` can give `seq`,
 a `reason` and its origin. Expanded status adds the expected event and Target observation when available.
 `action` contains the next required step. `action.command` gives an available
-`be-replay` invocation. `command_after_approval` requires caller approval,
-and `command_after_resolution` requires resolving the stated blocker.
+`be-replay` invocation. `command_after_approval` requires caller approval.
 `action.query` reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
 Current status gives one action and an opaque `action_cursor`. Execute the
@@ -192,7 +191,7 @@ and their connection order before changing the Target.
 | `switch_recording` | Run `action.command` to select the recording on the current work branch. |
 | `confirm_regression` | Obtain caller approval and use `action.command_after_approval`. |
 | `configuration_commit_required` | Review the paths in `action.details.files`, commit the intended configuration, and check `status` again. |
-| `setup_required` | Resolve the blocker and follow `command_after_resolution` when supplied. |
+| `setup_required` | Route the reported blocker to its owner. Submit the supplied receipt for a repair on the same commit, then read `status`. |
 | `engine_update_required` | Follow up on the engine issue and install the revision that addresses it. |
 | `restore_candidate` | Restore the registered Target candidate and check `status`. |
 | `dispatch_agent` | Launch the named role and report the runtime handle immediately. |
@@ -229,11 +228,9 @@ stateDiagram-v2
 
 [Delegated task and receipt contract](../plugins/ai-engine/skills/be-replay/references/session-regression.md#dispatch-and-monitor-delegated-tasks)
 
-A round grants one retry for each eligible committed engine revision. A gap
-from an earlier engine at the failed sequence allows a retry with the current
-committed Target HEAD while later confirmations stay pending. The same retry
-is available when all remaining window blockers are gaps from an earlier
-engine. The action gives its
+A round grants one retry for each eligible committed engine revision. Finish
+the window and representative API Cases before retrying. Evidence-backed
+gaps from an earlier engine can be carried into the retry for verification. The action gives its
 `target_commit` and the gap count in `pending_engine_gaps`. For other engine
 retries, the Target code must match the failed attempt. Configuration-only
 commits are eligible. Follow the current `status` action for dispatch and
@@ -263,7 +260,9 @@ flowchart LR
     window -->|failed event or unassigned matching sequences| analysis[Issue Analyst]
     analysis -->|scope and group for evidenced sequences| work
     replay -->|execution error| setup[Coordinator resolves setup]
-    setup -->|execution setup repaired| replay
+    setup -->|repair committed or reported| recheck[Status checks the original handoff]
+    recheck -->|advance_required| replay
+    recheck -->|outstanding work| work
     work -->|engine update required| engine[Coordinator follows up on engine update]
     engine -->|eligible new revision| replay
     work -->|confirmed sequences and accepted window repairs| integration[Integrator]
@@ -274,7 +273,14 @@ flowchart LR
 ## Inspect evidence
 
 The coordinator handles `setup_required`, including unreadable Source
-artifacts. `failure.seq` identifies the Source position when available. For a
+artifacts. A Target image build failure names the code integrator and the
+attempt evidence. After a committed build repair, read `status`. A descendant
+of the admitted candidate that changes only the Target's `Cargo.lock` can
+resume verification after a failed build. A repair to the environment on the
+same commit uses the supplied `setup_resolved` receipt. The engine rechecks
+the original handoff, including the window, representative Cases and policy
+findings. `session` continues to identify the latest execution attempt.
+`failure.seq` identifies the Source position when available. For a
 `reported_engine_gap`, `action.details.seq` locates the window blocker and
 `action.details.reported_engine_revision` identifies the CLI that received the
 report when available. Use `status --with-assignments` to read its evidence.
@@ -290,7 +296,18 @@ the window open.
 On a retry, the previous window remains active when the failed sequence is at
 or below its inclusive `through_seq`, even if the failure precedes its start.
 Existing ownership and confirmations still apply. The current failed sequence
-requires a fresh conclusion. A later failure opens a new 60-second window.
+requires a fresh conclusion. A failure past the inclusive endpoint opens a
+new 60-second window.
+
+From the first sequence failure, the engine also selects the first recorded
+Case for every HTTP method and catalog path pattern in the entire recording.
+The Case includes its primary request, recorded response or cancellation and
+the dependency events linked to its request. Cases still open at Source Stop
+include the events recorded through that boundary. The fixed window and
+Cases share confirmations. Case work can extend beyond the window. The
+engine carries completed Case sequences into later windows and reopens a
+sequence if Replay fails there. Finish both sets of work and integrate the
+accepted repairs before the next Replay.
 
 Read the exact Source event and page the surrounding timeline using the
 recording ID and sequence from status. Use `--from-seq` before the failure to

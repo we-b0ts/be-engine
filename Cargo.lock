@@ -3008,6 +3008,7 @@ dependencies = [
  "tracing-subscriber",
  "traffic-contract",
  "traffic-e2e-app",
+ "traffic-model",
  "traffic-policy-execution",
  "traffic-protocol-fixture",
  "traffic-protocol-http",

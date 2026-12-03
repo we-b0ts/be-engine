@@ -74,7 +74,7 @@ fn action(
     state: E2eEventSessionState,
     attempt: &E2eEventSessionResult,
 ) -> AttemptAction {
-    attempt_action(repo, round, state, Some(attempt)).unwrap()
+    attempt_action(repo, round, state, Some(attempt), None).unwrap()
 }
 
 #[test]
@@ -274,7 +274,13 @@ fn check_assigned_policy(
     attempt: &E2eEventSessionResult,
 ) -> Result<()> {
     round.workflow.reserve_worktrees(|| Ok(1))?;
-    let primary = attempt_action(repo, round, E2eEventSessionState::Passed, Some(attempt))?;
+    let primary = attempt_action(
+        repo,
+        round,
+        E2eEventSessionState::Passed,
+        Some(attempt),
+        None,
+    )?;
     let mut status = json!({"action":primary.output});
     round
         .workflow

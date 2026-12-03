@@ -212,6 +212,14 @@ impl Checkpoint {
         )
     }
 
+    pub(crate) fn corrected_frontier(&self, seq: u64) -> bool {
+        self.through_seq == seq
+            && self
+                .delivery
+                .as_ref()
+                .is_some_and(|delivery| delivery.corrected && !delivery.publishing)
+    }
+
     pub(super) fn corrected_previous_attempt(&self, attempt: &E2eEventSessionResult) -> bool {
         self.delivery
             .as_ref()

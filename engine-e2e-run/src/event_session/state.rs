@@ -53,6 +53,8 @@ struct AttemptBaseline {
     previous_events: Option<E2eEventSessionSequenceProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_attempt: Option<E2eEventSessionIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_replay_attempt: Option<E2eEventSessionIdentity>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,7 +98,7 @@ pub(super) fn begin(
 ) -> Result<ReplayLock> {
     let latest_path = attempts.join(LATEST_ATTEMPT);
     let baseline = match read_optional::<LatestAttempt>(&latest_path)? {
-        Some(latest) => previous_baseline(attempts, latest.into_parts().0, initial)?,
+        Some(latest) => previous_baseline(attempts, latest, initial)?,
         None => AttemptBaseline::default(),
     };
     let directory = attempts.join(attempt_id.simple().to_string());
@@ -120,26 +122,36 @@ pub(super) fn begin(
 
 fn previous_baseline(
     attempts: &Path,
-    id: Uuid,
+    latest: LatestAttempt,
     initial: &E2eEventSessionResult,
 ) -> Result<AttemptBaseline> {
+    let (id, baseline) = latest.into_parts();
     let directory = attempts.join(id.simple().to_string());
     if let Some(result) = read_optional::<E2eEventSessionResult>(&directory.join(FINAL_RESULT))? {
         let previous_attempt = (result.attempt_id == id.simple().to_string()
             && result.run_key == initial.run_key
             && result.recording_root == initial.recording_root)
             .then(|| result.identity());
+        let previous_replay_attempt =
+            if previous_attempt.is_some() && result.failed_before_playback() {
+                baseline
+                    .previous_replay_attempt
+                    .or(baseline.previous_attempt)
+            } else {
+                None
+            };
         return Ok(AttemptBaseline {
             previous_events: Some(E2eEventSessionSequenceProgress {
                 last_sequence: result.events.last_sequence,
                 complete: result.events.complete,
             }),
             previous_attempt,
+            previous_replay_attempt,
         });
     }
     Ok(AttemptBaseline {
         previous_events: read_optional(&directory.join(PROGRESS))?,
-        previous_attempt: None,
+        ..Default::default()
     })
 }
 
@@ -222,6 +234,7 @@ fn inspect_status(
                 attempt: None,
                 previous_events: None,
                 previous_attempt: None,
+                previous_replay_attempt: None,
             },
             attempts,
         ));
@@ -282,6 +295,7 @@ fn inspect_status(
             attempt: Some(attempt),
             previous_events: baseline.previous_events,
             previous_attempt: baseline.previous_attempt,
+            previous_replay_attempt: baseline.previous_replay_attempt,
         },
         attempts,
     ))

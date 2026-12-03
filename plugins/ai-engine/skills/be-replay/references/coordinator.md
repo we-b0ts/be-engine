@@ -21,7 +21,10 @@ Replay progress alone leaves the cursor unchanged.
   See the [recording handoff](coordinator-recording.md).
 - For `configuration_commit_required`, review and commit the intended files
   listed in `action.details.files`, then check `status`.
-- For `setup_required`, resolve the reported blocker. Apply proven
+- For `setup_required`, route the reported blocker and its evidence to the
+  named role. Read `status` after committing a build repair. For a repair
+  on the same commit, send the supplied receipt once the repair is complete
+  and read `status`. Apply proven
   [startup inputs](coordinator-startup-inputs.md) when required. Follow
   `restore_candidate` to restore the registered commit and refresh `status`.
 - For `engine_update_required`, follow up with the engine owner and use the new

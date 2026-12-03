@@ -5,14 +5,16 @@ use std::{path::Path, time::Duration};
 use traffic_e2e::{E2eEventSessionState, build_info, policy_evidence};
 use uuid::Uuid;
 
-use super::{
-    attempt_action, attempt_fields, configuration_action, entry_status, historical_status,
-    switch_action,
-};
+use super::{attempt_fields, configuration_action, entry_status, historical_status, switch_action};
+use crate::event_session::admission::CurrentAttempt;
 use crate::event_session::workflow::{
-    current_attempt, needs_round_sync, require_round, round_recording, sync_round,
+    needs_round_sync, require_round, round_recording, sync_round,
 };
-use crate::{handoff::AssignmentDetail, print_json, round::Repository};
+use crate::{
+    handoff::AssignmentDetail,
+    print_json,
+    round::{Repository, Round, RoundLock},
+};
 
 pub(crate) fn watch_timeout(value: &str) -> Result<Duration, String> {
     value
@@ -112,31 +114,30 @@ pub(crate) fn coordinator_snapshot(
     {
         round = crate::event_session::timer_review::delivery::finish(repo, &lock, round)?;
     }
-    let status = current_attempt(repo, &round, &recording)?;
+    let attempts = CurrentAttempt::load(repo, &round, &recording)?;
+    let status = &attempts.latest;
     let config = if status.state == E2eEventSessionState::Running {
         None
     } else {
         configuration_action(&repo.root)?
     };
-    if config.is_none() && needs_round_sync(&round, &status, &repo.head) {
-        round = sync_round(repo, &lock, round, &recording, &status)?;
+    if config.is_none() && needs_round_sync(&round, attempts.observations(), &repo.head) {
+        round = sync_round(repo, &lock, round, &recording, attempts.observations())?;
     }
     let (state, raw) = if let Some(action) = config {
         (json!(status.state), action)
     } else {
-        let action = attempt_action(repo, &round, status.state, status.attempt.as_ref())?;
+        let action = attempts.action(repo, &round)?;
         (action.state, action.output)
     };
-    let action = round.workflow.coordinator_action(&raw);
-    let mut view = attempt_fields(&status, &recording.root);
-    let scope = format!("{}/{}", recording.id, round.run_key);
-    let changed = round.workflow.coordinator.publish(
-        &scope,
-        &action,
+    let mut view = attempt_fields(status, &recording.root);
+    let (action, cursor) = publish_action(
+        repo,
+        &lock,
+        &mut round,
+        &raw,
         &view["session"]["attempt_id"],
-        &repo.head,
     )?;
-    let cursor = round.workflow.coordinator.cursor(&scope);
     view["branch"] = json!(round.branch);
     view["recording_id"] = json!(recording.id);
     view["state"] = state;
@@ -151,13 +152,30 @@ pub(crate) fn coordinator_snapshot(
     }
     view["action_cursor"] = json!(cursor);
     view["action"] = action;
-    if !view["action"]["next"]["receipt"].is_null() {
-        view["action"]["next"]["receipt"]["action_cursor"] = json!(cursor);
-    }
-    if changed {
-        repo.save_round(&lock, round)?;
-    }
     Ok(view)
+}
+
+pub(in crate::event_session) fn publish_action(
+    repo: &Repository,
+    lock: &RoundLock,
+    round: &mut Round,
+    raw: &Value,
+    attempt_id: &Value,
+) -> Result<(Value, String)> {
+    let mut action = round.workflow.coordinator_action(raw);
+    let scope = format!("{}/{}", round.recording_id, round.run_key);
+    let changed = round
+        .workflow
+        .coordinator
+        .publish(&scope, &action, attempt_id, &repo.head)?;
+    let cursor = round.workflow.coordinator.cursor(&scope);
+    if changed {
+        repo.publish_actions(lock, round)?;
+    }
+    if !action["next"]["receipt"].is_null() {
+        action["next"]["receipt"]["action_cursor"] = json!(cursor);
+    }
+    Ok((action, cursor))
 }
 
 pub(crate) fn task_detail(
@@ -169,10 +187,11 @@ pub(crate) fn task_detail(
     let repo = Repository::load(root)?;
     let round = require_round(&repo)?;
     let recording = round_recording(&repo, &round, id)?;
-    let status = current_attempt(&repo, &round, &recording)?;
+    let attempts = CurrentAttempt::load(&repo, &round, &recording)?;
+    let status = attempts.handoff();
     let mut task = round.workflow.assignment_detail(task_id);
     if task.is_none() {
-        let action = attempt_action(&repo, &round, status.state, status.attempt.as_ref())?;
+        let action = attempts.action(&repo, &round)?;
         let raw = if action.output["details"]["task"]["task_id"] == task_id {
             action.output
         } else {

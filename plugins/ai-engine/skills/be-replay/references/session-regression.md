@@ -94,8 +94,7 @@ An unavailable count appears as `null`.
 
 `action.kind` identifies the next step on the path to Replay.
 `action.command` contains the arguments for an available `be-replay`
-invocation. Run `command_after_approval` after caller approval and
-`command_after_resolution` after resolving the stated blocker. `action.query`
+invocation. Run `command_after_approval` after caller approval. `action.query`
 reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
 Current status gives one action and an opaque `action_cursor`. Execute the
@@ -124,7 +123,7 @@ list when an item contains only the count.
 | `confirm_regression` | Obtain caller approval and use `action.command_after_approval` from the pull-request base. |
 | `switch_recording` | Run `action.command` to select a different recording on the current branch. |
 | `configuration_commit_required` | Review the paths in `action.details.files`, commit the intended configuration, and check `status` again. |
-| `setup_required` | Resolve the reported blocker. Use `command_after_resolution` when supplied. |
+| `setup_required` | Route the reported blocker to its owner. Submit the supplied receipt for a repair on the same commit, then read `status`. |
 | `engine_update_required` | Follow up on the engine issue and install the revision that addresses it. |
 | `restore_candidate` | Restore the registered Target candidate and check `status` again. |
 | `dispatch_agent` | Launch the named role and report the runtime handle immediately. |
@@ -139,11 +138,9 @@ the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
 before `run`, `plan`, and candidate publication. Paths in
 `action.details.files` are relative to the Target root.
 
-Each eligible committed engine revision gets one retry per round. A gap from
-an earlier engine at the failed sequence allows a retry with the current
-committed Target HEAD while later confirmations stay pending. The same retry
-is available when all remaining window blockers are gaps from an earlier
-engine. The action gives
+Each eligible committed engine revision gets one retry per round. Finish
+the window and representative API Cases before retrying. Evidence-backed
+gaps from an earlier engine can be carried into the retry for verification. The action gives
 `action.details.target_commit` and `action.details.pending_engine_gaps`.
 For other engine retries, the Target code must match the failed attempt.
 Configuration-only commits are eligible. Follow the current `status` action
@@ -194,7 +191,12 @@ Check the command and arguments to establish how that request relates to the
 Source timeline. Other concurrent arrivals are available in the Replay report.
 A failed `run --wait` with a Replay result prints JSON before exiting unsuccessfully.
 For `setup_required`, the coordinator uses the reported error to resolve the
-recording, configuration, or launch inputs. `failure.seq` identifies the
+recording, configuration, or launch inputs. For a failed Target image build,
+give the code integrator the attempt evidence. Read `status` after committing
+the build repair. A forward change confined to the Target's `Cargo.lock`
+can resume the original candidate verification. For an environment repair on
+the same commit, submit the issued `setup_resolved` receipt. The next
+`status` determines when to run. `failure.seq` identifies the
 failed Source read or preparation position when available.
 When `failure.origin` is `engine`, route the failure to the Replay engine
 owner. An eligible engine update can be replayed without Target confirmation.
@@ -214,8 +216,14 @@ to an earlier request outside the window. The actual failed event always
 receives a diagnosis. When a retry fails at or below the previous window's
 `through_seq`, the engine keeps that window and revisits the failure without
 repeating the other confirmations. A failure past `through_seq` opens the next
-60-second window. Unresolved ownership and open engine gaps keep the window
-open until resolved.
+60-second window. A retry inside the window leaves its end fixed.
+
+Each recorded API gets one representative Case from the entire recording.
+The API identity is the HTTP method and catalog path pattern. The Case
+includes the request, recorded primary output and linked dependencies, even
+when they fall outside the active window. A single confirmation can cover work
+shared by the window and a Case. The engine retains Case confirmations across
+windows. Finish the batch before the next Replay.
 
 The analyst and implementers run evidence queries from the canonical Target
 or provide `--target-root /absolute/target`.
@@ -329,7 +337,10 @@ Use `{"kind":"approved"}` for a reviewed prefix whose I/O-relevant Target
 waits are covered. Review newly reached sequences and the entries in
 `changes_file`, including newly registered timers at previously reviewed
 sequences. The engine remembers the analyst's decisions for this recording.
-Include a `policy_review` object only when the task also has pending value
+After a mismatch, the assigned Target implementer submits `policy_checks`
+for approved new timer inferences and timing corrections. Supply the owning
+API or job when necessary. Include a `policy_review` object only when the task
+also has pending value
 indices. [Timer analysis](issue-analyst.md#review-automatically-inferred-strategies)
 
 For a timing correction, include the task's `recording_id` and a
@@ -354,9 +365,9 @@ Keep the complete observed row from the current attempt's
 `cancelled` object with Source `after_seq` and/or `before_seq` bounds.
 The engine verifies each anchor against the selected recording and merges
 the approved occurrences into
-`.traffic-e2e/local/timer-plans/<recording-id>/reviewed.yaml`. Follow the
-run action from the next status. Resubmitting the same receipt for the same attempt
-returns its current action. Unchanged approvals leave the plan untouched.
+`.traffic-e2e/local/timer-plans/<recording-id>/reviewed.yaml`. Follow `status`
+for Target checks and any remaining batch work before Replay. Resubmitting
+the same receipt for the same attempt returns an acknowledgement.
 Target implementation repairs follow the normal commit and candidate flow.
 
 After the attempt finalizes, refresh `status` and submit the findings with
@@ -583,10 +594,15 @@ For disputed lookahead ownership, the original group submits
 `kind: ownership_dispute` with its `assignment_id`, `group`, current
 `attempt_id`, dependency request `sequences_file` and Source `evidence`.
 The analyst receives the reopened requests with their linked frames. Prior
-confirmations for those exchanges are reopened together. Candidate, repair,
-policy and engine-gap evidence retain their own workflows.
+confirmations for those exchanges are reopened together. A gap reported by
+the disputed owner is withdrawn for those exchanges.
 
 ### Confirm window sequences
+
+Use `task TASK_ID` to identify the representative Cases and
+`sequences --assignment-id ID` for all assigned sequences. Submit Case and
+window sequences in the same confirmation receipt. Use Source call paths to
+check dependencies when the recording lacks an explicit link.
 
 When Source evidence contradicts the assigned owner of the current failed
 sequence, submit an `ownership_rejected` receipt with `group`, `assignment_id`,
@@ -709,6 +725,8 @@ when resolving conflicts. [Rule application](code-integrator.md#apply-selected-r
 ```
 
 The candidate must include all required window fixes and applied plans.
+After the window and representative Cases have a conclusion, integrate the
+repairs. Eligible gaps from an older engine are verified by the next Replay.
 Follow `advance_required` to run the same complete recording against the
 published candidate. Follow `setup_required` for execution blockers and
 `engine_update_required` for engine updates, then refresh `status`.

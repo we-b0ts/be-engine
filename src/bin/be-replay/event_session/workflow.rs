@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use traffic_e2e::{
     E2eEventSessionOptions, E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus,
-    execution_identity, run_registered_event_session, session, status_e2e_event_session,
+    execution_identity, run_registered_event_session, session,
 };
 use uuid::Uuid;
 
@@ -20,10 +20,9 @@ use crate::{
     round::{Recording, Repository, Round, RoundLock},
 };
 
+use super::admission::{CurrentAttempt, is_execution_setup, replay_allowed};
 use super::policy_review::PendingReview;
-use super::status::{
-    attempt_action, configuration_action, mismatch_sequence, timer_review_sequence,
-};
+use super::status::{configuration_action, mismatch_sequence, timer_review_sequence};
 use super::timer_review::delivery as timer_delivery;
 
 pub(super) async fn replay(
@@ -67,13 +66,14 @@ pub(super) async fn replay(
         require_committed_configuration(&repo.root)?;
     }
     let recording = round_recording(&repo, &round, id)?;
-    let current = current_attempt(&repo, &round, &recording)?;
-    round = sync_round(&repo, &lock, round, &recording, &current)?;
-    let action = current_action(&repo, &round, &current)?;
+    let current = CurrentAttempt::load(&repo, &round, &recording)?;
+    round = sync_round(&repo, &lock, round, &recording, current.observations())?;
+    let action = current.action(&repo, &round)?;
     let kind = action.output["kind"].as_str();
     if action.task.as_ref().is_some_and(|task| task.is_grouping())
         || matches!(kind, Some("dispatch_required" | "worker_status_required"))
-        || (current.state == E2eEventSessionState::NotStarted && kind != Some("advance_required"))
+        || (current.latest.state == E2eEventSessionState::NotStarted
+            && kind != Some("advance_required"))
     {
         drop(lock);
         if background {
@@ -95,7 +95,7 @@ pub(super) async fn replay(
         .await;
     }
     ensure!(
-        current.state != E2eEventSessionState::Running,
+        current.latest.state != E2eEventSessionState::Running,
         "a Replay is already running; inspect status"
     );
     ensure!(
@@ -103,34 +103,9 @@ pub(super) async fn replay(
         "complete the current delegated task before Replay; inspect status"
     );
     ensure!(
-        !round.workflow.has_policy_findings() || kind == Some("advance_required"),
-        "complete the reviewed policy handoff before Replay; inspect status"
+        replay_allowed(&action.output),
+        "complete the current handoff before Replay; inspect status"
     );
-    if let Some(candidate) = current
-        .attempt
-        .as_ref()
-        .and_then(|attempt| round.workflow.candidate_commit(attempt))
-    {
-        let verified_config_only = action.output["details"]["reason"]
-            == "reviewed_timer_corrections"
-            && execution_identity::configuration_only_between(&repo.root, candidate, &repo.head)?;
-        ensure!(
-            candidate == repo.head || verified_config_only,
-            "restore the registered Target candidate {candidate}"
-        );
-    }
-    if current.state == E2eEventSessionState::Failed
-        && current
-            .attempt
-            .as_ref()
-            .and_then(mismatch_sequence)
-            .is_some()
-    {
-        ensure!(
-            kind == Some("advance_required"),
-            "complete the current handoff before Replay; inspect status"
-        );
-    }
     repo.check_checkout(&lock)?;
     let options = E2eEventSessionOptions {
         target_root: repo.root.clone(),
@@ -149,9 +124,18 @@ pub(super) async fn replay(
     .await?;
     let lock = repo.lock_round_for_update()?;
     let round = require_round(&repo)?;
-    let current = current_attempt(&repo, &round, &recording)?;
-    let round = sync_round(&repo, &lock, round, &recording, &current)?;
-    publish_result(&repo, &round, &recording, result, apis, pretty)
+    let current = CurrentAttempt::load(&repo, &round, &recording)?;
+    let mut round = sync_round(&repo, &lock, round, &recording, current.observations())?;
+    let raw = current.action(&repo, &round)?.output;
+    let (action, cursor) =
+        super::status::publish_action(&repo, &lock, &mut round, &raw, &json!(result.attempt_id))?;
+    let mut report = json!({"action":raw});
+    round
+        .workflow
+        .attach_handoff(&mut report, AssignmentDetail::Summary);
+    report["action"] = action;
+    report["action_cursor"] = json!(cursor);
+    publish_result(&repo, &recording, report, result, apis, pretty)
 }
 
 pub(super) fn switch_recording(root: &Path, id: &str, pretty: bool) -> Result<()> {
@@ -189,18 +173,19 @@ pub(super) fn plan(
     let mut round = require_round(&repo)?;
     let recording = round_recording(&repo, &round, id)?;
     round = timer_delivery::finish(&repo, &lock, round)?;
-    let current = current_attempt(&repo, &round, &recording)?;
+    let attempts = CurrentAttempt::load(&repo, &round, &recording)?;
+    let current = attempts.handoff();
     if let Some(receipt) = &receipt
         && round
             .workflow
             .timer_review
             .as_ref()
-            .is_some_and(|review| review.received(current.attempt.as_ref(), receipt))
+            .is_some_and(|review| review.received(attempts.latest.attempt.as_ref(), receipt))
     {
         return acknowledgement(&recording, pretty);
     }
     require_committed_configuration(&repo.root)?;
-    update_round(&repo, &mut round, &recording, &current)?;
+    update_round(&repo, &mut round, &recording, attempts.observations())?;
     let task = if plan.lookahead.is_some() {
         current.attempt.as_ref().and_then(|attempt| {
             round
@@ -208,7 +193,7 @@ pub(super) fn plan(
                 .lookahead_delivery_task(&round.run_key, &attempt.attempt_id)
         })
     } else {
-        current_action(&repo, &round, &current)?.task
+        attempts.action(&repo, &round)?.task
     }
     .context("no delegated plan is currently required; inspect status")?;
     let binding = Registration {
@@ -272,7 +257,7 @@ pub(super) fn plan(
         };
         if let Some(mut owner) = plan.ownership {
             ensure!(
-                round.ungrouped_apis() == 0 && failed_sequence(&current) == Some(owner.seq),
+                round.ungrouped_apis() == 0 && failed_sequence(current) == Some(owner.seq),
                 "ownership must describe the current failed sequence"
             );
             owner.resolve_api(&repo.root)?;
@@ -313,7 +298,7 @@ pub(super) fn plan(
         }
         (None, Some(mut owner), None) => {
             ensure!(
-                failed_sequence(&current) == Some(owner.seq),
+                failed_sequence(current) == Some(owner.seq),
                 "ownership must refer to the current failed sequence"
             );
             let repair_only = match &current.attempt {
@@ -403,7 +388,9 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         }
         round.workflow.coordinator.validate_receipt(cursor, body)?;
     }
-    let current = current_attempt(&repo, &round, &recording)?;
+    let attempts = CurrentAttempt::load(&repo, &round, &recording)?;
+    let setup_receipt = matches!(receipt, Receipt::SetupResolved { .. });
+    let current = attempts.handoff();
     let dispatch = match &receipt {
         Receipt::TaskDispatch { task_id, .. } | Receipt::TaskStatus { task_id, .. } => {
             Some(task_id.as_str())
@@ -422,11 +409,21 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             "publish an integration candidate for the current finished attempt; inspect status"
         );
     }
-    if configuration_action(&repo.root)?.is_none() {
-        update_round(&repo, &mut round, &recording, &current)?;
+    let config_committed = configuration_action(&repo.root)?.is_none();
+    if config_committed {
+        update_round(&repo, &mut round, &recording, attempts.observations())?;
+    }
+    if setup_receipt {
+        ensure!(
+            submitted.acknowledgement.is_some()
+                && attempts.latest.state == E2eEventSessionState::Failed
+                && config_committed
+                && is_execution_setup(&attempts.action(&repo, &round)?.output),
+            "report resolution for the current setup action; inspect status"
+        );
     }
     if let Receipt::Confirmed { sequences, .. } = &receipt
-        && failed_sequence(&current).is_some_and(|seq| sequences.contains(&seq))
+        && failed_sequence(current).is_some_and(|seq| sequences.contains(&seq))
     {
         let attempt = current.attempt.as_ref().context("missing failed attempt")?;
         ensure!(
@@ -452,7 +449,7 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             .filter(|task| task.id() == id);
         match lookahead {
             Some(task) => Some(task),
-            None => current_action(&repo, &round, &current)?.task,
+            None => attempts.action(&repo, &round)?.task,
         }
     } else {
         None
@@ -460,8 +457,12 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
     let completed = round.workflow.report(
         &repo.root,
         &repo.head,
-        current.attempt.as_ref(),
-        failed_sequence(&current),
+        if setup_receipt {
+            attempts.latest.attempt.as_ref()
+        } else {
+            current.attempt.as_ref()
+        },
+        failed_sequence(current),
         current_task.as_ref(),
         receipt,
     )?;
@@ -528,7 +529,8 @@ pub(super) fn needs_round_sync(round: &Round, current: &E2eEventSessionStatus, h
                 && round.workflow.has_lookahead_work())
                 || failed_sequence(current).is_some_and(|seq| {
                     current.attempt.as_ref().is_some_and(|attempt| {
-                        !round.workflow.failure_observed(attempt, seq)
+                        !round.workflow.has_api_cases()
+                            || !round.workflow.failure_observed(attempt, seq)
                             || round.workflow.replayed_failures_need_check(attempt)
                     })
                 })))
@@ -560,15 +562,30 @@ fn update_round(
         .attempt
         .as_ref()
         .is_some_and(|attempt| round.note_engine_attempt(attempt));
+    let failed = failed_sequence(current);
     let inventory_changed =
         current.state != E2eEventSessionState::Running && round.needs_api_inventory(&repo.head);
+    let inventory = (inventory_changed || (failed.is_some() && !round.workflow.has_api_cases()))
+        .then(|| session::recorded_apis(&repo.root, &recording.root))
+        .transpose()?;
     if inventory_changed {
-        let inventory = session::recorded_apis(&repo.root, &recording.root)?;
-        round.refresh_api_inventory(&inventory, &repo.head);
+        round.refresh_api_inventory(
+            inventory.as_deref().expect("reloaded inventory"),
+            &repo.head,
+        );
     }
     if round.ungrouped_apis() > 0 {
         return Ok(inventory_changed || engine_attempt_recorded);
     }
+    let cases_changed = if failed.is_some()
+        && let Some(inventory) = &inventory
+    {
+        round
+            .workflow
+            .refresh_api_cases(&recording.root, inventory, &repo.head)?
+    } else {
+        false
+    };
     let findings_checked = if matches!(
         current.state,
         E2eEventSessionState::Failed | E2eEventSessionState::Passed
@@ -586,7 +603,7 @@ fn update_round(
         round.workflow.retire_lookahead_work();
     }
     let mut replayed_failures_checked = false;
-    if let Some(seq) = failed_sequence(current) {
+    if let Some(seq) = failed {
         let attempt = current
             .attempt
             .as_ref()
@@ -605,6 +622,7 @@ fn update_round(
         replayed_failures_checked = round.workflow.check_replayed_failures(attempt, seq)?;
     }
     Ok(inventory_changed
+        || cases_changed
         || retired
         || findings_checked
         || replayed_failures_checked
@@ -669,26 +687,10 @@ pub(super) fn round_recording(
     Ok(recording)
 }
 
-pub(super) fn current_attempt(
-    repo: &Repository,
-    round: &Round,
-    recording: &Recording,
-) -> Result<E2eEventSessionStatus> {
-    status_e2e_event_session(&repo.root, &recording.root, Some(&round.run_key), None)
-}
-
-fn current_action(
-    repo: &Repository,
-    round: &Round,
-    current: &E2eEventSessionStatus,
-) -> Result<super::status::AttemptAction> {
-    attempt_action(repo, round, current.state, current.attempt.as_ref())
-}
-
 fn publish_result(
     repo: &Repository,
-    round: &Round,
     recording: &Recording,
+    mut report: serde_json::Value,
     result: E2eEventSessionResult,
     apis: BTreeMap<String, session::SessionApiCounts>,
     pretty: bool,
@@ -698,19 +700,11 @@ fn publish_result(
     } else {
         Ok(false)
     };
-    let state = if result.passed {
-        E2eEventSessionState::Passed
-    } else {
-        E2eEventSessionState::Failed
-    };
-    let action = attempt_action(repo, round, state, Some(&result))?;
-    let mut report = json!({
-        "recording_id":recording.id, "branch":round.branch, "session":result, "apis":apis,
-        "progress_published":progress.as_ref().copied().unwrap_or(false), "action":action.output
-    });
-    round
-        .workflow
-        .attach_handoff(&mut report, AssignmentDetail::Summary);
+    report["recording_id"] = json!(recording.id);
+    report["branch"] = json!(repo.branch);
+    report["session"] = json!(result);
+    report["apis"] = json!(apis);
+    report["progress_published"] = json!(progress.as_ref().copied().unwrap_or(false));
     if let Err(error) = &progress {
         report["progress_publication_error"] = json!(format!("{error:#}"));
     }

@@ -255,6 +255,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
 
 [dev-dependencies]
+traffic-model = { workspace = true }
 traffic-recorder = { workspace = true, features = ["test-support"] }
 traffic-policy-execution = { workspace = true, features = ["test-support"] }
 traffic-recording-store = { workspace = true, features = ["test-support"] }

@@ -59,6 +59,7 @@ pub(super) struct Pending {
     prior_through: u64,
     configuration: Option<String>,
     known_digest: Option<String>,
+    mismatched: bool,
     pub(super) details: Value,
 }
 
@@ -262,6 +263,7 @@ impl Pending {
             through_seq,
             prior_through,
             configuration,
+            mismatched,
             details,
         }))
     }
@@ -285,7 +287,12 @@ impl Pending {
     ) -> Result<(Checkpoint, Option<PolicyFinding>)> {
         self.validate_receipt(&submission)?;
         let finding = match submission.disposition {
-            PolicyDisposition::Approved { .. } => None,
+            PolicyDisposition::Approved { .. }
+                if !self.mismatched
+                    || (self.details["new_decisions"] == 0 && !submission.has_corrections()) =>
+            {
+                None
+            }
             _ => Some(PolicyFinding::new(
                 digest(&("timer_plan", &submission.evidence))?,
                 self.through_seq,

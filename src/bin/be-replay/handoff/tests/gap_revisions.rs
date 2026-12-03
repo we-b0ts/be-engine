@@ -76,7 +76,10 @@ fn a_changed_timer_plan_verifies_only_gaps_crossed_by_the_retry() -> Result<()> 
         assert!(workflow.check_replayed_failures(&retry, 12)?);
         assert!(workflow.groups.gap_for_sequence(9).is_none());
         assert!(workflow.groups.gap_for_sequence(15).is_some());
-        assert_eq!(workflow.pending_confirmation().unwrap(), [12, 15].into());
+        assert_eq!(
+            workflow.pending_confirmation().unwrap().into_owned(),
+            [12, 15].into()
+        );
     }
     Ok(())
 }

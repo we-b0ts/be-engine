@@ -98,7 +98,8 @@ fn register(root: &Path, id: Option<&str>, file: &Path, pretty: bool) -> Result<
     );
     let mut round = workflow::require_round(&repo)?;
     let recording = workflow::round_recording(&repo, &round, id)?;
-    let current = workflow::current_attempt(&repo, &round, &recording)?;
+    let attempts = super::admission::CurrentAttempt::load(&repo, &round, &recording)?;
+    let current = attempts.handoff();
     ensure!(
         current.state == E2eEventSessionState::Failed,
         "register a rule plan for the current failed Replay attempt"
@@ -139,12 +140,13 @@ fn apply(root: &Path, id: Option<&str>, args: Apply, pretty: bool) -> Result<()>
     );
     let round = workflow::require_round(&repo)?;
     let recording = workflow::round_recording(&repo, &round, id)?;
-    let current = workflow::current_attempt(&repo, &round, &recording)?;
+    let attempts = super::admission::CurrentAttempt::load(&repo, &round, &recording)?;
+    let current = attempts.handoff();
     let attempt = current
         .attempt
         .as_ref()
         .context("policy application requires a Replay attempt")?;
-    let action = status::attempt_action(&repo, &round, current.state, Some(attempt))?;
+    let action = attempts.action(&repo, &round)?;
     ensure!(
         action.output["details"]["task"]["requirement"] == "integration_required",
         "rule application requires the current integration task"

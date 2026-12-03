@@ -197,7 +197,12 @@ async fn supplemental_ownership_reopens_a_finished_group_and_disputes_reopen_onl
             .success()
     );
     register_implementers(root);
-    successful(report(root, window_confirmation(fresh, &[10, 11, 12, 13])));
+    successful(report(root, window_confirmation(fresh, &[12, 13])));
+    successful(report(
+        root,
+        json!({"kind":"engine_gap","group":"one","assignment_id":fresh["assignment_id"],
+        "sequences":[10,11],"evidence":"The initially assigned group could not find the call"}),
+    ));
     let dispute = json!({"kind":"ownership_dispute","group":"one","assignment_id":fresh["assignment_id"],
         "attempt_id":failed["attempt_id"],"sequences":[10],"evidence":"Source trace links query 10 to /two"});
     let mut wrong = dispute.clone();
@@ -238,4 +243,163 @@ async fn supplemental_ownership_reopens_a_finished_group_and_disputes_reopen_onl
             .success()
     );
     successful(report(root, window_confirmation(recipient, &[10, 11])));
+}
+
+#[tokio::test]
+async fn an_older_lookahead_gap_is_verified_after_integrating_the_frontier_fix() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    fs::write(root.join(".traffic-e2e/apis.yaml"), "later: [/later]\n").unwrap();
+    commit_catalog(root);
+    seal_events_with_apis(&recording_dir(root), &[(800, "GET", "/later")]).await;
+    let mut failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    allow_engine_retry(root, &mut failed);
+    publish_mismatch(failed.clone(), 5);
+    let frozen =
+        Path::new(failed["report"].as_str().unwrap()).with_file_name("replay-timer-plan.json");
+    fs::create_dir_all(frozen.parent().unwrap()).unwrap();
+    fs::write(frozen, "{}").unwrap();
+    let review = assignments(root);
+    let timer = &review["handoff"]["workflow_action"]["details"]["task"]["timer_review"];
+    let analyst = register_task(root, &review, "fixture-analyst");
+    successful(plan(
+        root,
+        bind_delivery(
+            json!({"ownership":{"seq":5,"scope":"startup","group":"startup"},
+                "timer_review":{"recording_id":RECORDING_ID,"evidence":timer["evidence"],
+                    "assessment":"The startup timer delays the recorded request.",
+                    "disposition":{"kind":"target_defect","group":"startup","scope":"startup"}}}),
+            &analyst,
+        ),
+    ));
+    let active = register_implementers(root);
+    let later = group(&active, "later");
+    let startup = group(&active, "startup");
+    successful(report(
+        root,
+        json!({"kind":"engine_gap","group":"later","assignment_id":later["assignment_id"],
+        "sequences":[8],"evidence":"A standalone later event requires an engine correction"}),
+    ));
+    let branch = git(root, &["branch", "--show-current"]);
+    let fix = fixture_fix(root, "worker-fix", "startup.rs", &branch);
+    successful(report(root, window_confirmation(startup, &[7])));
+
+    let receipt_file = recording_dir(root).join("frontier-fix.json");
+    let finding = &active["handoff"]["policy_findings"]["items"][0]["id"];
+    let mut delivery = delivery(startup, &fix, 5);
+    delivery["fixes"][0]["policy_findings"] = json!([finding]);
+    fs::write(&receipt_file, delivery.to_string()).unwrap();
+    let reported = successful(command(
+        root,
+        &["report", "--file", receipt_file.to_str().unwrap()],
+    ));
+    assert_eq!(reported["next"]["command"], json!(["status"]));
+    let snapshot = active_round_file(root);
+    let round_inode = fs::metadata(&snapshot).unwrap().ino();
+    let dispatched = assignments(root);
+    assert_dispatch(&dispatched, "integration_required", "code-integrator");
+    assert_eq!(dispatched["handoff"]["window"]["pending_confirmations"], 1);
+    assert_eq!(round_inode, fs::metadata(&snapshot).unwrap().ino());
+    let actions = snapshot.with_extension("actions");
+    let actions_inode = fs::metadata(&actions).unwrap().ino();
+    assert_eq!(bare(root)["action_cursor"], dispatched["action_cursor"]);
+    assert_eq!(actions_inode, fs::metadata(&actions).unwrap().ino());
+
+    let integrator = register_task(root, &dispatched, "fixture-integrator");
+    git(root, &["merge", "--ff-only", &fix]);
+    let ready = successful(report(
+        root,
+        bind_delivery(
+            json!({"kind":"candidate","attempt_id":failed["attempt_id"],"commit":fix,"included_fixes":[fix]}),
+            &integrator,
+        ),
+    ));
+    assert_eq!(ready["action"]["command"], json!(["run"]));
+    assert_eq!(ready["action"]["details"]["candidate_commit"], fix);
+    assert_eq!(ready["handoff"]["window"]["pending_confirmations"], 1);
+    let retry = run_attempt_with_invalid_source(root, &["run"]);
+    assert_eq!(retry["target_commit"], fix);
+    assert_ne!(retry["engine_revision"], failed["engine_revision"]);
+    check_build_recovery(root, &fix, retry);
+}
+
+fn check_build_recovery(root: &Path, candidate: &str, mut build: Value) {
+    build["phase"] = json!("building");
+    build["error"] = json!("target image build failed");
+    persist_attempt(&build);
+    let setup = bare(root);
+    assert_eq!(setup["action"]["details"]["reason"], "target_build_failed");
+    assert_eq!(setup["action"]["role"], "code-integrator");
+    assert!(setup["action"].get("command_after_resolution").is_none());
+    assert!(!command(root, &["run"]).status.success());
+
+    fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    git(root, &["add", "Cargo.lock"]);
+    git(root, &["commit", "-qm", "refresh Target lockfile"]);
+    let ready = assignments(root);
+    assert_eq!(ready["state"], "failed");
+    assert_eq!(ready["phase"], "building");
+    assert_eq!(ready["session"]["attempt_id"], build["attempt_id"]);
+    assert_eq!(ready["action"]["command"], json!(["run"]));
+    assert_eq!(ready["action"]["details"]["candidate_commit"], candidate);
+    assert_eq!(
+        ready["action"]["details"]["target_commit"],
+        git(root, &["rev-parse", "HEAD"])
+    );
+    assert_ne!(ready["action_cursor"], setup["action_cursor"]);
+    assert_eq!(ready["handoff"]["window"]["pending_confirmations"], 1);
+    assert_eq!(
+        ready["handoff"]["policy_findings"]["items"][0]["candidate"],
+        candidate
+    );
+    assert!(
+        !report(root, setup["action"]["next"]["receipt"].clone())
+            .status
+            .success()
+    );
+
+    // A legacy batch with an uncovered seq must still supply its actual receipt.
+    let path = active_round_file(root);
+    let saved = fs::read(&path).unwrap();
+    let mut snapshot: Value = serde_json::from_slice(&saved).unwrap();
+    snapshot["workflow"]["groups"]["gaps"] = json!([]);
+    fs::write(&path, snapshot.to_string()).unwrap();
+    assert_ne!(bare(root)["action"]["kind"], "advance_required");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&command(root, &["run"]).stdout).unwrap()["accepted"],
+        false
+    );
+    assert_eq!(bare(root)["session"]["attempt_id"], build["attempt_id"]);
+    fs::write(&path, saved).unwrap();
+
+    fs::write(root.join("unrelated.rs"), "fn unrelated() {}").unwrap();
+    git(root, &["add", "unrelated.rs"]);
+    git(root, &["commit", "-qm", "unrelated change"]);
+    assert_eq!(bare(root)["action"]["kind"], "restore_candidate");
+    assert!(!command(root, &["run"]).status.success());
+    git(root, &["revert", "--no-edit", "HEAD"]);
+    let mut retry = run_attempt_with_invalid_source(root, &["run"]);
+    assert_ne!(retry["attempt_id"], build["attempt_id"]);
+    assert_eq!(retry["target_commit"], git(root, &["rev-parse", "HEAD"]));
+
+    // A second build failure retains the same business handoff and accepts an
+    // environment repair on the exact commit without admitting another edit.
+    retry["phase"] = json!("building");
+    persist_attempt(&retry);
+    let again = bare(root);
+    let receipt = again["action"]["next"]["receipt"].clone();
+    assert_eq!(receipt["attempt_id"], retry["attempt_id"]);
+    let resolved = successful(report(root, receipt));
+    assert_eq!(resolved["action"]["details"]["candidate_commit"], candidate);
+    let replayed = run_attempt_with_invalid_source(root, &["run"]);
+    run_as_passed(replayed, 1);
+    let passed = assignments(root);
+    assert_eq!(passed["state"], "passed");
+    assert!(passed["handoff"]["policy_findings"].is_null());
 }

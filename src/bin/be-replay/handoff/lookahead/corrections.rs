@@ -66,6 +66,11 @@ impl Workflow {
                 coverage.confirmed_by(&dispute.group, dispute.assignment_id, *anchor)
                     || self
                         .groups
+                        .gap_for_sequence(*anchor)
+                        .is_some_and(|gap| gap.group == dispute.group
+                            && gap.assignment_id == dispute.assignment_id)
+                    || self
+                        .groups
                         .validate_delivery_sequences(
                             &dispute.group,
                             dispute.assignment_id,
@@ -91,15 +96,27 @@ impl Workflow {
                 .is_some_and(|o| o.group == dispute.group)),
             "exchange has a different owner among its linked frames"
         );
-        ensure!(self.groups.ready_fixes().all(|fix| fix.sequences.is_disjoint(&affected))
-            && self.rule_plans.pending().all(|plan| plan.sequences().is_disjoint(&affected))
-            && affected.iter().all(|s| !coverage.is_applied(*s) && self.groups.gap_for_sequence(*s).is_none()),
-            "disputed exchange already has a repair, applied result or reported engine gap");
+        ensure!(
+            self.groups
+                .ready_fixes()
+                .all(|fix| fix.sequences.is_disjoint(&affected))
+                && self
+                    .rule_plans
+                    .pending()
+                    .all(|plan| plan.sequences().is_disjoint(&affected))
+                && affected.iter().all(|s| !coverage.is_applied(*s)
+                    && self
+                        .groups
+                        .gap_for_sequence(*s)
+                        .is_none_or(|gap| gap.group == dispute.group)),
+            "disputed exchange already has a repair, applied result or another group’s gap"
+        );
         self.policy_findings.require_finding_delivery(&affected)?;
 
         self.groups.withdraw_lookahead(&dispute.group, &affected);
         for &seq in &affected {
             coverage.reopen(seq);
+            self.groups.dismiss_gap(&dispute.group, seq);
             self.owners.remove(&seq.to_string());
             let kind = if dispute.sequences.contains(&seq) {
                 WindowMatchKind::DependencyRequest

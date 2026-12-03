@@ -429,11 +429,7 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
             fix("refresh", refresh_id, &partial, &[15]),
         )
         .unwrap();
-    assert!(
-        workflow
-            .ready_integration(workflow.failure_owner(9))
-            .is_none()
-    );
+    assert!(workflow.ready_integration(Some(&attempt)).is_none());
 
     let repair = commit(root, "current failed event");
     workflow
@@ -446,9 +442,7 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
             fix("refresh", refresh_id, &repair, &[9]),
         )
         .unwrap();
-    let ready = workflow
-        .ready_integration(workflow.failure_owner(9))
-        .unwrap();
+    let ready = workflow.ready_integration(Some(&attempt)).unwrap();
     let task = Task::integration(&attempt.run_key, &attempt.attempt_id, ready, Some(9));
     let mut status = json!({"action":workflow.task_action(&task)});
     workflow.attach_handoff(&mut status, AssignmentDetail::Full);
@@ -669,7 +663,10 @@ fn an_upgraded_replay_retires_only_engine_gaps_in_its_matched_prefix() {
     assert!(workflow.groups.gap_for_sequence(9).is_none());
     assert!(!workflow.groups.pending("startup", 9));
     assert!(workflow.groups.gap_for_sequence(15).is_some());
-    assert_eq!(workflow.pending_confirmation().unwrap(), [12, 15].into());
+    assert_eq!(
+        workflow.pending_confirmation().unwrap().into_owned(),
+        [12, 15].into()
+    );
     assert_eq!(
         workflow.repair_action(workflow.failure_owner(12).unwrap())["kind"],
         "implementation_required"
@@ -721,7 +718,7 @@ fn a_proven_driver_exclusion_closes_an_old_gap_before_the_new_frontier() -> Resu
     assert!(workflow.groups.gap_for_sequence(10).is_some());
     assert!(workflow.groups.gap_for_sequence(15).is_some());
     assert_eq!(
-        workflow.pending_confirmation().unwrap(),
+        workflow.pending_confirmation().unwrap().into_owned(),
         [10, 12, 15].into()
     );
     Ok(())
@@ -804,7 +801,11 @@ fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
         assert_eq!(progress["from_seq"], 5);
         assert_eq!(progress["through_seq"], 20);
         assert_eq!(
-            workflow.pending_confirmation().unwrap().contains(&12),
+            workflow
+                .pending_confirmation()
+                .unwrap()
+                .into_owned()
+                .contains(&12),
             seq == 12
         );
     }
@@ -862,12 +863,12 @@ fn a_fresh_match_closes_only_prior_unassigned_failures_outside_the_window_invent
     let mut retry = failed_attempt(4, BASE);
     retry.events.last_sequence = Some(11);
     assert_eq!(
-        workflow.pending_confirmation().unwrap(),
+        workflow.pending_confirmation().unwrap().into_owned(),
         [5, 7, 8, 12, 15].into()
     );
     assert!(workflow.check_replayed_failures(&retry, 12).unwrap());
     assert_eq!(
-        workflow.pending_confirmation().unwrap(),
+        workflow.pending_confirmation().unwrap().into_owned(),
         [7, 8, 12, 15].into()
     );
     let mut restored: Workflow =
@@ -959,7 +960,12 @@ fn migrating_a_legacy_window_reuses_its_candidate_repair_and_awaits_new_confirma
         .unwrap();
     assert!(restored.failure_observed(&attempt, 9));
     assert!(restored.failure_was_applied(9));
-    assert_eq!(restored.pending_confirmation(), Some([12].into()));
+    assert_eq!(
+        restored
+            .pending_confirmation()
+            .map(std::borrow::Cow::into_owned),
+        Some([12].into())
+    );
     assert!(!restored.has_candidate(&attempt));
 
     restored.reserve_worktrees(|| Ok(0)).unwrap();

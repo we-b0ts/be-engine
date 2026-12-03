@@ -58,15 +58,17 @@ impl Repository {
             .map_err(Into::into)
     }
 
-    fn round_inspection(&self) -> Result<Option<(PathBuf, Vec<u8>)>> {
+    fn round_inspection(
+        &self,
+    ) -> Result<Option<(PathBuf, Vec<u8>, action_checkpoint::SnapshotStamp)>> {
         let Some(path) = self.round_snapshot_path() else {
             return Ok(None);
         };
-        Ok(read_round_bytes(&path)?.map(|bytes| (path, bytes)))
+        Ok(read_round_bytes(&path)?.map(|(bytes, stamp)| (path, bytes, stamp)))
     }
 
     pub fn inspect_round(&self, id: Option<&str>) -> Result<(Option<Round>, bool)> {
-        let Some((path, bytes)) = self.round_inspection()? else {
+        let Some((path, bytes, stamp)) = self.round_inspection()? else {
             return Ok((None, false));
         };
         let view: StoredRoundView<'_, ApiBacklog> = parse_round(&bytes, &path)?;
@@ -80,17 +82,19 @@ impl Repository {
         }
         if view.api_backlog.is_none() {
             // Older snapshots reconstruct the shared backlog from all rounds.
-            let rounds: BranchRounds = parse_round(&bytes, &path)?;
+            let mut rounds: BranchRounds = parse_round(&bytes, &path)?;
+            action_checkpoint::load(&path, &stamp, &mut rounds.active)?;
             return Ok((Some(rounds.into_active()), false));
         }
         let workflow = parse_round(view.workflow.get().as_bytes(), &path)?;
         let (mut round, _, backlog) = view.into_parts(|_| workflow);
         round.api_backlog = backlog.expect("stored backlog is present");
+        action_checkpoint::load(&path, &stamp, &mut round)?;
         Ok((Some(round), false))
     }
 
     pub fn inspect_round_location(&self, id: Option<&str>) -> Result<Option<RoundLocation>> {
-        let Some((path, bytes)) = self.round_inspection()? else {
+        let Some((path, bytes, _)) = self.round_inspection()? else {
             return Ok(None);
         };
         let view: StoredRoundView<'_, IgnoredAny> = parse_round(&bytes, &path)?;

@@ -123,7 +123,7 @@ fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result
         &mut round,
         &attempt,
         &initial_view["evidence"],
-        json!({"kind":"approved"}),
+        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
     )?;
 
     let mut new = retry(&attempt)?;
@@ -146,7 +146,7 @@ fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result
         &mut round,
         &new,
         &new_view["evidence"],
-        json!({"kind":"approved"}),
+        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
     )?;
     assert!(view(&round, &new).is_null());
 
@@ -164,7 +164,7 @@ fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result
         &mut round,
         &next,
         &change["evidence"],
-        json!({"kind":"approved"}),
+        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
     )?;
     next.events.failure.as_mut().unwrap()["expected"]["sequence"] = json!(11);
     let extended = view(&round, &next);

@@ -1,6 +1,6 @@
 //! Whole-window confirmation and candidate coverage.
 
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::{Candidate, Workflow, attempt_uuid};
 
 // Stored confirmations omit obsolete receipt fields when saved again.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Confirmation {
     pub group: String,
     pub assignment_id: Uuid,
@@ -18,7 +18,7 @@ pub(super) struct Confirmation {
     pub format: FormatConclusion,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FormatConclusion {
     Matches,
@@ -31,23 +31,62 @@ pub(super) struct WindowCoverage {
     applied: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     confirmations: Vec<Confirmation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unconfirmed: Option<BTreeSet<u64>>,
 }
 
 impl WindowCoverage {
     pub fn new(required: BTreeSet<u64>) -> Self {
         Self {
+            unconfirmed: Some(required.clone()),
             required,
             applied: BTreeSet::new(),
             confirmations: Vec::new(),
         }
     }
 
+    pub(super) fn require(&mut self, sequences: &BTreeSet<u64>) {
+        if let Some(pending) = &mut self.unconfirmed {
+            pending.extend(sequences.difference(&self.required).copied());
+        }
+        self.required.extend(sequences);
+    }
+
+    pub(super) fn retire(&mut self, sequences: &BTreeSet<u64>) {
+        self.required.retain(|seq| !sequences.contains(seq));
+        if let Some(pending) = &mut self.unconfirmed {
+            pending.retain(|seq| !sequences.contains(seq));
+        }
+        self.applied.retain(|seq| !sequences.contains(seq));
+        self.confirmations.retain_mut(|row| {
+            row.sequences.retain(|seq| !sequences.contains(seq));
+            !row.sequences.is_empty()
+        });
+    }
+
+    pub(super) fn carry(&mut self, prior: &Self, sequences: &BTreeSet<u64>) {
+        self.mark_applied(prior.applied.intersection(sequences).copied());
+        for receipt in &prior.confirmations {
+            let covered: BTreeSet<_> = receipt.sequences.intersection(sequences).copied().collect();
+            if !covered.is_empty() {
+                self.record_confirmation(Confirmation {
+                    sequences: covered,
+                    ..receipt.clone()
+                });
+            }
+        }
+    }
+
     pub fn mark_applied(&mut self, sequences: impl IntoIterator<Item = u64>) {
-        self.applied.extend(
-            sequences
-                .into_iter()
-                .filter(|seq| self.required.contains(seq)),
-        );
+        for seq in sequences
+            .into_iter()
+            .filter(|seq| self.required.contains(seq))
+        {
+            self.applied.insert(seq);
+            if let Some(pending) = &mut self.unconfirmed {
+                pending.remove(&seq);
+            }
+        }
     }
 
     pub fn is_applied(&self, seq: u64) -> bool {
@@ -59,17 +98,21 @@ impl WindowCoverage {
     }
 
     pub fn mark_replayed_failures(&mut self, through: u64, is_unassigned: impl Fn(u64) -> bool) {
-        self.applied.extend(
-            self.required
-                .range(..=through)
-                .copied()
-                .filter(|&seq| is_unassigned(seq)),
-        );
+        let replayed: Vec<_> = self
+            .required
+            .range(..=through)
+            .copied()
+            .filter(|&seq| is_unassigned(seq))
+            .collect();
+        self.mark_applied(replayed);
     }
 
     pub fn reopen(&mut self, seq: u64) {
         self.required.insert(seq);
         self.applied.remove(&seq);
+        if let Some(pending) = &mut self.unconfirmed {
+            pending.insert(seq);
+        }
         self.confirmations.retain_mut(|confirmation| {
             confirmation.sequences.remove(&seq);
             !confirmation.sequences.is_empty()
@@ -94,7 +137,10 @@ impl WindowCoverage {
             .any(|c| c.group == group && c.assignment_id == id && c.sequences.contains(&seq))
     }
 
-    fn acknowledged(&self, seq: u64) -> bool {
+    pub(super) fn acknowledged(&self, seq: u64) -> bool {
+        if let Some(pending) = &self.unconfirmed {
+            return self.required.contains(&seq) && !pending.contains(&seq);
+        }
         self.is_applied(seq)
             || self
                 .confirmations
@@ -102,16 +148,40 @@ impl WindowCoverage {
                 .any(|row| row.sequences.contains(&seq))
     }
 
-    fn remaining(&self) -> BTreeSet<u64> {
-        let mut pending = self.required.clone();
-        for seq in self
+    fn record_confirmation(&mut self, receipt: Confirmation) {
+        if let Some(pending) = &mut self.unconfirmed {
+            for seq in &receipt.sequences {
+                pending.remove(seq);
+            }
+        }
+        self.confirmations.push(receipt);
+    }
+
+    pub(super) fn index_confirmations(&mut self) {
+        if self.unconfirmed.is_none() {
+            self.unconfirmed = Some(self.legacy_pending());
+        }
+    }
+
+    fn legacy_pending(&self) -> BTreeSet<u64> {
+        let covered: BTreeSet<_> = self
             .applied
             .iter()
             .chain(self.confirmations.iter().flat_map(|row| &row.sequences))
-        {
-            pending.remove(seq);
+            .copied()
+            .collect();
+        self.required.difference(&covered).copied().collect()
+    }
+
+    fn remaining(&self, delivered: BTreeSet<u64>) -> Cow<'_, BTreeSet<u64>> {
+        let pending = self
+            .unconfirmed
+            .as_ref()
+            .map_or_else(|| Cow::Owned(self.legacy_pending()), Cow::Borrowed);
+        if delivered.is_empty() {
+            return pending;
         }
-        pending
+        Cow::Owned(pending.difference(&delivered).copied().collect())
     }
 }
 
@@ -127,7 +197,7 @@ impl Workflow {
         }
         ensure!(
             receipt.sequences.is_subset(&coverage.required),
-            "confirmation includes a sequence outside the active window"
+            "confirmation includes a sequence outside the active window and representative Cases"
         );
         self.groups.validate_delivery_sequences(
             &receipt.group,
@@ -136,7 +206,7 @@ impl Workflow {
         )?;
         self.groups
             .consume_lookahead(&receipt.group, &receipt.sequences);
-        coverage.confirmations.push(receipt);
+        coverage.record_confirmation(receipt);
         Ok(())
     }
 
@@ -156,23 +226,59 @@ impl Workflow {
         Ok(())
     }
 
-    pub(super) fn pending_confirmation(&self) -> Option<BTreeSet<u64>> {
+    pub(super) fn pending_confirmation(&self) -> Option<Cow<'_, BTreeSet<u64>>> {
         let coverage = self.window.as_ref()?.coverage.as_ref()?;
-        let mut pending = coverage.remaining();
-        for seq in self
-            .groups
-            .ready_fixes()
-            .flat_map(|fix| &fix.sequences)
-            .chain(self.rule_plans.pending().flat_map(|plan| plan.sequences()))
-        {
-            pending.remove(seq);
-        }
-        Some(pending)
+        Some(
+            coverage.remaining(
+                self.groups
+                    .ready_fixes()
+                    .flat_map(|fix| &fix.sequences)
+                    .chain(self.rule_plans.pending().flat_map(|plan| plan.sequences()))
+                    .copied()
+                    .collect(),
+            ),
+        )
     }
 
+    #[cfg(test)]
     pub fn window_ready(&self) -> bool {
         self.pending_confirmation()
             .is_some_and(|pending| pending.is_empty())
+    }
+
+    pub fn timer_retry_covers_batch(&self, frontier: Option<u64>) -> bool {
+        !self.policy_checks_pending()
+            && !self.window_changes_ready()
+            && self
+                .pending_confirmation()
+                .is_none_or(|pending| pending.iter().all(|&seq| Some(seq) == frontier))
+    }
+
+    pub(super) fn window_ready_for_candidate(
+        &self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+    ) -> bool {
+        let Some((window, pending)) = self.window.as_ref().zip(self.pending_confirmation()) else {
+            return false;
+        };
+        if pending.is_empty() {
+            return true;
+        }
+        let Some(failure) = &self.failure else {
+            return false;
+        };
+        attempt_uuid(attempt).ok() == Some(failure.attempt_id)
+            && attempt.engine_revision.as_deref().is_some_and(|previous| {
+                previous != traffic_e2e::build_info::ENGINE_FINGERPRINT
+                    && pending.iter().all(|&seq| {
+                        seq != failure.seq
+                            && !window.is_unowned(seq)
+                            && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
+                                gap.engine_revision.as_deref().unwrap_or(previous)
+                                    != traffic_e2e::build_info::ENGINE_FINGERPRINT
+                            })
+                    })
+            })
     }
 
     pub fn reported_frontier_gap(
@@ -208,21 +314,14 @@ impl Workflow {
                         .is_some_and(|reported| reported != engine_revision)
                 })
         };
-        // A confirmation changes window coverage. Only a fresh Replay can
-        // verify the engine gap at the failed frontier.
-        if has_older_gap(failure.seq) {
-            let later_gaps = pending
-                .iter()
-                .copied()
-                .filter(|&seq| seq != failure.seq && has_older_gap(seq))
-                .count();
-            return Some(1 + later_gaps);
+        // A frontier gap can be replayed only once every other pending event
+        // in the batch has an eligible gap of its own.
+        if !pending.iter().copied().all(has_older_gap) {
+            return None;
         }
-        pending
-            .iter()
-            .copied()
-            .all(has_older_gap)
-            .then_some(pending.len())
+        let count = pending.len()
+            + usize::from(!pending.contains(&failure.seq) && has_older_gap(failure.seq));
+        Some(count)
     }
 
     pub fn window_changes_ready(&self) -> bool {
@@ -249,14 +348,18 @@ impl Workflow {
             .is_some_and(|coverage| coverage.is_applied(seq))
     }
 
-    pub(super) fn require_window_candidate(&self, candidate: &Candidate) -> Result<()> {
+    pub(super) fn require_window_candidate(
+        &self,
+        candidate: &Candidate,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+    ) -> Result<()> {
         let coverage = self
             .window
             .as_ref()
             .and_then(|window| window.coverage.as_ref())
             .context("inspect status to load the confirmation window")?;
         ensure!(
-            self.window_ready(),
+            self.window_ready_for_candidate(attempt),
             "complete all window confirmations before publishing a candidate"
         );
         for fix in self
@@ -289,9 +392,22 @@ impl Workflow {
         let coverage = window.coverage.as_ref()?;
         let pending = self.pending_confirmation()?;
         let mut detail = window.handoff();
-        detail["required_confirmations"] = json!(coverage.required.len());
-        detail["pending_confirmations"] = json!(pending.len());
-        if let Some(first) = pending.first() {
+        if let Some(cases) = self.summarize_api_cases(&pending) {
+            detail["api_cases"] = cases;
+        }
+        detail["required_confirmations"] = json!(
+            coverage
+                .required
+                .iter()
+                .filter(|&&seq| window.has_window_sequence(seq))
+                .count()
+        );
+        let window_pending: Vec<_> = pending
+            .iter()
+            .filter(|&&seq| window.has_window_sequence(seq))
+            .collect();
+        detail["pending_confirmations"] = json!(window_pending.len());
+        if let Some(first) = window_pending.first() {
             detail["first_pending_seq"] = json!(first);
         }
         Some(detail)

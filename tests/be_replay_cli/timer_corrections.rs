@@ -11,8 +11,8 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
     publish_mismatch(attempt.clone(), 5);
-    let report = Path::new(attempt["report"].as_str().unwrap());
-    fs::create_dir_all(report.parent().unwrap()).unwrap();
+    let report_path = Path::new(attempt["report"].as_str().unwrap());
+    fs::create_dir_all(report_path.parent().unwrap()).unwrap();
     let observed =
         json!({"site":"poll","stream":"main","occurrence":1,"consumed_through":0,"wake_at":3});
     let inferred = json!({
@@ -20,12 +20,12 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
         "wake_window":{"earliest_offset_micros":0,"latest_offset_micros":50_000}
     });
     fs::write(
-        report.with_file_name("replay-timer-plan.json"),
+        report_path.with_file_name("replay-timer-plan.json"),
         serde_json::to_vec(&json!({"inferred":[inferred]})).unwrap(),
     )
     .unwrap();
     fs::write(
-        report.with_file_name("replay-report-inferred-timers.jsonl"),
+        report_path.with_file_name("replay-report-inferred-timers.jsonl"),
         format!("{observed}\n"),
     )
     .unwrap();
@@ -35,7 +35,8 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     let corrections = root.join(format!(
         ".traffic-e2e/local/timer-plans/{RECORDING_ID}/reviewed.yaml"
     ));
-    let mut review = json!({"task_id":task["task_id"],"agent_handle":"timer-analyst","timer_review":{
+    let mut review = json!({"task_id":task["task_id"],"agent_handle":"timer-analyst",
+        "ownership":{"seq":5,"scope":"startup","group":"startup"},"timer_review":{
         "recording_id":RECORDING_ID, "evidence":task["timer_review"]["evidence"],
         "assessment":"The Source read and reconnect both start at seq 5.",
         "disposition":{"kind":"approved"},
@@ -58,7 +59,21 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
         assert!(!corrections.exists());
     }
     let git_state = git(root, &["status", "--porcelain"]);
-    let ready = successful(plan(root, review.clone()));
+    let next = successful(plan(root, review.clone()));
+    assert_eq!(next["action"]["role"], "api-implementer");
+    assert!(!command(root, &["run"]).status.success());
+    let active = register_implementers(root);
+    let startup = group(&active, "startup");
+    let finding = &active["handoff"]["policy_findings"]["items"][0];
+    assert_eq!(finding["strategy"]["kind"], "timer_plan");
+    successful(report(
+        root,
+        json!({"kind":"policy_checks","group":"startup",
+        "assignment_id":startup["assignment_id"], "findings":[finding["id"]],
+        "checks":["Compared Source wake position with Target waits"]}),
+    ));
+    assert!(!command(root, &["run"]).status.success());
+    let ready = successful(report(root, window_confirmation(startup, &[7])));
     assert_eq!(
         ready["action"]["details"]["reason"],
         "reviewed_timer_corrections"

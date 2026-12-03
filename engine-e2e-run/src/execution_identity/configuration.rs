@@ -80,6 +80,35 @@ pub fn reviewed_policy_only_between(target_root: &Path, from: &str, to: &str) ->
     revisions_match_outside(&target_root, from, to, [REVIEWED_POLICY_PATH])
 }
 
+/// A committed, forward-only build repair to the selected Target's Cargo lockfile.
+pub fn cargo_lock_repair_between(target_root: &Path, from: &str, to: &str) -> Result<bool> {
+    if from == to {
+        return Ok(false);
+    }
+    let lock = format!("{}Cargo.lock", git_target_prefix(target_root)?);
+    let paths = changed_paths(target_root, from, to)?;
+    if paths.strip_suffix(&[0]) != Some(lock.as_bytes()) {
+        return Ok(false);
+    }
+    let ancestry = Command::new("git")
+        .arg("-C")
+        .arg(target_root)
+        .args(["merge-base", "--is-ancestor", from, to])
+        .output()?;
+    if ancestry.status.code() == Some(1) {
+        return Ok(false);
+    }
+    ensure!(
+        ancestry.status.success(),
+        "cannot check build repair ancestry"
+    );
+    let entry = super::git_bytes(
+        target_root,
+        &["ls-tree", "--format=%(objectmode)", to, "--", "Cargo.lock"],
+    )?;
+    Ok(matches!(entry.as_slice(), b"100644\n" | b"100755\n"))
+}
+
 fn revisions_match_outside<'a>(
     target_root: &Path,
     from: &str,
@@ -91,6 +120,17 @@ fn revisions_match_outside<'a>(
         .into_iter()
         .map(|path| format!("{target_prefix}{path}"))
         .collect();
+    Ok(changed_paths(target_root, from, to)?
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .all(|path| {
+            excluded_paths
+                .iter()
+                .any(|excluded| excluded.as_bytes() == path)
+        }))
+}
+
+fn changed_paths(target_root: &Path, from: &str, to: &str) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .arg("--no-optional-locks")
         .arg("-C")
@@ -117,15 +157,7 @@ fn revisions_match_outside<'a>(
         "cannot compare revisions outside managed configuration: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .all(|path| {
-            excluded_paths
-                .iter()
-                .any(|excluded| excluded.as_bytes() == path)
-        }))
+    Ok(output.stdout)
 }
 
 fn configuration_paths(target_root: &Path) -> Result<Vec<String>> {
@@ -249,6 +281,19 @@ mod tests {
         git(&["add", "."])?;
         git(&["commit", "-qm", "replace the audit file with code"])?;
         assert!(!reviewed_policy_only_between(&target, "HEAD^", "HEAD")?);
+
+        fs::write(target.join("Cargo.lock"), "version = 4\n")?;
+        git(&["add", "nested/Cargo.lock"])?;
+        git(&["commit", "-qm", "refresh the Target lockfile"])?;
+        assert!(cargo_lock_repair_between(&target, "HEAD^", "HEAD")?);
+        assert!(!cargo_lock_repair_between(&target, "HEAD", "HEAD^")?);
+        fs::write(root.join("Cargo.lock"), "version = 4\n")?;
+        git(&["add", "Cargo.lock"])?;
+        git(&["commit", "-qm", "change a sibling build"])?;
+        assert!(!cargo_lock_repair_between(&target, "HEAD~2", "HEAD")?);
+        fs::remove_file(target.join("Cargo.lock"))?;
+        git(&["commit", "-qam", "remove the Target lockfile"])?;
+        assert!(!cargo_lock_repair_between(&target, "HEAD^", "HEAD")?);
         Ok(())
     }
 }

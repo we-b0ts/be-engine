@@ -104,6 +104,14 @@ struct OwnershipProof {
 }
 
 impl Window {
+    pub(super) fn reset_replayed_coverage(&mut self) {
+        self.replayed_coverage_attempt = None;
+    }
+
+    pub(super) fn has_window_sequence(&self, seq: u64) -> bool {
+        (self.from_seq..=self.through_seq).contains(&seq)
+    }
+
     pub(super) fn is_unresolved(&self, seq: u64) -> bool {
         self.unresolved.contains_key(&seq)
     }
@@ -268,6 +276,16 @@ impl Workflow {
                 &self.policy_findings.pending_sequences(),
             ));
         }
+        if let Some(cases) = &self.api_cases {
+            let pending_policy = self.policy_findings.pending_sequences();
+            let verified: BTreeSet<_> = cases
+                .sequences()
+                .filter(|seq| *seq <= through && !pending_policy.contains(seq))
+                .collect();
+            coverage.mark_applied(verified.iter().copied());
+            self.groups.retain_lookahead(|seq| !verified.contains(&seq));
+            self.groups.release_empty_lookahead_assignments();
+        }
         window.replayed_coverage_attempt = Some(super::attempt_uuid(attempt)?);
         Ok(true)
     }
@@ -297,13 +315,23 @@ impl Workflow {
         seq: u64,
         dispatch: DispatchWindow,
     ) -> Result<()> {
-        let (unresolved, proofs) = self
+        let (unresolved, proofs, prior_coverage) = self
             .window
             .take()
-            .map(|window| (window.unresolved, window.proofs))
+            .map(|window| (window.unresolved, window.proofs, window.coverage))
             .unwrap_or_default();
         let mut coverage =
             WindowCoverage::new(dispatch.matches.keys().copied().chain([seq]).collect());
+        let samples: BTreeSet<_> = self
+            .api_cases
+            .iter()
+            .flat_map(super::api_cases::ApiCases::sequences)
+            .collect();
+        coverage.require(&samples);
+        if let Some(prior) = prior_coverage {
+            coverage.carry(&prior, &samples);
+        }
+        coverage.reopen(seq);
         if let Some(candidate) = self
             .candidate
             .as_ref()
@@ -347,11 +375,13 @@ impl Workflow {
         let policy_repairs = self.policy_findings.pending_sequences();
         self.groups.retain_lookahead(|event| {
             policy_repairs.contains(&event)
-                || ((event == seq || dispatch.matches.contains_key(&event))
+                || ((event == seq
+                    || dispatch.matches.contains_key(&event)
+                    || samples.contains(&event))
                     && !window
                         .coverage
                         .as_ref()
-                        .is_some_and(|coverage| coverage.is_applied(event)))
+                        .is_some_and(|coverage| coverage.acknowledged(event)))
         });
         let ready: BTreeSet<_> = self
             .groups
@@ -389,7 +419,7 @@ impl Workflow {
                 if !window
                     .coverage
                     .as_ref()
-                    .is_some_and(|coverage| coverage.is_applied(sequence))
+                    .is_some_and(|coverage| coverage.acknowledged(sequence))
                     && !ready.contains(&(owner.group.as_str(), sequence))
                     && !self.ready_rule_covers(&owner.group, sequence)
                 {
@@ -417,7 +447,9 @@ impl Workflow {
             .as_ref()
             .is_some_and(|failure| failure.seq == seq);
         self.window = Some(window);
-        self.observe_failed_seq(base, attempt_id, seq, dispatch.failure_owner, repeated)
+        self.observe_failed_seq(base, attempt_id, seq, dispatch.failure_owner, repeated)?;
+        self.enqueue_api_cases(base);
+        Ok(())
     }
 
     fn observe_failed_seq(

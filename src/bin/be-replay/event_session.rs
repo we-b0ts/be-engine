@@ -4,6 +4,7 @@ use anyhow::Result;
 use clap::Subcommand;
 use traffic_e2e::session;
 
+mod admission;
 mod background;
 mod evidence;
 pub(super) mod policy_review;

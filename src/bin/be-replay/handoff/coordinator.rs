@@ -33,9 +33,21 @@ pub(crate) struct Coordinator {
     accepted: BTreeMap<String, String>,
     issued: BTreeMap<String, Value>,
     observations: BTreeMap<String, Observation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolved_setup: Option<(uuid::Uuid, String)>,
 }
 
 impl Coordinator {
+    pub fn resolve_setup(&mut self, attempt: uuid::Uuid, commit: String) {
+        self.resolved_setup = Some((attempt, commit));
+    }
+
+    pub fn setup_resolved(&self, attempt: &str, head: &str) -> bool {
+        self.resolved_setup
+            .as_ref()
+            .is_some_and(|(id, commit)| Some(*id) == attempt.parse().ok() && commit == head)
+    }
+
     pub(super) fn clear_handles(&mut self) {
         self.signature = None;
         self.issued.clear();
@@ -288,6 +300,9 @@ impl Workflow {
             .collect();
         if !items.is_empty() {
             assignment["policy_findings"] = json!(items);
+        }
+        if let Some(cases) = self.api_case_details(&assignment["group"]) {
+            assignment["api_cases"] = cases;
         }
         Some(assignment)
     }

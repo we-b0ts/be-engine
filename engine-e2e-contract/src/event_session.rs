@@ -129,6 +129,20 @@ pub struct E2eEventSessionResult {
 }
 
 impl E2eEventSessionResult {
+    pub fn failed_before_playback(&self) -> bool {
+        !self.passed
+            && matches!(
+                self.phase,
+                E2eEventSessionPhase::PreparingReplay | E2eEventSessionPhase::Building
+            )
+            && self.events.matched == 0
+            && self.events.last_sequence.is_none()
+            && !self.events.complete
+            && self.events.failure.is_none()
+            && self.events.first_deferred_sequence().is_none()
+            && self.target_image_id.is_none()
+    }
+
     pub fn identity(&self) -> E2eEventSessionIdentity {
         E2eEventSessionIdentity {
             attempt_id: self.attempt_id.clone(),
@@ -166,4 +180,7 @@ pub struct E2eEventSessionStatus {
     pub previous_events: Option<E2eEventSessionSequenceProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_attempt: Option<E2eEventSessionIdentity>,
+    /// Retained when setup failed before the preceding attempt exercised the Target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_replay_attempt: Option<E2eEventSessionIdentity>,
 }

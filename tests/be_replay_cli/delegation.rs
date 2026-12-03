@@ -473,7 +473,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     git(root, &["add", ".traffic-e2e/apis.yaml"]);
     git(root, &["commit", "-qm", "recorded catalog"]);
     let recording = recording_dir(root);
-    seal_events_with_apis(
+    seal_event_fixture(
         &recording,
         &[
             (800, "GET", "/users/1"),
@@ -481,6 +481,8 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
             (950, "GET", "/users/me"),
             (60_000_700, "GET", "/outside"),
         ],
+        &[],
+        true,
     )
     .await;
     git(root, &["switch", "-qc", "codex/replay/fixture"]);
@@ -498,7 +500,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     assert_eq!(ownership["attempt_id"], initial["attempt_id"]);
     assert_eq!(
         failed["handoff"]["assignments"].as_array().unwrap().len(),
-        2
+        3
     );
     assert_eq!(group(&failed, "users")["items"][0]["sequences"], json!([8]));
     assert_eq!(
@@ -506,6 +508,11 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         json!([9, 10])
     );
     assert!(!command(root, &["run"]).status.success());
+    assert_eq!(
+        group(&failed, "later")["items"][0]["sequences"],
+        json!([11, 12, 13, 14])
+    );
+    assert_eq!(failed["handoff"]["window"]["api_cases"]["total"], 3);
     let awaiting = register_task(root, &failed, "fixture-analyst");
     assert!(
         !plan(
@@ -579,7 +586,23 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         "assignment_id":batch_worker["assignment_id"], "sequences_file":file,
         "checks":["Route is registered"]});
     assert!(!report(root, route_review).status.success());
-    let ready = successful(report(root, confirmation(batch_worker, file)));
+    let waiting_for_case = successful(report(root, confirmation(batch_worker, file)));
+    assert_eq!(
+        waiting_for_case["handoff"]["window"]["pending_confirmations"],
+        0
+    );
+    assert_eq!(
+        waiting_for_case["handoff"]["window"]["api_cases"]["pending"],
+        1
+    );
+    assert!(waiting_for_case["action"].is_null());
+    assert!(!command(root, &["run"]).status.success());
+    let later = group(&assigned, "later");
+    let partial = successful(report(root, window_confirmation(later, &[11, 12, 13])));
+    assert_eq!(partial["handoff"]["window"]["api_cases"]["pending"], 1);
+    assert!(partial["action"].is_null());
+    let ready = successful(report(root, window_confirmation(later, &[14])));
+    assert_eq!(ready["handoff"]["window"]["api_cases"]["pending"], 0);
     assert_dispatch(&ready, "integration_required", "code-integrator");
     assert_eq!(
         ready["handoff"]["workflow_action"]["details"]["task"]["ready_fixes"],
@@ -652,6 +675,31 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     );
     let restored = status();
     assert_eq!(restored["handoff"]["fixes"], promoted["handoff"]["fixes"]);
+
+    let integrator = register_task(root, &restored, "restored-integrator");
+    git(root, &["merge", "--ff-only", &next_fix]);
+    successful(report(
+        root,
+        bind_delivery(candidate(&next, &next_fix, &[&next_fix]), &integrator),
+    ));
+    let later = run_attempt_with_invalid_source(root, &["run"]);
+    publish_mismatch(later, 11);
+    let following_window = status();
+    assert_eq!(following_window["handoff"]["window"]["from_seq"], 11);
+    assert!(
+        following_window["handoff"]["window"]["through_seq"]
+            .as_u64()
+            .unwrap()
+            > 10
+    );
+    assert_eq!(
+        following_window["handoff"]["window"]["pending_confirmations"],
+        1
+    );
+    assert_eq!(
+        group(&following_window, "later")["items"][0]["sequences"],
+        json!([11])
+    );
 }
 
 #[tokio::test]

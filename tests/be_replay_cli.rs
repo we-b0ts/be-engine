@@ -192,6 +192,15 @@ async fn status_starts_a_new_round_on_approval_and_preserves_attempt_history() {
     let first = failed_run(&["run", "--user-confirm", "--recording-run-id", RECORDING_ID]);
     let branch = git(root, &["branch", "--show-current"]);
     assert!(branch.starts_with("codex/replay/"));
+    let blocked = command(root, &["run"]);
+    assert!(!blocked.status.success());
+    let first_status = successful(command(root, &["status"]));
+    assert_eq!(first_status["action"], first["action"]);
+    let resolved = successful(report(
+        root,
+        first_status["action"]["next"]["receipt"].clone(),
+    ));
+    assert_eq!(resolved["action"]["command"], json!(["run"]));
     let second = failed_run(&["run"]);
     let first_id = first["session"]["attempt_id"].as_str().unwrap();
     assert_ne!(
@@ -281,13 +290,22 @@ async fn seal_events(recording: &Path) {
 }
 
 async fn seal_events_with_apis(recording: &Path, requests: &[(u64, &str, &str)]) {
-    seal_events_for_window(recording, requests, &[]).await;
+    seal_event_fixture(recording, requests, &[], false).await;
 }
 
 async fn seal_events_for_window(
     recording: &Path,
     requests: &[(u64, &str, &str)],
     dependency_offsets: &[u64],
+) {
+    seal_event_fixture(recording, requests, dependency_offsets, false).await;
+}
+
+async fn seal_event_fixture(
+    recording: &Path,
+    requests: &[(u64, &str, &str)],
+    dependency_offsets: &[u64],
+    close_last_case: bool,
 ) {
     fs::create_dir_all(recording).unwrap();
     let run_epoch = uuid::Uuid::new_v4();
@@ -343,18 +361,22 @@ async fn seal_events_for_window(
         }
     }
     let mut offset = (sequence - 1) * 100;
+    let mut last_request = None;
     for &(at, method, path) in requests {
         sequence += 1;
         offset = at;
+        let exchange =
+            traffic_model::recording::identity::IdentityKind::Case.bridge(run_epoch, sequence);
         let row = serde_json::from_value(json!({
             "sequence":sequence, "offset_micros": offset, "event_type":"primary_request",
-            "exchange":uuid::Uuid::new_v4(), "request":{"method":method,"uri":path}
+            "exchange":exchange, "request":{"method":method,"uri":path}
         }))
         .unwrap();
         ledger
             .append_session_event(&mut stream, &row)
             .await
             .unwrap();
+        last_request = Some(exchange);
     }
     for &at in dependency_offsets {
         offset = at;
@@ -373,6 +395,33 @@ async fn seal_events_for_window(
                 .await
                 .unwrap();
         }
+    }
+    if close_last_case {
+        let exchange = last_request.unwrap();
+        let admission = sequence + 1;
+        for mut row in [
+            json!({"event_type":"capture_started", "dependency_sequence":admission,
+                "phase":"runtime", "admitted_case":exchange}),
+            json!({"event_type":"wire_output", "dependency_sequence":admission, "output":{"kind":"end"}}),
+        ] {
+            sequence += 1;
+            offset += 100;
+            row["sequence"] = json!(sequence);
+            row["offset_micros"] = json!(offset);
+            ledger
+                .append_event(&mut stream, &serde_json::from_value(row).unwrap())
+                .await
+                .unwrap();
+        }
+        sequence += 1;
+        offset += 100;
+        let row = serde_json::from_value(json!({
+            "sequence":sequence, "offset_micros":offset, "event_type":"primary_response_end", "exchange":exchange
+        })).unwrap();
+        ledger
+            .append_session_event(&mut stream, &row)
+            .await
+            .unwrap();
     }
     for event in ["stop", "source_exit"] {
         sequence += 1;
@@ -777,8 +826,8 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown field `rule`"));
     successful(report(root, window_confirmation(worker, &[5])));
-    // A confirmation cannot certify that the newer engine fixed the failed frontier.
-    assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
+    // The later event needs a conclusion before retrying the frontier gap.
+    assert_ne!(status()["action"]["kind"], "advance_required");
     successful(report(root, gap(7)));
     let retriable = status();
     assert_eq!(retriable["failure"]["seq"], 5);
@@ -851,7 +900,7 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
 }
 
 #[tokio::test]
-async fn failed_sequence_engine_gap_retries_with_a_pending_later_confirmation() {
+async fn failed_sequence_engine_gap_waits_for_the_rest_of_the_batch() {
     let target = tempfile::tempdir().unwrap();
     let root = target.path();
     configure(root);
@@ -889,18 +938,19 @@ async fn failed_sequence_engine_gap_retries_with_a_pending_later_confirmation() 
     fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
     publish_mismatch(failed.clone(), 5);
     let status = || assignments(root);
-    let retry = status();
-    assert_eq!(retry["action"]["kind"], "advance_required");
-    assert_eq!(retry["action"]["details"]["reason"], "engine_changed");
-    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
-    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 2);
-
+    let blocked = status();
+    assert_ne!(blocked["action"]["kind"], "advance_required");
+    assert_eq!(blocked["handoff"]["window"]["pending_confirmations"], 2);
     successful(report(root, window_confirmation(worker, &[5])));
+    assert_ne!(status()["action"]["kind"], "advance_required");
+    assert!(!command(root, &["run"]).status.success());
+
+    successful(report(root, window_confirmation(worker, &[7])));
     let retry = status();
     assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
     assert_eq!(retry["action"]["command"], json!(["run"]));
-    assert_eq!(retry["handoff"]["window"]["first_pending_seq"], 7);
-    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 0);
 
     let next = run_attempt_with_invalid_source(root, &["run"]);
     assert_ne!(next["attempt_id"], failed["attempt_id"]);

@@ -473,6 +473,18 @@ impl Workflow {
         }
         self.groups
             .validate_delivery_sequences(group, assignment_id, &sequences)?;
+        let corrected_frontier = failed_sequence.filter(|&seq| {
+            self.timer_review
+                .as_ref()
+                .is_some_and(|review| review.corrected_frontier(seq))
+                && findings.iter().any(|id| {
+                    self.policy_findings.open.get(id).is_some_and(|finding| {
+                        finding.seq == seq
+                            && finding.is_timer()
+                            && matches!(finding.disposition, PolicyDisposition::Approved { .. })
+                    })
+                })
+        });
         for id in findings {
             if let Some(finding) = self.policy_findings.open.get_mut(&id) {
                 if matches!(finding.disposition, PolicyDisposition::Approved { .. }) {
@@ -482,6 +494,15 @@ impl Workflow {
                 }
             }
             self.policy_findings.checked_findings.insert(id);
+        }
+        if let Some(seq) = corrected_frontier
+            && let Some(coverage) = self
+                .window
+                .as_mut()
+                .and_then(|window| window.coverage.as_mut())
+        {
+            coverage.mark_applied([seq]);
+            self.groups.consume_lookahead(group, &[seq].into());
         }
         let pending = self.policy_findings.pending_sequences();
         sequences.retain(|seq| Some(*seq) != failed_sequence && !pending.contains(seq));

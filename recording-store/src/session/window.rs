@@ -23,6 +23,9 @@ use crate::{
     source::{recording, segment_window::SegmentWindow},
 };
 
+mod cases;
+pub use cases::primary_case_sequences;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum WindowFailureOwner {
     Request(PrimaryRoute),
@@ -49,6 +52,11 @@ pub fn primary_dispatch_window(
     duration_micros: u64,
     after_sequence: u64,
 ) -> Result<PrimaryDispatchWindow> {
+    let (mut scanner, input) = open_scanner(root)?;
+    scanner.scan(input, failed_sequence, duration_micros, after_sequence)
+}
+
+fn open_scanner(root: &Path) -> Result<(WindowScanner, impl BufRead)> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
         manifest.capture_complete,
@@ -73,23 +81,20 @@ pub fn primary_dispatch_window(
     } else {
         Box::new(std::iter::empty())
     };
-    let mut scanner = WindowScanner {
-        epoch: manifest.run_epoch,
-        segments: SegmentWindow::new_copying(root)
-            .with_manifest(&manifest, recording::ReadPurpose::Evidence),
-        primary_requests: BTreeMap::new(),
-        active_admissions: BTreeMap::new(),
-        unscheduled: summary.unscheduled_admissions.into_iter().collect(),
-        cancelled_starts: summary.cancelled_output_starts.into_iter().collect(),
-        legacy_starts: (!has_summary).then(BTreeSet::new),
-        schedule: schedule.peekable(),
-    };
-    scanner.scan(
+    Ok((
+        WindowScanner {
+            epoch: manifest.run_epoch,
+            segments: SegmentWindow::new_copying(root)
+                .with_manifest(&manifest, recording::ReadPurpose::Evidence),
+            primary_requests: BTreeMap::new(),
+            active_admissions: BTreeMap::new(),
+            unscheduled: summary.unscheduled_admissions.into_iter().collect(),
+            cancelled_starts: summary.cancelled_output_starts.into_iter().collect(),
+            legacy_starts: (!has_summary).then(BTreeSet::new),
+            schedule: schedule.peekable(),
+        },
         BufReader::with_capacity(64 * 1024, input),
-        failed_sequence,
-        duration_micros,
-        after_sequence,
-    )
+    ))
 }
 
 type Schedule = Box<dyn Iterator<Item = Result<session_schedule::SessionDecision>>>;
@@ -246,8 +251,7 @@ impl WindowScanner {
         if kind == b"wire_output_cancelled" {
             return self.discard_cancelled_output(window, fields);
         }
-        let mut cells = fields.split(|&byte| byte == b'\t');
-        let dependency = parse(cells.next().unwrap_or_default(), "dependency sequence")?;
+        let (dependency, output) = dependency_output(fields)?;
         if !self.active_admissions.contains_key(&dependency) {
             return Ok(());
         }
@@ -263,13 +267,7 @@ impl WindowScanner {
         }
         // The runtime removes an admission at its terminal output. Later
         // capture terminals for that admission only describe storage state.
-        if kind == b"capture_terminated"
-            || (kind == b"wire_output"
-                && matches!(
-                    cells.next(),
-                    Some(b"end" | b"no_response" | b"target_stop" | b"terminated")
-                ))
-        {
+        if closes_admission(kind, output) {
             self.active_admissions.remove(&dependency);
         }
         Ok(())
@@ -280,12 +278,7 @@ impl WindowScanner {
         window: &mut PrimaryDispatchWindow,
         fields: &[u8],
     ) -> Result<()> {
-        let mut cells = fields.split(|&byte| byte == b'\t');
-        let dependency: u64 = parse(cells.next().unwrap_or_default(), "dependency sequence")?;
-        let start = parse(
-            cells.next().unwrap_or_default(),
-            "cancelled output sequence",
-        )?;
+        let (dependency, start) = output_cancellation(fields)?;
         if window
             .dependency_outputs
             .get(&start)
@@ -419,6 +412,31 @@ impl WindowScanner {
         }
         Ok(!self.unscheduled.contains(&sequence))
     }
+}
+
+fn dependency_output(fields: &[u8]) -> Result<(u64, Option<&[u8]>)> {
+    let mut cells = fields.split(|&byte| byte == b'\t');
+    Ok((
+        parse(cells.next().unwrap_or_default(), "dependency sequence")?,
+        cells.next(),
+    ))
+}
+
+fn output_cancellation(fields: &[u8]) -> Result<(u64, u64)> {
+    let (dependency, start) = dependency_output(fields)?;
+    Ok((
+        dependency,
+        parse(start.unwrap_or_default(), "cancelled output sequence")?,
+    ))
+}
+
+fn closes_admission(kind: &[u8], output: Option<&[u8]>) -> bool {
+    kind == b"capture_terminated"
+        || (kind == b"wire_output"
+            && matches!(
+                output,
+                Some(b"end" | b"no_response" | b"target_stop" | b"terminated")
+            ))
 }
 
 fn first_field(fields: &[u8]) -> &[u8] {
