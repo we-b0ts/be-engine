@@ -19,6 +19,8 @@ use std::{
 };
 use traffic_protocol::io::delivery::FlushTimestamp;
 
+mod end;
+pub(crate) use end::{StreamEndObserver, StreamEndWriter};
 #[cfg(test)]
 mod tests;
 
@@ -108,15 +110,7 @@ pub fn response(upstream: Response<Incoming>, mut context: CaptureContext) -> Re
     if let Some(stream) = &capture.recorded_stream {
         parts.extensions.insert(stream.clone());
     }
-    Response::from_parts(
-        parts,
-        CaptureBody {
-            body,
-            capture,
-            ending: None,
-        }
-        .boxed(),
-    )
+    Response::from_parts(parts, CaptureBody::new(body, capture).boxed())
 }
 
 pub struct Capture {
@@ -408,7 +402,8 @@ impl Drop for Capture {
 
 pub struct CaptureBody {
     body: Incoming,
-    capture: Capture,
+    capture: Option<Capture>,
+    prefix: Arc<PrefixDelivery>,
     ending: Option<PendingServerEnd>,
 }
 
@@ -416,15 +411,18 @@ impl CaptureBody {
     pub fn new(body: Incoming, capture: Capture) -> Self {
         Self {
             body,
-            capture,
+            prefix: capture.prefix.clone(),
+            capture: Some(capture),
             ending: None,
         }
     }
     pub fn prefix_is_complete(&self) -> bool {
-        self.capture.prefix.is_complete()
+        self.prefix.is_complete()
     }
     pub fn finish(&mut self, eof: bool, error: Option<String>) {
-        self.capture.finish(eof, error);
+        if let Some(capture) = &mut self.capture {
+            capture.finish(eof, error);
+        }
     }
 
     fn finish_at_source_exit(&mut self) {
@@ -433,13 +431,18 @@ impl CaptureBody {
             .as_ref()
             .and_then(|ending| ending.error.as_ref())
             .map(ToString::to_string);
-        self.capture.finish(false, pending_error);
+        self.finish(false, pending_error);
     }
 }
 
 impl Drop for CaptureBody {
     fn drop(&mut self) {
-        if self.capture.source_exit_boundary().is_some() {
+        if self
+            .capture
+            .as_ref()
+            .and_then(Capture::source_exit_boundary)
+            .is_some()
+        {
             self.finish_at_source_exit();
         }
     }
@@ -459,8 +462,11 @@ impl Body for CaptureBody {
         cx: &mut TaskContext<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         let this = self.get_mut();
-        if this.capture.source_exit_boundary().is_some() {
-            if this.capture.finished {
+        let Some(capture) = &mut this.capture else {
+            return Poll::Ready(None);
+        };
+        if capture.source_exit_boundary().is_some() {
+            if capture.finished {
                 return Poll::Ready(None);
             }
             this.finish_at_source_exit();
@@ -475,9 +481,9 @@ impl Body for CaptureBody {
                     let error = ending.error.take().expect("pending upstream termination");
                     this.ending = None;
                     if let Err(flush_error) = result {
-                        this.capture.error = Some(flush_error.to_string());
+                        capture.error = Some(flush_error.to_string());
                     }
-                    this.capture.finish(false, Some(error.to_string()));
+                    capture.finish(false, Some(error.to_string()));
                     return Poll::Ready(Some(Err(error)));
                 }
             }
@@ -485,24 +491,23 @@ impl Body for CaptureBody {
         match Pin::new(&mut this.body).poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(bytes) = frame.data_ref() {
-                    this.capture.bytes(bytes);
+                    capture.bytes(bytes);
                 }
                 if let Some(trailers) = frame.trailers_ref() {
-                    this.capture.stream.trailers = Some(redact_headers(
-                        trailers,
-                        &this.capture.context.redact_headers,
-                    ));
+                    capture.stream.trailers =
+                        Some(redact_headers(trailers, &capture.context.redact_headers));
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(None) => {
-                this.capture.finish(true, None);
+                let capture = this.capture.take().expect("active stream capture");
+                capture.upstream_eof();
                 Poll::Ready(None)
             }
             Poll::Ready(Some(Err(error))) => {
-                if this.capture.error.is_none() && this.capture.server_end().is_some() {
-                    let prefix = this.capture.prefix.clone();
-                    let budget = this.capture.context.drain_timeout;
+                if capture.error.is_none() && capture.server_end().is_some() {
+                    let prefix = capture.prefix.clone();
+                    let budget = capture.context.drain_timeout;
                     this.ending = Some(PendingServerEnd {
                         flush: Box::pin(async move {
                             tokio::time::timeout(budget, prefix.wait()).await.map_err(|_| std::io::Error::other("HTTP response prefix flush exceeded dependency cleanup budget"))
@@ -512,7 +517,7 @@ impl Body for CaptureBody {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
                 }
-                this.capture.finish(
+                capture.finish(
                     false,
                     Some(format!("HTTP dependency stream read failed: {error}")),
                 );
