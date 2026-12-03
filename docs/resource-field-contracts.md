@@ -341,6 +341,12 @@ Unsupported expressions and ambiguous joins do not grant field permissions.
 Source and Target must still use the same physical relation and preserve
 unselected predicates, values, transaction boundaries and finite exchanges.
 
+In Session Replay, a declared time field on a physical MySQL result column
+preserves its offset from the dependency request clock when delivered. This
+supports pre-existing values such as stored lease deadlines. Result origins
+come from recorded database, table and column metadata. A read-back value
+already written by Target keeps its validated Target bytes.
+
 ## Dependency lifetimes
 
 Content formats do not authorize shared or process-level dependency lifetimes.

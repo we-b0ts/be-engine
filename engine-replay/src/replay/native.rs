@@ -652,11 +652,16 @@ impl Inventory {
             .providers
             .bindings()
             .for_protocol(exchange.reference.protocol());
-        let prepared = crate::value_extensions::prepare_message_with_policy(
-            response,
-            &rules.response,
-            policy,
-        )?;
+        let time_bindings = contracts.response_time_bindings(response, clocks.dependency.source)?;
+        let time_rebases = time_bindings
+            .iter()
+            .map(|binding| binding.rule.id.clone())
+            .collect();
+        let mut bindings = rules.response;
+        bindings.extend(time_bindings);
+        let prepared =
+            crate::value_extensions::prepare_message_with_policy(response, &bindings, policy)?
+                .with_response_time_rebases(time_rebases);
         let mut clocks = stored::comparison_clocks(clocks);
         clocks.observation = Some(clocks.delivery);
         let comparison = prepared.compare_source(clocks, contracts.metadata());

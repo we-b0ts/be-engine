@@ -17,6 +17,8 @@ use traffic_protocol::{
 };
 
 mod document_policy;
+#[cfg(test)]
+mod mysql_response_time_tests;
 mod redis_eval_time;
 mod redis_key_identity;
 mod response_constraints;
@@ -142,6 +144,25 @@ impl ValueRuleHost for RequestContracts {
             Some(policy) => redis_key_identity::bindings(policy, source),
             None => Ok(Vec::new()),
         }
+    }
+    fn response_time_bindings(
+        &self,
+        source: &dyn ProtocolMessage,
+        clock: Option<DateTime<Utc>>,
+    ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
+        let Some(mysql) = self
+            .compiled
+            .as_ref()
+            .and_then(|compiled| compiled.mysql.as_ref())
+        else {
+            return Ok(Vec::new());
+        };
+        traffic_protocol_mysql::native::response_time_bindings(
+            source,
+            clock,
+            self.metadata(),
+            |origin| mysql.field(&origin.table, &origin.column),
+        )
     }
     fn native_request_auth(&self) -> Option<traffic_policy_value::auth::Matcher> {
         self.global_json()

@@ -15,6 +15,8 @@ mod prepared;
 pub mod readback;
 mod recording;
 mod response;
+mod response_time;
+pub use response_time::response_time_bindings;
 mod server;
 pub(crate) mod source_scope;
 #[cfg(test)]

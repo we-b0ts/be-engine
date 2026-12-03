@@ -79,7 +79,7 @@ pub(super) fn global_scalar_selection(
 
 /// Native types and global scalar formats describe one physical value. They
 /// cannot invent a clock relationship with another column or result row.
-pub(super) fn independent_scalar_contract(mut contract: FieldContract) -> Result<FieldContract> {
+pub(crate) fn independent_scalar_contract(mut contract: FieldContract) -> Result<FieldContract> {
     if let FieldContract::Time { clock_group, .. } = &mut contract {
         let digest =
             traffic_contract::fingerprint::digest("traffic-policy/mysql-scalar-clock/v1", &())?;

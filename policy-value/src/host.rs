@@ -89,6 +89,14 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     ) -> Result<Vec<RuleBinding>> {
         Ok(Vec::new())
     }
+    /// Physical response fields whose declared clock offsets govern live delivery.
+    fn response_time_bindings(
+        &self,
+        _source: &dyn ProtocolMessage,
+        _clock: Option<DateTime<Utc>>,
+    ) -> Result<Vec<RuleBinding>> {
+        Ok(Vec::new())
+    }
     fn native_request_auth(&self) -> Option<crate::auth::Matcher> {
         None
     }

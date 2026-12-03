@@ -35,10 +35,9 @@ pub use request::RequestContext;
 pub use response::{
     compare_input_response, compare_response, has_response_contracts, response_selection,
 };
+pub(crate) use selection::independent_scalar_contract;
 pub use selection::{Selection, compare_selection, temporal_selection};
-use selection::{
-    equivalent_midnight, global_scalar_selection, independent_scalar_contract, native_scalar,
-};
+use selection::{equivalent_midnight, global_scalar_selection, native_scalar};
 
 /// Application-owned declarations and immutable services used at native value locations.
 pub trait ValuePolicy {

@@ -182,6 +182,7 @@ pub struct PreparedMessage {
     projection: ProjectedMessage,
     values: BTreeMap<String, BoundValue>,
     policy: Option<Arc<dyn DocumentPolicy>>,
+    response_time_rebases: Option<Box<BTreeSet<String>>>,
     request_fallback: Option<Box<dyn NativeRequestFallback>>,
     request_value_alignment: Option<RequestValueAlignment>,
     cache_key: Option<Box<cache_key::PreparedKey>>,
@@ -510,6 +511,7 @@ impl PreparedMessage {
             projection,
             values,
             policy,
+            response_time_rebases: None,
             request_fallback: None,
             request_value_alignment: None,
             cache_key: None,
@@ -660,7 +662,14 @@ impl PreparedMessage {
             if exact_value && bound.is_none_or(|value| value.fields.is_empty()) {
                 continue;
             }
-            if stored && bound.is_none_or(|value| value.fields.is_empty()) {
+            if stored
+                && bound.is_none_or(|value| {
+                    value
+                        .fields
+                        .iter()
+                        .all(|field| self.rebases_response_time(&field.rule.id))
+                })
+            {
                 continue;
             }
             let Some(target) = actual.values.get(location) else {
@@ -753,6 +762,7 @@ impl PreparedMessage {
             let fields = bound
                 .fields
                 .iter()
+                .filter(|field| !stored || !self.rebases_response_time(&field.rule.id))
                 .map(|field| Field {
                     rule_id: &field.rule.id,
                     pointer: &field.pointer,
