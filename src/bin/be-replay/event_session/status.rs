@@ -21,6 +21,7 @@ use super::policy_review::{PendingReview, REVIEWED_POLICY_PATH};
 use crate::handoff::AssignmentDetail;
 
 mod coordinator_view;
+mod diagnostic_retry;
 pub(super) use coordinator_view::{
     coordinator_snapshot, publish_action, show, task_detail, watch_timeout,
 };
@@ -41,6 +42,15 @@ pub(super) fn attempt_action(
 
     let mut state_label = json!(state);
     let mismatch = attempt.and_then(mismatch_sequence);
+    if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
+        && let Some(action) = diagnostic_retry::action(repo, round, failed, seq)?
+    {
+        return Ok(AttemptAction {
+            state: state_label,
+            output: action,
+            task: None,
+        });
+    }
     if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
         && let Some(fingerprint) = round.workflow.timer_plan_fix_fingerprint(failed, seq)
         && round.workflow.frontier_retry_covers_batch(failed, mismatch)

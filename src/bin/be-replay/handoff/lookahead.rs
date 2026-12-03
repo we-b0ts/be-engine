@@ -237,9 +237,10 @@ impl Workflow {
         if !self.replayed_failures_need_check(attempt) {
             return Ok(false);
         }
-        let window = self.window.as_mut().expect("active window to check");
         let last_matched = attempt.events.last_sequence.expect("matched Source prefix");
         let through = last_matched.min(failed_sequence.saturating_sub(1));
+        let retry_crossed = self.retry_crossed(attempt, through);
+        let window = self.window.as_mut().expect("active window to check");
         // A previous frontier can add a sequence to coverage even when it is
         // outside the Source match inventory. Replay can close that unassigned
         // failure after passing it. Window matches still require their receipts.
@@ -249,6 +250,11 @@ impl Workflow {
         coverage.mark_replayed_failures(through, |seq| {
             !exchanges.contains_key(&seq) && !owners.contains_key(&seq.to_string())
         });
+        if let Some((seq, group)) = retry_crossed {
+            self.groups.dismiss_gap(&group, seq);
+            self.groups.consume_lookahead(&group, &[seq].into());
+            coverage.mark_applied([seq]);
+        }
         if attempt.engine_revision.is_some() {
             // A later failure does not invalidate earlier events matched on
             // the retry. Use that prefix as the gap's verification.

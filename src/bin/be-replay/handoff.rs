@@ -24,6 +24,7 @@ mod delegation;
 mod groups;
 mod lookahead;
 mod policy_findings;
+mod replay_retry;
 pub(crate) mod rule_plans;
 mod sequences;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub(super) use lookahead::WindowFinding;
 use lookahead::{Claim, Window, api_scope_path};
 use policy_findings::PolicyFindings;
 pub(crate) use policy_findings::{PolicyDisposition, PolicyFinding, PolicyOwner};
+use replay_retry::{ReplayRetry, RetryReport};
 use rule_plans::RulePlans;
 pub(super) use sequences::read_receipt;
 pub(crate) use sequences::read_sequence_file;
@@ -58,6 +60,8 @@ pub(super) struct Workflow {
     failure: Option<Failure>,
     owners: BTreeMap<String, Ownership>,
     candidate: Option<Candidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_retry: Option<ReplayRetry>,
     #[serde(skip_serializing_if = "RulePlans::is_empty")]
     rule_plans: RulePlans,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +83,7 @@ impl Default for Workflow {
             failure: None,
             owners: BTreeMap::new(),
             candidate: None,
+            replay_retry: None,
             rule_plans: RulePlans::default(),
             task_registration: None,
             policy_findings: PolicyFindings::default(),
@@ -213,6 +218,7 @@ pub(super) enum Receipt {
         finding_id: String,
         checks: Vec<String>,
     },
+    ReplayRetry(RetryReport),
     Review {
         group: String,
         assignment_id: Uuid,
@@ -682,6 +688,12 @@ impl Workflow {
                     &finding_id,
                     checks,
                 )?;
+                Ok(Vec::new())
+            }
+            Receipt::ReplayRetry(delivery) => {
+                let attempt = attempt.context("report a retry for a finished Replay")?;
+                let seq = seq.context("diagnostic retry requires a failed Source sequence")?;
+                self.accept_replay_retry(root, attempt, seq, delivery)?;
                 Ok(Vec::new())
             }
             Receipt::Review {

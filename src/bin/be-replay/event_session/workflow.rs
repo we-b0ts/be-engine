@@ -391,10 +391,13 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
     let attempts = CurrentAttempt::load(&repo, &round, &recording)?;
     let setup_receipt = matches!(receipt, Receipt::SetupResolved { .. });
     let current = attempts.handoff();
-    if matches!(receipt, Receipt::TimerPlanFix { .. }) {
+    if matches!(
+        receipt,
+        Receipt::TimerPlanFix { .. } | Receipt::ReplayRetry(_)
+    ) {
         ensure!(
             attempts.latest.state == E2eEventSessionState::Failed,
-            "submit a recording timer plan repair for the current failed Replay"
+            "submit repair or retry evidence for the current failed Replay"
         );
     }
     let dispatch = match &receipt {

@@ -502,7 +502,18 @@ closes the finding after a fresh Replay reaches the affected sequence.
 }
 ```
 
+### Repeat an intermittent failure
+
+An implementer can submit `replay_retry` after a finished diagnostic attempt
+on an independent run key crosses the failure with the same engine, Target
+image, and timer plan. Include `group`, `assignment_id`, the failed
+`attempt_id`, `diagnostic_run_key`, `diagnostic_attempt_id`, and `checks`.
+The coordinator submits the receipt and reads `status`. Replay keeps the
+formal verification pending until an attempt on the canonical Target crosses
+the failed sequence.
+
 ### Lookahead ownership
+
 
 The Issue Analyst reads one representative sequence per outstanding exchange
 and delivers evidence-backed findings with `be-replay plan --findings FILE`.

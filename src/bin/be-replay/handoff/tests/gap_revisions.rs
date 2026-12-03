@@ -2,6 +2,50 @@ use super::*;
 use std::fs;
 
 #[test]
+fn diagnostic_crossing_admits_one_bound_formal_retry() -> Result<()> {
+    let mut first = failed_attempt(1, BASE);
+    first.target_image_id = Some("fixture-image".into());
+    first.target_inputs = Some("fixture-inputs".into());
+    first.timer_plan_fingerprint = Some("fixture-plan".into());
+    let mut workflow = workflow_at_failure(&first, 9);
+    workflow.set_owner(owner(9, "startup", "startup"), BASE)?;
+    let mut saved = serde_json::to_value(workflow)?;
+    saved["replay_retry"] = json!({
+        "failed_attempt":attempt_uuid(&first)?,
+        "diagnostic_attempt":Uuid::from_u128(42),
+        "diagnostic_run_key":"diagnostic",
+        "target_commit":BASE,"target_image":"fixture-image","target_inputs":"fixture-inputs",
+        "timer_plan":"fixture-plan","group":"startup","seq":9,
+        "checks":["Diagnostic crossed the failed request with the same plan."]
+    });
+    let mut workflow: Workflow = serde_json::from_value(saved)?;
+    assert!(workflow.diagnostic_retry_ready(&first, 9, BASE, || {
+        Ok((
+            first.timer_plan_fingerprint.clone(),
+            "fixture-inputs".into(),
+        ))
+    })?);
+    assert!(
+        !workflow
+            .diagnostic_retry_ready(&first, 9, BASE, || { Ok((None, "fixture-inputs".into())) })?
+    );
+    assert_eq!(
+        workflow.pending_confirmation().unwrap().into_owned(),
+        [9].into()
+    );
+
+    let mut next = first.clone();
+    next.attempt_id = Uuid::from_u128(2).simple().to_string();
+    next.events.last_sequence = Some(10);
+    assert!(!workflow.diagnostic_retry_ready(&next, 9, BASE, || {
+        Ok((next.timer_plan_fingerprint.clone(), "fixture-inputs".into()))
+    })?);
+    assert!(workflow.check_replayed_failures(&next, 11)?);
+    assert!(workflow.window_ready());
+    Ok(())
+}
+
+#[test]
 fn an_assigned_timer_plan_fix_requires_its_exact_plan_to_cross_the_frontier() -> Result<()> {
     use traffic_e2e::execution_identity::session_timer_plan_fingerprint;
     use traffic_model::recording::{
