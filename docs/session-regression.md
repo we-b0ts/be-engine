@@ -245,6 +245,14 @@ select `GET /api/v4/projects/*/issues` and set `exact_query: [labels]`.
 Each recorded occurrence of `labels` must match the corresponding live
 value. A request with another label waits for its own recorded exchange.
 
+For a SigV4 expiry copied into a Redis message, `kind: redis_sigv4_expiry`
+selects the PUBLISH through its `channel` and stable `when` fields. Set
+`expiry.path` to the timestamp selector and `expiry.url_member` to the
+sibling URL member. Replay checks each timestamp against the signing time
+and lifetime in its own URL at whole-second precision. An empty expiry
+matches another empty expiry. URL comparison still checks the signed
+structure and stable values.
+
 For MySQL `COM_QUERY`, use `kind: mysql_query`, the recorded `database`, and
 a `sql` template. Write `?` at literal positions whose values vary across
 recordings. Keep fixed predicates in the template to select the intended

@@ -10,11 +10,42 @@ use traffic_contract::{
 use traffic_engine_config::config::reviewed_requests::{
     RequestPolicies, RequestPolicy, present_publish_fields,
 };
+use traffic_policy_value::formats::sigv4_expiry::Declaration;
 use traffic_policy_value::{RuleBinding, ValueRule};
 use traffic_protocol::{connection::RecordedExchange, message::ProtocolMessage};
 use traffic_protocol_http::message::RequestMessage as HttpRequest;
 use traffic_protocol_mysql::message::RequestMessage as MysqlRequest;
 use traffic_protocol_redis::message::RequestMessage;
+
+pub(super) fn sigv4_expiries(
+    policies: &RequestPolicies,
+    request: Option<&dyn ProtocolMessage>,
+) -> Vec<Declaration> {
+    let Some(request) = request
+        .and_then(ProtocolMessage::as_any)
+        .and_then(|request| request.downcast_ref::<RequestMessage>())
+    else {
+        return Vec::new();
+    };
+    let [channel, payload] = request.args.as_slice() else {
+        return Vec::new();
+    };
+    if request.command != "PUBLISH"
+        || !policies.values().any(|policy| {
+            matches!(policy, RequestPolicy::RedisSigv4Expiry {channel: expected, ..}
+                if expected.as_bytes() == channel.as_ref())
+        })
+    {
+        return Vec::new();
+    }
+    let Ok(message) = serde_json::from_slice(payload) else {
+        return Vec::new();
+    };
+    policies
+        .values()
+        .filter_map(|policy| policy.sigv4_expiry(channel, &message).cloned())
+        .collect()
+}
 
 pub(super) fn http_query_bindings(
     policies: &RequestPolicies,
@@ -132,6 +163,12 @@ fn redis_bindings(
     ensure!(
         matching.next().is_none(),
         "overlapping reviewed request policies for Redis PUBLISH ({id})"
+    );
+    ensure!(
+        !policies
+            .values()
+            .any(|policy| policy.sigv4_expiry(channel, &message).is_some()),
+        "reviewed Redis PUBLISH policy {id} overlaps a signed expiry policy"
     );
     let binding = |pointer: &str, mut contract: FieldContract| {
         if let FieldContract::Time { anchor, .. } = &mut contract {

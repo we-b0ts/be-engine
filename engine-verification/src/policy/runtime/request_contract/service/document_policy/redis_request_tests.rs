@@ -6,6 +6,109 @@ use traffic_protocol_redis::message::RequestMessage;
 use super::*;
 
 #[test]
+fn reviewed_sigv4_expiry_uses_signing_time_instead_of_publish_time() -> Result<()> {
+    let mut owner = RequestContracts::default();
+    let policy = crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n")?;
+    owner.configure_compiled(Some(Arc::new(policy)))?;
+    let clocks = ClockPair {
+        source: Some("2026-12-03T07:34:32.813Z".parse()?),
+        target: Some("2026-12-03T23:26:27.055Z".parse()?),
+    };
+    let clocks = AnchorClocks::for_request(ClockPair::default(), clocks, ClockPair::default());
+    let request = |date: &str, expiry: &str, ttl: u32, resource: &str| -> Result<RequestMessage> {
+        let url = format!(
+            "https://s3.test/{resource}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=key%2F20261203%2Fregion%2Fs3%2Faws4_request&X-Amz-Date={date}&X-Amz-Expires={ttl}&X-Amz-SignedHeaders=host&X-Amz-Signature={}",
+            "a".repeat(64)
+        );
+        let message = serde_json::json!({
+            "event":"device:sync_capabilities",
+            "data":[{"plugins":[{"download_path":url,"download_url_expires_at":expiry}]}],
+        });
+        Ok(RequestMessage {
+            command: "PUBLISH".into(),
+            args: [
+                Bytes::from_static(b"socketio"),
+                serde_json::to_vec(&message)?.into(),
+            ]
+            .into(),
+            resp_version: 2,
+            database: 0,
+            username: None,
+        })
+    };
+    let source = request(
+        "20261203T073432Z",
+        "2026-12-03T07:44:32.448Z",
+        600,
+        "plugin",
+    )?;
+    let valid = request(
+        "20261203T232622Z",
+        "2026-12-03T23:36:22.842Z",
+        600,
+        "plugin",
+    )?;
+    let prepare = |owner: &RequestContracts| {
+        crate::value_extensions::prepare_message_with_policy(
+            &source,
+            &[],
+            owner.native_request_document_policy("redis", Some(&source), clocks),
+        )
+    };
+    assert!(
+        !prepare(&owner)?
+            .compare(&valid, clocks, owner.metadata())?
+            .passed()
+    );
+
+    owner.reviewed_requests = Arc::new(traffic_engine_config::config::reviewed_requests::decode(
+        br#"
+version: 2
+request_matching:
+  plugin-expiry:
+    kind: redis_sigv4_expiry
+    channel: socketio
+    when:
+      /event: device:sync_capabilities
+    expiry:
+      path: /data/0/plugins/*/download_url_expires_at
+      url_member: download_path
+"#,
+    )?);
+    let prepared = prepare(&owner)?;
+    let compared = prepared.compare(&valid, clocks, owner.metadata())?;
+    assert!(compared.passed(), "{:?}", compared.differences);
+    for invalid in [
+        request(
+            "20261203T232622Z",
+            "2026-12-03T23:36:27.842Z",
+            600,
+            "plugin",
+        )?,
+        request(
+            "20261203T232622Z",
+            "2026-12-03T23:36:23.842Z",
+            601,
+            "plugin",
+        )?,
+        request(
+            "20261203T232622Z",
+            "2026-12-03T23:36:22.842Z",
+            600,
+            "different",
+        )?,
+        request("20261203T232622Z", "", 600, "plugin")?,
+    ] {
+        assert!(
+            !prepared
+                .compare(&invalid, clocks, owner.metadata())?
+                .passed()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn redis_eval_classifies_fractional_argv_timestamps_as_time() {
     let mut policy =
         crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap();

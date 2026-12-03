@@ -512,29 +512,32 @@ impl Inventory {
             .for_protocol(exchange.reference.protocol());
         let http = matches!(exchange.reference.protocol(), "http" | "https");
         let managed_http_request = http && self.event_session;
-        let (mut request_bindings, request_policy, infer_unclaimed) = match contracts
-            .native_request_bindings(exchange)?
-        {
-            Some(bindings) => (bindings, None, false),
-            None => {
-                let mut bindings = rules.request;
-                if managed_http_request {
-                    bindings.extend(contracts.reviewed_http_query_bindings(exchange)?);
+        let (mut request_bindings, request_policy, infer_unclaimed) =
+            match contracts.native_request_bindings(exchange)? {
+                Some(bindings) => (bindings, None, false),
+                None => {
+                    let mut bindings = rules.request;
+                    if managed_http_request {
+                        bindings.extend(contracts.reviewed_http_query_bindings(exchange)?);
+                    }
+                    if let Some(request) = exchange.request() {
+                        bindings.extend(contracts.additional_request_bindings(request)?);
+                        bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
+                    }
+                    let document = if managed_http_request {
+                        contracts.managed_http_request_document_policy(clocks)
+                    } else if self.event_session {
+                        contracts.native_request_document_policy(
+                            exchange.reference.protocol(),
+                            exchange.request(),
+                            clocks,
+                        )
+                    } else {
+                        contracts.document_policy(clocks)
+                    };
+                    (bindings, document, true)
                 }
-                if let Some(request) = exchange.request() {
-                    bindings.extend(contracts.additional_request_bindings(request)?);
-                    bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
-                }
-                let document = if managed_http_request {
-                    contracts.managed_http_request_document_policy(clocks)
-                } else if self.event_session {
-                    contracts.native_request_document_policy(exchange.reference.protocol(), clocks)
-                } else {
-                    contracts.document_policy(clocks)
-                };
-                (bindings, document, true)
-            }
-        };
+            };
         let align_callback = if self.event_session
             && !infer_unclaimed
             && exchange.reference.protocol() == "redis"

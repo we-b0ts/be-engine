@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use traffic_contract::rule::{FieldContract, IdentityFormat};
+use traffic_policy_value::formats::sigv4_expiry::Declaration;
 use traffic_protocol_mysql::{sql, value_template};
 use traffic_protocol_redis::recorded::RecordedCapture;
 
@@ -45,6 +46,11 @@ pub enum RequestPolicy {
         sql: String,
     },
     HttpQuery(HttpQueryPolicy),
+    RedisSigv4Expiry {
+        channel: String,
+        when: BTreeMap<String, Value>,
+        expiry: Declaration,
+    },
 }
 
 #[derive(Deserialize)]
@@ -105,22 +111,19 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
                     .with_context(|| format!("reviewed request policy {id}"))?;
                 continue;
             }
+            RequestPolicy::RedisSigv4Expiry {
+                channel,
+                when,
+                expiry,
+            } => {
+                validate_publish_selector(id, channel, when)?;
+                expiry
+                    .validate()
+                    .with_context(|| format!("reviewed request policy {id}"))?;
+                continue;
+            }
         };
-        ensure!(valid_label(channel), "invalid reviewed Redis channel");
-        ensure!(
-            (1..=32).contains(&when.len()),
-            "reviewed request policy {id} requires 1..32 message selectors"
-        );
-        for (pointer, value) in when {
-            traffic_contract::path::validate_pointer(pointer, false)?;
-            ensure!(
-                !pointer.is_empty()
-                    && !value.is_object()
-                    && !value.is_array()
-                    && value.to_string().len() <= 512,
-                "reviewed request policy {id} requires bounded scalar selectors"
-            );
-        }
+        validate_publish_selector(id, channel, when)?;
         ensure!(
             fields.len() <= 64,
             "too many dynamic fields in reviewed request policy {id}"
@@ -168,9 +171,18 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
 impl RequestPolicy {
     pub fn matches_publish(&self, channel: &[u8], message: &Value) -> bool {
         matches!(self, Self::RedisPublish { channel: expected, when, .. }
-            if expected.as_bytes() == channel && when
-                .iter()
-                .all(|(pointer, value)| message.pointer(pointer) == Some(value)))
+            if expected.as_bytes() == channel && matches_message(when, message))
+    }
+
+    pub fn sigv4_expiry(&self, channel: &[u8], message: &Value) -> Option<&Declaration> {
+        match self {
+            Self::RedisSigv4Expiry {
+                channel: expected,
+                when,
+                expiry,
+            } if expected.as_bytes() == channel && matches_message(when, message) => Some(expiry),
+            _ => None,
+        }
     }
 
     pub fn matches_mysql_query(&self, database: Option<&str>, statement: &str) -> bool {
@@ -217,17 +229,21 @@ impl RequestPolicy {
                 return Ok(());
             }
             Self::HttpQuery(query) => return query.validate_example(recorded),
+            Self::RedisSigv4Expiry { .. } => {
+                let (channel, message) = recorded_publish(recorded)?;
+                let expiry = self
+                    .sigv4_expiry(&channel, &message)
+                    .context("reviewed SigV4 expiry policy does not select the recorded PUBLISH")?;
+                ensure!(
+                    !expiry.source_paths(&message)?.is_empty(),
+                    "reviewed SigV4 expiry path does not select the recorded message"
+                );
+                return Ok(());
+            }
         };
+        let (channel, message) = recorded_publish(recorded)?;
         ensure!(
-            recorded["event_type"] == "redis_exchange" && recorded["command"] == "PUBLISH",
-            "reviewed Redis PUBLISH policy requires a recorded PUBLISH request"
-        );
-        let [channel, payload] =
-            serde_json::from_value::<[RecordedCapture; 2]>(recorded["args"].clone())?;
-        let message = traffic_codec_json::parse(&payload.decode()?)
-            .context("recorded PUBLISH has no JSON message")?;
-        ensure!(
-            self.matches_publish(&channel.decode()?, &message),
+            self.matches_publish(&channel, &message),
             "reviewed request policy does not select the recorded example"
         );
         for field in present_publish_fields(fields, &message) {
@@ -235,6 +251,46 @@ impl RequestPolicy {
         }
         Ok(())
     }
+}
+
+fn matches_message(when: &BTreeMap<String, Value>, message: &Value) -> bool {
+    when.iter()
+        .all(|(pointer, value)| message.pointer(pointer) == Some(value))
+}
+
+fn recorded_publish(recorded: &Value) -> Result<(Vec<u8>, Value)> {
+    ensure!(
+        recorded["event_type"] == "redis_exchange" && recorded["command"] == "PUBLISH",
+        "reviewed Redis PUBLISH policy requires a recorded PUBLISH request"
+    );
+    let [channel, payload] =
+        serde_json::from_value::<[RecordedCapture; 2]>(recorded["args"].clone())?;
+    let message = traffic_codec_json::parse(&payload.decode()?)
+        .context("recorded PUBLISH has no JSON message")?;
+    Ok((channel.decode()?, message))
+}
+
+fn validate_publish_selector(
+    id: &str,
+    channel: &str,
+    when: &BTreeMap<String, Value>,
+) -> Result<()> {
+    ensure!(valid_label(channel), "invalid reviewed Redis channel");
+    ensure!(
+        (1..=32).contains(&when.len()),
+        "reviewed request policy {id} requires 1..32 message selectors"
+    );
+    for (pointer, value) in when {
+        traffic_contract::path::validate_pointer(pointer, false)?;
+        ensure!(
+            !pointer.is_empty()
+                && !value.is_object()
+                && !value.is_array()
+                && value.to_string().len() <= 512,
+            "reviewed request policy {id} requires bounded scalar selectors"
+        );
+    }
+    Ok(())
 }
 
 fn valid_label(value: &str) -> bool {

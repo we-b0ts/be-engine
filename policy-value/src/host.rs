@@ -70,6 +70,7 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn native_request_document_policy(
         &self,
         _protocol: &str,
+        _request: Option<&dyn ProtocolMessage>,
         clocks: AnchorClocks,
     ) -> Option<Arc<dyn crate::DocumentPolicy>> {
         self.document_policy(clocks)

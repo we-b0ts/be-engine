@@ -183,7 +183,8 @@ impl PolicyFinding {
             reviewed_requests::RequestPolicy::HttpQuery(query) => self
                 .http_query_parameter()
                 .is_some_and(|name| query.exact_query.contains(&name)),
-            reviewed_requests::RequestPolicy::RedisPublish { .. } => false,
+            reviewed_requests::RequestPolicy::RedisPublish { .. }
+            | reviewed_requests::RequestPolicy::RedisSigv4Expiry { .. } => false,
         }
     }
 

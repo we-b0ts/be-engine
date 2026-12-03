@@ -32,7 +32,7 @@ fn mysql_text_query_compares_json_datetime_and_date_literals_by_precision() -> R
     let prepared = crate::value_extensions::prepare_message_with_policy(
         &source,
         &[],
-        owner.native_request_document_policy("mysql", clocks),
+        owner.native_request_document_policy("mysql", Some(&source), clocks),
     )?;
     let compare =
         |date, time| prepared.compare(&request("2026-11-29", date, time), clocks, owner.metadata());

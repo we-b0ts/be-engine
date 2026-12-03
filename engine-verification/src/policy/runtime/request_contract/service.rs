@@ -116,12 +116,21 @@ impl ValueRuleHost for RequestContracts {
     fn native_request_document_policy(
         &self,
         protocol: &str,
+        request: Option<&dyn ProtocolMessage>,
         clocks: AnchorClocks,
     ) -> Option<Arc<dyn traffic_policy_value::DocumentPolicy>> {
         self.global_json().map(|_| {
             let policy = document_policy::GlobalDocumentPolicy::new(self.clone(), clocks);
-            Arc::new(policy.with_time_precision_tolerance(protocol == "mysql"))
-                as Arc<dyn traffic_policy_value::DocumentPolicy>
+            let policy = policy.with_time_precision_tolerance(protocol == "mysql");
+            let policy = if protocol == "redis" {
+                policy.with_sigv4_expiries(reviewed_requests::sigv4_expiries(
+                    &self.reviewed_requests,
+                    request,
+                ))
+            } else {
+                policy
+            };
+            Arc::new(policy) as Arc<dyn traffic_policy_value::DocumentPolicy>
         })
     }
     fn native_request_bindings(

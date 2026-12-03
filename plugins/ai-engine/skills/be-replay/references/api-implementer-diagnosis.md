@@ -98,6 +98,11 @@ the recorded and live requests at that parameter and check which response each
 request received. Use an `http_query` policy in the same receipt to keep the
 named parameters exact for the selected host, port, method, and path.
 
+When a Redis PUBLISH includes a SigV4 URL and a separate expiry timestamp,
+compare the expiry to the URL's own signing time and lifetime. Use a
+`redis_sigv4_expiry` policy with the observed message selector and sibling
+fields in the confirmation receipt.
+
 Batch sequences that share the same implementation, input/output shape,
 and outcome in one sequence file. Include every sequence the result covers.
 [Implementation delivery](api-implementer-delivery.md) · [Rule diagnosis](api-implementer-rule-diagnosis.md)
