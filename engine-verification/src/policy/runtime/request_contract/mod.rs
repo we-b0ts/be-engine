@@ -108,6 +108,8 @@ pub struct RequestContracts {
     hypothesis_journal: Option<crate::policy_evidence::hypotheses::Journal>,
     pre_match_enabled: bool,
     compiled: Option<Arc<crate::policy::CompiledPolicy>>,
+    pub(super) reviewed_requests:
+        Arc<traffic_engine_config::config::reviewed_requests::RequestPolicies>,
     input_origin: Option<derived_inputs::InputOrigin>,
     witnesses: Option<crate::policy_evidence::WitnessStore>,
     rules: Arc<Vec<ReplayDependencyRule>>,
@@ -179,6 +181,7 @@ impl RequestContracts {
             hypothesis_journal: None,
             pre_match_enabled: false,
             compiled: None,
+            reviewed_requests: Arc::default(),
             rule_catalogue: Arc::default(),
             witnesses: None,
             input_origin: Some(derived_inputs::InputOrigin::Policy(policy.to_owned())),

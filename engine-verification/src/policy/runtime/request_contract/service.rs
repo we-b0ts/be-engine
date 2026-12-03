@@ -21,6 +21,7 @@ mod redis_eval_time;
 mod redis_key_identity;
 mod response_constraints;
 mod response_identities;
+mod reviewed_requests;
 
 impl IdentityDeliveryHost for RequestContracts {
     fn translate_identity_plan(
@@ -125,6 +126,9 @@ impl ValueRuleHost for RequestContracts {
         &self,
         exchange: &traffic_protocol::connection::RecordedExchange,
     ) -> Result<Option<Vec<traffic_policy_value::RuleBinding>>> {
+        if let Some(bindings) = reviewed_requests::bindings(&self.reviewed_requests, exchange)? {
+            return Ok(Some(bindings));
+        }
         match self.compiled.as_deref() {
             Some(policy) => redis_eval_time::bindings(policy, exchange),
             None => Ok(None),

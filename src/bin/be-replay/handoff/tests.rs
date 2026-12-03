@@ -266,6 +266,7 @@ fn a_reviewed_target_defect_requires_its_own_fix_even_after_a_pass() -> Result<(
             assignment_id: gateway,
             sequences: [7].into(),
             format: FormatConclusion::Matches,
+            request_matching: Default::default(),
         },
     );
     assert!(

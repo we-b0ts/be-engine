@@ -184,6 +184,48 @@ evidence using `status --attempt-id`.
 Target request on another Source connection. Compare the two dependencies
 and their connection order before changing the Target.
 
+### Reviewed request matching
+
+An implementer can submit a reviewed Redis PUBLISH JSON contract with a
+`confirmed` receipt. The example sequence must be in the confirmation. The
+engine checks the selector and typed field locations against Source and adds
+the contract to `request_matching` in `.traffic-e2e/policy-reviewed.yaml`.
+The receipt points back to `status`, which asks for the configuration commit
+before starting Replay. The receipt can include this member.
+
+```json
+{
+  "request_matching": {
+    "runtime-transcript": {
+      "seq": 20311,
+      "policy": {
+        "kind": "redis_publish",
+        "channel": "socketio",
+        "when": {
+          "/method": "emit",
+          "/event": "runtime:rpc",
+          "/data/0/method": "runtime.tasks.transcript"
+        },
+        "fields": {
+          "/host_id": {"kind": "identity", "format": {"hex": 32}},
+          "/data/0/request_id": {"kind": "identity", "format": {"hex": 32}},
+          "/callback/2": {"kind": "identity", "format": "decimal"}
+        }
+      }
+    }
+  }
+}
+```
+
+The example seq is evidence for submission. The saved selector applies across
+recordings. Replay loads the committed policy before matching, checks the
+decoded structure and exact values, then applies the declared ID and time
+contracts to their fields. A time rule declares a format and relation and
+uses the dependency request clock. Requests that do not match the Source head
+can wait within the existing Replay deadline. ID correspondences remain local
+to the Replay attempt. The separate timer review handles application waits and
+scheduling decisions.
+
 | `action.kind` | Coordinator action |
 | --- | --- |
 | `checkout_target_branch` | Check out a named branch. |

@@ -45,6 +45,17 @@ impl ReplayPolicyRuntime {
         let mut request_contracts =
             super::request_contract::RequestContracts::load(&[], path, cases)?;
         request_contracts.configure_compiled(loaded.compiled.clone())?;
+        if let Ok(root) = crate::config::resolve_unified_policy_root(path) {
+            let reviewed = traffic_engine_config::config::reviewed_requests::load(&root)?;
+            if !reviewed.is_empty() {
+                loaded.fingerprint = crate::policy_evidence::digest(&serde_json::to_vec(&(
+                    "replay-with-reviewed-request-matching/v1",
+                    &loaded.fingerprint,
+                    &reviewed,
+                ))?);
+                request_contracts.reviewed_requests = std::sync::Arc::new(reviewed);
+            }
+        }
         if observe_sources && request_contracts.enabled() {
             for case in cases.values() {
                 let bytes = crate::dependency_index::scoped::read_bytes(&case.dependencies_path)?;

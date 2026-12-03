@@ -25,7 +25,8 @@ pub fn repository_fingerprint(target_root: &Path) -> Result<String> {
     if let Some(fingerprint) = cache::repository(target_root) {
         return Ok(fingerprint);
     }
-    let hash = repository_files_hash(target_root, false)?;
+    let mut hash = repository_files_hash(target_root, false)?;
+    hash_reviewed_request_policy(target_root, &mut hash)?;
     let fingerprint = runtime_inputs_fingerprint(target_root, hash)?;
     cache::insert_repository(target_root.to_path_buf(), fingerprint.clone());
     Ok(fingerprint)
@@ -52,6 +53,7 @@ pub fn replay_identity(target_root: &Path) -> Result<String> {
     let mut hash = Fnv1a::default();
     hash.update(b"rewrite-replay-identity-v1");
     hash.update(review_fingerprint(target_root)?.as_bytes());
+    hash_reviewed_request_policy(target_root, &mut hash)?;
     let policy = policy_file(target_root)?;
     match fs::read(&policy) {
         Ok(bytes) => {
@@ -67,6 +69,15 @@ pub fn replay_identity(target_root: &Path) -> Result<String> {
         }
     }
     Ok(hash.finish())
+}
+
+fn hash_reviewed_request_policy(root: &Path, hash: &mut Fnv1a) -> Result<()> {
+    let rules = traffic_engine_config::config::reviewed_requests::load(root)?;
+    if !rules.is_empty() {
+        hash.update(b"reviewed-request-matching/v1");
+        hash.update(&serde_json::to_vec(&rules)?);
+    }
+    Ok(())
 }
 
 fn runtime_inputs_fingerprint(target_root: &Path, mut hash: Fnv1a) -> Result<String> {

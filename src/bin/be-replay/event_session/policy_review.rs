@@ -606,6 +606,40 @@ impl PreparedReview {
     }
 }
 
+pub(super) fn prepare_request_matching(
+    root: &Path,
+    rules: traffic_e2e::config::reviewed_requests::RequestPolicies,
+) -> Result<PreparedReview> {
+    let (mut ledger, original) = Ledger::load(root)?;
+    let mut changed = false;
+    for (id, rule) in rules {
+        use std::collections::btree_map::Entry;
+        match ledger.request_matching.entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(rule);
+                changed = true;
+            }
+            Entry::Occupied(entry) => ensure!(
+                entry.get() == &rule,
+                "reviewed request policy {} already has a different definition",
+                entry.key()
+            ),
+        }
+    }
+    traffic_e2e::config::reviewed_requests::validate(&ledger.request_matching)?;
+    let yaml = changed.then(|| ledger.into_yaml()).transpose()?;
+    ensure!(
+        yaml.as_ref()
+            .is_none_or(|text| text.len() as u64 <= MAX_LEDGER_BYTES),
+        "reviewed policy ledger exceeds its byte limit"
+    );
+    Ok(PreparedReview {
+        original,
+        yaml,
+        findings: Vec::new(),
+    })
+}
+
 fn ledger_path(root: &Path) -> Result<PathBuf> {
     let path = root.join(REVIEWED_POLICY_PATH);
     let directory = path.parent().context("missing reviewed policy directory")?;

@@ -194,6 +194,8 @@ pub(super) enum Receipt {
         assignment_id: Uuid,
         sequences: BTreeSet<u64>,
         format: FormatConclusion,
+        #[serde(default)]
+        request_matching: BTreeMap<String, ReviewedRequest>,
     },
     Fixes {
         fixes: Vec<Fix>,
@@ -229,6 +231,13 @@ pub(super) enum Receipt {
         #[serde(default)]
         checks: Vec<String>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReviewedRequest {
+    pub seq: u64,
+    pub policy: traffic_e2e::config::reviewed_requests::RequestPolicy,
 }
 
 impl Receipt {
@@ -615,6 +624,7 @@ impl Workflow {
                 assignment_id,
                 sequences,
                 format,
+                ..
             } => {
                 self.policy_findings.require_finding_delivery(&sequences)?;
                 self.confirm(Confirmation {

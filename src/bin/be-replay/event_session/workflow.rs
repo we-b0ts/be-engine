@@ -371,8 +371,8 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         receipt => receipt,
     };
     let repo = Repository::load(root)?;
-    let _run = receipt
-        .is_candidate()
+    let publishes_request_policy = matches!(&receipt, Receipt::Confirmed { request_matching, .. } if !request_matching.is_empty());
+    let _run = (receipt.is_candidate() || publishes_request_policy)
         .then(|| repo.lock_replay())
         .transpose()?;
     let lock = repo.lock_round_for_update()?;
@@ -431,6 +431,31 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             "the current failed sequence requires a repair or an updated engine"
         );
     }
+    let reviewed_requests = if let Receipt::Confirmed {
+        sequences,
+        request_matching,
+        ..
+    } = &receipt
+        && !request_matching.is_empty()
+    {
+        let mut rules = BTreeMap::new();
+        for (id, entry) in request_matching {
+            ensure!(
+                sequences.contains(&entry.seq),
+                "reviewed request policy {id} requires a confirmed example sequence"
+            );
+            let recorded = session::dependency(&recording.root, entry.seq)?;
+            entry.policy.validate_example(&recorded).with_context(|| {
+                format!("reviewed request policy {id} at Source seq {}", entry.seq)
+            })?;
+            rules.insert(id.clone(), entry.policy.clone());
+        }
+        Some(super::policy_review::prepare_request_matching(
+            &repo.root, rules,
+        )?)
+    } else {
+        None
+    };
     if receipt.is_candidate() {
         ensure!(
             round.ungrouped_apis() == 0,
@@ -472,6 +497,10 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
     }
     round.api_backlog.complete(completed);
     repo.reserve_worktrees(&lock, &mut round)?;
+    if let Some(reviewed) = reviewed_requests {
+        repo.check_checkout(&lock)?;
+        reviewed.publish(&repo.root)?;
+    }
     repo.save_round(&lock, round)?;
     acknowledgement(&recording, pretty)
 }

@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use traffic_e2e::config::reviewed_requests::{self, RequestPolicies};
 
 use super::{
     IdentityPatterns, MAX_LEDGER_BYTES, MAX_LEDGER_ENTRIES, Strategy, StrategyExample, ledger_path,
@@ -12,6 +13,7 @@ use super::{
 
 pub(super) struct Ledger {
     pub(super) strategies: Vec<Strategy>,
+    pub(super) request_matching: RequestPolicies,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +40,8 @@ struct GroupedLedger {
     native: Vec<NativeStrategy>,
     #[serde(default, skip_serializing_if = "RedisLedger::is_empty")]
     redis: RedisLedger,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    request_matching: RequestPolicies,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -96,30 +100,44 @@ impl Ledger {
     pub(super) fn load(root: &Path) -> Result<(Self, Option<Vec<u8>>)> {
         let path = ledger_path(root)?;
         let original = read_optional(&path, MAX_LEDGER_BYTES)?;
-        let strategies = match original.as_deref() {
+        let ledger = match original.as_deref() {
             Some(bytes) => {
                 Self::decode(bytes).with_context(|| format!("parse {}", path.display()))?
             }
-            None => Vec::new(),
+            None => Self {
+                strategies: Vec::new(),
+                request_matching: RequestPolicies::new(),
+            },
         };
         ensure!(
-            strategies.len() <= MAX_LEDGER_ENTRIES && strategies.iter().all(Strategy::valid),
+            ledger.strategies.len() <= MAX_LEDGER_ENTRIES
+                && ledger.strategies.iter().all(Strategy::valid),
             "invalid reviewed policy ledger {}",
             path.display()
         );
-        Ok((Self { strategies }, original))
+        reviewed_requests::validate(&ledger.request_matching)?;
+        Ok((ledger, original))
     }
 
-    fn decode(bytes: &[u8]) -> Result<Vec<Strategy>> {
+    fn decode(bytes: &[u8]) -> Result<Self> {
         match serde_yaml::from_slice::<LedgerFile>(bytes)? {
             LedgerFile::Flat(file) => {
                 ensure!(
                     file.version == 1,
                     "flat reviewed policies require version 1"
                 );
-                Ok(file.strategies)
+                Ok(Self {
+                    strategies: file.strategies,
+                    request_matching: RequestPolicies::new(),
+                })
             }
-            LedgerFile::Grouped(file) => file.into_strategies(),
+            LedgerFile::Grouped(mut file) => {
+                let request_matching = std::mem::take(&mut file.request_matching);
+                Ok(Self {
+                    strategies: file.into_strategies()?,
+                    request_matching,
+                })
+            }
         }
     }
 
@@ -131,6 +149,7 @@ impl Ledger {
             codecs: BTreeMap::new(),
             native: Vec::new(),
             redis: RedisLedger::default(),
+            request_matching: self.request_matching,
         };
         for strategy in self.strategies {
             file.add(strategy);
