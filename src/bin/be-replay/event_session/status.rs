@@ -178,7 +178,7 @@ pub(super) fn attempt_action(
         (Interrupted, Some(_)) => run_action("Restart the interrupted Replay."),
         (Failed, Some(last)) => {
             if let Some(commit) = round.workflow.candidate_commit(last) {
-                candidate_action(commit, &repo.head)
+                registered_candidate_action(repo, commit)?
             } else if is_engine_failure(last) {
                 match round.engine_retry_blocker(repo, last, 0, setup_failure)? {
                     Some(blocker) => blocked_engine_replay(
@@ -242,7 +242,7 @@ pub(super) fn attempt_action(
         }
         (Passed, Some(last)) => {
             if let Some(commit) = round.workflow.candidate_commit(last) {
-                candidate_action(commit, &repo.head)
+                registered_candidate_action(repo, commit)?
             } else if let Some(ready) = round.workflow.ready_integration(None) {
                 let task = Task::integration(&round.run_key, &last.attempt_id, ready, None);
                 return Ok(delegated_action(round, task, state_label));
@@ -405,6 +405,20 @@ pub(super) fn candidate_action(commit: &str, head: &str) -> Value {
             "details":{"candidate_commit":commit, "head":head}, "query":["status"]
         })
     }
+}
+
+fn registered_candidate_action(repo: &Repository, candidate: &str) -> Result<Value> {
+    if candidate != repo.head
+        && crate::handoff::is_ancestor(&repo.root, candidate, &repo.head)?
+        && execution_identity::reviewed_policy_only_between(&repo.root, candidate, &repo.head)?
+    {
+        return Ok(json!({
+            "kind":"advance_required", "command":["run"],
+            "summary":"Verify the registered Target candidate with its committed reviewed policy.",
+            "details":{"candidate_commit":candidate,"target_commit":repo.head}
+        }));
+    }
+    Ok(candidate_action(candidate, &repo.head))
 }
 
 fn entry_status(repo: &Repository, id: Option<&str>, needs_switch: bool) -> Result<Value> {

@@ -109,6 +109,61 @@ async fn finish(fixture: &StreamingFixture) -> Result<()> {
 }
 
 #[tokio::test]
+async fn reviewed_mysql_query_waits_for_the_source_head_on_reversed_target_arrival() -> Result<()> {
+    let fixture = StreamingFixture::load(true).await?;
+    let project = fixture.directory.path().join(".traffic-e2e");
+    std::fs::write(
+        project.join("project.yaml"),
+        "project:\n  policy: .traffic-e2e/policy.yaml\n",
+    )?;
+    std::fs::write(
+        project.join("policy-reviewed.yaml"),
+        "version: 2\nrequest_matching:\n  lookup:\n    kind: mysql_query\n    database: app\n    sql: SELECT id FROM grants WHERE group_id = ?\n",
+    )?;
+    let policy =
+        traffic_engine_verification::policy::runtime::ReplayPolicyRuntime::load_with_sources(
+            &project.join("policy.yaml"),
+            &Default::default(),
+            false,
+        )?;
+    fixture
+        .runtime
+        .state
+        .lock()
+        .await
+        .native
+        .install_contracts(std::sync::Arc::new(policy.request_contracts))?;
+    let recorded = Uuid::new_v4();
+    let second = "SELECT id FROM grants WHERE group_id = 27";
+    fixture
+        .install_session_schedule(
+            vec![
+                read(recorded, 1, SHARED, "first"),
+                read(recorded, 2, second, "second"),
+            ],
+            None,
+            |events| events,
+        )
+        .await?;
+    let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
+    let (mut right, right_task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut right, second).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(75), right.peek(&mut [0]))
+            .await
+            .is_err()
+    );
+    send_query(&mut left, SHARED).await;
+    receive_result(&mut left, "first").await;
+    receive_result(&mut right, "second").await;
+    assert!(fixture.timeline.complete());
+    drop((left, right));
+    left_task.await??;
+    right_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn reversed_waiters_get_their_mysql_result_before_the_blocked_successor_arrives() -> Result<()>
 {
     let fixture = source("id").await?;

@@ -78,6 +78,30 @@ fn action(
 }
 
 #[test]
+fn committed_reviewed_policy_can_extend_a_registered_candidate() {
+    let target = tempfile::tempdir().unwrap();
+    let (mut repo, _, _) = fixture(target.path(), false);
+    let candidate = repo.head.clone();
+    let path = repo.root.join(REVIEWED_POLICY_PATH);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "version: 2\nrequest_matching: {}\n").unwrap();
+    git(&repo.root, &["add", "."]);
+    git(&repo.root, &["commit", "-qm", "reviewed policy"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    let advance = registered_candidate_action(&repo, &candidate).unwrap();
+    assert_eq!(advance["kind"], "advance_required");
+    assert_eq!(advance["details"]["candidate_commit"], candidate);
+    assert_eq!(advance["details"]["target_commit"], repo.head);
+
+    fs::write(repo.root.join("target.rs"), "// code changed\n").unwrap();
+    git(&repo.root, &["add", "."]);
+    git(&repo.root, &["commit", "-qm", "code change"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    let restore = registered_candidate_action(&repo, &candidate).unwrap();
+    assert_eq!(restore["kind"], "restore_candidate");
+}
+
+#[test]
 fn engine_failure_requires_engine_recovery_before_target_analysis() {
     let target = tempfile::tempdir().unwrap();
     let (repo, round, mut attempt) = fixture(target.path(), false);

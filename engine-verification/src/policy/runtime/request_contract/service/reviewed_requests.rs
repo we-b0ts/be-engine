@@ -9,32 +9,69 @@ use traffic_contract::{
 };
 use traffic_engine_config::config::reviewed_requests::{RequestPolicies, RequestPolicy};
 use traffic_policy_value::{RuleBinding, ValueRule};
-use traffic_protocol::connection::RecordedExchange;
+use traffic_protocol::{connection::RecordedExchange, message::ProtocolMessage};
+use traffic_protocol_mysql::message::RequestMessage as MysqlRequest;
 use traffic_protocol_redis::message::RequestMessage;
 
 pub(super) fn bindings(
     policies: &RequestPolicies,
     exchange: &RecordedExchange,
 ) -> Result<Option<Vec<RuleBinding>>> {
-    if policies.is_empty() || exchange.reference.protocol() != "redis" {
+    if policies.is_empty() {
         return Ok(None);
     }
-    let Some(request) = exchange
-        .request()
-        .and_then(|message| message.as_any())
-        .and_then(|message| message.downcast_ref::<RequestMessage>())
-    else {
+    let Some(request) = exchange.request().and_then(ProtocolMessage::as_any) else {
         return Ok(None);
     };
+    match exchange.reference.protocol() {
+        "redis" => match request.downcast_ref::<RequestMessage>() {
+            Some(request) => redis_bindings(policies, request),
+            None => Ok(None),
+        },
+        "mysql" => match request.downcast_ref::<MysqlRequest>() {
+            Some(request) => mysql_bindings(policies, request),
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+fn mysql_bindings(
+    policies: &RequestPolicies,
+    request: &MysqlRequest,
+) -> Result<Option<Vec<RuleBinding>>> {
+    let Some(sql) = request.sql.as_deref() else {
+        return Ok(None);
+    };
+    if request.command != "COM_QUERY" || request.params.is_some() {
+        return Ok(None);
+    }
+    let mut matching = policies
+        .iter()
+        .filter(|(_, policy)| policy.matches_mysql_query(request.database.as_deref(), sql));
+    let Some((id, _)) = matching.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        matching.next().is_none(),
+        "overlapping reviewed MySQL query policies ({id})"
+    );
+    // Explicit empty bindings compare every native literal exactly.
+    Ok(Some(Vec::new()))
+}
+
+fn redis_bindings(
+    policies: &RequestPolicies,
+    request: &RequestMessage,
+) -> Result<Option<Vec<RuleBinding>>> {
     let [channel, payload] = request.args.as_slice() else {
         return Ok(None);
     };
     if request.command != "PUBLISH"
         || !policies.values().any(|policy| {
-            let RequestPolicy::RedisPublish {
-                channel: expected, ..
-            } = policy;
-            expected.as_bytes() == channel.as_ref()
+            matches!(policy,
+            RequestPolicy::RedisPublish { channel: expected, .. }
+                if expected.as_bytes() == channel.as_ref())
         })
     {
         return Ok(None);

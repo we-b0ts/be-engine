@@ -186,7 +186,7 @@ and their connection order before changing the Target.
 
 ### Reviewed request matching
 
-An implementer can submit a reviewed Redis PUBLISH JSON contract with a
+An implementer can submit a reviewed Redis PUBLISH or MySQL text query with a
 `confirmed` receipt. The example sequence must be in the confirmation. The
 engine checks the selector and typed field locations against Source and adds
 the contract to `request_matching` in `.traffic-e2e/policy-reviewed.yaml`.
@@ -225,6 +225,20 @@ uses the dependency request clock. Requests that do not match the Source head
 can wait within the existing Replay deadline. ID correspondences remain local
 to the Replay attempt. The separate timer review handles application waits and
 scheduling decisions.
+
+For MySQL `COM_QUERY`, use `kind: mysql_query`, the recorded `database`, and
+a `sql` template. Write `?` at literal positions whose values vary across
+recordings. Keep fixed predicates in the template to select the intended
+query. The placeholders select statements only. Replay compares every
+literal against the current recording, including those selected by `?`.
+
+```yaml
+request_matching:
+  device-workspace:
+    kind: mysql_query
+    database: task_manager
+    sql: SELECT id FROM kinds WHERE kind = 'DeviceWorkspace' AND name = ?
+```
 
 | `action.kind` | Coordinator action |
 | --- | --- |

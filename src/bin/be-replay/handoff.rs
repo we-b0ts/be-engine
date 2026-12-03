@@ -882,7 +882,7 @@ fn validate_commit(root: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_ancestor(root: &Path, base: &str, commit: &str) -> Result<bool> {
+pub(crate) fn is_ancestor(root: &Path, base: &str, commit: &str) -> Result<bool> {
     Ok(Command::new("git")
         .arg("-C")
         .arg(root)

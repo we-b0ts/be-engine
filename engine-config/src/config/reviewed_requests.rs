@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use traffic_contract::rule::{FieldContract, IdentityFormat};
+use traffic_protocol_mysql::{sql, value_template};
 use traffic_protocol_redis::recorded::RecordedCapture;
 
 use super::REVIEWED_POLICY_PATH;
@@ -19,6 +20,10 @@ pub enum RequestPolicy {
         when: BTreeMap<String, Value>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         fields: BTreeMap<String, FieldContract>,
+    },
+    MysqlQuery {
+        database: String,
+        sql: String,
     },
 }
 
@@ -59,19 +64,23 @@ pub fn decode(bytes: &[u8]) -> Result<RequestPolicies> {
 
 pub fn validate(policies: &RequestPolicies) -> Result<()> {
     ensure!(policies.len() <= 1024, "too many reviewed request policies");
-    for (
-        id,
-        RequestPolicy::RedisPublish {
+    for (id, policy) in policies {
+        ensure!(valid_label(id), "invalid reviewed request policy ID");
+        let RequestPolicy::RedisPublish {
             channel,
             when,
             fields,
-        },
-    ) in policies
-    {
-        ensure!(
-            valid_label(id) && valid_label(channel),
-            "invalid reviewed request policy ID or channel"
-        );
+        } = policy
+        else {
+            if let RequestPolicy::MysqlQuery { database, sql } = policy {
+                ensure!(valid_label(database), "invalid reviewed MySQL database");
+                value_template::validate_selector(sql, &[], &[], None).with_context(|| {
+                    format!("invalid SQL selector in reviewed request policy {id}")
+                })?;
+            }
+            continue;
+        };
+        ensure!(valid_label(channel), "invalid reviewed Redis channel");
         ensure!(
             (1..=32).contains(&when.len()),
             "reviewed request policy {id} requires 1..32 message selectors"
@@ -132,18 +141,53 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
 
 impl RequestPolicy {
     pub fn matches_publish(&self, channel: &[u8], message: &Value) -> bool {
-        let Self::RedisPublish {
-            channel: expected,
-            when,
-            ..
-        } = self;
-        expected.as_bytes() == channel
-            && when
+        matches!(self, Self::RedisPublish { channel: expected, when, .. }
+            if expected.as_bytes() == channel && when
                 .iter()
-                .all(|(pointer, value)| message.pointer(pointer) == Some(value))
+                .all(|(pointer, value)| message.pointer(pointer) == Some(value)))
+    }
+
+    pub fn matches_mysql_query(&self, database: Option<&str>, statement: &str) -> bool {
+        let Self::MysqlQuery {
+            database: expected,
+            sql: template,
+        } = self
+        else {
+            return false;
+        };
+        if database != Some(expected.as_str()) {
+            return false;
+        }
+        sql::tokens_shared(template)
+            .zip(sql::bounds::statement_shared(statement))
+            .is_some_and(|(template, statement)| {
+                template.len() == statement.len()
+                    && template
+                        .iter()
+                        .zip(statement.iter())
+                        .all(|(expected, actual)| {
+                            if *expected == sql::Token::Placeholder {
+                                actual.is_value()
+                            } else {
+                                expected == actual
+                            }
+                        })
+            })
     }
 
     pub fn validate_example(&self, recorded: &Value) -> Result<()> {
+        let Self::RedisPublish { fields, .. } = self else {
+            ensure!(
+                recorded["event_type"] == "mysql_exchange"
+                    && recorded["command"] == "COM_QUERY"
+                    && recorded["params"].is_null()
+                    && recorded["sql"].as_str().is_some_and(|statement| {
+                        self.matches_mysql_query(recorded["database"].as_str(), statement)
+                    }),
+                "reviewed MySQL query policy does not select the recorded text query"
+            );
+            return Ok(());
+        };
         ensure!(
             recorded["event_type"] == "redis_exchange" && recorded["command"] == "PUBLISH",
             "reviewed Redis PUBLISH policy requires a recorded PUBLISH request"
@@ -156,7 +200,6 @@ impl RequestPolicy {
             self.matches_publish(&channel.decode()?, &message),
             "reviewed request policy does not select the recorded example"
         );
-        let Self::RedisPublish { fields, .. } = self;
         for pointer in fields.keys() {
             ensure!(
                 message
