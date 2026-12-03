@@ -51,6 +51,13 @@ impl ReviewedPolicy {
 }
 
 impl Timers {
+    pub(super) fn has_reviewed_delay(&self, site: &str) -> bool {
+        self.plan
+            .reviewed_policy
+            .as_ref()
+            .is_some_and(|policy| policy.sites.contains_key(site))
+    }
+
     pub(super) fn allows_stall_wake(&self, site: &str) -> bool {
         self.plan
             .reviewed_policy

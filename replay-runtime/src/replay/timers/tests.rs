@@ -722,6 +722,45 @@ async fn socket_only_session_releases_planned_source_time_and_reports_the_real_w
 }
 
 #[tokio::test]
+async fn zero_duration_can_wait_at_a_planned_boundary_without_learning_unplanned_wakes() {
+    let mut fixture = Fixture::for_session(
+        vec![serde_json::json!({
+            "site": "planned", "stream": "sse", "occurrence": 1, "consumed_through": 0,
+            "before_request": 20
+        })],
+        &[
+            (10, 0, EventKind::SessionSourceStart),
+            (20, 20, EventKind::Request),
+            (30, 20, EventKind::ResponseEnd),
+        ],
+    )
+    .await;
+    fixture.register_delay("unplanned", 0, Some(0)).await;
+    assert_eq!(fixture.outcome().await, Outcome::WallClock);
+    let _old = fixture.replace_client().await;
+    fixture.register_delay("planned", 0, Some(0)).await;
+    fixture.sequence.commit_driver(10).unwrap();
+    assert_eq!(fixture.outcome().await, Outcome::Wake);
+    assert!(fixture.sequence.event_is_gated(20));
+    write_frame(fixture.client.get_mut(), &Completion::End)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .session_events
+            .as_ref()
+            .unwrap()
+            .timer_wakes
+            .near(fixture.sequence.expected().unwrap(), None)
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn stop_releases_pending_wait_and_new_shutdown_wait_uses_wall_clock() {
     let mut fixture = Fixture::for_session(
         vec![serde_json::json!({

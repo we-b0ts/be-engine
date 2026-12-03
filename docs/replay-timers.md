@@ -144,6 +144,11 @@ cancellation, with offsets from Case activation. Losing the timer socket or the
 active Case invalidates the wait. A planned request stays gated if its wait was
 cancelled before completing.
 
+A zero-duration SDK wait can act as a recording-specific checkpoint. A
+`before_request` entry wakes the selected stream when that recorded request is
+due. With an unplanned zero-duration wait and no reviewed delay or saved wake
+window, the SDK can proceed immediately.
+
 ## Verify a cancelled Session wait
 
 Use `cancel_before_event` with the Source sequence of the completed primary

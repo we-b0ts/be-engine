@@ -186,6 +186,9 @@ async fn serve_wait<P: ReplayProtocolSet>(
         let optimistic = if lease.is_none()
             && learned.is_none()
             && let (Some(delay), Some(seq)) = (request.delay_micros, sequence)
+            && (delay != 0
+                || cached_window.is_some()
+                || state.timers.has_reviewed_delay(&request.site))
         {
             seq.register_source_timer(
                 state.timers.allows_stall_wake(&request.site),
