@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const MAX_CASE_ENTITIES: usize = 4096;
+pub const MAX_CASE_ENTITIES: usize = 4096;
 const MAX_RUN_ENTITIES: usize = 32768;
 const MAX_SESSION_ENTITIES: usize = 262_144;
-const MAX_CASE_POSITIONS: usize = 65_536;
+pub const MAX_CASE_POSITIONS: usize = 65_536;
 const MAX_RUN_POSITIONS: usize = 1_048_576;
 const SESSION_ENTITIES_PER_DEPENDENCY: usize = 8;
-const MAX_PROPOSAL_PAIRS: usize = 20_480;
+const MAX_PROPOSAL_PAIRS: usize = MAX_CASE_ENTITIES + MAX_CASE_POSITIONS;
 const MAX_PROPOSAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CASE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;

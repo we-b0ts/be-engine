@@ -665,6 +665,7 @@ fn is_engine_failure(attempt: &E2eEventSessionResult) -> bool {
                     "recorded output sequence wait timed out"
                         | "policy inference exceeds its bounded Source inventory"
                         | "inferred value-field inventory exceeds its bound"
+                        | "response identity constraint bound exceeded"
                 )
                     // Older Session requests could also expire before their
                     // turn while Replay still owed an earlier event.

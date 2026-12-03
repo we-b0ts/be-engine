@@ -8,14 +8,12 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
 };
-
-const MAX_PAIRS: usize = 4096;
-const MAX_POSITIONS: usize = 16_384;
+use traffic_contract::identity::{MAX_CASE_ENTITIES, MAX_CASE_POSITIONS};
 
 pub fn validate_pair_count(pairs: &[IdentityPair]) -> Result<()> {
     let positions = pairs.iter().filter(|pair| pair.position.is_some()).count();
     ensure!(
-        positions <= MAX_POSITIONS && pairs.len() - positions <= MAX_PAIRS,
+        positions <= MAX_CASE_POSITIONS && pairs.len() - positions <= MAX_CASE_ENTITIES,
         "response identity constraint bound exceeded"
     );
     Ok(())
@@ -64,11 +62,12 @@ mod tests {
 
     #[test]
     fn maximum_identity_batch_fits_private_transport_budget() {
-        let pairs = (0..MAX_PAIRS)
+        let pairs = (0..MAX_CASE_ENTITIES)
             .map(|index| IdentityPair {
                 position: None,
                 source: serde_json::to_string(&format!("{index:0512x}")).unwrap(),
-                target: serde_json::to_string(&format!("{:0512x}", index + MAX_PAIRS)).unwrap(),
+                target: serde_json::to_string(&format!("{:0512x}", index + MAX_CASE_ENTITIES))
+                    .unwrap(),
             })
             .collect::<Vec<_>>();
         let payload = serde_json::to_vec(&serde_json::json!({
@@ -76,5 +75,25 @@ mod tests {
         }))
         .unwrap();
         assert!(payload.len() < MAX_CONTROL_BYTES);
+    }
+
+    #[test]
+    fn large_response_transports_and_prepares_every_positional_constraint() -> Result<()> {
+        use traffic_contract::identity::{IdentityDecision, IdentityScope};
+        let pairs: Vec<_> = (0..38_239)
+            .map(|index| IdentityPair {
+                source: format!("{index:064x}"),
+                target: format!("{index:064x}"),
+                position: Some(format!("{:064x}", index + 1)),
+            })
+            .collect();
+        validate_pair_count(&pairs)?;
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "command":"session_commit", "sequence":1, "identity_pairs":pairs,
+        }))?;
+        assert!(payload.len() < MAX_CONTROL_BYTES);
+        let decision = IdentityDecision::prepare_in_scope(IdentityScope::Session, pairs)?;
+        assert!(!decision.is_empty());
+        Ok(())
     }
 }
