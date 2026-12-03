@@ -54,6 +54,14 @@ impl ProtocolMessage for RequestMessage {
         self.independent_read_keys()
     }
 
+    fn replay_has_correlated_callback(&self) -> bool {
+        let [channel, payload] = self.args.as_slice() else {
+            return false;
+        };
+        self.command == "PUBLISH"
+            && crate::socketio_rpc::request_payload(channel, payload).is_ok_and(|rpc| rpc.is_some())
+    }
+
     fn replay_read_witness_bytes(&self) -> Option<usize> {
         // Ignore writes and bound the work even for an unusually wide HMGET.
         self.independent_read_keys()?;

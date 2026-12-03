@@ -4,6 +4,7 @@ use crate::replay::admission::request::{DependencyRequestAdapter, execute};
 use tokio::time::Instant;
 use traffic_engine_replay::replay::native::request::{Request, RequestAdmission};
 use traffic_protocol::connection::RecordedInput;
+use traffic_protocol_redis::message::RequestMessage;
 
 async fn publishes() -> Result<(Fixture, Request, Request)> {
     publishes_with_gap(0, None).await
@@ -244,6 +245,75 @@ async fn a_verified_later_match_waits_for_the_head_past_five_milliseconds() -> R
     let matched = execute(state, &mut a, limit).await?;
     assert_eq!(matched.index, 1);
     assert_eq!(Instant::now() - start, Duration::from_millis(20));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_rpc_with_a_fresh_request_id_waits_for_the_closer_source_slot() -> Result<()> {
+    let fixture = Fixture::load(true).await?;
+    let source_host = Uuid::new_v4().simple().to_string();
+    let target_host = Uuid::new_v4().simple().to_string();
+    let payload = |host: &str, task: &str, callback: u64| {
+        json!({
+            "method": "emit", "event": "runtime:rpc", "host_id": host,
+            "binary": false, "namespace": "/local-executor", "room": "device",
+            "skip_sid": null, "callback": ["device", "/local-executor", callback],
+            "data": [{
+                "method": "tasks.read",
+                "request_id": Uuid::new_v4().simple().to_string(),
+                "payload": {"taskId": task, "workspacePath": format!("/work/{task}")}
+            }]
+        })
+        .to_string()
+    };
+    fixture
+        .install_schedule(
+            vec![
+                exchange(
+                    Uuid::new_v4(),
+                    "PUBLISH",
+                    &["events", &payload(&source_host, "a", 1)],
+                    b":1\r\n",
+                    "integer",
+                ),
+                exchange(
+                    Uuid::new_v4(),
+                    "PUBLISH",
+                    &["events", &payload(&source_host, "b", 2)],
+                    b":2\r\n",
+                    "integer",
+                ),
+            ],
+            |mut events| {
+                for event in &mut events[3..] {
+                    event.source.offset_micros += 10_000;
+                }
+                events
+            },
+        )
+        .await?;
+    let mut head = recorded_request(&fixture, 1).await;
+    let mut later = recorded_request(&fixture, 4).await;
+    let message = |task, callback| {
+        std::sync::Arc::new(RequestMessage {
+            command: "PUBLISH".into(),
+            args: vec![
+                "events".into(),
+                payload(&target_host, task, callback).into(),
+            ],
+            resp_version: 2,
+            database: 0,
+            username: None,
+        })
+    };
+    head.message = message("a", 2);
+    later.message = message("b", 1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let state = &fixture.runtime.state;
+    let mut parked = Box::pin(execute(state, &mut later, deadline));
+    assert!(futures_util::poll!(&mut parked).is_pending());
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 1);
+    assert_eq!(execute(state, &mut head, deadline).await?.index, 1);
     Ok(())
 }
 
