@@ -44,7 +44,9 @@ pub(super) fn attempt_action(
     if matches!(state, Failed | Passed)
         && let Some(attempt) = attempt
         && let Some(review) = &round.workflow.timer_review
-        && round.workflow.timer_retry_covers_batch(attempt, mismatch)
+        && round
+            .workflow
+            .frontier_retry_covers_batch(attempt, mismatch)
         && review.accepted_corrections(&repo.root, &round.recording_id, attempt)?
     {
         let output = if let Some(candidate) = round.workflow.candidate_commit(attempt)
@@ -88,7 +90,9 @@ pub(super) fn attempt_action(
     let timer_retry = if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
         && !matches!(window_retry, Some((_, None)))
         && round.workflow.reported_frontier_gap(failed, seq)
-        && round.workflow.timer_retry_covers_batch(failed, Some(seq))
+        && round
+            .workflow
+            .frontier_retry_covers_batch(failed, Some(seq))
         && let Some(commit) = failed.target_commit.as_deref()
         && timer_plan_changed(repo, round, failed)?
         && execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
@@ -173,6 +177,35 @@ pub(super) fn attempt_action(
             round.ungrouped_apis(),
         );
         return Ok(delegated_action(round, task, state_label));
+    }
+    if let Some(previous) = attempt
+        && previous.engine_revision.as_deref() == Some(build_info::ENGINE_FINGERPRINT)
+        && (state == Passed
+            || state == Failed
+                && mismatch.is_some_and(|seq| round.workflow.reported_frontier_gap(previous, seq)))
+        && !round.workflow.has_candidate(previous)
+        && !round.workflow.policy_repairs_pending()
+        && round
+            .workflow
+            .frontier_retry_covers_batch(previous, mismatch)
+        && round.workflow.can_retry_request_policy(
+            &repo.root,
+            &previous.recording_root,
+            &previous.identity(),
+            &repo.head,
+            mismatch,
+        )?
+    {
+        let action = json!({
+            "kind":"advance_required", "command":["run"],
+            "summary":"Verify the committed request matching policy in Replay.",
+            "details":{"reason":"reviewed_request_policy_changed","target_commit":repo.head}
+        });
+        return Ok(AttemptAction {
+            state: state_label,
+            output: round.workflow.prioritize_worker_action(action, state),
+            task: None,
+        });
     }
     let action = match (state, attempt) {
         (NotStarted, _) => round

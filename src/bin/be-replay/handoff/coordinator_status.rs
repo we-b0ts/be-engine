@@ -59,7 +59,7 @@ impl Workflow {
     ) -> Value {
         if matches!(
             action["details"]["reason"].as_str(),
-            Some("engine_changed" | "timer_plan_changed")
+            Some("engine_changed" | "timer_plan_changed" | "reviewed_request_policy_changed")
         ) && self.groups.needs_api_dispatch()
         {
             action = self

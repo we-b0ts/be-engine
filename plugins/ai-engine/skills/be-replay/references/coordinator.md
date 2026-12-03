@@ -35,7 +35,10 @@ Replay progress alone leaves the cursor unchanged.
 - For `advance_required`, run Replay on the canonical Target. An
   `engine_changed` reason authorizes one retry on the eligible engine
   revision. If `pending_engine_gaps` is positive, follow the retry while
-  retaining the reported gaps for the new attempt to verify. The default `run` returns a JSON start receipt pointing to `status`.
+  retaining the reported gaps for the new attempt to verify. A
+  `reviewed_request_policy_changed` reason verifies a committed request
+  contract against the reviewed Source sample. The default `run` returns
+  a JSON start receipt pointing to `status`.
 - The first `complete` on the candidate starts
   [pre-final validation and Replay](#pre-final-validation-and-replay).
 

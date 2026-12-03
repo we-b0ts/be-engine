@@ -33,7 +33,7 @@ fn an_early_failure_on_the_installed_engine_can_carry_a_later_old_gap() -> Resul
     workflow.reuse_window(&base, attempt_uuid(&failed)?, 11, None)?;
     workflow.set_owner(owner(11, "startup", "startup"), &base)?;
     assert!(!workflow.window_ready_for_candidate(&failed));
-    assert!(workflow.timer_retry_covers_batch(&failed, Some(11)));
+    assert!(workflow.frontier_retry_covers_batch(&failed, Some(11)));
 
     let repaired = commit(root, "repair event 11");
     workflow.report(

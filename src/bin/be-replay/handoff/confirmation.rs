@@ -248,7 +248,7 @@ impl Workflow {
             .is_some_and(|pending| pending.is_empty())
     }
 
-    pub fn timer_retry_covers_batch(
+    pub fn frontier_retry_covers_batch(
         &self,
         attempt: &E2eEventSessionResult,
         frontier: Option<u64>,

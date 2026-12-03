@@ -620,9 +620,15 @@ fn update_round(
         E2eEventSessionState::Failed | E2eEventSessionState::Passed
     ) && let Some(attempt) = &current.attempt
     {
-        round
-            .workflow
-            .check_policy_findings(&repo.root, &repo.head, attempt)?
+        round.workflow.check_policy_findings(
+            &repo.root,
+            &repo.head,
+            attempt,
+            current
+                .previous_replay_attempt
+                .as_ref()
+                .or(current.previous_attempt.as_ref()),
+        )?
     } else {
         false
     };

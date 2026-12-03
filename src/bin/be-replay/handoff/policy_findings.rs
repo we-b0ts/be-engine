@@ -11,11 +11,14 @@ use serde_json::{Value, json};
 use traffic_e2e::{
     E2eEventSessionResult, build_info,
     config::{api_catalog, reviewed_requests},
+    e2e_run::E2eEventSessionIdentity,
     replay::report::writer::{policy_inference_path, policy_inference_preview_path},
 };
 
 use super::{Fix, Ownership, WorkItem, Workflow, is_ancestor, validate_scope};
 use crate::event_session::{policy_review::ReviewTrace, timer_review::FROZEN};
+
+mod request_retry;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -133,12 +136,7 @@ impl PolicyFinding {
         base: &str,
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
-        if attempt.target_commit.as_deref() != Some(base)
-            || !matches!(self.disposition, PolicyDisposition::EngineGap { .. })
-            || !self.strategy["location"]
-                .as_str()
-                .is_some_and(|loc| loc.starts_with("/literals/"))
-        {
+        if attempt.target_commit.as_deref() != Some(base) || !self.is_mysql_request_gap() {
             return Ok(false);
         }
         let policies = reviewed_requests::load(root)?;
@@ -153,6 +151,13 @@ impl PolicyFinding {
             matches!(policy, reviewed_requests::RequestPolicy::MysqlQuery { .. })
                 && policy.validate_example(&request).is_ok()
         }))
+    }
+
+    fn is_mysql_request_gap(&self) -> bool {
+        matches!(self.disposition, PolicyDisposition::EngineGap { .. })
+            && self.strategy["location"]
+                .as_str()
+                .is_some_and(|location| location.starts_with("/literals/"))
     }
 
     fn covered_by(&self, fix: &Fix) -> bool {
@@ -357,6 +362,7 @@ impl Workflow {
         root: &Path,
         base: &str,
         attempt: &E2eEventSessionResult,
+        previous: Option<&E2eEventSessionIdentity>,
     ) -> Result<bool> {
         if !self.policy_findings_need_check(attempt) {
             return Ok(false);
@@ -376,6 +382,14 @@ impl Workflow {
             .map(ReviewTrace::observations)
             .transpose()?
             .unwrap_or_default();
+        let corrected = if attempt.target_commit.as_deref() == Some(base)
+            && attempt.target_inputs.is_some()
+            && let Some(previous) = previous
+        {
+            self.changed_request_policy_findings(root, &attempt.recording_root, previous, base)?
+        } else {
+            BTreeSet::new()
+        };
         let mut verified = Vec::new();
         let mut reopen = Vec::new();
         let mut candidates = BTreeMap::new();
@@ -403,9 +417,10 @@ impl Workflow {
                 }
                 PolicyDisposition::EngineGap { .. } => {
                     finding.implementer_checked
-                        && attempt.engine_revision.as_ref().is_some_and(|revision| {
-                            Some(revision) != finding.engine_revision.as_ref()
-                        })
+                        && (corrected.contains(id)
+                            || attempt.engine_revision.as_ref().is_some_and(|revision| {
+                                Some(revision) != finding.engine_revision.as_ref()
+                            }))
                 }
             };
             let timer = finding.is_timer();
@@ -433,7 +448,8 @@ impl Workflow {
                 && reached
                 && complete_evidence
                 && sample.is_some_and(|seq| seq != finding.seq)
-                && finding.verified_by_reviewed_mysql_request(root, base, attempt)?
+                && (corrected.contains(id)
+                    || finding.verified_by_reviewed_mysql_request(root, base, attempt)?)
             {
                 verified.push(id.clone());
                 continue;
@@ -453,6 +469,11 @@ impl Workflow {
             } else if reached && changed && complete_evidence {
                 verified.push(id.clone());
             }
+        }
+        if !corrected.is_empty()
+            && let (Some(previous), Some(through)) = (previous, attempt.events.last_sequence)
+        {
+            self.verify_request_policy_frontier(previous, through, &verified, &corrected);
         }
         for id in verified {
             self.policy_findings.open.remove(&id);
@@ -566,9 +587,11 @@ impl Workflow {
     }
 
     pub fn policy_engine_revision_blocker(&self) -> Option<Value> {
-        let finding = self.policy_findings.open.values().find(|finding| {
-            finding.engine_revision.as_deref() == Some(build_info::ENGINE_FINGERPRINT)
-        })?;
+        let finding = self
+            .policy_findings
+            .open
+            .values()
+            .find(|finding| finding.needs_engine_update())?;
         Some(json!({
             "kind": "engine_update_required",
             "summary": "Resolve the reviewed engine gap and install the updated Replay engine.",

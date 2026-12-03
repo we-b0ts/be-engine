@@ -229,7 +229,7 @@ fn missing_timer_registration_enters_target_repair_and_requires_a_verified_candi
     assert!(
         round
             .workflow
-            .check_policy_findings(&repo.root, &repo.head, &next)?
+            .check_policy_findings(&repo.root, &repo.head, &next, None)?
     );
     assert!(round.workflow.policy_repairs_pending());
 
@@ -239,7 +239,7 @@ fn missing_timer_registration_enters_target_repair_and_requires_a_verified_candi
     assert!(
         round
             .workflow
-            .check_policy_findings(&repo.root, &repo.head, &next)?
+            .check_policy_findings(&repo.root, &repo.head, &next, None)?
     );
     assert!(!round.workflow.has_policy_findings());
     Ok(())
