@@ -93,6 +93,11 @@ The engine compares the remaining fields exactly before claiming a request.
 The reviewed policy applies to the same request across recordings.
 [Receipt fields](../../../../../docs/session-regression.md#reviewed-request-matching)
 
+For an outgoing HTTP query parameter that selects a business result, compare
+the recorded and live requests at that parameter and check which response each
+request received. Use an `http_query` policy in the same receipt to keep the
+named parameters exact for the selected host, port, method, and path.
+
 Batch sequences that share the same implementation, input/output shape,
 and outcome in one sequence file. Include every sequence the result covers.
 [Implementation delivery](api-implementer-delivery.md) · [Rule diagnosis](api-implementer-rule-diagnosis.md)

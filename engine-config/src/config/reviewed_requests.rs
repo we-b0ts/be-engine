@@ -10,6 +10,9 @@ use traffic_protocol_redis::recorded::RecordedCapture;
 
 use super::REVIEWED_POLICY_PATH;
 
+mod http_query;
+pub use http_query::HttpQueryPolicy;
+
 pub type RequestPolicies = BTreeMap<String, RequestPolicy>;
 
 /// Exact fields use the recorded presence. Mapping contracts require a value.
@@ -41,6 +44,7 @@ pub enum RequestPolicy {
         database: String,
         sql: String,
     },
+    HttpQuery(HttpQueryPolicy),
 }
 
 #[derive(Deserialize)]
@@ -82,19 +86,25 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
     ensure!(policies.len() <= 1024, "too many reviewed request policies");
     for (id, policy) in policies {
         ensure!(valid_label(id), "invalid reviewed request policy ID");
-        let RequestPolicy::RedisPublish {
-            channel,
-            when,
-            fields,
-        } = policy
-        else {
-            if let RequestPolicy::MysqlQuery { database, sql } = policy {
+        let (channel, when, fields) = match policy {
+            RequestPolicy::RedisPublish {
+                channel,
+                when,
+                fields,
+            } => (channel, when, fields),
+            RequestPolicy::MysqlQuery { database, sql } => {
                 ensure!(valid_label(database), "invalid reviewed MySQL database");
                 value_template::validate_selector(sql, &[], &[], None).with_context(|| {
                     format!("invalid SQL selector in reviewed request policy {id}")
                 })?;
+                continue;
             }
-            continue;
+            RequestPolicy::HttpQuery(query) => {
+                query
+                    .validate()
+                    .with_context(|| format!("reviewed request policy {id}"))?;
+                continue;
+            }
         };
         ensure!(valid_label(channel), "invalid reviewed Redis channel");
         ensure!(
@@ -192,17 +202,21 @@ impl RequestPolicy {
     }
 
     pub fn validate_example(&self, recorded: &Value) -> Result<()> {
-        let Self::RedisPublish { fields, .. } = self else {
-            ensure!(
-                recorded["event_type"] == "mysql_exchange"
-                    && recorded["command"] == "COM_QUERY"
-                    && recorded["params"].is_null()
-                    && recorded["sql"].as_str().is_some_and(|statement| {
-                        self.matches_mysql_query(recorded["database"].as_str(), statement)
-                    }),
-                "reviewed MySQL query policy does not select the recorded text query"
-            );
-            return Ok(());
+        let fields = match self {
+            Self::RedisPublish { fields, .. } => fields,
+            Self::MysqlQuery { .. } => {
+                ensure!(
+                    recorded["event_type"] == "mysql_exchange"
+                        && recorded["command"] == "COM_QUERY"
+                        && recorded["params"].is_null()
+                        && recorded["sql"].as_str().is_some_and(|statement| {
+                            self.matches_mysql_query(recorded["database"].as_str(), statement)
+                        }),
+                    "reviewed MySQL query policy does not select the recorded text query"
+                );
+                return Ok(());
+            }
+            Self::HttpQuery(query) => return query.validate_example(recorded),
         };
         ensure!(
             recorded["event_type"] == "redis_exchange" && recorded["command"] == "PUBLISH",

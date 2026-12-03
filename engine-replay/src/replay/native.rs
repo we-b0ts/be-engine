@@ -518,6 +518,9 @@ impl Inventory {
             Some(bindings) => (bindings, None, false),
             None => {
                 let mut bindings = rules.request;
+                if managed_http_request {
+                    bindings.extend(contracts.reviewed_http_query_bindings(exchange)?);
+                }
                 if let Some(request) = exchange.request() {
                     bindings.extend(contracts.additional_request_bindings(request)?);
                     bindings.extend(http_request_time::binding(request, clocks, &bindings)?);

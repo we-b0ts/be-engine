@@ -40,13 +40,32 @@ impl Fixture {
     }
 
     async fn with_exchange(exchange: Value, use_policy: bool) -> Result<Self> {
+        Self::with_exchanges(vec![exchange], use_policy, None).await
+    }
+
+    async fn with_exchanges(
+        exchanges: Vec<Value>,
+        use_policy: bool,
+        reviewed: Option<&str>,
+    ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
         let case = root.join("case");
         std::fs::create_dir(&case)?;
         std::fs::write(case.join("dependencies.jsonl"), "")?;
         write_test_recording_network_manifest(root);
-        let policy_path = use_policy.then(|| root.join("policy.yaml"));
+        let policy_path = if let Some(reviewed) = reviewed {
+            let project = root.join(".traffic-e2e");
+            std::fs::create_dir(&project)?;
+            std::fs::write(
+                project.join("project.yaml"),
+                "project:\n  policy: .traffic-e2e/policy.yaml\n",
+            )?;
+            std::fs::write(project.join("policy-reviewed.yaml"), reviewed)?;
+            Some(project.join("policy.yaml"))
+        } else {
+            use_policy.then(|| root.join("policy.yaml"))
+        };
         if let Some(path) = &policy_path {
             std::fs::write(path, "format: traffic-policy/v3\n")?;
             std::fs::write(
@@ -87,18 +106,19 @@ impl Fixture {
         )
         .await?;
         let sequence = SEQUENCE;
+        let requests = (0..exchanges.len()).map(|index| sequence + 2 * index as u64);
         let timeline = SequenceRuntime::with_session_timing(
-            SequencePlan::compile(
+            SequencePlan::compile(requests.clone().flat_map(|sequence| {
                 [EventKind::Request, EventKind::ResponseEnd]
                     .into_iter()
                     .enumerate()
-                    .map(|(index, kind)| SourceEvent {
+                    .map(move |(index, kind)| SourceEvent {
                         sequence: sequence + index as u64,
                         dependency_sequence: sequence,
                         offset_micros: 0,
                         kind,
-                    }),
-            )?,
+                    })
+            }))?,
             Some(Duration::ZERO),
             [],
         );
@@ -112,22 +132,24 @@ impl Fixture {
             state
                 .native
                 .configure_event_session_request_projection(Some(projection));
-            state.native.register(
-                &exchange,
-                ReplaySource::Startup,
-                None,
-                0,
-                &mut Default::default(),
-                &PlainHeaders,
-            )?;
-            state.native.configure_session_identities(1)?;
+            for exchange in &exchanges {
+                state.native.register(
+                    exchange,
+                    ReplaySource::Startup,
+                    None,
+                    0,
+                    &mut Default::default(),
+                    &PlainHeaders,
+                )?;
+            }
+            state.native.configure_session_identities(exchanges.len())?;
             state.native.core.seal();
             state
                 .native
                 .core
                 .lifecycle
                 .sequence
-                .attach_run(SequenceBinding::new(timeline, [(0, sequence)].into_iter()));
+                .attach_run(SequenceBinding::new(timeline, requests.enumerate()));
             state.session_events = Some(session);
         }
         Ok(Self {
@@ -391,6 +413,61 @@ async fn managed_http_uri_fallback_keeps_the_request_endpoint_and_method() -> Re
                 .is_empty()
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviewed_http_query_rejects_a_different_business_filter() -> Result<()> {
+    let reviewed = r#"
+version: 2
+request_matching:
+  issue-labels:
+    kind: http_query
+    host: api.test
+    port: 80
+    method: GET
+    path: /projects/*/issues
+    exact_query: [labels]
+"#;
+    let source_uri = "/projects/group%2Fproject/issues?labels=completed&page=1";
+    let source = http_exchange(SEQUENCE, source_uri, None);
+    let inbox_uri = "/projects/group%2Fproject/issues?labels=inbox&page=1";
+    let mut inbox = http_exchange(SEQUENCE + 2, inbox_uri, None);
+    inbox["response_body"] = json!(capture_body(b"inbox body", usize::MAX));
+    let rules = traffic_engine_config::config::reviewed_requests::decode(reviewed.as_bytes())?;
+    rules["issue-labels"].validate_example(&source)?;
+    let fixture = Fixture::with_exchanges(vec![source, inbox], true, Some(reviewed)).await?;
+    let (mut early, early_task) = fixture.connect("api.test").await?;
+    early
+        .write_all(format!("GET {inbox_uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: private-source\r\n\r\n").as_bytes())
+        .await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), early.read_u8())
+            .await
+            .is_err(),
+        "the early inbox request must wait for its own Source exchange"
+    );
+    let (delivered, served) = fixture
+        .request(
+            "api.test",
+            "GET",
+            "/projects/group%2Fproject/issues?page=1&labels=completed",
+            "private-source",
+            None,
+        )
+        .await?;
+    served?;
+    assert!(delivered.ends_with("recorded body"));
+    let mut early_response = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        early.read_to_string(&mut early_response),
+    )
+    .await??;
+    early_task.await??;
+    assert!(early_response.ends_with("inbox body"));
+    let state = fixture.runtime.state.lock().await;
+    assert!(state.policy_inferences().is_empty());
     Ok(())
 }
 

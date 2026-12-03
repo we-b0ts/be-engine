@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, path::Path, process::Command};
 use anyhow::{Result, ensure};
 use traffic_e2e::{
     build_info,
-    config::reviewed_requests::{self, RequestPolicies, RequestPolicy},
+    config::reviewed_requests::{self, RequestPolicies},
     e2e_run::E2eEventSessionIdentity,
     execution_identity, session,
 };
@@ -58,7 +58,7 @@ impl Workflow {
                 .values()
                 .filter(|finding| {
                     finding.implementer_checked
-                        && finding.is_mysql_request_gap()
+                        && finding.is_reviewed_request_gap()
                         && finding.observation.as_ref().is_some_and(|observation| {
                             observation.attempt_id == previous.attempt_id
                         })
@@ -75,8 +75,8 @@ impl Workflow {
         let mut corrected = BTreeSet::new();
         for finding in findings {
             let request = session::dependency(recording, finding.seq)?;
-            if exact_mysql_selectors(&before, &request) == 0
-                && exact_mysql_selectors(&after, &request) == 1
+            if finding.exact_request_selectors(&before, &request) == 0
+                && finding.exact_request_selectors(&after, &request) == 1
             {
                 corrected.insert(finding.id.clone());
             }
@@ -125,16 +125,6 @@ impl Workflow {
                     .is_some_and(|gap| gap.group == owner.group)
             })
     }
-}
-
-fn exact_mysql_selectors(policies: &RequestPolicies, request: &serde_json::Value) -> usize {
-    policies
-        .values()
-        .filter(|policy| {
-            matches!(policy, RequestPolicy::MysqlQuery { .. })
-                && policy.validate_example(request).is_ok()
-        })
-        .count()
 }
 
 fn policies_at(root: &Path, commit: &str) -> Result<RequestPolicies> {

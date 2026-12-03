@@ -145,6 +145,12 @@ impl ValueRuleHost for RequestContracts {
             None => Ok(Vec::new()),
         }
     }
+    fn reviewed_http_query_bindings(
+        &self,
+        exchange: &traffic_protocol::connection::RecordedExchange,
+    ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
+        reviewed_requests::http_query_bindings(&self.reviewed_requests, exchange)
+    }
     fn response_time_bindings(
         &self,
         source: &dyn ProtocolMessage,

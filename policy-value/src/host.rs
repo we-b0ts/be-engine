@@ -89,6 +89,13 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     ) -> Result<Vec<RuleBinding>> {
         Ok(Vec::new())
     }
+    /// Add reviewed bindings selected using the recorded dependency endpoint.
+    fn reviewed_http_query_bindings(
+        &self,
+        _exchange: &traffic_protocol::connection::RecordedExchange,
+    ) -> Result<Vec<RuleBinding>> {
+        Ok(Vec::new())
+    }
     /// Physical response fields whose declared clock offsets govern live delivery.
     fn response_time_bindings(
         &self,

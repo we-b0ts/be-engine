@@ -136,34 +136,69 @@ impl PolicyFinding {
             && self.timer_plan_fix.is_none()
     }
 
-    fn verified_by_reviewed_mysql_request(
+    fn verified_by_reviewed_request(
         &self,
         root: &Path,
         base: &str,
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
-        if attempt.target_commit.as_deref() != Some(base) || !self.is_mysql_request_gap() {
+        if attempt.target_commit.as_deref() != Some(base) || !self.is_reviewed_request_gap() {
             return Ok(false);
         }
         let policies = reviewed_requests::load(root)?;
         if !policies
             .values()
-            .any(|policy| matches!(policy, reviewed_requests::RequestPolicy::MysqlQuery { .. }))
+            .any(|policy| self.request_policy_covers_location(policy))
         {
             return Ok(false);
         }
         let request = traffic_e2e::session::dependency(&attempt.recording_root, self.seq)?;
-        Ok(policies.values().any(|policy| {
-            matches!(policy, reviewed_requests::RequestPolicy::MysqlQuery { .. })
-                && policy.validate_example(&request).is_ok()
-        }))
+        Ok(self.exact_request_selectors(&policies, &request) == 1)
     }
 
-    fn is_mysql_request_gap(&self) -> bool {
+    fn is_reviewed_request_gap(&self) -> bool {
         matches!(self.disposition, PolicyDisposition::EngineGap { .. })
-            && self.strategy["location"]
-                .as_str()
-                .is_some_and(|location| location.starts_with("/literals/"))
+            && (self.is_mysql_request_location() || self.http_query_parameter().is_some())
+    }
+
+    fn is_mysql_request_location(&self) -> bool {
+        self.strategy["location"]
+            .as_str()
+            .is_some_and(|location| location.starts_with("/literals/"))
+    }
+
+    fn http_query_parameter(&self) -> Option<String> {
+        if self.strategy["codec"] != "http" || self.strategy["rule"] != "builtin.identity" {
+            return None;
+        }
+        let location = self.strategy["location"].as_str()?;
+        let (name, occurrence) = location.strip_prefix("/uri/query/")?.rsplit_once('/')?;
+        occurrence.parse::<usize>().ok()?;
+        Some(name.replace("~1", "/").replace("~0", "~"))
+    }
+
+    fn request_policy_covers_location(&self, policy: &reviewed_requests::RequestPolicy) -> bool {
+        match policy {
+            reviewed_requests::RequestPolicy::MysqlQuery { .. } => self.is_mysql_request_location(),
+            reviewed_requests::RequestPolicy::HttpQuery(query) => self
+                .http_query_parameter()
+                .is_some_and(|name| query.exact_query.contains(&name)),
+            reviewed_requests::RequestPolicy::RedisPublish { .. } => false,
+        }
+    }
+
+    fn exact_request_selectors(
+        &self,
+        policies: &reviewed_requests::RequestPolicies,
+        request: &Value,
+    ) -> usize {
+        policies
+            .values()
+            .filter(|policy| {
+                self.request_policy_covers_location(policy)
+                    && policy.validate_example(request).is_ok()
+            })
+            .count()
     }
 
     fn covered_by(&self, fix: &Fix) -> bool {
@@ -464,7 +499,7 @@ impl Workflow {
                 && complete_evidence
                 && sample.is_some_and(|seq| seq != finding.seq)
                 && (corrected.contains(id)
-                    || finding.verified_by_reviewed_mysql_request(root, base, attempt)?)
+                    || finding.verified_by_reviewed_request(root, base, attempt)?)
             {
                 verified.push(id.clone());
                 continue;

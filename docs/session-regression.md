@@ -192,8 +192,9 @@ and their connection order before changing the Target.
 
 ### Reviewed request matching
 
-An implementer can submit a reviewed Redis PUBLISH or MySQL text query with a
-`confirmed` receipt. The example sequence must be in the confirmation. The
+An implementer can submit a reviewed Redis PUBLISH, MySQL text query, or HTTP
+dependency query with a `confirmed` receipt. The example sequence must be in
+the confirmation. The
 engine checks the selector and typed field locations against Source and adds
 the contract to `request_matching` in `.traffic-e2e/policy-reviewed.yaml`.
 The receipt points back to `status`, which asks for the configuration commit
@@ -236,6 +237,13 @@ can reuse the same counter while each callback still reaches its own caller.
 Requests that do not match the Source head can wait within the existing
 Replay deadline. ID correspondences remain local to the Replay attempt.
 The separate timer review handles application waits and scheduling decisions.
+
+For an outgoing HTTP dependency, use `kind: http_query` with an exact
+`host`, `port`, `method`, a `path` selector, and `exact_query` listing
+the query names to compare literally. For example, a GitLab list policy can
+select `GET /api/v4/projects/*/issues` and set `exact_query: [labels]`.
+Each recorded occurrence of `labels` must match the corresponding live
+value. A request with another label waits for its own recorded exchange.
 
 For MySQL `COM_QUERY`, use `kind: mysql_query`, the recorded `database`, and
 a `sql` template. Write `?` at literal positions whose values vary across

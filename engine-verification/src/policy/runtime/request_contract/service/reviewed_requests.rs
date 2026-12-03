@@ -12,8 +12,50 @@ use traffic_engine_config::config::reviewed_requests::{
 };
 use traffic_policy_value::{RuleBinding, ValueRule};
 use traffic_protocol::{connection::RecordedExchange, message::ProtocolMessage};
+use traffic_protocol_http::message::RequestMessage as HttpRequest;
 use traffic_protocol_mysql::message::RequestMessage as MysqlRequest;
 use traffic_protocol_redis::message::RequestMessage;
+
+pub(super) fn http_query_bindings(
+    policies: &RequestPolicies,
+    exchange: &RecordedExchange,
+) -> Result<Vec<RuleBinding>> {
+    let Some(request) = exchange
+        .request()
+        .and_then(ProtocolMessage::as_any)
+        .and_then(|message| message.downcast_ref::<HttpRequest>())
+    else {
+        return Ok(Vec::new());
+    };
+    let mut bindings = Vec::new();
+    for (id, policy) in policies {
+        let RequestPolicy::HttpQuery(query) = policy else {
+            continue;
+        };
+        if !query.matches(&exchange.endpoint, &request.method, &request.uri) {
+            continue;
+        }
+        for name in &query.exact_query {
+            let selector = json!({"kind":"query_parameter","name":name});
+            ensure!(
+                !bindings
+                    .iter()
+                    .any(|binding: &RuleBinding| binding.selector == selector),
+                "overlapping reviewed HTTP query policies for {name} ({id})"
+            );
+            bindings.push(RuleBinding {
+                rule: Arc::new(ValueRule {
+                    id: format!("reviewed-request:{id}:{name}"),
+                    contract: FieldContract::Exact,
+                }),
+                selector,
+                codec: Codec::registered("string", Value::Null)?,
+                pointer: String::new(),
+            });
+        }
+    }
+    Ok(bindings)
+}
 
 pub(super) fn bindings(
     policies: &RequestPolicies,
