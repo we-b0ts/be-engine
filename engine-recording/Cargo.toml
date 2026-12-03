@@ -49,7 +49,6 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
 webpki-roots = { workspace = true }
-zip = { workspace = true, features = ["deflate"] }
 tempfile = { workspace = true, optional = true }
 
 

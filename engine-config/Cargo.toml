@@ -32,7 +32,6 @@ bytes = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, features = ["derive", "env"] }
 flate2 = { workspace = true }
-md-5 = { workspace = true }
 sha2 = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
 redis-protocol = { workspace = true, features = ["bytes"] }
@@ -40,14 +39,13 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
-toml = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
-zip = { workspace = true, features = ["deflate"] }
 tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
 traffic-engine-replay = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
+toml = { workspace = true }

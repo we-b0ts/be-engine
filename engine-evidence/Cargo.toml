@@ -39,7 +39,6 @@ tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
-zip = { workspace = true, features = ["deflate"] }
 tempfile = { workspace = true, optional = true }
 
 
