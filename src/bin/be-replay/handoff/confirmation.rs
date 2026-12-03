@@ -316,6 +316,7 @@ impl Workflow {
         &self,
         attempt: &traffic_e2e::E2eEventSessionResult,
         engine_revision: &str,
+        needs_frontier_evidence: bool,
     ) -> Option<usize> {
         let failure = self.failure.as_ref()?;
         if failure.attempt_id != attempt_uuid(attempt).ok()? || self.window_changes_ready() {
@@ -339,10 +340,17 @@ impl Workflow {
         };
         // A frontier gap can be replayed only once every other pending event
         // in the batch has an eligible gap of its own.
-        if !pending.iter().copied().all(has_older_gap) {
+        let evidence_only_frontier = needs_frontier_evidence
+            && pending.contains(&failure.seq)
+            && !has_older_gap(failure.seq);
+        if !pending
+            .iter()
+            .copied()
+            .all(|seq| has_older_gap(seq) || evidence_only_frontier && seq == failure.seq)
+        {
             return None;
         }
-        let count = pending.len()
+        let count = pending.len() - usize::from(evidence_only_frontier)
             + usize::from(!pending.contains(&failure.seq) && has_older_gap(failure.seq));
         Some(count)
     }

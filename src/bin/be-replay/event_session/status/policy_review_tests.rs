@@ -188,6 +188,38 @@ fn legacy_response_inference_limit_does_not_open_target_work() {
 }
 
 #[test]
+fn retry_for_legacy_response_evidence_waits_for_other_window_work() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut attempt) = fixture(target.path(), false);
+    attempt.events.failure = Some(json!({
+        "expected":{"sequence":10, "kind":"primary_response_end"},
+        "reason":"Target primary HTTP response differs (1 differences)",
+    }));
+    attempt.engine_revision = Some("older-engine".into());
+    let workflow = |required| {
+        serde_json::from_value(json!({
+            "failure":{"attempt_id":attempt.attempt_id,"seq":10},
+            "window":{"from_seq":9,"through_seq":20,"coverage":{"required":required}},
+            "owners":{"10":{"group":"startup","scope":"startup","seq":10}}
+        }))
+    };
+    round.workflow = workflow(json!([10, 11]))?;
+    let blocked = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_ne!(blocked.output["kind"], "advance_required");
+
+    round.workflow = workflow(json!([10]))?;
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+    assert_eq!(retry.output["details"]["pending_engine_gaps"], 0);
+
+    attempt.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    let blocked = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_ne!(blocked.output["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
 fn changed_timer_plan_retries_a_reported_gap_once_on_the_same_candidate() -> Result<()> {
     let target = tempfile::tempdir()?;
     let (mut repo, mut round, mut attempt) = fixture(target.path(), false);

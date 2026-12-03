@@ -68,11 +68,16 @@ pub(super) fn attempt_action(
             task: None,
         });
     }
+    let needs_frontier_evidence = attempt.is_some_and(|failed| {
+        failed.target_commit.as_deref() == Some(repo.head.as_str())
+            && legacy_response_without_evidence(failed)
+    });
     let window_retry = if let (Failed, Some(failed), Some(_)) = (state, attempt, mismatch)
-        && let Some(pending_gaps) = round
-            .workflow
-            .engine_retry_pending_gaps(failed, build_info::ENGINE_FINGERPRINT)
-    {
+        && let Some(pending_gaps) = round.workflow.engine_retry_pending_gaps(
+            failed,
+            build_info::ENGINE_FINGERPRINT,
+            needs_frontier_evidence,
+        ) {
         Some((
             pending_gaps,
             round.engine_retry_blocker(repo, failed, pending_gaps, setup_failure)?,
@@ -190,7 +195,13 @@ pub(super) fn attempt_action(
                 }
             } else if let Some(seq) = mismatch {
                 if let Some((pending_engine_gaps, None)) = window_retry {
-                    engine_retry_action(&repo.head, Some(pending_engine_gaps))
+                    let mut action = engine_retry_action(&repo.head, Some(pending_engine_gaps));
+                    if needs_frontier_evidence {
+                        action["summary"] = json!(
+                            "Replay this Target with the updated engine to obtain the response difference evidence."
+                        );
+                    }
+                    action
                 } else if let Some(seq) = timer_retry {
                     json!({
                         "kind":"advance_required", "command":["run"],
@@ -666,6 +677,17 @@ fn is_engine_failure(attempt: &E2eEventSessionResult) -> bool {
                     || (reason.starts_with("derived response violates its time contracts:")
                         && reason.contains("contract comparison limit exceeded"))
             })
+    })
+}
+
+fn legacy_response_without_evidence(attempt: &E2eEventSessionResult) -> bool {
+    attempt.events.failure.as_ref().is_some_and(|failure| {
+        failure["expected"]["kind"] == "primary_response_end"
+            && failure["reason"]
+                .as_str()
+                .and_then(|reason| reason.strip_prefix("Target primary HTTP response differs ("))
+                .and_then(|count| count.strip_suffix(" differences)"))
+                .is_some_and(|count| count.parse::<usize>().is_ok())
     })
 }
 

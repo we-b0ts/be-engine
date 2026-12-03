@@ -469,6 +469,7 @@ impl Workflow {
             if dismiss_gap {
                 self.groups.dismiss_gap(&owner.group, seq);
             }
+            self.groups.refresh_pending_evidence(&owner.group, seq);
             self.enqueue_owner(&owner, base);
             self.assign_linked(&owner, base);
         } else if let Some(owner) = owner

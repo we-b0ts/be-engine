@@ -252,11 +252,18 @@ impl Response {
                 &Default::default(),
             )?
         };
-        let differences = proof.differences.len();
-        ensure!(
-            proof.passed,
-            "Target primary HTTP response differs ({differences} differences)"
-        );
+        if let Some(first) = proof.differences.first()
+            && !proof.passed
+        {
+            let pointer: String = first.pointer.chars().take(256).collect();
+            anyhow::bail!(
+                "Target primary HTTP response differs ({} differences). First difference {:?} at {:?}.",
+                proof.differences.len(),
+                first.kind,
+                pointer,
+            );
+        }
+        ensure!(proof.passed, "Target primary HTTP response differs");
         Ok(ResponseValues {
             identities: proof.identity_pairs,
             inferences: proof.inferences,

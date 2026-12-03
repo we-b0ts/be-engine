@@ -419,6 +419,14 @@ impl Groups {
             .is_some_and(|work| work.items.iter().any(|item| item.sequences.contains(&seq)))
     }
 
+    pub(super) fn refresh_pending_evidence(&mut self, group: &str, seq: u64) {
+        if let Some(work) = self.work.get_mut(group)
+            && work.items.iter().any(|item| item.sequences.contains(&seq))
+        {
+            work.changed_assignment();
+        }
+    }
+
     pub(super) fn assignment_sequences(
         &self,
         id: Uuid,

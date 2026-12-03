@@ -96,7 +96,12 @@ async fn complete_primary_response_returns_validated_identity_pairs() -> Result<
             assert_eq!(pair.source == pair.target, source_id == expected_id);
             assert!(!pair.source.contains(source_id));
         } else {
-            assert!(verified.is_err());
+            let message = verified.err().unwrap().to_string();
+            assert!(
+                message.contains("ValueMismatch at \"/stable\""),
+                "{message}"
+            );
+            assert!(!message.contains(stable), "{message}");
         }
     }
     Ok(())

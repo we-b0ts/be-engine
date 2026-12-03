@@ -97,11 +97,11 @@ fn a_late_frontier_receipt_uses_the_attempt_engine_for_retry() -> Result<()> {
         attempt: None,
     })?;
     assert_eq!(
-        workflow.engine_retry_pending_gaps(&attempt, "already-installed"),
+        workflow.engine_retry_pending_gaps(&attempt, "already-installed", false),
         Some(1)
     );
     assert_eq!(
-        workflow.engine_retry_pending_gaps(&attempt, "failed-engine"),
+        workflow.engine_retry_pending_gaps(&attempt, "failed-engine", false),
         None
     );
     Ok(())
