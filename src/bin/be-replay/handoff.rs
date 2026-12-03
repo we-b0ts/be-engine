@@ -206,6 +206,13 @@ pub(super) enum Receipt {
         findings: BTreeSet<String>,
         checks: Vec<String>,
     },
+    TimerPlanFix {
+        group: String,
+        assignment_id: Uuid,
+        attempt_id: Uuid,
+        finding_id: String,
+        checks: Vec<String>,
+    },
     Review {
         group: String,
         assignment_id: Uuid,
@@ -651,6 +658,30 @@ impl Workflow {
                 checks,
             } => {
                 self.complete_policy_checks(&group, assignment_id, findings, &checks, seq)?;
+                Ok(Vec::new())
+            }
+            Receipt::TimerPlanFix {
+                group,
+                assignment_id,
+                attempt_id,
+                finding_id,
+                checks,
+            } => {
+                let attempt = attempt.context("report a timer plan fix for a finished Replay")?;
+                ensure!(
+                    self.failure_observed(attempt, seq.context("missing failed sequence")?)
+                        && attempt_uuid(attempt)? == attempt_id,
+                    "timer plan fix must belong to the current failed attempt"
+                );
+                validate_checks(&checks)?;
+                self.accept_timer_plan_fix(
+                    root,
+                    attempt,
+                    &group,
+                    assignment_id,
+                    &finding_id,
+                    checks,
+                )?;
                 Ok(Vec::new())
             }
             Receipt::Review {

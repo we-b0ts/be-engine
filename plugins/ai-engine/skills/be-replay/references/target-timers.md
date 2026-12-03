@@ -58,3 +58,9 @@ The engine saves approved corrections in the same recording directory as
 `reviewed.yaml`. They take precedence over inferred entries for the same wait.
 Both files stay local and out of Git. Submit recording-specific changes through
 the review command. The stable SDK call site remains usable across recordings.
+
+For an existing SDK checkpoint whose recording plan needs repair, update the
+recording's local plan and deliver a `timer_plan_fix` receipt to the
+coordinator. Provide the assignment, failed attempt, timer finding and your
+checks against the Source boundaries. Replay binds the receipt to the effective
+plan and verifies it on a fresh attempt. [Receipt fields](session-regression.md#recording-timer-plan-fix)

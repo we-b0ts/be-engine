@@ -483,6 +483,25 @@ findings. Submit `ownership` after the attempt finishes. A repair-only
 action uses `ownership_required` with a zero `pending_count`. These differences require
 Target repairs even when the attempt consumed every Source event.
 
+### Recording timer plan fix
+
+When the Target already registers the SDK checkpoint, a validated change to
+the recording's local timer plan can resolve its timer finding. The assigned
+implementer supplies the receipt and the coordinator runs `report --file`,
+then reads `status`. The engine freezes the effective plan identity and
+closes the finding after a fresh Replay reaches the affected sequence.
+
+```json
+{
+  "kind": "timer_plan_fix",
+  "group": "runtime-work",
+  "assignment_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "attempt_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "finding_id": "sha256:timer-finding-id-from-task",
+  "checks": ["Verified the Source primary request and first dependency anchor for the existing SDK checkpoint."]
+}
+```
+
 ### Lookahead ownership
 
 The Issue Analyst reads one representative sequence per outstanding exchange

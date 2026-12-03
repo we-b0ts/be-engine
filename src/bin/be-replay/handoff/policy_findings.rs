@@ -19,6 +19,8 @@ use super::{Fix, Ownership, WorkItem, Workflow, is_ancestor, validate_scope};
 use crate::event_session::{policy_review::ReviewTrace, timer_review::FROZEN};
 
 mod request_retry;
+mod timer_plan_fix;
+use timer_plan_fix::TimerPlanFix;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -48,6 +50,8 @@ pub(crate) struct PolicyFinding {
     implementer_checked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     candidate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timer_plan_fix: Option<TimerPlanFix>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engine_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,6 +115,7 @@ impl PolicyFinding {
             owner,
             implementer_checked: false,
             candidate: None,
+            timer_plan_fix: None,
             engine_revision: None,
             observation: None,
         })
@@ -128,6 +133,7 @@ impl PolicyFinding {
     fn is_pending_fix(&self) -> bool {
         matches!(self.disposition, PolicyDisposition::TargetDefect { .. })
             && self.candidate.is_none()
+            && self.timer_plan_fix.is_none()
     }
 
     fn verified_by_reviewed_mysql_request(
@@ -401,18 +407,22 @@ impl Workflow {
             let changed = match &finding.disposition {
                 PolicyDisposition::Approved { .. } => continue,
                 PolicyDisposition::TargetDefect { .. } => {
-                    match (&finding.candidate, &attempt.target_commit) {
-                        (Some(commit), Some(actual)) if commit == actual => true,
-                        (Some(commit), Some(actual)) => {
-                            if let Some(&contains) = candidates.get(commit) {
-                                contains
-                            } else {
-                                let contains = is_ancestor(root, commit, actual)?;
-                                candidates.insert(commit.clone(), contains);
-                                contains
+                    if let Some(fix) = &finding.timer_plan_fix {
+                        fix.exercised_by(attempt)
+                    } else {
+                        match (&finding.candidate, &attempt.target_commit) {
+                            (Some(commit), Some(actual)) if commit == actual => true,
+                            (Some(commit), Some(actual)) => {
+                                if let Some(&contains) = candidates.get(commit) {
+                                    contains
+                                } else {
+                                    let contains = is_ancestor(root, commit, actual)?;
+                                    candidates.insert(commit.clone(), contains);
+                                    contains
+                                }
                             }
+                            _ => false,
                         }
-                        _ => false,
                     }
                 }
                 PolicyDisposition::EngineGap { .. } => {
@@ -431,7 +441,12 @@ impl Workflow {
                     .failure
                     .as_ref()
                     .and_then(|failure| failure.pointer("/expected/sequence"))
-                    .and_then(Value::as_u64);
+                    .and_then(Value::as_u64)
+                    .or_else(|| {
+                        finding.timer_plan_fix.as_ref().and_then(|_| {
+                            attempt.events.expected.as_ref()?.get("sequence")?.as_u64()
+                        })
+                    });
                 (failed_at.filter(|seq| *seq == finding.seq), true)
             } else if let Some(trace) = &trace {
                 (
@@ -461,6 +476,7 @@ impl Workflow {
                         && let Some(owner) = &finding.owner
                     {
                         finding.candidate = None;
+                        finding.timer_plan_fix = None;
                         reopen.push(owner.clone());
                     } else {
                         finding.engine_revision.clone_from(&attempt.engine_revision);

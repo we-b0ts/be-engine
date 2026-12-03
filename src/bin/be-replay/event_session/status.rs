@@ -41,6 +41,32 @@ pub(super) fn attempt_action(
 
     let mut state_label = json!(state);
     let mismatch = attempt.and_then(mismatch_sequence);
+    if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
+        && let Some(fingerprint) = round.workflow.timer_plan_fix_fingerprint(failed, seq)
+        && round.workflow.frontier_retry_covers_batch(failed, mismatch)
+        && !round.workflow.policy_repairs_pending()
+    {
+        let output = if failed.target_commit.as_deref() != Some(repo.head.as_str())
+            || execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?
+                .as_deref()
+                != Some(fingerprint)
+        {
+            round.workflow.implementation_action()
+        } else if let Some(blocker) = round.workflow.policy_engine_revision_blocker() {
+            blocker
+        } else {
+            json!({
+                "kind":"advance_required", "command":["run"],
+                "summary":"Verify the implementer's recording timer plan repair in Replay.",
+                "details":{"reason":"timer_plan_changed","seq":seq,"target_commit":repo.head}
+            })
+        };
+        return Ok(AttemptAction {
+            state: state_label,
+            output: round.workflow.prioritize_worker_action(output, state),
+            task: None,
+        });
+    }
     if matches!(state, Failed | Passed)
         && let Some(attempt) = attempt
         && let Some(review) = &round.workflow.timer_review
