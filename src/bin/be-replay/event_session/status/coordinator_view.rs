@@ -1,0 +1,217 @@
+//! Coordinator status, bounded watches, and task-bound role inputs.
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+use traffic_e2e::{E2eEventSessionState, build_info, policy_evidence};
+use uuid::Uuid;
+
+use super::{
+    attempt_action, attempt_fields, configuration_action, entry_status, historical_status,
+    switch_action,
+};
+use crate::event_session::workflow::{
+    current_attempt, needs_round_sync, require_round, round_recording, sync_round,
+};
+use crate::{handoff::AssignmentDetail, print_json, round::Repository};
+
+pub(crate) fn watch_timeout(value: &str) -> Result<Duration, String> {
+    value
+        .strip_suffix('s')
+        .unwrap_or(value)
+        .parse::<u32>()
+        .map(|v| Duration::from_secs(v.into()))
+        .map_err(|_| "use a nonnegative number of seconds, such as 30s".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn show(
+    root: &Path,
+    id: Option<&str>,
+    key: Option<&str>,
+    attempt: Option<Uuid>,
+    full: bool,
+    pretty: bool,
+    after: Option<&str>,
+    wait: Duration,
+) -> Result<()> {
+    let start = tokio::time::Instant::now();
+    loop {
+        let mut view = match Repository::load(root) {
+            Ok(repo) if key.is_some() || attempt.is_some() => {
+                let location = if key.is_some() && id.is_some() {
+                    None
+                } else {
+                    repo.inspect_round_location(id)?
+                };
+                return print_json(
+                    &historical_status(&repo, location.as_ref(), id, key, attempt)?,
+                    pretty,
+                );
+            }
+            Ok(repo) => coordinator_snapshot(
+                &repo,
+                id,
+                if full {
+                    AssignmentDetail::Full
+                } else {
+                    AssignmentDetail::Summary
+                },
+            )?,
+            Err(error) => {
+                let Some(action) = configuration_action(root)? else {
+                    return Err(error);
+                };
+                entry_cursor(
+                    json!({"recording_id":id,"action":action,"state":null,"engine_revision":build_info::ENGINE_FINGERPRINT}),
+                )
+            }
+        };
+        if after.is_none() || after != view["action_cursor"].as_str() {
+            return print_json(&view, pretty);
+        }
+        let remaining = wait.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            view["action"] = Value::Null;
+            view["timed_out"] = json!(true);
+            return print_json(&view, pretty);
+        }
+        tokio::time::sleep(remaining.min(Duration::from_secs(1))).await;
+    }
+}
+
+fn entry_cursor(mut view: Value) -> Value {
+    view["action_cursor"] = json!(policy_evidence::digest(view.to_string().as_bytes()));
+    view
+}
+
+pub(crate) fn coordinator_snapshot(
+    repo: &Repository,
+    id: Option<&str>,
+    detail: AssignmentDetail,
+) -> Result<Value> {
+    // Entry and preview reads must not initialize round storage.
+    if !repo.has_round_snapshot()? {
+        return Ok(entry_cursor(entry_status(repo, id, false)?));
+    }
+    let lock = repo.lock_round_for_update()?;
+    let (location, switching) = repo.inspect_round(id)?;
+    let Some(mut round) = location else {
+        return Ok(entry_cursor(entry_status(repo, id, switching)?));
+    };
+    if switching {
+        return Ok(entry_cursor(
+            json!({"recording_id":round.recording_id,"branch":repo.branch,"action":switch_action(&round.recording_id)}),
+        ));
+    }
+    let recording = round_recording(repo, &round, id)?;
+    if round
+        .workflow
+        .timer_review
+        .as_ref()
+        .is_some_and(|review| review.publishing())
+    {
+        round = crate::event_session::timer_review::delivery::finish(repo, &lock, round)?;
+    }
+    let status = current_attempt(repo, &round, &recording)?;
+    let config = if status.state == E2eEventSessionState::Running {
+        None
+    } else {
+        configuration_action(&repo.root)?
+    };
+    if config.is_none() && needs_round_sync(&round, &status, &repo.head) {
+        round = sync_round(repo, &lock, round, &recording, &status)?;
+    }
+    let (state, raw) = if let Some(action) = config {
+        (json!(status.state), action)
+    } else {
+        let action = attempt_action(repo, &round, status.state, status.attempt.as_ref())?;
+        (action.state, action.output)
+    };
+    let action = round.workflow.coordinator_action(&raw);
+    let mut view = attempt_fields(&status, &recording.root);
+    let scope = format!("{}/{}", recording.id, round.run_key);
+    let changed = round.workflow.coordinator.publish(
+        &scope,
+        &action,
+        &view["session"]["attempt_id"],
+        &repo.head,
+    )?;
+    let cursor = round.workflow.coordinator.cursor(&scope);
+    view["branch"] = json!(round.branch);
+    view["recording_id"] = json!(recording.id);
+    view["state"] = state;
+    if detail == AssignmentDetail::Full {
+        view["action"] = raw;
+        round.workflow.attach_handoff(&mut view, detail);
+        let diagnostic = view["action"].take();
+        view["handoff"]["workflow_action"] = diagnostic;
+        view.as_object_mut().unwrap().remove("parallel_actions");
+    } else if let Some(failure) = view["failure"].as_object_mut() {
+        failure.retain(|key, _| matches!(key.as_str(), "seq" | "reason" | "origin"));
+    }
+    view["action_cursor"] = json!(cursor);
+    view["action"] = action;
+    if !view["action"]["next"]["receipt"].is_null() {
+        view["action"]["next"]["receipt"]["action_cursor"] = json!(cursor);
+    }
+    if changed {
+        repo.save_round(&lock, round)?;
+    }
+    Ok(view)
+}
+
+pub(crate) fn task_detail(
+    root: &Path,
+    id: Option<&str>,
+    task_id: &str,
+    pretty: bool,
+) -> Result<()> {
+    let repo = Repository::load(root)?;
+    let round = require_round(&repo)?;
+    let recording = round_recording(&repo, &round, id)?;
+    let status = current_attempt(&repo, &round, &recording)?;
+    let mut task = round.workflow.assignment_detail(task_id);
+    if task.is_none() {
+        let action = attempt_action(&repo, &round, status.state, status.attempt.as_ref())?;
+        let raw = if action.output["details"]["task"]["task_id"] == task_id {
+            action.output
+        } else {
+            let other = status
+                .attempt
+                .as_ref()
+                .and_then(|attempt| {
+                    round
+                        .workflow
+                        .lookahead_delivery_task(&round.run_key, &attempt.attempt_id)
+                })
+                .filter(|t| t.id() == task_id)
+                .context("unknown or stale task for this recording")?;
+            round.workflow.task_action(&other)
+        };
+        let mut detail = json!({"action":raw});
+        round
+            .workflow
+            .attach_handoff(&mut detail, AssignmentDetail::Full);
+        let mut data = detail["action"]["details"]["task"].take();
+        if data["requirement"] == "lookahead_ownership_required"
+            && let Some(disputes) = round.workflow.ownership_disputes()
+        {
+            data["ownership_disputes"] = disputes;
+        }
+        if data["requirement"] == "integration_required" {
+            for key in ["fixes", "rule_plans"] {
+                if let Some(value) = detail["handoff"].get(key) {
+                    data[key] = value.clone();
+                }
+            }
+        }
+        task = Some(data);
+    }
+    let task = task.context("unknown task")?;
+    let failure = status.attempt.as_ref().and_then(super::failure_view);
+    print_json(
+        &json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
+        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "failure":failure, "task":task}),
+        pretty,
+    )
+}

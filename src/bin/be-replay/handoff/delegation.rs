@@ -102,15 +102,23 @@ impl Task {
         from_seq: u64,
         through_seq: u64,
         sequence_count: usize,
+        ownership_revision: usize,
     ) -> Self {
+        let mut identity = json!([
+            "lookahead_ownership_required",
+            run_key,
+            attempt_id,
+            from_seq,
+            through_seq
+        ]);
+        if ownership_revision > 0 {
+            identity
+                .as_array_mut()
+                .unwrap()
+                .push(json!(ownership_revision));
+        }
         Self::new(
-            json!([
-                "lookahead_ownership_required",
-                run_key,
-                attempt_id,
-                from_seq,
-                through_seq
-            ]),
+            identity,
             Requirement::Lookahead {
                 attempt_id: attempt_id.to_owned(),
                 from_seq,

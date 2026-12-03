@@ -22,9 +22,9 @@ evaluates value strategies from its own evidence. A first-run API that is
 already implemented uses a `kind: review`
 receipt with route and handler tests. [Confirmation format](session-regression.md#confirm-window-sequences)
 
-Send an evidence-backed `kind: claim` receipt for unassigned dependencies
+Send an evidence-backed `kind: sequence_ownership` receipt for unassigned dependencies
 before submitting a result that covers them. The claim establishes ownership.
-Deliver a confirmation or tested fix in the same assignment. Use a rule
+For work added after a reservation ended, use the new assignment ID for delivery. Use a rule
 plan when evidence establishes that Replay needs an explicit policy change.
 [Claim format](session-regression.md#claim-window-dependencies)
 

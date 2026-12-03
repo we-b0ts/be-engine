@@ -32,7 +32,8 @@ pub use e2e_run::{
     E2eEventSessionApiProgress, E2eEventSessionCaseProgress, E2eEventSessionCounts,
     E2eEventSessionOptions, E2eEventSessionPhase, E2eEventSessionProgress, E2eEventSessionResult,
     E2eEventSessionState, E2eEventSessionStatus, E2eEventSessionStatusProgress,
-    run_e2e_event_session, run_e2e_event_session_with_apis, status_e2e_event_session,
+    run_e2e_event_session, run_e2e_event_session_with_apis, run_registered_event_session,
+    status_e2e_event_session,
 };
 pub use protocols::replay::report::artifacts::read_global_dependency_page;
 pub use traffic_engine_config::json_value;

@@ -228,6 +228,7 @@ impl Repository {
         self.branch.as_deref() == Some(branch) && self.pr_base == pr_base
     }
 
+    #[cfg(test)]
     pub fn lock(&self) -> Result<RoundLock> {
         self.lock_file("replay-round.lock", false)
     }

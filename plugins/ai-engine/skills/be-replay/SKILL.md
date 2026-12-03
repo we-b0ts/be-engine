@@ -13,13 +13,12 @@ The recording owner supplies the sealed directory under
 
 For an explicit Target initialization, use [Project initialization](references/project-init.md).
 When coordinating a managed round, read the coordinator entrypoint and start with
-`be-replay status` in the canonical Target. Follow `action.kind`. At
-`dispatch_task`, launch the named role through the agent runtime. Ask the
-agent to load this skill for its assigned role. Register the handle returned
-by the runtime. At `await_delivery`, monitor the agent and submit its returned
-artifact. Use engine-provided assignments to launch implementers. On the
-first `complete`, follow the coordinator's pre-final validation and Replay
-steps for delivery.
+`be-replay status` in the canonical Target. Execute the single action shown.
+For `dispatch_agent`, launch the named role with its task query and this skill.
+As soon as the runtime returns the handle, send the supplied receipt and read
+`status` again. Workers continue independently. When `action` is null, watch
+with `status --after CURSOR --wait 30s` and listen for agent deliveries. At
+the first `complete`, follow pre-final validation and Replay.
 [Coordinator](references/coordinator.md)
 
 ## Work in your assigned role

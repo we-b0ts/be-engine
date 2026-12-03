@@ -82,6 +82,18 @@ impl WindowCoverage {
         }
     }
 
+    pub(super) fn confirmed_assignment(&self, group: &str, id: Uuid) -> bool {
+        self.confirmations
+            .iter()
+            .any(|c| c.group == group && c.assignment_id == id)
+    }
+
+    pub(super) fn confirmed_by(&self, group: &str, id: Uuid, seq: u64) -> bool {
+        self.confirmations
+            .iter()
+            .any(|c| c.group == group && c.assignment_id == id && c.sequences.contains(&seq))
+    }
+
     fn acknowledged(&self, seq: u64) -> bool {
         self.is_applied(seq)
             || self

@@ -17,6 +17,7 @@ use uuid::Uuid;
 mod api_backlog;
 mod api_grouping;
 mod confirmation;
+pub(crate) mod coordinator;
 mod coordinator_status;
 mod delegation;
 mod groups;
@@ -46,6 +47,8 @@ const DEFAULT_IMPLEMENTERS: usize = 16;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Workflow {
+    #[serde(default)]
+    pub(crate) coordinator: coordinator::Coordinator,
     groups: Groups,
     max_implementers: usize,
     window: Option<Window>,
@@ -65,6 +68,7 @@ pub(super) struct Workflow {
 impl Default for Workflow {
     fn default() -> Self {
         Self {
+            coordinator: Default::default(),
             groups: Groups::default(),
             max_implementers: DEFAULT_IMPLEMENTERS,
             window: None,
@@ -152,10 +156,24 @@ pub(super) enum Receipt {
         agent_handle: String,
         state: DispatchState,
     },
+    TaskStatus {
+        task_id: String,
+        agent_handle: String,
+        state: coordinator::AgentState,
+        artifact: Option<String>,
+    },
+    AssignmentNotified {
+        group: String,
+        assignment_id: Uuid,
+        agent_handle: String,
+        revision: Uuid,
+    },
     Implementers {
         workers: Vec<ImplementerUpdate>,
     },
+    #[serde(rename = "sequence_ownership", alias = "claim")]
     Claim(Claim),
+    OwnershipDispute(lookahead::OwnershipDispute),
     OwnershipRejected {
         group: String,
         assignment_id: Uuid,
@@ -357,6 +375,7 @@ impl Workflow {
     }
 
     pub fn clear_runtime_handles(&mut self) {
+        self.coordinator.clear_handles();
         self.groups.clear_worker_handles();
         self.task_registration = None;
         if let Some(window) = self.window.as_mut() {
@@ -478,14 +497,47 @@ impl Workflow {
                 } else {
                     &mut self.task_registration
                 };
+                let existing = registration.as_ref()
+                    == Some(&Registration {
+                        task_id: task_id.clone(),
+                        agent_handle: agent_handle.clone(),
+                    });
                 task.register(
                     registration,
                     Registration {
-                        task_id,
-                        agent_handle,
+                        task_id: task_id.clone(),
+                        agent_handle: agent_handle.clone(),
                     },
                     state,
                 )?;
+                if !existing || matches!(state, DispatchState::Exited) {
+                    self.coordinator.dispatched(task_id, agent_handle, state);
+                }
+                Ok(Vec::new())
+            }
+            Receipt::TaskStatus {
+                task_id,
+                agent_handle,
+                state,
+                artifact,
+            } => {
+                let task = current_task.context("no matching delegated task")?;
+                let binding = Registration {
+                    task_id,
+                    agent_handle,
+                };
+                self.require_task_delivery(task, &binding)?;
+                self.coordinator.observed(&binding, state, artifact)?;
+                Ok(Vec::new())
+            }
+            Receipt::AssignmentNotified {
+                group,
+                assignment_id,
+                agent_handle,
+                revision,
+            } => {
+                self.groups
+                    .notified(&group, assignment_id, &agent_handle, revision)?;
                 Ok(Vec::new())
             }
             Receipt::Implementers { workers } => {
@@ -506,7 +558,17 @@ impl Workflow {
                 Ok(Vec::new())
             }
             Receipt::Claim(claim) => {
-                self.claim(claim)?;
+                self.claim(claim, head)?;
+                Ok(Vec::new())
+            }
+            Receipt::OwnershipDispute(dispute) => {
+                ensure!(
+                    seq.is_some()
+                        && attempt
+                            .is_some_and(|a| attempt_uuid(a).ok() == Some(dispute.attempt_id)),
+                    "ownership dispute requires the current failed attempt"
+                );
+                self.dispute(dispute)?;
                 Ok(Vec::new())
             }
             Receipt::OwnershipRejected {

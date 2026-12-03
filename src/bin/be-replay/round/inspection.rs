@@ -50,6 +50,14 @@ impl<A> StoredRoundView<'_, A> {
 }
 
 impl Repository {
+    pub fn has_round_snapshot(&self) -> Result<bool> {
+        self.round_snapshot_path()
+            .map(|p| p.try_exists())
+            .transpose()
+            .map(|v| v.unwrap_or(false))
+            .map_err(Into::into)
+    }
+
     fn round_inspection(&self) -> Result<Option<(PathBuf, Vec<u8>)>> {
         let Some(path) = self.round_snapshot_path() else {
             return Ok(None);

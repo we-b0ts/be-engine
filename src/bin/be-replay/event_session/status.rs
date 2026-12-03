@@ -12,118 +12,16 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use crate::{
-    handoff::{AssignmentDetail, Task},
-    print_json,
+    handoff::Task,
     round::{self, EngineRetryBlocker, Recording, Repository, Round, RoundLocation},
 };
 
 use super::policy_review::{PendingReview, REVIEWED_POLICY_PATH};
-use super::workflow::{
-    current_attempt, needs_round_sync, require_round, round_recording, sync_round,
-};
+#[cfg(test)]
+use crate::handoff::AssignmentDetail;
 
-pub(super) fn show(
-    root: &Path,
-    id: Option<&str>,
-    run_key: Option<&str>,
-    attempt_id: Option<Uuid>,
-    with_assignments: bool,
-    pretty: bool,
-) -> Result<()> {
-    let repo = match Repository::load(root) {
-        Ok(repo) => repo,
-        Err(error) => {
-            if run_key.is_none()
-                && attempt_id.is_none()
-                && let Some(action) = configuration_action(root)?
-            {
-                return print_json(
-                    &json!({
-                        "recording_id":id, "engine_revision":build_info::ENGINE_FINGERPRINT,
-                        "state":null, "phase":null, "progress":null, "session":null, "action":action
-                    }),
-                    pretty,
-                );
-            }
-            return Err(error);
-        }
-    };
-    if run_key.is_some() || attempt_id.is_some() {
-        let location = if id.is_some() && run_key.is_some() {
-            None
-        } else {
-            repo.inspect_round_location(id)?
-        };
-        return historical_status(&repo, location.as_ref(), id, run_key, attempt_id, pretty);
-    }
-    let (round, needs_switch) = repo.inspect_round(id)?;
-    let detail = if with_assignments {
-        AssignmentDetail::Full
-    } else {
-        AssignmentDetail::Summary
-    };
-    match round {
-        Some(round) => round_status(&repo, round, needs_switch, detail, pretty),
-        None => entry_status(&repo, id, needs_switch, pretty),
-    }
-}
-
-pub(super) fn round_status(
-    repo: &Repository,
-    round: Round,
-    needs_switch: bool,
-    detail: AssignmentDetail,
-    pretty: bool,
-) -> Result<()> {
-    let mut round = round;
-    if !needs_switch
-        && round
-            .workflow
-            .timer_review
-            .as_ref()
-            .is_some_and(|review| review.publishing())
-    {
-        let lock = repo.lock_round_for_update()?;
-        round = super::timer_review::delivery::finish(repo, &lock, require_round(repo)?)?;
-    }
-    let recording = round_recording(repo, &round, None)?;
-    let mut status = current_attempt(repo, &round, &recording)?;
-    let mut configuration = if status.state == E2eEventSessionState::Running {
-        None
-    } else {
-        configuration_action(&repo.root)?
-    };
-    if !needs_switch && configuration.is_none() && needs_round_sync(&round, &status, &repo.head) {
-        let lock = repo.lock_round_for_update()?;
-        round = require_round(repo)?;
-        round_recording(repo, &round, Some(&recording.id))?;
-        status = current_attempt(repo, &round, &recording)?;
-        if status.state != E2eEventSessionState::Running {
-            configuration = configuration_action(&repo.root)?;
-            if configuration.is_none() {
-                round = sync_round(repo, &lock, round, &recording, &status)?;
-            }
-        }
-    }
-    let (state, action) = if let Some(action) = configuration {
-        (json!(status.state), action)
-    } else if needs_switch {
-        (json!(status.state), switch_action(&recording.id))
-    } else {
-        let action = attempt_action(repo, &round, status.state, status.attempt.as_ref())?;
-        (action.state, action.output)
-    };
-    let mut output = attempt_fields(&status, &recording.root);
-    output["recording_id"] = json!(recording.id);
-    output["branch"] = json!(round.branch);
-    output["state"] = state;
-    output["action"] = action;
-    if !needs_switch {
-        round.workflow.attach_handoff(&mut output, detail);
-    }
-    print_json(&output, pretty)
-}
-
+mod coordinator_view;
+pub(super) use coordinator_view::{coordinator_snapshot, show, task_detail, watch_timeout};
 pub(super) struct AttemptAction {
     pub state: Value,
     pub output: Value,
@@ -499,12 +397,7 @@ fn candidate_action(commit: &str, head: &str) -> Value {
     }
 }
 
-fn entry_status(
-    repo: &Repository,
-    id: Option<&str>,
-    needs_switch: bool,
-    pretty: bool,
-) -> Result<()> {
+fn entry_status(repo: &Repository, id: Option<&str>, needs_switch: bool) -> Result<Value> {
     if let Some(id) = id {
         Recording::load(&repo.root, id)?;
     }
@@ -531,14 +424,11 @@ fn entry_status(
             }),
         }
     };
-    print_json(
-        &json!({
-            "recording_id":id, "branch":repo.branch, "engine_revision":build_info::ENGINE_FINGERPRINT,
-            "state":"not_started",
-            "phase":null, "progress":null, "session":null, "action":action
-        }),
-        pretty,
-    )
+    Ok(json!({
+        "recording_id":id, "branch":repo.branch, "engine_revision":build_info::ENGINE_FINGERPRINT,
+        "state":"not_started",
+        "phase":null, "progress":null, "session":null, "action":action
+    }))
 }
 
 pub(super) fn configuration_action(root: &Path) -> Result<Option<Value>> {
@@ -568,8 +458,7 @@ fn historical_status(
     id: Option<&str>,
     run_key: Option<&str>,
     attempt_id: Option<Uuid>,
-    pretty: bool,
-) -> Result<()> {
+) -> Result<Value> {
     let id = id
         .or(location.map(|location| location.recording_id.as_str()))
         .context("specify --recording-run-id for historical status")?;
@@ -584,7 +473,7 @@ fn historical_status(
     output["run_key"] = json!(attempt.map(|attempt| attempt.run_key.as_str()).or(key));
     output["state"] = json!(status.state);
     output["action"] = Value::Null;
-    print_json(&output, pretty)
+    Ok(output)
 }
 
 fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {

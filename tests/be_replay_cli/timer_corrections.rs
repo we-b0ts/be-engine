@@ -31,7 +31,7 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     .unwrap();
     let dispatch = assignments(root);
     assert_dispatch(&dispatch, "policy_review_required", "issue-analyst");
-    let task = &dispatch["action"]["details"]["task"];
+    let task = &dispatch["handoff"]["workflow_action"]["details"]["task"];
     let corrections = root.join(format!(
         ".traffic-e2e/local/timer-plans/{RECORDING_ID}/reviewed.yaml"
     ));

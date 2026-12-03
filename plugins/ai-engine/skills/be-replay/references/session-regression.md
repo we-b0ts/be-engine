@@ -23,7 +23,7 @@ be-replay --target-root /absolute/target run --user-confirm --recording-run-id 2
 ```
 
 The confirmed command creates a `codex/replay/YYYYMMDD-N` work branch and
-selects the recording. Follow the returned `action`. For uncatalogued API
+selects the recording. Read `status` after the start receipt. For uncatalogued API
 paths, the engine requests a delegated grouping and a commit of the resulting
 catalog before dispatching implementers. Start Replay at `advance_required`.
 On a named work branch, use
@@ -96,10 +96,18 @@ An unavailable count appears as `null`.
 `action.command` contains the arguments for an available `be-replay`
 invocation. Run `command_after_approval` after caller approval and
 `command_after_resolution` after resolving the stated blocker. `action.query`
-reads supporting state. `parallel_actions` lists independent worker actions
-when present. Historical attempts have `action: null`.
+reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
-When the current round has an analysis window, `handoff.window` reports its
+Current status gives one action and an opaque `action_cursor`. Execute the
+action, send its conditional receipt, then read bare `status`. When idle,
+`status --after CURSOR --wait 30s` waits for a new action. Ordinary sequence
+progress leaves the cursor unchanged. A timeout sets `timed_out: true`.
+`run` starts a detached process and returns one JSON receipt when the attempt
+is queryable. A gated start returns `accepted: false`. Both point to
+`next.command: ["status"]`. Use `run --wait` for the foreground final report.
+
+In `status --with-assignments`, the diagnostics include the analysis window.
+`handoff.window` reports its
 Source sequence bounds and confirmation counts. The window persists through
 Target build and Replay. `required_confirmations` counts the whole window's
 confirmation inventory, and `pending_confirmations` counts what remains.
@@ -119,13 +127,11 @@ list when an item contains only the count.
 | `setup_required` | Resolve the reported blocker. Use `command_after_resolution` when supplied. |
 | `engine_update_required` | Follow up on the engine issue and install the revision that addresses it. |
 | `restore_candidate` | Restore the registered Target candidate and check `status` again. |
-| `dispatch_task` | Launch the role named in `action.details.task` and register the returned runtime handle. |
-| `await_delivery` | Follow the registered agent and submit its completed artifact or report its exit. |
-| `dispatch_required` | Launch assignments with `worker_status: dispatch_required` in parallel and register the handles. |
-| `worker_status_required` | Query the handles with `worker_status: check_required` and report their actual state. |
-| `implementation_required` | Follow the registered implementers and submit sequence confirmations, fixes, and rule plans as they arrive. |
+| `dispatch_agent` | Launch the named role and report the runtime handle immediately. |
+| `notify_agent` | Forward the updated task query to the registered implementer and acknowledge it. |
+| `check_agent` | Observe the named handle and report its runtime state. |
+| `submit_delivery` | Submit the named agent’s artifact with the supplied command. |
 | `advance_required` | Start a full Replay with `action.command`. |
-| `wait_required` | Follow the active Replay or outstanding assignments and refresh `status`. |
 | `complete` | The candidate passed full Replay and required API work is complete. [Pre-final validation and Replay](coordinator.md#pre-final-validation-and-replay) |
 
 The engine checks that `.traffic-e2e/project.yaml`, `.traffic-e2e/apis.yaml`,
@@ -150,40 +156,34 @@ older engine gaps remain and the retry is blocked, resolve the gate in
 
 ## Dispatch and monitor delegated tasks
 
-`dispatch_task` and `await_delivery` use `action.details.task` for the
-`task_id`, `role`, `requirement`, and task-specific context. The requirement
-is `api_grouping_required` for new API groupings, `ownership_required` for
-an unowned failed sequence, `policy_review_required` for new inferred
-strategies, `lookahead_ownership_required` for outstanding window ownership,
-or `integration_required` for a candidate.
-
-At `dispatch_task`, launch the named role through the agent runtime and pass
-its task context. Ask the agent to load `be-replay` for its assigned role.
-When the runtime returns the handle, register it with
-`be-replay report --file FILE`.
+A `dispatch_agent` action names one role and task. Hand the worker
+`action.query` (for example, `be-replay task TASK_ID`) for its full inputs.
+Fill in the receipt as soon as the runtime returns the handle.
 
 ```json
-{
-  "kind": "task_dispatch",
-  "task_id": "task-id-from-status",
-  "agent_handle": "agent-a1b2c3",
-  "state": "started"
-}
+{"kind":"task_dispatch","task_id":"TASK","agent_handle":"HANDLE","state":"started","action_cursor":"CURSOR"}
 ```
 
-The engine then returns `await_delivery` with the registered `agent_handle`.
-Follow that handle through the runtime. Submit the agent's returned artifact
-with the current task and handle. Grouping, ownership, and policy review use
-`be-replay plan --findings FILE`. Candidates use `be-replay report --file FILE`.
-When the runtime confirms an agent exited without delivering, submit
-the same `task_dispatch` receipt with `state: exited` to make dispatch
-available again.
+Submit it with `report --file FILE`. Keep the original cursor when retrying
+the same receipt. Both `report` and `plan` acknowledge with
+`{"accepted":true,"recording_id":"ID","next":{"command":["status"]}}`.
+An analyst or integrator that finishes later can be reported independently
+of the currently displayed action.
+
+```json
+{"kind":"task_status","task_id":"TASK","agent_handle":"HANDLE","state":"delivered","artifact":"/absolute/delivery.json"}
+```
+
+For `check_agent`, copy the issued receipt and report the actual runtime state.
+Add `artifact` for a delivered specialist. `submit_delivery` supplies the
+command for the returned file when the attempt is ready. Report a confirmed
+exit to make the task eligible for dispatch again.
 [Delivery formats](#plan-implement-and-verify)
 
 ## Diagnose the first failure
 
 Retain `recording_id`, `session.attempt_id`, `failure`, and `action`. The
-compact `failure` can give `seq`, an `expected` event summary, a `reason`, and
+expanded `failure` can give `seq`, an `expected` event summary, a `reason`, and
 a `target_observation_id`. `expected.kind` identifies the expected event.
 `expected.dependency_sequence` identifies the corresponding dependency
 admission when available.
@@ -192,7 +192,7 @@ Target request that was waiting when the Source sequence timed out. Current
 engines select retained evidence from the expected protocol, host and port.
 Check the command and arguments to establish how that request relates to the
 Source timeline. Other concurrent arrivals are available in the Replay report.
-A failed `run` with a Replay result prints JSON before exiting unsuccessfully.
+A failed `run --wait` with a Replay result prints JSON before exiting unsuccessfully.
 For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. `failure.seq` identifies the
 failed Source read or preparation position when available.
@@ -355,7 +355,7 @@ Keep the complete observed row from the current attempt's
 The engine verifies each anchor against the selected recording and merges
 the approved occurrences into
 `.traffic-e2e/local/timer-plans/<recording-id>/reviewed.yaml`. Follow the
-returned run action. Resubmitting the same receipt for the same attempt
+run action from the next status. Resubmitting the same receipt for the same attempt
 returns its current action. Unchanged approvals leave the plan untouched.
 Target implementation repairs follow the normal commit and candidate flow.
 
@@ -525,14 +525,8 @@ Redirect output to a file when handling a large assignment. Lookahead uses
 one `api:/case/pattern` scope across methods. First-run `apis` work retains
 its actual method and pattern.
 
-Follow `dispatch_required` and `worker_status_required` in `action` or
-`parallel_actions`. The action's `details.count` gives the number of workers.
-Use `handoff.assignments` in `status --with-assignments` to identify the exact
-workers. An assignment marked `waiting_for_engine` has only reported engine
-gaps left. Launch one worker per `dispatch_required` assignment and register the
-actual ID returned by the runtime as `agent_handle`. Submit registrations in
-one batch or as the launches complete with
-`be-replay report --file /absolute/implementers.json`.
+For an implementer dispatch, copy the one-worker receipt from the action.
+`task TASK_ID` supplies the reservation and current work.
 
 ```json
 {
@@ -548,21 +542,19 @@ one batch or as the launches complete with
 }
 ```
 
-At `worker_status_required`, actually query the runtime for each registered
-handle with `worker_status: check_required` in the handoff. Submit the same
+At `check_agent`, query the named handle in the runtime. Submit the same
 receipt with `state: running` for each active implementer. Running reports
 expire after one hour. Report `state: exited` when a query confirms the worker
 stopped before delivering, then register the replacement or resumed worker
 on the same assignment. After a recording switch, check the agent runtime
 before reusing the slot and registering its handle for the selected recording.
-If API groups are still queued because all slots are in use, follow
-`implementation_required` and register completed deliveries to open slots.
+If API groups are still queued because all slots are in use, register completed deliveries to open slots.
 The first Replay starts after every selected API task has an accepted delivery
 or a worker confirmed running. Run when `status` returns `advance_required`.
 
 ### Claim window dependencies
 
-Register a `kind: claim` receipt with `be-replay report --file FILE` when an
+Register a `kind: sequence_ownership` receipt with `be-replay report --file FILE` when an
 active API implementer can use Source evidence to connect unassigned window
 dependencies to an assigned API. Use an in-window primary request as the
 anchor and provide the subsequent dependency admission sequences in the file.
@@ -571,7 +563,7 @@ confirmation or repair for those sequences in the same assignment.
 
 ```json
 {
-  "kind": "claim",
+  "kind": "sequence_ownership",
   "group": "reports",
   "assignment_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   "scope": "api:/reports/*",
@@ -580,6 +572,19 @@ confirmation or repair for those sequences in the same assignment.
   "evidence": "Source report handler at src/reports/handler.rs calls the store query recorded at these admissions."
 }
 ```
+
+An assignment is the group's current work reservation. For an omitted dependency
+of the same in-window API request, send another `sequence_ownership` receipt.
+If the group finished, its completed assignment can identify the supplement.
+The engine assigns the new work and dispatches a fresh reservation or notifies
+the active worker. Use the active assignment ID for subsequent deliveries.
+
+For disputed lookahead ownership, the original group submits
+`kind: ownership_dispute` with its `assignment_id`, `group`, current
+`attempt_id`, dependency request `sequences_file` and Source `evidence`.
+The analyst receives the reopened requests with their linked frames. Prior
+confirmations for those exchanges are reopened together. Candidate, repair,
+policy and engine-gap evidence retain their own workflows.
 
 ### Confirm window sequences
 
@@ -711,7 +716,7 @@ published candidate. Follow `setup_required` for execution blockers and
 Full Replay closes outstanding lookahead work. Required API implementation
 tasks remain open until integrated or confirmed by a review of an existing
 implementation. `status` reports `complete`
-once the resulting revision passes and required API work is complete. The `run`
+once the resulting revision passes and required API work is complete. The `run --wait`
 result reports `session.passed` and requires the complete event sequence and
 strict finalization. Its `apis` field shows recorded and
 verified primary exchanges. A response end or recorded cancellation completes
@@ -719,6 +724,6 @@ an exchange. Readiness probes contribute only to event verification. A passing
 session with recorded API exchanges contributes once per sealed run ID to
 `.traffic-e2e/progress.yaml`, preserving existing history. A repeat pass or
 a session with no API traffic can have `progress_published: false`. Handle
-any reported progress publication error from `run`.
+any reported progress publication error in the final report.
 
 [Engine session reference](../../../../../docs/session-regression.md)

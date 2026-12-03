@@ -27,6 +27,7 @@ fn an_unconfirmed_or_expired_worker_requires_a_runtime_check() {
         slot: 0,
         agent_handle: Some("actual-handle".into()),
         running_reported_at: None,
+        pending_update: None,
     };
     assert!(assignment.needs_worker_status(now));
     assignment.running_reported_at = Some(now);

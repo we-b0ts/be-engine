@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use traffic_e2e::{
     E2eEventSessionOptions, E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus,
-    execution_identity, run_e2e_event_session_with_apis, session, status_e2e_event_session,
+    execution_identity, run_registered_event_session, session, status_e2e_event_session,
 };
 use uuid::Uuid;
 
@@ -22,7 +22,7 @@ use crate::{
 
 use super::policy_review::PendingReview;
 use super::status::{
-    attempt_action, configuration_action, mismatch_sequence, round_status, timer_review_sequence,
+    attempt_action, configuration_action, mismatch_sequence, timer_review_sequence,
 };
 use super::timer_review::delivery as timer_delivery;
 
@@ -32,6 +32,7 @@ pub(super) async fn replay(
     user_confirm: bool,
     run_key: Option<String>,
     pretty: bool,
+    background: bool,
 ) -> Result<()> {
     require_committed_configuration(root)?;
     let mut repo = Repository::load(root)?;
@@ -40,7 +41,7 @@ pub(super) async fn replay(
         "starting a regression on pr_base requires user approval and `run --user-confirm`"
     );
     let _run = repo.lock_replay()?;
-    let lock = repo.lock()?;
+    let lock = repo.lock_round_for_update()?;
     require_committed_configuration(&repo.root)?;
     let mut round = if let Some(id) = id {
         let recording = Recording::load(&repo.root, id)?;
@@ -75,7 +76,23 @@ pub(super) async fn replay(
         || (current.state == E2eEventSessionState::NotStarted && kind != Some("advance_required"))
     {
         drop(lock);
-        return round_status(&repo, round, false, AssignmentDetail::Summary, pretty);
+        if background {
+            return print_json(
+                &json!({"accepted":false,"recording_id":recording.id,"next":{"command":["status"]}}),
+                false,
+            );
+        }
+        return super::status::show(
+            root,
+            id,
+            None,
+            None,
+            false,
+            pretty,
+            None,
+            std::time::Duration::ZERO,
+        )
+        .await;
     }
     ensure!(
         current.state != E2eEventSessionState::Running,
@@ -123,7 +140,13 @@ pub(super) async fn replay(
     };
     drop(lock);
 
-    let (result, apis) = run_e2e_event_session_with_apis(options).await?;
+    let (result, apis) = run_registered_event_session(options, |attempt| {
+        if background {
+            super::background::registered(&recording.id, attempt)?;
+        }
+        Ok(())
+    })
+    .await?;
     let lock = repo.lock_round_for_update()?;
     let round = require_round(&repo)?;
     let current = current_attempt(&repo, &round, &recording)?;
@@ -138,11 +161,12 @@ pub(super) fn switch_recording(root: &Path, id: &str, pretty: bool) -> Result<()
         "start a regression from pr_base with run --user-confirm --recording-run-id {id}"
     );
     let _run = repo.lock_replay()?;
-    let lock = repo.lock()?;
+    let lock = repo.lock_round_for_update()?;
     let recording = Recording::load(&repo.root, id)?;
     let round = repo.select_round(&lock, recording, false, None)?;
     drop(lock);
-    round_status(&repo, round, false, AssignmentDetail::Summary, pretty)
+    super::status::coordinator_snapshot(&repo, Some(&round.recording_id), AssignmentDetail::Summary)
+        .and_then(|value| print_json(&value, pretty))
 }
 
 pub(super) fn plan(
@@ -173,7 +197,7 @@ pub(super) fn plan(
             .as_ref()
             .is_some_and(|review| review.received(current.attempt.as_ref(), receipt))
     {
-        return print_action(&repo, &round, &recording, &current, pretty);
+        return acknowledgement(&recording, pretty);
     }
     require_committed_configuration(&repo.root)?;
     update_round(&repo, &mut round, &recording, &current)?;
@@ -269,15 +293,12 @@ pub(super) fn plan(
         // Persist repair work before publishing reusable approvals.
         let round = repo.save_round(&lock, round)?;
         repo.check_checkout(&lock)?;
-        let round = if correction_delivery {
-            timer_delivery::finish(&repo, &lock, round)?
-        } else {
-            if let Some(reviewed) = reviewed {
-                reviewed.publish(&repo.root)?;
-            }
-            round
-        };
-        return print_action(&repo, &round, &recording, &current, pretty);
+        if correction_delivery {
+            timer_delivery::finish(&repo, &lock, round)?;
+        } else if let Some(reviewed) = reviewed {
+            reviewed.publish(&repo.root)?;
+        }
+        return acknowledgement(&recording, pretty);
     }
     let catalog = match (plan.apis, plan.ownership, plan.lookahead) {
         (Some(apis), None, None) => {
@@ -341,16 +362,29 @@ pub(super) fn plan(
         _ => anyhow::bail!("supply API groupings, current event ownership, or lookahead findings"),
     };
     // Keep the implementation obligations even if publication is interrupted.
-    let round = repo.save_round(&lock, round)?;
+    repo.save_round(&lock, round)?;
     if let Some(catalog) = catalog {
         repo.check_checkout(&lock)?;
         catalog.publish(&repo.root)?;
     }
-    print_action(&repo, &round, &recording, &current, pretty)
+    acknowledgement(&recording, pretty)
 }
 
 pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -> Result<()> {
-    let receipt = read_receipt(path)?;
+    let submitted = read_receipt(path)?;
+    let receipt = match submitted.receipt {
+        Receipt::TaskStatus {
+            task_id,
+            agent_handle,
+            state: crate::handoff::coordinator::AgentState::Exited,
+            ..
+        } => Receipt::TaskDispatch {
+            task_id,
+            agent_handle,
+            state: crate::handoff::DispatchState::Exited,
+        },
+        receipt => receipt,
+    };
     let repo = Repository::load(root)?;
     let _run = receipt
         .is_candidate()
@@ -359,9 +393,21 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
     let lock = repo.lock_round_for_update()?;
     let mut round = require_round(&repo)?;
     let recording = round_recording(&repo, &round, id)?;
+    if let Some((cursor, body, digest)) = &submitted.acknowledgement {
+        if round
+            .workflow
+            .coordinator
+            .already_accepted(cursor, digest)?
+        {
+            return acknowledgement(&recording, pretty);
+        }
+        round.workflow.coordinator.validate_receipt(cursor, body)?;
+    }
     let current = current_attempt(&repo, &round, &recording)?;
     let dispatch = match &receipt {
-        Receipt::TaskDispatch { task_id, .. } => Some(task_id.as_str()),
+        Receipt::TaskDispatch { task_id, .. } | Receipt::TaskStatus { task_id, .. } => {
+            Some(task_id.as_str())
+        }
         _ => None,
     };
     if dispatch.is_some() || receipt.is_candidate() {
@@ -401,7 +447,7 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             .and_then(|attempt| {
                 round
                     .workflow
-                    .lookahead_task(&round.run_key, &attempt.attempt_id)
+                    .lookahead_delivery_task(&round.run_key, &attempt.attempt_id)
             })
             .filter(|task| task.id() == id);
         match lookahead {
@@ -419,10 +465,14 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         current_task.as_ref(),
         receipt,
     )?;
+    if let Some((cursor, _, digest)) = submitted.acknowledgement {
+        let scope = format!("{}/{}", recording.id, round.run_key);
+        round.workflow.coordinator.accept(&scope, cursor, digest);
+    }
     round.api_backlog.complete(completed);
     repo.reserve_worktrees(&lock, &mut round)?;
-    let round = repo.save_round(&lock, round)?;
-    print_action(&repo, &round, &recording, &current, pretty)
+    repo.save_round(&lock, round)?;
+    acknowledgement(&recording, pretty)
 }
 
 pub(super) fn sequences(
@@ -569,22 +619,11 @@ fn failed_sequence(current: &E2eEventSessionStatus) -> Option<u64> {
     }
 }
 
-fn print_action(
-    repo: &Repository,
-    round: &Round,
-    recording: &Recording,
-    current: &E2eEventSessionStatus,
-    pretty: bool,
-) -> Result<()> {
-    let action = match configuration_action(&repo.root)? {
-        Some(action) => action,
-        None => current_action(repo, round, current)?.output,
-    };
-    let mut output = json!({"recording_id":recording.id, "action":action});
-    round
-        .workflow
-        .attach_handoff(&mut output, AssignmentDetail::Summary);
-    print_json(&output, pretty)
+fn acknowledgement(recording: &Recording, pretty: bool) -> Result<()> {
+    print_json(
+        &json!({"accepted":true,"recording_id":recording.id,"next":{"command":["status"]}}),
+        pretty,
+    )
 }
 
 pub(super) fn evidence_recording(root: &Path, id: Option<&str>) -> Result<Recording> {

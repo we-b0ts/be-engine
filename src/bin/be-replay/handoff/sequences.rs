@@ -42,7 +42,12 @@ pub(crate) fn read_sequence_file(path: &Path) -> Result<BTreeSet<u64>> {
     Ok(sequences)
 }
 
-pub(crate) fn read_receipt(path: &Path) -> Result<Receipt> {
+pub(crate) struct SubmittedReceipt {
+    pub receipt: Receipt,
+    pub acknowledgement: Option<(String, Value, String)>,
+}
+
+pub(crate) fn read_receipt(path: &Path) -> Result<SubmittedReceipt> {
     let mut value: Value =
         serde_json::from_slice(&fs::read(path)?).context("parse delivery receipt")?;
     match value.get("kind").and_then(Value::as_str) {
@@ -53,12 +58,29 @@ pub(crate) fn read_receipt(path: &Path) -> Result<Receipt> {
                 }
             }
         }
-        Some("claim" | "confirmed" | "review" | "engine_gap") => {
-            load_sequence_field(path, &mut value)?
-        }
+        Some(
+            "ownership_dispute" | "sequence_ownership" | "claim" | "confirmed" | "review"
+            | "engine_gap",
+        ) => load_sequence_field(path, &mut value)?,
         _ => {}
     }
-    serde_json::from_value(value).context("parse delivery receipt")
+    let cursor = value
+        .as_object_mut()
+        .and_then(|obj| obj.remove("action_cursor"));
+    let acknowledgement = cursor
+        .map(|cursor| -> Result<_> {
+            let cursor = cursor
+                .as_str()
+                .context("action_cursor must be a string")?
+                .to_owned();
+            let digest = traffic_e2e::policy_evidence::digest(&serde_json::to_vec(&value)?);
+            Ok((cursor, value.clone(), digest))
+        })
+        .transpose()?;
+    Ok(SubmittedReceipt {
+        receipt: serde_json::from_value(value).context("parse delivery receipt")?,
+        acknowledgement,
+    })
 }
 
 fn load_sequence_field(receipt: &Path, row: &mut Value) -> Result<()> {

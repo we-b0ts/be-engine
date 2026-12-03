@@ -58,7 +58,12 @@ pub(super) struct Window {
     proofs: Vec<OwnershipProof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration: Option<Registration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    disputes: Vec<OwnershipDispute>,
 }
+
+mod corrections;
+pub(super) use corrections::OwnershipDispute;
 
 mod sequence_entries {
     use std::collections::BTreeMap;
@@ -94,6 +99,8 @@ struct OwnershipProof {
     evidence: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claimed_by: Option<Uuid>,
 }
 
 impl Window {
@@ -126,6 +133,7 @@ impl Window {
             self.from_seq,
             self.through_seq,
             self.unowned_exchanges().len(),
+            self.disputes.len(),
         )
     }
 
@@ -326,6 +334,7 @@ impl Workflow {
             unresolved,
             proofs,
             registration: None,
+            disputes: Vec::new(),
         };
         let bounds = window.from_seq..=window.through_seq;
         window
@@ -539,6 +548,7 @@ impl Workflow {
                         sequences: pending.clone(),
                         evidence: finding.evidence,
                         request_seq: None,
+                        claimed_by: None,
                     });
                     for &seq in &pending {
                         self.owners.insert(
@@ -576,12 +586,8 @@ impl Workflow {
         Ok(())
     }
 
-    pub(super) fn claim(&mut self, claim: Claim) -> Result<()> {
+    pub(super) fn claim(&mut self, claim: Claim, head: &str) -> Result<()> {
         let window = self.window.as_mut().context("no active lookahead window")?;
-        let base = self
-            .groups
-            .assignment_base(&claim.group, claim.assignment_id)?
-            .to_owned();
         ensure!(
             !claim.evidence.trim().is_empty(),
             "a claim requires Source ownership evidence"
@@ -600,6 +606,29 @@ impl Workflow {
                 }),
             "claim must reference a primary request in the assignment's API scope and active window",
         );
+        if window.proofs.iter().any(|proof| {
+            proof.claimed_by == Some(claim.assignment_id)
+                && proof.request_seq == Some(claim.request_seq)
+                && proof.evidence == claim.evidence
+                && claim.sequences.is_subset(&proof.sequences)
+        }) {
+            return Ok(());
+        }
+        let base = if self.groups.has_reservation(&claim.group) {
+            self.groups
+                .assignment_base(&claim.group, claim.assignment_id)?
+                .to_owned()
+        } else {
+            ensure!(
+                window.coverage.as_ref().is_some_and(
+                    |coverage| coverage.confirmed_assignment(&claim.group, claim.assignment_id)
+                ) || self
+                    .groups
+                    .delivered_assignment(&claim.group, claim.assignment_id),
+                "supplemental claim must identify a completed assignment for this group"
+            );
+            head.to_owned()
+        };
         let mut sequences = claim.sequences;
         sequences.extend(window.unowned_linked_to(&sequences));
         let mut new = BTreeSet::new();
@@ -629,6 +658,10 @@ impl Workflow {
                 ),
                 "seq {seq} is not an unowned dependency event in the active window"
             );
+            ensure!(
+                !window.disputes.iter().any(|d| d.covers(window, seq)),
+                "disputed ownership requires analyst review"
+            );
             new.insert(seq);
         }
         if !new.is_empty() {
@@ -636,6 +669,7 @@ impl Workflow {
                 sequences: new.clone(),
                 evidence: claim.evidence,
                 request_seq: Some(claim.request_seq),
+                claimed_by: Some(claim.assignment_id),
             });
             for &seq in &new {
                 window.unmatched.remove(&seq);

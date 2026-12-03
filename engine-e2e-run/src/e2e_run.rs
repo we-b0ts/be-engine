@@ -23,7 +23,7 @@ pub use crate::dirty_evidence::{
 };
 pub use crate::event_session::{
     event_session_report, run_e2e_event_session, run_e2e_event_session_with_apis,
-    status_e2e_event_session,
+    run_registered_event_session, status_e2e_event_session,
 };
 pub use crate::evidence::{
     E2eCaseResponseDifference, E2eCaseResponseDifferences, E2eDependencyCorrelation,

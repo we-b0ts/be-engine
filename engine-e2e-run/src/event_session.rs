@@ -53,6 +53,14 @@ pub async fn run_e2e_event_session(
 pub async fn run_e2e_event_session_with_apis(
     options: E2eEventSessionOptions,
 ) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
+    run_registered_event_session(options, |_| Ok(())).await
+}
+
+/// Notify the caller once the attempt is durable and visible to status readers.
+pub async fn run_registered_event_session(
+    options: E2eEventSessionOptions,
+    registered: impl FnOnce(&E2eEventSessionResult) -> Result<()>,
+) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
     let (config, mut layout) = run_config::resolve_session_layout(
         &options.target_root,
         &options.recording_root,
@@ -100,6 +108,7 @@ pub async fn run_e2e_event_session_with_apis(
     let _attempt = state::begin(&attempts, attempt_id, &result)?;
     let mut api_counts = BTreeMap::new();
     let outcome = async {
+        registered(&result)?;
         let recording = layout.case_source.clone();
         let target = layout.target_root.clone();
         let (tape, mut apis) = tokio::task::spawn_blocking(move || {

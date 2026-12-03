@@ -35,15 +35,15 @@ async fn a_rejected_frontier_owner_is_rerouted_to_a_new_analyst() {
     let dispatch = successful(report(root, rejection.clone()));
     assert_dispatch(&dispatch, "ownership_required", "issue-analyst");
     assert_ne!(
-        dispatch["action"]["details"]["task"]["task_id"],
-        original["action"]["details"]["task"]["task_id"]
+        dispatch["handoff"]["workflow_action"]["details"]["task"]["task_id"],
+        original["handoff"]["workflow_action"]["details"]["task"]["task_id"]
     );
     assert_eq!(
-        dispatch["action"]["details"]["task"]["previous_owner"]["group"],
+        dispatch["handoff"]["workflow_action"]["details"]["task"]["previous_owner"]["group"],
         "startup"
     );
     assert_eq!(
-        dispatch["action"]["details"]["task"]["ownership_evidence"],
+        dispatch["handoff"]["workflow_action"]["details"]["task"]["ownership_evidence"],
         rejection["evidence"]
     );
     assert_eq!(
@@ -65,7 +65,7 @@ async fn a_rejected_frontier_owner_is_rerouted_to_a_new_analyst() {
             .success()
     );
     let rerouted = assignments(root);
-    assert_eq!(rerouted["action"]["kind"], "dispatch_required");
+    assert_eq!(rerouted["action"]["kind"], "dispatch_agent");
     assert_eq!(
         group(&rerouted, "corrected")["items"][0]["sequences"],
         json!([5, 7])
@@ -73,27 +73,30 @@ async fn a_rejected_frontier_owner_is_rerouted_to_a_new_analyst() {
 }
 
 pub(super) fn assert_dispatch(state: &Value, requirement: &str, role: &str) {
-    let action = &state["action"];
-    assert_eq!(action["kind"], "dispatch_task");
-    assert!(action.get("command").is_none());
-    let task = &action["details"]["task"];
-    assert_eq!(task["requirement"], requirement);
-    assert_eq!(task["role"], role);
-    assert!(task["task_id"].is_string());
-    assert!(task.get("agent_handle").is_none());
-    assert_coordinator_task(task);
+    assert_eq!(state["action"]["kind"], "dispatch_agent");
+    assert_eq!(state["action"]["role"], role);
+    assert_eq!(
+        state["action"]["task_type"],
+        match requirement {
+            "ownership_required" => "event-ownership",
+            "integration_required" => "integration",
+            "api_grouping_required" => "api-grouping",
+            "lookahead_ownership_required" => "lookahead-ownership",
+            "policy_review_required" if state["action"]["task_type"] == "timer-review" =>
+                "timer-review",
+            "policy_review_required" => "policy-review",
+            _ => panic!("unknown task {requirement}"),
+        }
+    );
+    assert_eq!(state["action"]["next"]["when"], "agent_handle_received");
 }
 
 pub(super) fn register_task(root: &Path, dispatch: &Value, handle: &str) -> Value {
     let reported = successful(report(root, dispatch_receipt(dispatch, handle, "started")));
-    let action = &reported["action"];
-    assert_eq!(action["kind"], "await_delivery");
-    assert!(action.get("command").is_none());
-    let task = &action["details"]["task"];
+    let task = &reported["handoff"]["workflow_action"]["details"]["task"];
+    assert_eq!(task["agent_handle"], handle);
+    assert_eq!(task["task_id"], dispatch["action"]["task_id"]);
     assert_coordinator_task(task);
-    let mut dispatched_task = dispatch["action"]["details"]["task"].clone();
-    dispatched_task["agent_handle"] = json!(handle);
-    assert_eq!(*task, dispatched_task);
     reported
 }
 
@@ -109,7 +112,7 @@ fn assert_coordinator_task(task: &Value) {
 }
 
 pub(super) fn bind_delivery(mut delivery: Value, state: &Value) -> Value {
-    let task = &state["action"]["details"]["task"];
+    let task = &state["handoff"]["workflow_action"]["details"]["task"];
     assert!(task["task_id"].is_string());
     delivery["task_id"] = task["task_id"].clone();
     delivery["agent_handle"] = task["agent_handle"].clone();
@@ -117,7 +120,15 @@ pub(super) fn bind_delivery(mut delivery: Value, state: &Value) -> Value {
 }
 
 fn dispatch_receipt(state: &Value, handle: &str, update: &str) -> Value {
-    json!({"kind":"task_dispatch", "task_id":state["action"]["details"]["task"]["task_id"],
+    if update == "started"
+        && state["action"]["role"] != "api-implementer"
+        && state["action"]["kind"] == "dispatch_agent"
+    {
+        let mut receipt = state["action"]["next"]["receipt"].clone();
+        receipt["agent_handle"] = json!(handle);
+        return receipt;
+    }
+    json!({"kind":"task_dispatch", "task_id":state["handoff"]["workflow_action"]["details"]["task"]["task_id"],
         "agent_handle":handle, "state":update})
 }
 
@@ -196,10 +207,7 @@ async fn session_rule_plan_repairs_a_failure(target_subdirectory: &str) {
     assert_eq!(successful(command(root, &register)), plan_output);
     let plan_id = plan_output["rule_plan"]["id"].as_str().unwrap();
 
-    assert_eq!(
-        assignments(root)["action"]["kind"],
-        "implementation_required"
-    );
+    assert_eq!(assignments(root)["action"], Value::Null);
     assert!(!command(root, &["run"]).status.success());
     fs::write(&policy, fragment.replace("fixture_at", "other_at")).unwrap();
     fs::write(&sequences, "9\n").unwrap();
@@ -212,7 +220,7 @@ async fn session_rule_plan_repairs_a_failure(target_subdirectory: &str) {
     assert_eq!(pending["handoff"]["rule_plans"][0]["id"], plan_id);
     assert_eq!(pending["handoff"]["rule_plans"][1]["id"], next_plan_id);
     let registered = register_task(root, &pending, "fixture-integrator");
-    let task = registered["action"]["details"]["task"]["task_id"]
+    let task = registered["handoff"]["workflow_action"]["details"]["task"]["task_id"]
         .as_str()
         .unwrap();
     let apply = |worktree: &Path| {
@@ -301,13 +309,16 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
 
     let preflight = confirm_recording(root);
     assert_dispatch(&preflight, "api_grouping_required", "issue-analyst");
-    let task = &preflight["action"]["details"]["task"];
+    let task = &preflight["handoff"]["workflow_action"]["details"]["task"];
     assert_eq!(
         *task,
         json!({"task_id":task["task_id"],"requirement":"api_grouping_required",
             "role":"issue-analyst","ungrouped_apis":1})
     );
-    assert!(preflight["action"].get("query").is_none());
+    assert_eq!(
+        preflight["action"]["query"],
+        json!(["task", task["task_id"]])
+    );
     assert!(preflight["session"].is_null());
     assert_eq!(
         successful(command(root, &["status"]))["action"],
@@ -316,7 +327,7 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
     let missing = successful(command(root, &["apis", "--ungrouped"]));
     assert_eq!(missing["apis"].as_array().unwrap().len(), 1);
     assert_eq!(missing["apis"][0]["api"], "POST /new");
-    let blocked = successful(command(root, &["run"]));
+    let blocked = gated_run_status(root);
     assert_eq!(blocked["action"], preflight["action"]);
     assert!(blocked["session"].is_null());
     let new = json!({"api":"POST /new","case_pattern":"/new","group":"new-api"});
@@ -342,14 +353,18 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
         .status
         .success()
     );
-    let blocked = successful(command(root, &["run"]));
+    let blocked = gated_run_status(root);
     assert_eq!(blocked["action"], first["action"]);
     assert!(blocked["session"].is_null());
     let redispatch = successful(report(
         root,
         dispatch_receipt(&first, "fixture-analyst", "exited"),
     ));
-    assert_eq!(redispatch["action"], preflight["action"]);
+    assert_eq!(
+        redispatch["action"]["task_id"],
+        preflight["action"]["task_id"]
+    );
+    assert_ne!(redispatch["action_cursor"], preflight["action_cursor"]);
     let awaiting = register_task(root, &redispatch, "replacement-analyst");
     assert!(!plan(root, early).status.success());
     assert!(
@@ -399,7 +414,7 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
     let attempt = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(attempt.clone(), 10);
     let failed = successful(command(root, &["status", "--with-assignments"]));
-    assert_eq!(failed["action"]["kind"], "implementation_required");
+    assert_eq!(failed["action"], Value::Null);
     assert_eq!(group(&failed, "new-api")["worktree"], worker["worktree"]);
 
     let branch = git(root, &["branch", "--show-current"]);
@@ -415,7 +430,7 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
     let ready = successful(command(root, &["status"]));
     assert_eq!(ready["action"], registered["action"]);
     assert!(!command(root, &["run"]).status.success());
-    let bound = bind_delivery(candidate, &ready);
+    let bound = bind_delivery(candidate, &registered);
     assert_eq!(bound, unregistered);
     let mut invalid = bound.clone();
     invalid["checks"] = json!([" "]);
@@ -478,7 +493,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     let failed = status();
     assert_eq!(failed["failure"]["seq"], 5);
     assert_dispatch(&failed, "ownership_required", "issue-analyst");
-    let ownership = &failed["action"]["details"]["task"];
+    let ownership = &failed["handoff"]["workflow_action"]["details"]["task"];
     assert_eq!(ownership["seq"], 5);
     assert_eq!(ownership["attempt_id"], initial["attempt_id"]);
     assert_eq!(
@@ -512,7 +527,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
             &awaiting,
         ),
     ));
-    assert_eq!(assigned["action"]["kind"], "dispatch_required");
+    assert_eq!(assigned["action"]["kind"], "dispatch_agent");
     let assigned = status();
     assert_eq!(
         group(&assigned, "sync")["items"][0]["sequences"],
@@ -522,10 +537,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         group(&assigned, "users")["worktree"],
         group(&failed, "users")["worktree"]
     );
-    assert_eq!(
-        register_implementers(root)["action"]["kind"],
-        "implementation_required"
-    );
+    assert_eq!(register_implementers(root)["action"], Value::Null);
 
     let branch = git(root, &["branch", "--show-current"]);
     let job_fix = fixture_fix(root, "worker-job", "job.txt", &branch);
@@ -537,15 +549,15 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         successful(report(
             root,
             delivery(group(&assigned, "users"), &users_fix, 8)
-        ))["action"]["kind"],
-        "implementation_required"
+        ))["action"],
+        Value::Null
     );
     assert!(!command(root, &["run"]).status.success());
     let waiting = successful(report(
         root,
         delivery(group(&assigned, "sync"), &job_fix, 5),
     ));
-    assert_eq!(waiting["action"]["kind"], "implementation_required");
+    assert_eq!(waiting["action"], Value::Null);
     assert!(!command(root, &["run"]).status.success());
 
     let file = "confirmed.seq";
@@ -569,16 +581,19 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     assert!(!report(root, route_review).status.success());
     let ready = successful(report(root, confirmation(batch_worker, file)));
     assert_dispatch(&ready, "integration_required", "code-integrator");
-    assert_eq!(ready["action"]["details"]["task"]["ready_fixes"], 2);
-    assert!(ready["handoff"]["fixes"].is_null());
+    assert_eq!(
+        ready["handoff"]["workflow_action"]["details"]["task"]["ready_fixes"],
+        2
+    );
+    assert_eq!(ready["handoff"]["fixes"].as_array().unwrap().len(), 2);
     assert!(ready["handoff"]["assignments"].is_null());
     assert_eq!(status()["handoff"]["fixes"].as_array().unwrap().len(), 2);
     let integrator = register_task(root, &ready, "fixture-integrator");
     git(root, &["merge", "--ff-only", &job_fix]);
-    let awaiting_candidate = successful(command(root, &["status"]));
+    let awaiting_candidate = assignments(root);
     assert_eq!(
-        awaiting_candidate["action"]["details"]["task"],
-        integrator["action"]["details"]["task"]
+        awaiting_candidate["handoff"]["workflow_action"]["details"]["task"],
+        integrator["handoff"]["workflow_action"]["details"]["task"]
     );
     git(root, &["merge", "--no-edit", &users_fix]);
     let head = git(root, &["rev-parse", "HEAD"]);
@@ -597,7 +612,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     let next = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(next.clone(), 8);
     let retry = status();
-    assert_eq!(retry["action"]["kind"], "dispatch_required");
+    assert_eq!(retry["action"]["kind"], "dispatch_agent");
     assert_eq!(retry["handoff"]["window"]["from_seq"], 5);
     assert_eq!(retry["handoff"]["window"]["through_seq"], 10);
     assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
@@ -632,8 +647,8 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     let restored = successful(command(root, &["switch-recording-id", RECORDING_ID]));
     assert_dispatch(&restored, "integration_required", "code-integrator");
     assert_eq!(
-        restored["action"]["details"]["task"]["task_id"],
-        new_integrator["action"]["details"]["task"]["task_id"]
+        restored["action"]["task_id"],
+        new_integrator["handoff"]["workflow_action"]["details"]["task"]["task_id"]
     );
     let restored = status();
     assert_eq!(restored["handoff"]["fixes"], promoted["handoff"]["fixes"]);
@@ -661,7 +676,7 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
 
     let dispatch = assignments(root);
     assert_dispatch(&dispatch, "lookahead_ownership_required", "issue-analyst");
-    let task = &dispatch["action"]["details"]["task"];
+    let task = &dispatch["handoff"]["workflow_action"]["details"]["task"];
     assert_eq!(task["from_seq"], 2);
     assert_eq!(task["through_seq"], 11);
     assert_eq!(task["sequence_count"], 2);
@@ -755,7 +770,7 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
         }]}),
     ));
     assert_ne!(
-        partial["action"]["details"]["task"]["requirement"],
+        partial["handoff"]["workflow_action"]["details"]["task"]["requirement"],
         "integration_required"
     );
     assert!(!command(root, &["run"]).status.success());

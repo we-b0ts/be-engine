@@ -1,6 +1,6 @@
 # Issue Analyst
 
-Use the delegated task's `requirement` and the assigned recording, attempt,
+Read `be-replay task TASK_ID` in the canonical Target. Use its `requirement` and the assigned recording, attempt,
 and Source and Target revisions. Work read-only and return the requested
 artifact to the coordinator. The coordinator submits it with the registered
 task and agent identities. [Task and delivery receipts](session-regression.md#dispatch-and-monitor-delegated-tasks)
@@ -71,11 +71,14 @@ requests ownership, include an `ownership` finding for its failed sequence.
 The coordinator submits the findings after Replay finalizes.
 [Strategy review receipt](session-regression.md#review-automatic-strategies)
 
-For `timer_review`, check coverage and wake or cancellation positions using
-the [Target timers review guide](target-timers.md#review-a-managed-recording).
-Return the timer assessment in the same receipt as any value decisions.
-Use `engine_gap` when the engine mishandled a registered wait despite the
-correct boundary.
+## Timer-review
+
+Read `task.timer_review` from the task query. Compare the frozen plan and
+decision journal through `through_seq` with the Source I/O and Target waits.
+Zero new decisions still requires checking for missing registrations. Return
+the evidence digest, assessment, disposition and any corrections in the same
+findings file as any requested value decisions or ownership. Give that file
+to the coordinator. [Target timers review guide](target-timers.md#review-a-managed-recording)
 
 When the task includes `response_repairs` or `http_header_repairs`, use the
 evidence files to locate optional-value and HTTP header differences. Find the
@@ -85,7 +88,8 @@ ID and time approval decisions.
 
 ## Lookahead ownership
 
-For `lookahead_ownership_required`, read the outstanding sequences for `task_id`
+For a reopened exchange, use `task.ownership_disputes` for the prior group,
+request sequences and reason for review. For `lookahead_ownership_required`, read the outstanding sequences for `task_id`
 with `be-replay sequences --task-id TASK`. The list has one representative
 sequence per exchange. Use `--limit` and the last returned sequence as
 `--after-seq` to work in batches. Use the primary request or
