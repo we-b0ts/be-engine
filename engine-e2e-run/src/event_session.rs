@@ -41,6 +41,7 @@ use super::{
     model::{ActiveRunState, ResolvedProjectConfig, RunLayout, RunStatus},
     run_config, runtime, store,
 };
+use crate::engine_binary::PinnedReplayCompanion;
 use crate::replay_timer::{self, ManagedTimer};
 
 pub async fn run_e2e_event_session(
@@ -61,6 +62,7 @@ pub async fn run_registered_event_session(
     options: E2eEventSessionOptions,
     registered: impl FnOnce(&E2eEventSessionResult) -> Result<()>,
 ) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
+    let companion = PinnedReplayCompanion::load(crate::build_info::ENGINE_FINGERPRINT)?;
     let (config, mut layout) = run_config::resolve_session_layout(
         &options.target_root,
         &options.recording_root,
@@ -123,7 +125,16 @@ pub async fn run_registered_event_session(
         result.apis = apis.status();
         result.cases = apis.case_status();
         state::publish_progress(&result)?;
-        let replay = run(&config, &layout, state, tape, &mut result, &mut apis).await;
+        let replay = run(
+            &config,
+            &layout,
+            state,
+            tape,
+            &mut result,
+            &mut apis,
+            companion.as_ref(),
+        )
+        .await;
         api_counts = apis.into_counts();
         replay?;
         if let (Some(commit), Some(inputs)) = (&result.target_commit, &result.target_inputs) {
@@ -196,6 +207,7 @@ async fn run(
     tape: ReplayEvents,
     result: &mut E2eEventSessionResult,
     apis: &mut ApiProgress,
+    companion: Option<&PinnedReplayCompanion>,
 ) -> Result<()> {
     state.source_python_hash_seed = tape.source_python_hash_seed();
     let plan = replay_timer::read_plan(&layout.target_root, tape.run_id())?;
@@ -210,7 +222,7 @@ async fn run(
     fs::write(reports.join("replay-timer-plan.json"), &frozen)?;
     let timer = ManagedTimer::stage(Some(&frozen))?;
     drop(frozen);
-    let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer)?;
+    let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer, companion)?;
     state.replay_pid = replay.id();
     if let Err(error) = store::write_active(layout, &state) {
         runtime::stop_replay_process(&mut state, &mut replay).await;

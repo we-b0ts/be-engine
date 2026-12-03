@@ -16,6 +16,7 @@ use super::model::{ActiveRunState, ResolvedProjectConfig, RunLayout};
 use super::store;
 use super::support::wait_for_pid_exit;
 use crate::case_group::CaseGroupInventory;
+use crate::engine_binary::PinnedReplayCompanion;
 use crate::replay::{ReplayControlConfig, allocate_control_socket, run_replay_control};
 use crate::replay_timer::ManagedTimer;
 
@@ -71,7 +72,7 @@ pub(super) fn spawn_replay(
         state,
         None,
         replay_case_args(inventory, state),
-        false,
+        None,
     )
 }
 
@@ -80,6 +81,7 @@ pub(super) fn spawn_event_replay(
     layout: &RunLayout,
     state: &ActiveRunState,
     timer: &ManagedTimer,
+    companion: Option<&PinnedReplayCompanion>,
 ) -> Result<Child> {
     spawn_replay_command(
         config,
@@ -87,7 +89,7 @@ pub(super) fn spawn_event_replay(
         state,
         Some(timer),
         vec!["--session-events".into()],
-        true,
+        companion,
     )
 }
 
@@ -97,17 +99,19 @@ fn spawn_replay_command(
     state: &ActiveRunState,
     timer: Option<&ManagedTimer>,
     selection: Vec<OsString>,
-    session_events: bool,
+    companion: Option<&PinnedReplayCompanion>,
 ) -> Result<Child> {
+    let session_events = timer.is_some();
     let replay_override = std::env::var_os("TRAFFIC_E2E_TRAFFIC_REPLAY").map(PathBuf::from);
-    let replay_command = match replay_override.as_ref() {
-        Some(command) => command.clone(),
-        None => crate::engine_binary::executable()?,
+    let replay_command = match (companion, replay_override.as_ref()) {
+        (Some(companion), _) => companion.executable().to_owned(),
+        (None, Some(command)) => command.clone(),
+        (None, None) => crate::engine_binary::executable()?,
     };
     let stdout = File::create(layout.active_dir.join("reports/replay.stdout.log"))?;
     let stderr = File::create(layout.active_dir.join("reports/replay.stderr.log"))?;
     let mut command = Command::new(&replay_command);
-    if replay_override.is_none() {
+    if companion.is_some() || replay_override.is_none() {
         command.arg("replay");
     }
     command

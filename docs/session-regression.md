@@ -135,6 +135,10 @@ action, send its conditional receipt, then read bare `status`. When idle,
 progress leaves the cursor unchanged. A timeout sets `timed_out: true`.
 When the running executable is replaced in place, the watch resumes with the
 new engine and the remaining wait budget.
+If `be-replay` and its sibling `traffic-e2e` report different engine revisions,
+`status` blocks the next run with `engine_update_required`. The managed worker
+verifies the companion before registering the attempt and pins that executable
+through Replay startup on Linux.
 `run` starts a detached process and returns one JSON receipt when the attempt
 is queryable. A gated start returns `accepted: false`. Both point to
 `next.command: ["status"]`. Use `run --wait` for the foreground final report.

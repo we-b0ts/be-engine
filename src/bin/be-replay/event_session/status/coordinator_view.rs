@@ -9,7 +9,9 @@ use std::{
     process::Command,
     time::Duration,
 };
-use traffic_e2e::{E2eEventSessionState, build_info, policy_evidence};
+use traffic_e2e::{
+    E2eEventSessionState, build_info, engine_binary::PinnedReplayCompanion, policy_evidence,
+};
 use uuid::Uuid;
 
 use super::{attempt_fields, configuration_action, entry_status, historical_status, switch_action};
@@ -134,8 +136,21 @@ fn watch_args(mut args: Vec<OsString>, remaining: Duration) -> Vec<OsString> {
 }
 
 fn entry_cursor(mut view: Value) -> Value {
+    check_replay_installation(&mut view["action"]);
     view["action_cursor"] = json!(policy_evidence::digest(view.to_string().as_bytes()));
     view
+}
+
+fn check_replay_installation(action: &mut Value) {
+    if action["kind"] == "advance_required"
+        && let Err(error) = PinnedReplayCompanion::load(build_info::ENGINE_FINGERPRINT)
+    {
+        *action = json!({
+            "kind":"engine_update_required",
+            "summary":"Install matching be-replay and traffic-e2e binaries.",
+            "details":{"reason":"incomplete_engine_installation", "error":format!("{error:#}")}
+        });
+    }
 }
 
 pub(crate) fn coordinator_snapshot(
@@ -225,6 +240,7 @@ pub(in crate::event_session) fn publish_action(
     attempt_id: &Value,
 ) -> Result<(Value, String)> {
     let mut action = round.workflow.coordinator_action(raw);
+    check_replay_installation(&mut action);
     let scope = format!("{}/{}", round.recording_id, round.run_key);
     let changed = round
         .workflow
