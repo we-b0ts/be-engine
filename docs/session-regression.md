@@ -133,6 +133,8 @@ Current status gives one action and an opaque `action_cursor`. Execute the
 action, send its conditional receipt, then read bare `status`. When idle,
 `status --after CURSOR --wait 30s` waits for a new action. Ordinary sequence
 progress leaves the cursor unchanged. A timeout sets `timed_out: true`.
+When the running executable is replaced in place, the watch resumes with the
+new engine and the remaining wait budget.
 `run` starts a detached process and returns one JSON receipt when the attempt
 is queryable. A gated start returns `accepted: false`. Both point to
 `next.command: ["status"]`. Use `run --wait` for the foreground final report.

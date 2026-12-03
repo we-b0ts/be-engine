@@ -1,7 +1,14 @@
 //! Coordinator status, bounded watches, and task-bound role inputs.
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    ffi::OsString,
+    fs,
+    os::unix::{fs::MetadataExt, process::CommandExt},
+    path::Path,
+    process::Command,
+    time::Duration,
+};
 use traffic_e2e::{E2eEventSessionState, build_info, policy_evidence};
 use uuid::Uuid;
 
@@ -38,7 +45,27 @@ pub(crate) async fn show(
 ) -> Result<()> {
     let start = tokio::time::Instant::now();
     let mut cache = RoundInspectionCache::default();
+    let executable = if after.is_some() && !wait.is_zero() {
+        let path = std::env::current_exe().context("locate the status executable")?;
+        let metadata = fs::metadata(&path).context("inspect the status executable")?;
+        Some((path, metadata))
+    } else {
+        None
+    };
     loop {
+        if let Some((path, original)) = &executable
+            && fs::metadata(path).is_ok_and(|current| executable_replaced(original, &current))
+        {
+            // Re-evaluate the cursor using the newly installed engine. The old
+            // process could otherwise publish a stale action after the update.
+            return Err(Command::new(path)
+                .args(watch_args(
+                    std::env::args_os().skip(1).collect(),
+                    wait.saturating_sub(start.elapsed()),
+                ))
+                .exec())
+            .context("restart status with the updated engine");
+        }
         let mut view = match Repository::load(root) {
             Ok(repo) if key.is_some() || attempt.is_some() => {
                 let location = if key.is_some() && id.is_some() {
@@ -81,6 +108,29 @@ pub(crate) async fn show(
         }
         tokio::time::sleep(remaining.min(Duration::from_secs(1))).await;
     }
+}
+
+fn executable_replaced(original: &fs::Metadata, current: &fs::Metadata) -> bool {
+    (original.dev(), original.ino()) != (current.dev(), current.ino())
+}
+
+fn watch_args(mut args: Vec<OsString>, remaining: Duration) -> Vec<OsString> {
+    let wait = format!("--wait={}", remaining.as_secs());
+    if let Some(index) = args.iter().position(|arg| arg == "--wait") {
+        args.splice(index..index + 2, [wait.into()]);
+    } else if let Some(index) = args
+        .iter()
+        .position(|arg| arg.as_encoded_bytes().starts_with(b"--wait="))
+    {
+        args[index] = wait.into();
+    } else {
+        let index = args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(args.len());
+        args.insert(index, wait.into());
+    }
+    args
 }
 
 fn entry_cursor(mut view: Value) -> Value {
@@ -245,4 +295,31 @@ pub(crate) fn task_detail(
         "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "failure":failure, "task":task}),
         pretty,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restarted_watch_preserves_its_cursor_and_remaining_wait() {
+        let prefix = [
+            "--target-root",
+            "/tmp/a target",
+            "status",
+            "--after",
+            "cursor",
+        ];
+        for wait_args_input in [&[][..], &["--wait", "30s"], &["--wait=30s"]] {
+            let args = prefix
+                .iter()
+                .chain(wait_args_input)
+                .map(OsString::from)
+                .collect();
+            assert_eq!(
+                watch_args(args, Duration::from_millis(4500)),
+                [prefix.as_slice(), &["--wait=4"]].concat()
+            );
+        }
+    }
 }
