@@ -226,6 +226,9 @@ contracts to their fields. A time rule declares a format and relation and
 uses the dependency request clock. An explicit exact field can be absent in a
 recorded PUBLISH variant. Replay preserves its recorded presence and value.
 ID and time mappings require their field in every selected variant.
+For a recognized Socket.IO RPC PUBLISH, an identity rule for `/callback/2`
+uses the publisher's native callback tuple. Separate Socket.IO connections
+can reuse the same counter while each callback still reaches its own caller.
 Requests that do not match the Source head can wait within the existing
 Replay deadline. ID correspondences remain local to the Replay attempt.
 The separate timer review handles application waits and scheduling decisions.

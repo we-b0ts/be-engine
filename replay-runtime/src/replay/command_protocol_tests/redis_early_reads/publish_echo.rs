@@ -77,15 +77,15 @@ request_matching:
     let subscriber = Uuid::new_v4();
     let source_host = Uuid::new_v4().simple().to_string();
     let target_host = Uuid::new_v4().simple().to_string();
-    let publish = |host: &str, task: &str, id: u64| {
+    let publish = |host: &str, device: &str, task: &str, id: u64| {
         let mut payload = json!({"taskId": task});
         if task == "runtime-100002" {
             payload["workspacePath"] = json!("/work/second");
         }
         json!({
             "method": "emit", "event": "runtime:rpc", "host_id": host, "binary": false,
-            "namespace": "/local-executor", "room": "device", "skip_sid": null,
-            "callback": ["device", "/local-executor", id],
+            "namespace": "/local-executor", "room": device, "skip_sid": null,
+            "callback": [device, "/local-executor", id],
             "data": [{
                 "method": "runtime.tasks.transcript",
                 "request_id": Uuid::new_v4().simple().to_string(),
@@ -94,16 +94,16 @@ request_matching:
         })
         .to_string()
     };
-    let callback = |host: &str, id: u64, body: &str| {
+    let callback = |host: &str, device: &str, id: u64, body: &str| {
         let payload = serde_json::to_vec(&json!({
-            "method": "callback", "host_id": host, "sid": "device",
+            "method": "callback", "host_id": host, "sid": device,
             "namespace": "/local-executor", "id": id, "args": [body]
         }))?;
         Ok::<_, anyhow::Error>(traffic_protocol_redis::encode_array(&[
             b"message", b"events", &payload,
         ]))
     };
-    let record_callback = |id, body| -> Result<_> {
+    let record_callback = |device, id, body| -> Result<_> {
         let exchange_id = Uuid::new_v4();
         Ok((
             json!({
@@ -111,7 +111,7 @@ request_matching:
                 "connection_id": subscriber, "subscription_sequence": 1,
                 "target_host": "redis.internal", "target_port": 6379,
                 "database": 0, "duration_ms": 0, "notification_kind": "message",
-                "replay_safe": true, "response": capture_json(&callback(&source_host, id, body)?),
+                "replay_safe": true, "response": capture_json(&callback(&source_host, device, id, body)?),
             }),
             ProtocolRef::new(
                 "redis",
@@ -125,6 +125,7 @@ request_matching:
     };
     let first = "runtime-100001";
     let second = "runtime-100002";
+    let third = "runtime-100003";
     fixture
         .install_schedule(
             vec![
@@ -132,19 +133,27 @@ request_matching:
                 exchange(
                     Uuid::new_v4(),
                     "PUBLISH",
-                    &["events", &publish(&source_host, first, 1)],
+                    &["events", &publish(&source_host, "device", first, 1)],
                     b":1\r\n",
                     "integer",
                 ),
                 exchange(
                     Uuid::new_v4(),
                     "PUBLISH",
-                    &["events", &publish(&source_host, second, 2)],
+                    &["events", &publish(&source_host, "device", second, 2)],
                     b":2\r\n",
                     "integer",
                 ),
-                record_callback(1, "first transcript")?,
-                record_callback(2, "second transcript")?,
+                exchange(
+                    Uuid::new_v4(),
+                    "PUBLISH",
+                    &["events", &publish(&source_host, "other-device", third, 1)],
+                    b":3\r\n",
+                    "integer",
+                ),
+                record_callback("device", 1, "first transcript")?,
+                record_callback("device", 2, "second transcript")?,
+                record_callback("other-device", 1, "third transcript")?,
             ],
             |mut events| {
                 for event in &mut events[6..] {
@@ -159,7 +168,7 @@ request_matching:
     let (mut listener, listening) = fixture.connect().await?;
     request(&mut listener, &["SUBSCRIBE", "events"], CONFIRMED).await;
     let (mut publisher, publishing) = fixture.connect().await?;
-    let early = publish(&target_host, second, 1);
+    let early = publish(&target_host, "device", second, 1);
     publisher
         .write_all(&traffic_protocol_redis::encode_array(&[
             b"PUBLISH",
@@ -172,7 +181,7 @@ request_matching:
             .await
             .is_err()
     );
-    let head = publish(&target_host, first, 2);
+    let head = publish(&target_host, "device", first, 2);
     publisher
         .write_all(&traffic_protocol_redis::encode_array(&[
             b"PUBLISH",
@@ -182,14 +191,30 @@ request_matching:
         .await?;
 
     receive(&mut publisher, b":2\r\n:1\r\n").await?;
+    // The second device independently uses callback 1 on both sides.
+    request(
+        &mut publisher,
+        &[
+            "PUBLISH",
+            "events",
+            &publish(&target_host, "other-device", third, 1),
+        ],
+        b":3\r\n",
+    )
+    .await;
     receive(
         &mut listener,
-        &callback(&target_host, 2, "first transcript")?,
+        &callback(&target_host, "device", 2, "first transcript")?,
     )
     .await?;
     receive(
         &mut listener,
-        &callback(&target_host, 1, "second transcript")?,
+        &callback(&target_host, "device", 1, "second transcript")?,
+    )
+    .await?;
+    receive(
+        &mut listener,
+        &callback(&target_host, "other-device", 1, "third transcript")?,
     )
     .await?;
     drop((publisher, listener));

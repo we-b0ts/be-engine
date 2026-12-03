@@ -512,7 +512,7 @@ impl Inventory {
             .for_protocol(exchange.reference.protocol());
         let http = matches!(exchange.reference.protocol(), "http" | "https");
         let managed_http_request = http && self.event_session;
-        let (request_bindings, request_policy, infer_unclaimed) = match contracts
+        let (mut request_bindings, request_policy, infer_unclaimed) = match contracts
             .native_request_bindings(exchange)?
         {
             Some(bindings) => (bindings, None, false),
@@ -531,6 +531,28 @@ impl Inventory {
                 };
                 (bindings, document, true)
             }
+        };
+        let align_callback = if self.event_session
+            && !infer_unclaimed
+            && exchange.reference.protocol() == "redis"
+            && exchange
+                .request()
+                .is_some_and(|request| request.replay_has_correlated_callback())
+            && let Some(binding) = request_bindings.iter_mut().find(|binding| {
+                use traffic_contract::rule::{FieldContract, IdentityFormat};
+                binding.pointer == traffic_protocol_redis::socketio_rpc::CALLBACK_ID_POINTER
+                    && binding.codec == traffic_contract::codec::Codec::Json
+                    && binding.selector == serde_json::json!({"kind":"argument","index":1})
+                    && matches!(&binding.rule.contract, FieldContract::Identity {
+                        prefix,
+                        format: IdentityFormat::Decimal,
+                    } if prefix.is_empty())
+            }) {
+            std::sync::Arc::make_mut(&mut binding.rule).contract =
+                traffic_contract::rule::FieldContract::Exact;
+            true
+        } else {
+            false
         };
         let response = exchange
             .response
@@ -566,6 +588,16 @@ impl Inventory {
                         .with_request_integrity(request_integrity);
                 }
                 if !infer_unclaimed {
+                    if align_callback {
+                        prepared = prepared
+                            .with_position_scope(
+                                "redis.socketio.callback",
+                                format!("[{}]:{}", exchange.endpoint.host, exchange.endpoint.port),
+                            )
+                            .with_request_value_alignment(
+                                traffic_protocol_redis::socketio_rpc::align_callback_counter,
+                            );
+                    }
                     return Ok(prepared);
                 }
                 let prepared = prepared.with_cache_key(request, &exchange.endpoint)?;

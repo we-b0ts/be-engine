@@ -1,8 +1,12 @@
 //! Bounded Socket.IO Redis-adapter RPC envelopes; no application event semantics.
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use traffic_contract::compare::Comparison;
+use traffic_protocol::message::ProjectedMessage;
 
 pub const MAX_RPC_BYTES: usize = traffic_value::MAX_VALUE_BYTES;
+pub const CALLBACK_ID_POINTER: &str = "/callback/2";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
@@ -189,6 +193,49 @@ impl Request {
         expected["callback"][2] = actual.value["callback"][2].clone();
         expected
     }
+}
+
+/// Compare an approved callback counter through the native RPC correlation.
+/// The original Target payload still establishes the delivered callback route.
+pub fn align_callback_counter(
+    source: &ProjectedMessage,
+    target: &mut ProjectedMessage,
+) -> Option<Comparison> {
+    let channel = &source.values.get("/args/0")?.bytes;
+    if target.values.get("/args/0")?.bytes != *channel {
+        return None;
+    }
+    let source = request_payload(channel, &source.values.get("/args/1")?.bytes)
+        .ok()
+        .flatten()?;
+    let payload = target.values.get_mut("/args/1")?;
+    let mut actual = request_payload(channel, &payload.bytes).ok().flatten()?;
+    if source.identity.sid != actual.identity.sid
+        || source.identity.namespace != actual.identity.namespace
+        || !source.envelope_matches(&actual)
+    {
+        return None;
+    }
+    if source.identity.id != actual.identity.id {
+        actual.value["callback"][2] = source.identity.id.into();
+        payload.bytes = serde_json::to_vec(&actual.value).ok()?.into();
+    }
+    // Keep the counter difference in request ranking, with the same connection
+    // scope as callback delivery. Other rooms can independently reuse counters.
+    let mut comparison = Comparison::default();
+    comparison.observe_positional_bytes(
+        CALLBACK_ID_POINTER,
+        &source.identity.id.to_be_bytes(),
+        &actual.identity.id.to_be_bytes(),
+    );
+    comparison.scope_identity_positions(&[
+        "redis.socketio.callback",
+        &format!("{:x}", Sha256::digest(channel)),
+        &source.identity.host,
+        &source.identity.sid,
+        &source.identity.namespace,
+    ]);
+    Some(comparison)
 }
 
 /// Exact Redis self-echo identity; protocol IDs and application bytes are included.
