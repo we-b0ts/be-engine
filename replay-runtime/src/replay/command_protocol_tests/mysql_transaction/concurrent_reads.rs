@@ -164,6 +164,36 @@ async fn reviewed_mysql_query_waits_for_the_source_head_on_reversed_target_arriv
 }
 
 #[tokio::test]
+async fn mysql_scalar_in_reordering_does_not_infer_identity_mapping() -> Result<()> {
+    let fixture = StreamingFixture::load(true).await?;
+    let source = "SELECT id FROM grants WHERE owner IN ('one','two','three') AND id IN (1,2)";
+    let reordered = "SELECT id FROM grants WHERE owner IN ('two','three','one') AND id IN (2,1)";
+    fixture
+        .install_session_schedule(
+            vec![read(Uuid::new_v4(), 1, source, "result")],
+            None,
+            |events| events,
+        )
+        .await?;
+    let (mut client, task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut client, reordered).await;
+    receive_result(&mut client, "result").await;
+    assert!(fixture.timeline.complete());
+    assert!(
+        fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .policy_inferences()
+            .is_empty()
+    );
+    drop(client);
+    task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn reversed_waiters_get_their_mysql_result_before_the_blocked_successor_arrives() -> Result<()>
 {
     let fixture = source("id").await?;

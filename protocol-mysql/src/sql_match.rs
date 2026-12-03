@@ -16,7 +16,7 @@ pub trait SqlRequest {
 
 pub const MAX_SQL_TOKENS: usize = crate::sql::bounds::MAX_TOKENS;
 
-pub(crate) fn exact_tuple_membership_reordering(recorded: &str, actual: &str) -> bool {
+pub(crate) fn exact_membership_reordering(recorded: &str, actual: &str) -> bool {
     let statement = |sql: &str| {
         crate::sql::bounds::statement_shared(sql).filter(|tokens| {
             tokens.first().is_some_and(|token| token.is("select"))
@@ -33,9 +33,8 @@ pub(crate) fn exact_tuple_membership_reordering(recorded: &str, actual: &str) ->
     if recorded == actual {
         return false;
     }
-    let canonical = |tokens: &[Token]| {
-        predicate::Template::parse(tokens, true)?.canonical_tuple_literals(tokens)
-    };
+    let canonical =
+        |tokens: &[Token]| predicate::Template::parse(tokens, true)?.canonical_in_literals(tokens);
     canonical(&recorded)
         .zip(canonical(&actual))
         .is_some_and(|(recorded, actual)| recorded == actual)

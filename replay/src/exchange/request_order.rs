@@ -22,7 +22,7 @@ pub(super) fn compare_request<R: RuleRuntime>(
 ) -> Result<R::Comparison> {
     let comparison = R::compare(prepared, actual, clocks(exchange), context.metadata)?;
     if session_trace
-        && !R::passed(&comparison)
+        && (!R::passed(&comparison) || R::inferred_identity_count(&comparison) > 0)
         && let Some(source) = exchange.native.request()
         && actual.exact_request_reordering_of(source)
     {

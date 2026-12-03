@@ -121,7 +121,7 @@ impl ProtocolMessage for RequestMessage {
                 .as_deref()
                 .zip(self.sql.as_deref())
                 .is_some_and(|(source, target)| {
-                    crate::sql_match::exact_tuple_membership_reordering(source, target)
+                    crate::sql_match::exact_membership_reordering(source, target)
                 })
     }
 
