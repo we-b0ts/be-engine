@@ -100,6 +100,27 @@ impl ValueRuleHost for RequestContracts {
             )) as Arc<dyn traffic_policy_value::DocumentPolicy>
         })
     }
+    fn managed_http_request_document_policy(
+        &self,
+        clocks: AnchorClocks,
+    ) -> Option<Arc<dyn traffic_policy_value::DocumentPolicy>> {
+        self.global_json().map(|_| {
+            Arc::new(
+                document_policy::GlobalDocumentPolicy::new(self.clone(), clocks).for_http_request(),
+            ) as Arc<dyn traffic_policy_value::DocumentPolicy>
+        })
+    }
+    fn native_request_document_policy(
+        &self,
+        protocol: &str,
+        clocks: AnchorClocks,
+    ) -> Option<Arc<dyn traffic_policy_value::DocumentPolicy>> {
+        self.global_json().map(|_| {
+            let policy = document_policy::GlobalDocumentPolicy::new(self.clone(), clocks);
+            Arc::new(policy.with_time_precision_tolerance(protocol == "mysql"))
+                as Arc<dyn traffic_policy_value::DocumentPolicy>
+        })
+    }
     fn native_request_bindings(
         &self,
         exchange: &traffic_protocol::connection::RecordedExchange,
@@ -121,6 +142,10 @@ impl ValueRuleHost for RequestContracts {
     fn native_request_auth(&self) -> Option<traffic_policy_value::auth::Matcher> {
         self.global_json()
             .and_then(crate::policy::CompiledJsonPolicy::auth_matcher)
+    }
+    fn storage_row_key(&self, protocol: ProtocolId, table: &str) -> Option<&[String]> {
+        (protocol.as_str() == "mysql").then_some(())?;
+        self.compiled.as_ref()?.mysql.as_ref()?.row_key(table)
     }
     fn native_request_projection(
         &self,
@@ -180,6 +205,17 @@ impl ValueRuleHost for RequestContracts {
         }
     }
 
+    fn preview_inferred_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        self.values.preview_inferred_request(scope, pairs)
+    }
+
+    fn inferred_request_mapping_cost(&self, scope: &str, pairs: &[IdentityPair]) -> Result<usize> {
+        Ok(self.values.ranked_request_identities(scope, pairs)?.1)
+    }
     fn identity_deliveries(
         &self,
         scope: &str,
@@ -290,6 +326,13 @@ impl RequestRuleRuntime for RequestContracts {
     }
     fn pre_match_reports(&self) -> Vec<crate::value_contract::pre_match::Candidate> {
         Self::pre_match_reports(self)
+    }
+    fn policy_inferences(&self) -> traffic_contract::compare::InferenceTrace {
+        self.state
+            .lock()
+            .expect("request contracts")
+            .policy_inferences
+            .clone()
     }
     fn await_hypotheses_durable(&self) -> NativeFuture<'_, ()> {
         Box::pin(Self::await_hypotheses_durable(self))

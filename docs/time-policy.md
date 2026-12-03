@@ -1,6 +1,6 @@
 # Built-in time semantics
 
-Standard textual dates are ordinary engine value semantics. RFC3339,
+Standard textual dates are ordinary engine value semantics. RFC3339, AMZ Date,
 ISO8601 naive datetime, SQL datetime and calendar dates require no field rule,
 Source-code proof or provisional match. Successful checks do not produce rule
 suggestions or dirty dependencies. Source alone selects the format; Target must
@@ -14,8 +14,12 @@ The same value contract applies to decoded JSON and Protobuf, supported SQL
 arguments and result values, and Redis value arguments. A carrier adapter owns
 decoding and native rendering; it does not implement another timestamp parser.
 Protobuf still needs an admitted schema, and unknown wire content stays exact.
-Numeric epochs are not automatically classified as time: they retain their
-declared format or the existing provisional hypothesis and evidence workflow.
+An integer is an automatic epoch when exactly one of seconds, milliseconds,
+microseconds or nanoseconds puts it within 90 days of the corresponding
+Source event. The window selects the representation. Relative validation uses
+the same tolerance as textual timestamps. An explicit path format takes
+precedence, and `kind: exact` pins equality for a path with an ambiguous
+business value.
 
 Projects configure the interpretation of naive and calendar values once, near
 the top of their unified policy:
@@ -24,9 +28,10 @@ the top of their unified policy:
 format: traffic-policy/v3
 time:
   default_utc_offset: '+08:00'
+  epoch_window_days: 120
 ```
 
-The default is `+08:00`. A value with an explicit RFC3339 timezone uses its own
+The defaults are `+08:00` and `90` days. A value with an explicit RFC3339 timezone uses its own
 offset. An explicit field contract retains its own timezone and relationships.
 Ordinary rule additions preserve the existing project time configuration;
 changing it uses an explicit `replace_sections: [time]` policy transaction.

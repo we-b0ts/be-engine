@@ -108,7 +108,7 @@ fn decoded_cipher_uses_global_formats_and_preserves_plaintext_and_iv_relationshi
 fn decoded_cipher_occurrences_keep_independent_times_and_atomic_shared_identities() {
     let key = [8u8; 32];
     let plan = crate::policy::parse_and_compile_policy(
-        "format: traffic-policy/v3\njson:\n  fields:\n    /items: {kind: unordered}\n    /expire_at: {kind: time, formats: [unix_seconds]}\n    /id: {kind: identity, formats: [uuid]}\n",
+        "format: traffic-policy/v3\njson:\n  fields:\n    /expire_at: {kind: time, formats: [unix_seconds]}\n    /id: {kind: identity, formats: [uuid]}\n",
     ).unwrap().global_json.unwrap();
     let clocks = AnchorClocks {
         dependency: super::super::time::ClockPair {
@@ -133,8 +133,8 @@ fn decoded_cipher_occurrences_keep_independent_times_and_atomic_shared_identitie
         {"name":"second","cipher":cipher(1_700_000_060i64,other_source_id,2)},
     ]});
     let target = json!({"id":target_id,"expire_at":1_700_001_062,"items":[
-        {"name":"second","cipher":cipher(1_700_001_060i64,other_target_id,4)},
         {"name":"first","cipher":cipher(1_700_001_061i64,target_id,3)},
+        {"name":"second","cipher":cipher(1_700_001_060i64,other_target_id,4)},
     ]});
     let contract = encrypted(BTreeMap::new());
     let native = [json::NativeField {
@@ -158,19 +158,19 @@ fn decoded_cipher_occurrences_keep_independent_times_and_atomic_shared_identitie
     assert!(good.passed(), "{:?}", good.differences);
     assert_eq!(good.identity_pairs().len(), 2);
     let mut inconsistent_identity = target.clone();
-    inconsistent_identity["items"][1]["cipher"] = cipher(1_700_001_061, other_target_id, 3).into();
+    inconsistent_identity["items"][0]["cipher"] = cipher(1_700_001_061, other_target_id, 3).into();
     assert!(
         !compare(&inconsistent_identity).passed(),
         "plaintext identities must agree with outer JSON"
     );
     let mut bad_time = target.clone();
-    bad_time["items"][1]["cipher"] = cipher(1_700_001_080, target_id, 3).into();
+    bad_time["items"][0]["cipher"] = cipher(1_700_001_080, target_id, 3).into();
     assert!(
         !compare(&bad_time).passed(),
         "isolated clocks still enforce the request-relative bound"
     );
     let mut collapsed_iv = target.clone();
-    collapsed_iv["items"][1]["cipher"] = cipher(1_700_001_061, target_id, 4).into();
+    collapsed_iv["items"][0]["cipher"] = cipher(1_700_001_061, target_id, 4).into();
     assert!(
         !compare(&collapsed_iv).passed(),
         "clock isolation must not isolate IV bijections"

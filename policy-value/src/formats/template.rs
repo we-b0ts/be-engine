@@ -183,6 +183,7 @@ pub fn compare(
             .keys()
             .map(|name| {
                 Ok(IdentityPair {
+                    position: None,
                     source: serde_json::to_string(&source.logical[name])?,
                     target: serde_json::to_string(&target[name])?,
                 })

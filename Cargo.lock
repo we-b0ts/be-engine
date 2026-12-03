@@ -3428,7 +3428,6 @@ dependencies = [
  "traffic-policy",
  "traffic-policy-identity",
  "traffic-policy-time",
- "traffic-policy-unordered",
  "traffic-protocol",
  "traffic-protocol-fixture",
  "traffic-protocol-http",
@@ -3542,6 +3541,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "serde",
  "serde_json",
  "serde_yaml",
  "traffic-codec-string",
@@ -3632,17 +3632,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "traffic-policy-unordered"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
- "traffic-policy",
- "traffic-value",
-]
-
-[[package]]
 name = "traffic-policy-value"
 version = "0.1.0"
 dependencies = [
@@ -3650,6 +3639,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2",
@@ -3775,9 +3765,11 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "futures-util",
  "redis-protocol",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tokio",
  "traffic-codec-json",
@@ -3856,7 +3848,9 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "smallvec",
  "tokio",
+ "tracing",
  "traffic-model",
  "traffic-protocol",
  "uuid",

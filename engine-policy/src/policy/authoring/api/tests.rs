@@ -137,6 +137,62 @@ fn root_docx_definition_renders_once_when_two_apis_bind_the_same_codec() {
 }
 
 #[test]
+fn response_identity_bindings_round_trip_at_named_routes_and_opaque_positions() {
+    let yaml = r#"format: traffic-policy/v3
+api:
+  GET /exports/*:
+    response:
+      json:
+        /items/*/url: {kind: identity}
+      headers:
+        Location: {kind: identity}
+"#;
+    let parsed = policy::parse_policy(yaml).unwrap();
+    assert_eq!(parsed.rules.len(), 2);
+    let settings = policy::compile_policy(&parsed).unwrap();
+    assert!(settings.native.iter().all(|compiled| {
+        compiled.rule.selector.api.as_deref() == Some("GET /exports/*")
+            && compiled.execution_plan.kind
+                == traffic_policy_compiler::plan::RuleKind::ResponseIdentity
+    }));
+    assert!(settings.native.iter().any(|compiled| matches!(
+        &compiled.rule.effect,
+        NativeEffect::ResponseIdentity(ResponseIdentityEffect::Json { pointer })
+            if pointer == "/items/*/url"
+    )));
+    assert!(settings.native.iter().any(|compiled| matches!(
+        &compiled.rule.effect,
+        NativeEffect::ResponseIdentity(ResponseIdentityEffect::Header { header })
+            if header == "location"
+    )));
+    let rendered = policy::render_policy(&parsed).unwrap();
+    assert!(rendered.contains("location: {kind: identity}"));
+    assert!(!rendered.contains("response_identity"));
+    assert_eq!(
+        policy::parse_and_compile_policy(&rendered).unwrap(),
+        settings
+    );
+
+    for invalid in [
+        yaml.replace("GET /exports/*:", "'*':"),
+        yaml.replace("Location:", "Content-Length:"),
+        yaml.replace("/items/*/url:", "'items/*/url':"),
+    ] {
+        assert!(
+            policy::parse_policy(&invalid).is_err(),
+            "accepted {invalid}"
+        );
+    }
+    let more = "    response:\n      headers:\n        location: {kind: identity}\n";
+    assert!(
+        policy::parse_and_compile_policy(&format!("{yaml}  GET /exports/one:\n{more}")).is_err()
+    );
+    assert!(
+        policy::parse_and_compile_policy(&format!("{yaml}  POST /exports/one:\n{more}")).is_ok()
+    );
+}
+
+#[test]
 fn typed_api_positions_reject_nested_duplicate_keys_before_crypto_forwarding() {
     let prefix = "format: traffic-policy/v3\nsignatures:\n  default: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: KEY}}\napi:\n  GET /api:\n";
     for positions in [

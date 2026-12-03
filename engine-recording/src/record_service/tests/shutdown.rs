@@ -80,6 +80,8 @@ async fn exercise(mode: &'static str) {
     let mut options = OptionsCli::try_parse_from([
         "record",
         "--no-interception",
+        "--python-hash-seed",
+        "17",
         "--",
         "/usr/bin/python3",
         "-u",
@@ -189,6 +191,14 @@ async fn exercise(mode: &'static str) {
         .unwrap()
         .path();
     let report = read_json(&run.join("recording-run.json"));
+    assert_eq!(
+        std::fs::read_to_string(work.join("python-hash-seed")).unwrap(),
+        "17"
+    );
+    assert_eq!(
+        read_json(&run.join("dependency-manifest.json"))["source_python_hash_seed"],
+        17
+    );
     let shutdown = read_json(&run.join("recording-shutdown.json"));
     assert_eq!(shutdown["case_drain_timeout_ms"], 60_000);
     assert!(
@@ -352,6 +362,7 @@ const SOURCE: &str = r#"
 import http.server, os, pathlib, signal, socket, sys, threading, time
 source, proxy, upstream, mode = sys.argv[1:]
 pathlib.Path('identity').write_text(f'{os.getpid()} {os.getpgrp()}')
+pathlib.Path('python-hash-seed').write_text(os.environ['PYTHONHASHSEED'])
 def stopped(*_):
     pathlib.Path('stopped').write_text('stopped')
     if mode == 'shutdown_dependency':

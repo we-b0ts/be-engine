@@ -219,7 +219,11 @@ For Redis and Memcached, preserve connection-lane ordering and protocol
 semantics. Unmatched, unsupported, unsafe, and unused evidence remains dirty.
 Ordinary Redis data commands support different source/target pool widths and
 connection lifetimes by default, while retaining exact endpoint, database,
-username, RESP version, command and arguments. A target connection may consume
+username, RESP version, command and argument count. The first physical key
+can match by exact bytes or by a common delimited prefix or suffix. Recognized
+separators are `:`, `,`, `_`, `-`, `.`, `/`, and `|`. Replay then keeps the key
+correspondence consistent for the endpoint and database. Additional keys
+stay exact unless an explicit rule applies. A target connection may consume
 several recorded source lanes; several target connections may consume one lane
 in order. Each ordinary exchange is still consumed once. Source lanes with
 retained session commands, transactions, subscriptions, blocking operations,
@@ -232,7 +236,8 @@ EVAL/EVALSHA and their read-only variants, plus SCRIPT LOAD/EXISTS/FLUSH/KILL/HE
 do not require connection binding by themselves. Their script cache belongs to
 the Redis server. Replay preserves exact script identity, session/endpoint
 scope, lock-token correlation and finite source-lane order, including recorded
-NOSCRIPT failures followed by script loading and retries. A retained stateful
+NOSCRIPT failures followed by script loading and retries. For script calls,
+the first physical key is the first entry in `KEYS`. A retained stateful
 operation in the same lane still binds all of its exchanges.
 
 Redis RESP2 `SUBSCRIBE`, `PSUBSCRIBE`, `SSUBSCRIBE`, `UNSUBSCRIBE`,
@@ -344,11 +349,9 @@ context for failures and never count as semantic dependency mismatches.
 
 ## HTTP Request JSON Ordering
 
-HTTP request JSON objects compare by value; arrays remain ordered unless a
-`dependency.request` body contract selects a pointer with `kind: unordered`.
-The same JSON/PB contract works in other supported value slots. Source proof
-must justify order independence; the comparator retains duplicates, types,
-query/header identity and every unselected field. See [unified rules](replay-policy.md).
+HTTP request JSON objects compare by value. JSON arrays and typed Protobuf
+repeated fields compare elements in order. Preserve Source collection order
+in Target code with `brz-collections`. [Unified rules](replay-policy.md)
 
 ## Explicit Cross-Case HTTP Scope
 
@@ -360,10 +363,10 @@ this is not a background-ownership rule or an unmatched-request allowance.
 See [HTTP cross-case replay](../../../../../docs/http-cross-case-replay.md).
 
 Redis whole-string writes (`SET`, `SETNX`, `SETEX`, `PSETEX`) detect JSON and
-Protobuf value encoding. JSON object keys compare independent of order; explicit
-unordered rules for JSON arrays and Protobuf repeated fields require the same
-Source proof as HTTP. Key patterns select rule scope, while key bytes, TTL/options
-and source lanes stay exact. See
+Protobuf value encoding. JSON object keys compare independent of order. JSON
+arrays and typed Protobuf repeated fields compare elements in order. Key
+patterns select explicit rule scope. TTLs, options, and Source lanes retain
+their native comparison.
 [Redis value rules](../../../../../docs/redis-value-rules.md).
 
 Source-proven SET NX ownership tokens can use a `redis.lock` dependency rule.

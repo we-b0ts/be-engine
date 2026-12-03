@@ -15,18 +15,18 @@ impl<P: super::ReplayProtocolSet> traffic_replay::request::ExecutionState
     type Observation = super::admission::RequestAdmission;
 
     fn is_finalized(&self) -> bool {
-        self.finalized_at.is_some()
+        self.finalized_at.is_some() || self.managed_acceptance_ended()
     }
     fn cancel_reason(&self, observation: &Self::Observation) -> Option<&'static str> {
         observation.cancel_reason(self)
     }
     fn sequence_wait(&self, bytes: usize) -> Option<traffic_replay::request_wait::RequestWait> {
         if let Some(session) = &self.session_events {
-            return traffic_replay::request_wait::RequestWait::with_grace(
-                [(false, session.runtime.clone())],
+            return Some(traffic_replay::request_wait::RequestWait::for_session(
+                session.runtime.clone(),
                 bytes,
                 session.no_progress_timeout,
-            );
+            ));
         }
         let scopes =
             self.active_sequence
@@ -53,6 +53,10 @@ impl<P: super::ReplayProtocolSet> traffic_replay::request::ExecutionState
 pub(crate) use traffic_replay::SequenceBinding as Binding;
 
 impl<P: super::ReplayProtocolSet> super::RuntimeState<P> {
+    pub(super) fn managed_acceptance_ended(&self) -> bool {
+        self.target_session_stopped && self.session_events.is_some()
+    }
+
     fn sequence_runtime(&self, plan: Arc<traffic_replay::SequencePlan>) -> Arc<SequenceRuntime> {
         let cap = super::control::input_timing::source_fast_cap(self)
             .map(std::time::Duration::from_millis);
@@ -151,6 +155,6 @@ pub(super) fn load(source: &Path) -> Result<Option<Source>> {
     if let Some(index) = crate::dependency_index::recording::event_index_for_replay(source)? {
         return Ok(Some(Source::Indexed(Box::new(index))));
     }
-    let records = crate::dependency_index::recording::events(source)?;
+    let records = crate::dependency_index::recording::events_for_replay(source)?;
     SequenceCatalog::try_prepare(records).map(|catalog| Some(Source::Inline(catalog)))
 }

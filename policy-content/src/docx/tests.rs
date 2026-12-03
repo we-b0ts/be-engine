@@ -102,6 +102,100 @@ fn requires_a_docx_opc_package() {
     assert!(diagnose_docx(b"PK not a zip", b"PK not a zip").is_err());
 }
 
+fn response_clocks() -> AnchorClocks {
+    let times = RequestTimes {
+        source: Some("2024-01-02T03:04:05Z".parse().unwrap()),
+        target: Some("2024-01-02T04:04:05Z".parse().unwrap()),
+    };
+    AnchorClocks::for_response(times, times)
+}
+
+#[test]
+fn infers_only_standard_docx_creation_time_changes_with_valid_relative_clocks() {
+    let source = docx("2024-01-02T03:04:05Z", "<document>same</document>", 6);
+    let target = docx("2024-01-02T04:04:07Z", "<document>same</document>", 8);
+    let (passed, report, trace) = infer_docx(&source, &target, response_clocks())
+        .unwrap()
+        .unwrap();
+    assert!(passed);
+    assert!(report.used_for_verdict && !report.configured);
+    assert_eq!(
+        serde_json::to_value(&trace).unwrap()["entries"],
+        serde_json::json!([{
+            "rule": "builtin.time",
+            "pointer": "docProps/core.xml#dcterms:created",
+            "format": "Rfc3339",
+            "codec": "docx",
+            "location": "primary_response",
+        }])
+    );
+
+    let only_archive_metadata = docx("2024-01-02T03:04:05Z", "<document>same</document>", 8);
+    let (passed, _, trace) = infer_docx(&source, &only_archive_metadata, AnchorClocks::default())
+        .unwrap()
+        .unwrap();
+    assert!(passed);
+    assert!(trace.is_empty());
+
+    for (target, kind) in [
+        (
+            docx("2024-01-02T04:04:08Z", "<document>same</document>", 8),
+            "timestamp_delta_mismatch",
+        ),
+        (
+            docx("2024-01-02T04:04:05Z", "<document>different</document>", 8),
+            "entry_value_mismatch",
+        ),
+        (
+            docx("invalid", "<document>same</document>", 8),
+            "timestamp_invalid",
+        ),
+    ] {
+        let (passed, report, trace) = infer_docx(&source, &target, response_clocks())
+            .unwrap()
+            .unwrap();
+        assert!(!passed);
+        assert!(trace.is_empty());
+        assert!(serde_json::to_string(&report).unwrap().contains(kind));
+    }
+}
+
+#[test]
+fn does_not_treat_an_arbitrary_zip_as_a_docx() {
+    let mut cursor = Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut cursor);
+    zip.start_file("archive.txt", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"ordinary archive").unwrap();
+    zip.finish().unwrap();
+    let zip = cursor.into_inner();
+    assert!(
+        infer_docx(&zip, &zip, AnchorClocks::default())
+            .unwrap()
+            .is_none()
+    );
+    let source = docx("2024-01-02T03:04:05Z", "<document>same</document>", 6);
+    let (passed, report, trace) = infer_docx(&source, &zip, response_clocks())
+        .unwrap()
+        .unwrap();
+    assert!(!passed && trace.is_empty());
+    assert!(
+        serde_json::to_string(&report)
+            .unwrap()
+            .contains("entry_set_mismatch")
+    );
+}
+
+#[test]
+fn docx_creation_time_inference_keeps_nonstandard_xml_exact() {
+    let source = docx(" ", "<document>same</document>", 6);
+    let target = docx("  ", "<document>same</document>", 8);
+    let (passed, _, trace) = infer_docx(&source, &target, response_clocks())
+        .unwrap()
+        .unwrap();
+    assert!(!passed && trace.is_empty());
+}
+
 fn diagnose_docx(source: &[u8], target: &[u8]) -> Result<ResponseBodyAssertionReport> {
     super::diagnose_docx(traffic_extensions::policies(), source, target)
 }

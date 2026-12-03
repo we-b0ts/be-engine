@@ -4,6 +4,41 @@ use std::fmt::Write;
 use serde_json::Value;
 use traffic_value::Value as LogicalValue;
 
+use super::{Comparator, Decisions, Difference, difference};
+
+impl Comparator<'_> {
+    pub(super) fn selected_nodes(
+        &mut self,
+        positions: &std::collections::BTreeSet<String>,
+        decisions: &mut Decisions,
+    ) -> Result<(), Difference> {
+        for pointer in positions {
+            let source = self
+                .source_root
+                .pointer(pointer)
+                .ok_or_else(|| difference(pointer, "selected delivery Source field is absent"))?;
+            let target = self
+                .target_root
+                .pointer(pointer)
+                .ok_or_else(|| difference(pointer, "selected delivery Target field is absent"))?;
+            self.node(
+                Node {
+                    projected: source,
+                    logical: None,
+                },
+                Node {
+                    projected: target,
+                    logical: None,
+                },
+                &mut Paths::new(pointer, pointer),
+                decisions,
+                pointer.bytes().filter(|&byte| byte == b'/').count(),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Node<'a> {
     pub projected: &'a Value,

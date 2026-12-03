@@ -45,7 +45,7 @@ pub(super) fn compare_headers(
     report: &mut ResponseAssertionCaseReport,
     is_declared: impl Fn(&str, &str) -> bool,
     recognizes_authorization: impl Fn(&str) -> bool,
-    compare: impl Fn(&str, &str, Carrier) -> Option<LeafObservations>,
+    compare: impl Fn(&str, &str, Carrier) -> Option<(&'static str, LeafObservations)>,
 ) {
     let (Some(source), Some(target)) = (source, target) else {
         return;
@@ -88,11 +88,15 @@ pub(super) fn compare_headers(
                 }
                 compare(source, target, carrier)
             });
-        if let Some(observations) = matched {
+        if let Some((rule, observations)) = matched {
             report
                 .differences
                 .retain(|difference| !value_mismatch(difference));
             report.identity_pairs.extend(observations.identities);
+            let mut inferred = traffic_contract::compare::InferenceTrace::default();
+            inferred.record(rule, &format!("/headers/{name}"));
+            inferred.scope(Some("http"), None, None);
+            report.inferences.merge(inferred);
         } else if name == "authorization" {
             report.differences.push(ResponseDifference::header(
                 name,
@@ -196,7 +200,10 @@ mod tests {
             |source, target, carrier| {
                 assert!(matches!(carrier, Carrier::Authorization));
                 assert_eq!((source, target), ("Bearer old", "Bearer new"));
-                Some(LeafObservations::default())
+                Some((
+                    traffic_policy_value::auth::RULE_ID,
+                    LeafObservations::default(),
+                ))
             },
         );
         assert_eq!(report.differences[0].pointer, "$headers/location");
@@ -213,7 +220,10 @@ mod tests {
             |source, target, carrier| {
                 assert!(matches!(carrier, Carrier::Value));
                 assert_eq!((source, target), ("/login?state=old", "/login?state=new"));
-                Some(LeafObservations::default())
+                Some((
+                    traffic_policy_value::auth::RULE_ID,
+                    LeafObservations::default(),
+                ))
             },
         );
         assert_eq!(report.differences[0].pointer, "$headers/authorization");

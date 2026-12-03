@@ -9,6 +9,7 @@ pub struct RequestWait {
     pending: Option<crate::PendingRequest>,
     bytes: usize,
     request_grace: Duration,
+    managed_session: bool,
 }
 
 struct ScopeWait {
@@ -16,6 +17,25 @@ struct ScopeWait {
     changed: tokio::sync::watch::Receiver<u64>,
     case: bool,
     missing: Option<(u64, Instant)>,
+}
+
+#[derive(Clone, Copy)]
+pub enum RequestWakeup {
+    At(Instant),
+    OnProgress,
+}
+
+impl RequestWakeup {
+    pub(crate) fn limit(self, until: Instant) -> Self {
+        Self::At(match self {
+            Self::At(previous) => previous.min(until),
+            Self::OnProgress => until,
+        })
+    }
+
+    pub fn expired(self) -> bool {
+        matches!(self, Self::At(until) if until <= Instant::now())
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -55,17 +75,42 @@ impl RequestWait {
             pending: None,
             bytes,
             request_grace,
+            managed_session: false,
         })
     }
 
+    pub fn for_session(
+        runtime: Arc<SequenceRuntime>,
+        bytes: usize,
+        request_grace: Duration,
+    ) -> Self {
+        let mut waiter = Self::with_grace([(false, runtime)], bytes, request_grace)
+            .expect("one managed Session scope");
+        waiter.managed_session = true;
+        waiter
+    }
+
     pub fn reserve(&mut self) -> Result<()> {
+        self.reserve_with(|| {})
+    }
+
+    pub(crate) fn reserve_with(&mut self, on_first_reservation: impl FnOnce()) -> Result<()> {
         if self.pending.is_none() {
             self.pending = Some(self.scopes[0].runtime.pending(self.bytes)?);
+            on_first_reservation();
         }
         Ok(())
     }
 
-    pub fn deadline(&mut self, overall: Instant) -> Option<Instant> {
+    pub fn deadline(&mut self, overall: Instant) -> Option<RequestWakeup> {
+        let default = if self.managed_session {
+            // The Session driver owns the deadline while Replay delivers an
+            // output or advances the Source plan. Only a missing request at
+            // the frontier can start a request-specific grace period.
+            RequestWakeup::OnProgress
+        } else {
+            RequestWakeup::At(overall)
+        };
         let mut deadline = None;
         for scope in &mut self.scopes {
             if scope.runtime.failed() {
@@ -73,12 +118,12 @@ impl RequestWait {
             }
             let Some(expected) = scope.runtime.expected() else {
                 if scope.runtime.is_streaming() && !scope.runtime.complete() {
-                    deadline =
-                        Some(deadline.map_or(overall, |before: Instant| before.min(overall)));
+                    deadline.get_or_insert(default);
                 }
                 continue;
             };
-            let until = if expected.kind == EventKind::Request
+            let wakeup = deadline.get_or_insert(default);
+            if expected.kind == EventKind::Request
                 && !scope.runtime.event_is_gated(expected.sequence)
             {
                 if scope
@@ -88,30 +133,26 @@ impl RequestWait {
                 {
                     scope.missing = Some((expected.sequence, Instant::now() + self.request_grace));
                 }
-                scope
-                    .missing
-                    .expect("missing request deadline")
-                    .1
-                    .min(overall)
-            } else {
-                overall
-            };
-            deadline = Some(deadline.map_or(until, |before: Instant| before.min(until)));
+                *wakeup = wakeup.limit(scope.missing.expect("missing request deadline").1);
+            }
         }
         deadline
     }
 
-    pub async fn wait(&mut self, deadline: Instant) -> bool {
+    pub async fn wait(&mut self, deadline: RequestWakeup) -> bool {
         use futures_util::{StreamExt, stream::FuturesUnordered};
         let mut changed: FuturesUnordered<_> = self
             .scopes
             .iter_mut()
             .map(|scope| scope.changed.changed())
             .collect();
-        matches!(
-            tokio::time::timeout_at(deadline, changed.next()).await,
-            Ok(Some(Ok(())))
-        )
+        match deadline {
+            RequestWakeup::At(until) => matches!(
+                tokio::time::timeout_at(until, changed.next()).await,
+                Ok(Some(Ok(())))
+            ),
+            RequestWakeup::OnProgress => matches!(changed.next().await, Some(Ok(()))),
+        }
     }
 
     pub fn diagnose(&self, revision: u64, case: Option<&str>) -> Vec<MissingDependency> {

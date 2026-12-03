@@ -452,7 +452,7 @@ pub(super) fn read_yaml<T: DeserializeOwned>(path: &Path) -> Result<T> {
         .with_context(|| format!("failed to parse YAML {}", path.display()))
 }
 
-fn atomic_write(path: &Path, payload: &[u8]) -> Result<()> {
+pub(super) fn atomic_write(path: &Path, payload: &[u8]) -> Result<()> {
     let parent = path.parent().context("output path has no parent")?;
     fs::create_dir_all(parent)?;
     let file_name = path

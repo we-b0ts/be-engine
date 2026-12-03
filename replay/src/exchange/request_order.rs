@@ -1,0 +1,318 @@
+//! Keep optimistic comparisons from consuming a different concurrent request.
+use super::*;
+
+pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+const SOURCE_MATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
+const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
+
+#[derive(Clone, Copy)]
+pub(super) enum ExactRequestWindow {
+    Nearby,
+    EarlyRead,
+    Concurrent { through: usize },
+}
+
+pub(super) fn compare_request<R: RuleRuntime>(
+    exchange: &PreparedExchange<R>,
+    prepared: &R::Prepared,
+    actual: &dyn ProtocolMessage,
+    context: &MatchContext<'_, R>,
+    clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+    session_trace: bool,
+) -> Result<R::Comparison> {
+    let comparison = R::compare(prepared, actual, clocks(exchange), context.metadata)?;
+    if session_trace
+        && !R::passed(&comparison)
+        && let Some(source) = exchange.native.request()
+        && actual.exact_request_reordering_of(source)
+    {
+        // The protocol proved that reordering the Target's unchanged values
+        // reconstructs the Source view. Keep physical value-rule locations.
+        return R::compare(prepared, source, clocks(exchange), context.metadata);
+    }
+    Ok(comparison)
+}
+
+impl<R: RuleRuntime> ExchangeInventory<R> {
+    /// Find a later eligible request that requires no new identity correspondences.
+    pub(super) fn preferred_later_request(
+        &self,
+        index: usize,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<Option<usize>> {
+        let head = &self.exchanges[index];
+        if context.session.is_some()
+            || context.lane.is_some()
+            || head.session_step.is_some()
+            || !head.source.source.is_run_owned()
+        {
+            return Ok(None);
+        }
+        let Some(window) = self
+            .lifecycle
+            .sequence
+            .request_window_end(index, SOURCE_MATCH_WINDOW)
+        else {
+            return Ok(None);
+        };
+        let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        for next in candidates
+            .after(index)
+            .take_while(|next| *next <= window.end)
+            .take(MAX_LATER_REQUEST_CANDIDATES)
+        {
+            let exchange = &self.exchanges[next];
+            if exchange.session_step.is_some()
+                || exchange
+                    .source
+                    .capture
+                    .as_ref()
+                    .is_none_or(|capture| !capture.semantic_required)
+                || !self
+                    .lifecycle
+                    .live_status(next, exchange.status)
+                    .is_available()
+                || !self.source_lane_ready(next)
+                || !self.sessions.accepts(
+                    exchange.protocol,
+                    &exchange.native.endpoint,
+                    exchange.native.lane.as_deref(),
+                    None,
+                )
+            {
+                continue;
+            }
+            let Some(prepared) = &exchange.request else {
+                continue;
+            };
+            let Some(form) = forms.matching(prepared, exchange)? else {
+                continue;
+            };
+            let compared =
+                compare_request(exchange, prepared, form.message, context, clocks, true)?;
+            if R::passed(&compared) && cost(exchange, &compared).is_ok_and(|cost| cost == 0) {
+                return Ok(Some(next));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn has_closer_concurrent_request(
+        &self,
+        head: &PreparedExchange<R>,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        current_cost: usize,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<bool> {
+        if context.session.is_some()
+            || context.lane.is_some()
+            || head.session_step.is_some()
+            || !head.source.source.is_run_owned()
+        {
+            return Ok(false);
+        }
+        for (index, crossed_output) in self.lifecycle.sequence.concurrent_request_tail() {
+            let Some(exchange) = self.exchanges.get(index) else {
+                continue;
+            };
+            let lane = exchange.native.lane.as_deref();
+            if exchange.protocol != head.protocol
+                || exchange.native.endpoint != head.native.endpoint
+                || exchange.session_step.is_some()
+                || lane.is_some() && lane == head.native.lane.as_deref()
+                || !self
+                    .lifecycle
+                    .live_status(index, exchange.status)
+                    .is_available()
+                || !self.sessions.accepts(
+                    exchange.protocol,
+                    &exchange.native.endpoint,
+                    lane,
+                    context.session,
+                )
+                || !self.source_lane_ready(index)
+            {
+                continue;
+            }
+            let Some(prepared) = &exchange.request else {
+                continue;
+            };
+            let Some(form) = forms.matching(prepared, exchange)? else {
+                continue;
+            };
+            let compared = R::compare(prepared, form.message, clocks(exchange), context.metadata)?;
+            // No claim or correspondence is committed here. Keep this Target
+            // request parked until its better Source candidate reaches the head.
+            if R::passed(&compared)
+                && let Ok(candidate_cost) = cost(exchange, &compared)
+                && candidate_cost < current_cost
+                && (!crossed_output
+                    || (candidate_cost == 0 && !R::has_deferred_findings(prepared, &compared)))
+            {
+                return Ok(true);
+            }
+        }
+        self.has_exact_nearby_request(head, forms, context, clocks, cost)
+    }
+
+    pub(super) fn has_exact_nearby_request(
+        &self,
+        head: &PreparedExchange<R>,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<bool> {
+        Ok(self
+            .find_exact_request(
+                head,
+                forms,
+                context,
+                ExactRequestWindow::Nearby,
+                |exchange, prepared, message| {
+                    let compared =
+                        R::compare(prepared, message, clocks(exchange), context.metadata)?;
+                    Ok((R::passed(&compared) && cost(exchange, &compared).is_ok()).then_some(()))
+                },
+            )?
+            .is_some())
+    }
+
+    /// Explain a request timeout using an exact match already in the live
+    /// Source window. This does not reserve, consume, or compare a rule.
+    pub fn later_exact_source_sequence(
+        &self,
+        head: crate::SourceEvent,
+        context: &MatchContext<'_, R>,
+    ) -> Result<Option<u64>> {
+        if head.kind != crate::EventKind::Request
+            || context.session.is_some()
+            || context.lane.is_some()
+            || !self.lifecycle.sequence.is_streaming_session()
+        {
+            return Ok(None);
+        }
+        let Some(head) = usize::try_from(head.dependency_sequence)
+            .ok()
+            .and_then(|index| self.exchanges.get(index))
+        else {
+            return Ok(None);
+        };
+        if head.protocol != context.protocol || head.native.endpoint != *context.endpoint {
+            return Ok(None);
+        }
+        let forms = RequestForms::new(context.request, context.request_session)?;
+        if let Some(prepared) = &head.request
+            && let Some(form) = forms.matching(prepared, head)?
+            && R::projection(prepared)
+                .is_some_and(|source| source.exactly_matches(&form.projection))
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .find_exact_request(
+                head,
+                &forms,
+                context,
+                ExactRequestWindow::EarlyRead,
+                |_, _, _| Ok(Some(())),
+            )?
+            .map(|(sequence, ())| sequence))
+    }
+
+    /// The strict schedule can interleave other connections' outputs and driver
+    /// events between requests that race on Target. Search the prepared shape
+    /// index in that case, while keeping admission at the original frontier.
+    pub(super) fn find_exact_request<T>(
+        &self,
+        head: &PreparedExchange<R>,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        window: ExactRequestWindow,
+        mut accepts: impl FnMut(
+            &PreparedExchange<R>,
+            &R::Prepared,
+            &dyn ProtocolMessage,
+        ) -> Result<Option<T>>,
+    ) -> Result<Option<(u64, T)>> {
+        let (through, max_candidates, max_source_gap_micros) = match window {
+            ExactRequestWindow::Nearby => (usize::MAX, MAX_LATER_REQUEST_CANDIDATES, 100_000),
+            ExactRequestWindow::EarlyRead => {
+                (usize::MAX, 128, crate::early_reply::MAX_SOURCE_GAP_MICROS)
+            }
+            ExactRequestWindow::Concurrent { through } => (
+                through,
+                MAX_LATER_REQUEST_CANDIDATES,
+                crate::early_reply::MAX_SOURCE_GAP_MICROS,
+            ),
+        };
+        let Some(head_capture) = &head.source.capture else {
+            return Ok(None);
+        };
+        if head.native.lane.is_none() || !self.lifecycle.sequence.is_streaming_session() {
+            return Ok(None);
+        }
+        let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        if matches!(window, ExactRequestWindow::Concurrent { .. })
+            && candidates
+                .clone()
+                .after(head.index)
+                .nth(max_candidates)
+                .is_some_and(|index| index <= through)
+        {
+            // A sibling with a different reply could be beyond the proof budget.
+            return Ok(None);
+        }
+        for index in candidates
+            .after(head.index)
+            .take_while(|&index| index <= through)
+            .take(max_candidates)
+        {
+            let exchange = &self.exchanges[index];
+            let (Some(lane), Some(capture), Some(prepared)) = (
+                exchange.native.lane.as_deref(),
+                exchange.source.capture.as_ref(),
+                exchange.request.as_ref(),
+            ) else {
+                continue;
+            };
+            if !capture.semantic_required
+                || capture
+                    .started_at
+                    .signed_duration_since(head_capture.started_at)
+                    .num_microseconds()
+                    .is_none_or(|gap| gap.unsigned_abs() > max_source_gap_micros)
+                || exchange.session_step.is_some()
+                || !self
+                    .lifecycle
+                    .live_status(index, exchange.status)
+                    .is_available()
+                || !self.source_lane_ready(index)
+                || !self.sessions.accepts(
+                    exchange.protocol,
+                    &exchange.native.endpoint,
+                    Some(lane),
+                    None,
+                )
+            {
+                continue;
+            }
+            let (Some(source), Some(form)) =
+                (R::projection(prepared), forms.matching(prepared, exchange)?)
+            else {
+                continue;
+            };
+            if source.exactly_matches(&form.projection)
+                && let Some(accepted) = accepts(exchange, prepared, form.message)?
+            {
+                return Ok(Some((capture.sequence, accepted)));
+            }
+        }
+        Ok(None)
+    }
+}

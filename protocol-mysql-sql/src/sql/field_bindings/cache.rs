@@ -36,6 +36,10 @@ fn charge(key: &Key, analysis: Option<&FieldAnalysis>) -> usize {
                 .map(|b| identity(&b.field) + b.field.column.len() + 48)
                 .sum::<usize>()
                 + analysis
+                    .point_write
+                    .as_ref()
+                    .map_or(0, |write| write.retained_bytes())
+                + analysis
                     .projections
                     .as_ref()
                     .map_or(0, |p| p.iter().flatten().map(identity).sum())

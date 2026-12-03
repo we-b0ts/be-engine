@@ -2,11 +2,28 @@
 use super::*;
 
 impl<P: ReplayProtocolSet> RuntimeState<P> {
+    pub(super) fn policy_inferences(&self) -> traffic_contract::compare::InferenceTrace {
+        let mut trace = self
+            .replay_policy
+            .as_ref()
+            .map(|policy| policy.contracts().policy_inferences())
+            .unwrap_or_default();
+        if let Some(session) = &self.session_events {
+            trace.merge(session.policy_inferences.clone());
+        }
+        trace
+    }
+
     pub(crate) fn snapshot_report(&self) -> ReplayReport<P::ReportSnapshot> {
         let mut report = ReplayReport {
             dependency_protocols: self.native.snapshot(),
             dependency_sequence_missing: self.sequence_missing.clone(),
             timer_events: self.timers.events().to_vec(),
+            optimistic_timer_wakes: self
+                .session_events
+                .as_ref()
+                .map(|session| session.timer_wakes.all())
+                .unwrap_or_default(),
             session_events: self.session_events.as_ref().map(session::Session::report),
             session_dependency_exclusions: self
                 .native

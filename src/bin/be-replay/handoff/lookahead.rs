@@ -15,18 +15,21 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::{
-    Ownership, Registration, Task, WorkItem, Workflow, confirmation::WindowCoverage,
-    read_sequence_file, validate_scope,
+    Ownership, OwnershipRejection, Registration, Task, WorkItem, Workflow,
+    confirmation::WindowCoverage, read_sequence_file, validate_scope,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Window {
     pub from_seq: u64,
     pub through_seq: u64,
+    // The attempt that opened the window also owns its Source-only analysis task.
     #[serde(default)]
     pub attempt_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<WindowCoverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replayed_coverage_attempt: Option<Uuid>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -62,8 +65,7 @@ mod sequence_entries {
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-    // Round deserialization flattens Workflow into a generic Serde value.
-    // Sequence values preserve their numeric type when represented as list entries.
+    // Preserve numeric sequence keys in the persisted list of pairs.
     pub(super) fn serialize<S: Serializer, V: Serialize>(
         entries: &BTreeMap<u64, V>,
         serializer: S,
@@ -97,6 +99,15 @@ struct OwnershipProof {
 impl Window {
     pub(super) fn is_unresolved(&self, seq: u64) -> bool {
         self.unresolved.contains_key(&seq)
+    }
+
+    pub(super) fn is_unowned(&self, seq: u64) -> bool {
+        self.unmatched.contains_key(&seq) || self.is_unresolved(seq)
+    }
+
+    pub(super) fn resolve_ownership(&mut self, seq: u64) {
+        self.unmatched.remove(&seq);
+        self.unresolved.remove(&seq);
     }
 
     pub(super) fn handoff(&self) -> Value {
@@ -152,7 +163,125 @@ pub(crate) struct WindowFinding {
     evidence: String,
 }
 
+fn replayed_driver_exclusions(
+    attempt: &traffic_e2e::E2eEventSessionResult,
+    after: u64,
+    through: u64,
+) -> Result<BTreeSet<u64>> {
+    #[derive(Deserialize)]
+    struct Report {
+        #[serde(default)]
+        finalized: bool,
+        #[serde(default)]
+        session_dependency_exclusions: Vec<Exclusion>,
+    }
+    #[derive(Deserialize)]
+    struct Exclusion {
+        sequence: u64,
+        proof: String,
+    }
+    let file = match std::fs::File::open(&attempt.report) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error).context("read Replay driver-exclusion evidence"),
+    };
+    let report: Report = serde_json::from_reader(std::io::BufReader::new(file))
+        .context("decode Replay driver-exclusion evidence")?;
+    Ok(report
+        .session_dependency_exclusions
+        .into_iter()
+        .filter(|exclusion| {
+            report.finalized
+                && !exclusion.proof.is_empty()
+                && after < exclusion.sequence
+                && exclusion.sequence <= through
+        })
+        .map(|exclusion| exclusion.sequence)
+        .collect())
+}
+
 impl Workflow {
+    pub fn replayed_failures_need_check(
+        &self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+    ) -> bool {
+        attempt.events.last_sequence.is_some()
+            && self.window.as_ref().is_some_and(|window| {
+                window.coverage.is_some()
+                    && super::attempt_uuid(attempt)
+                        .is_ok_and(|id| window.replayed_coverage_attempt != Some(id))
+            })
+    }
+
+    pub fn check_replayed_failures(
+        &mut self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+        failed_sequence: u64,
+    ) -> Result<bool> {
+        if !self.replayed_failures_need_check(attempt) {
+            return Ok(false);
+        }
+        let window = self.window.as_mut().expect("active window to check");
+        let last_matched = attempt.events.last_sequence.expect("matched Source prefix");
+        let through = last_matched.min(failed_sequence.saturating_sub(1));
+        // A previous frontier can add a sequence to coverage even when it is
+        // outside the Source match inventory. Replay can close that unassigned
+        // failure after passing it. Window matches still require their receipts.
+        let exchanges = &window.exchanges;
+        let owners = &self.owners;
+        let coverage = window.coverage.as_mut().expect("active window coverage");
+        coverage.mark_replayed_failures(through, |seq| {
+            !exchanges.contains_key(&seq) && !owners.contains_key(&seq.to_string())
+        });
+        if attempt.engine_revision.is_some() {
+            // A later failure does not invalidate earlier events matched on
+            // the retry. Use that prefix as the gap's verification.
+            let frontier = attempt
+                .events
+                .expected
+                .as_ref()
+                .and_then(|event| event["sequence"].as_u64())
+                .unwrap_or(failed_sequence)
+                .min(failed_sequence);
+            let proven_through = frontier.saturating_sub(1);
+            let exclusions = if proven_through > through
+                && self
+                    .groups
+                    .has_stale_gap_between(through, proven_through, attempt)
+            {
+                replayed_driver_exclusions(attempt, through, proven_through)?
+            } else {
+                BTreeSet::new()
+            };
+            coverage.mark_applied(self.groups.verify_replayed_gaps(
+                through,
+                &exclusions,
+                attempt,
+                &self.policy_findings.pending_sequences(),
+            ));
+        }
+        window.replayed_coverage_attempt = Some(super::attempt_uuid(attempt)?);
+        Ok(true)
+    }
+
+    pub(super) fn reuse_window(
+        &mut self,
+        base: &str,
+        attempt_id: Uuid,
+        seq: u64,
+        owner: Option<WindowOwner>,
+    ) -> Result<()> {
+        let window = self.window.as_mut().context("no active lookahead window")?;
+        window
+            .coverage
+            .as_mut()
+            .context("no window coverage")?
+            .reopen(seq);
+        window.unmatched.remove(&seq);
+        window.unresolved.remove(&seq);
+        self.observe_failed_seq(base, attempt_id, seq, owner, true)
+    }
+
     pub(super) fn observe_window(
         &mut self,
         base: &str,
@@ -186,6 +315,7 @@ impl Workflow {
             through_seq: dispatch.through_seq,
             attempt_id: Some(attempt_id),
             coverage: Some(coverage),
+            replayed_coverage_attempt: None,
             exchanges: dispatch
                 .matches
                 .iter()
@@ -205,12 +335,14 @@ impl Workflow {
             proof.sequences.retain(|event| bounds.contains(event));
             !proof.sequences.is_empty()
         });
+        let policy_repairs = self.policy_findings.pending_sequences();
         self.groups.retain_lookahead(|event| {
-            (event == seq || dispatch.matches.contains_key(&event))
-                && !window
-                    .coverage
-                    .as_ref()
-                    .is_some_and(|coverage| coverage.is_applied(event))
+            policy_repairs.contains(&event)
+                || ((event == seq || dispatch.matches.contains_key(&event))
+                    && !window
+                        .coverage
+                        .as_ref()
+                        .is_some_and(|coverage| coverage.is_applied(event)))
         });
         let ready: BTreeSet<_> = self
             .groups
@@ -276,14 +408,29 @@ impl Workflow {
             .as_ref()
             .is_some_and(|failure| failure.seq == seq);
         self.window = Some(window);
-        self.failure = Some(super::Failure { attempt_id, seq });
+        self.observe_failed_seq(base, attempt_id, seq, dispatch.failure_owner, repeated)
+    }
+
+    fn observe_failed_seq(
+        &mut self,
+        base: &str,
+        attempt_id: Uuid,
+        seq: u64,
+        owner: Option<WindowOwner>,
+        dismiss_gap: bool,
+    ) -> Result<()> {
+        self.failure = Some(super::Failure {
+            attempt_id,
+            seq,
+            ownership_rejection: None,
+        });
         if let Some(owner) = self.failure_owner(seq).cloned() {
-            if repeated {
+            if dismiss_gap {
                 self.groups.dismiss_gap(&owner.group, seq);
             }
             self.enqueue_owner(&owner, base);
             self.assign_linked(&owner, base);
-        } else if let Some(owner) = dispatch.failure_owner
+        } else if let Some(owner) = owner
             && let Some(group) = owner.group
         {
             self.set_owner(
@@ -309,12 +456,16 @@ impl Workflow {
 
     pub fn lookahead_delivery_task(&self, run_key: &str, attempt_id: &str) -> Option<Task> {
         let window = self.window.as_ref()?;
-        let attempt_id = attempt_id.parse::<Uuid>().ok()?;
-        (window.attempt_id == Some(attempt_id)).then(|| window.task(run_key, attempt_id))
+        if self.failure.as_ref()?.attempt_id != attempt_id.parse::<Uuid>().ok()? {
+            return None;
+        }
+        Some(window.task(run_key, window.attempt_id?))
     }
 
     pub fn can_dispatch_lookahead(&self) -> bool {
-        self.groups.pending_dispatch() == 0 && self.groups.pending_worker_status() == 0
+        self.groups
+            .worker_action_counts(&self.policy_findings.pending_sequences())
+            == (0, 0)
     }
 
     pub fn lookahead_task_sequences(&self, run_key: &str, task_id: &str) -> Result<BTreeSet<u64>> {
@@ -543,6 +694,106 @@ impl Workflow {
             },
             base,
         );
+    }
+
+    pub(super) fn reject_ownership(
+        &mut self,
+        group: &str,
+        assignment_id: Uuid,
+        attempt_id: Uuid,
+        seq: u64,
+        evidence: String,
+    ) -> Result<()> {
+        let failure = self
+            .failure
+            .as_ref()
+            .filter(|failure| failure.seq == seq && failure.attempt_id == attempt_id)
+            .context("ownership rejection belongs to the current failed attempt")?;
+        ensure!(
+            !evidence.trim().is_empty(),
+            "ownership rejection requires Source evidence"
+        );
+        let Some(previous_owner) = self.failure_owner(seq).cloned() else {
+            ensure!(
+                failure.ownership_rejection.as_ref().is_some_and(|prior| {
+                    prior.previous_owner.group == group
+                        && prior.assignment_id == assignment_id
+                        && prior.evidence == evidence
+                }),
+                "the failed sequence has no current owner"
+            );
+            return Ok(());
+        };
+        ensure!(
+            previous_owner.group == group,
+            "only the assigned group can reject ownership"
+        );
+        self.groups
+            .validate_delivery_sequences(group, assignment_id, &[seq].into())?;
+
+        let pending = self
+            .pending_confirmation()
+            .context("no active confirmation window")?;
+        ensure!(
+            pending.contains(&seq),
+            "the failed sequence already has a delivery"
+        );
+        let window = self.window.as_ref().expect("active confirmation window");
+        let mut affected = BTreeSet::from([seq]);
+        let exchange = window.exchanges.get(&seq).copied();
+        if let Some(exchange) = exchange {
+            for &sibling in pending.range(exchange..) {
+                if sibling != seq
+                    && window.exchanges.get(&sibling) == Some(&exchange)
+                    && self.owners.get(&sibling.to_string()).is_some_and(|owner| {
+                        owner.group == group && owner.scope == previous_owner.scope
+                    })
+                {
+                    affected.insert(sibling);
+                }
+            }
+        }
+        self.policy_findings.require_finding_delivery(&affected)?;
+        ensure!(
+            affected
+                .iter()
+                .all(|&seq| self.groups.gap_for_sequence(seq).is_none()),
+            "complete the reported engine gap before reopening ownership"
+        );
+
+        let window = self.window.as_mut().expect("active confirmation window");
+        if let Some(exchange) = exchange {
+            let primary = window.requests.contains_key(&exchange);
+            for &sibling in &affected {
+                if sibling == seq {
+                    continue;
+                }
+                let kind = match (primary, sibling == exchange) {
+                    (true, true) => WindowMatchKind::PrimaryRequest,
+                    (true, false) => WindowMatchKind::PrimaryOutput,
+                    (false, true) => WindowMatchKind::DependencyRequest,
+                    (false, false) => WindowMatchKind::DependencyOutput,
+                };
+                window.unmatched.insert(sibling, kind);
+            }
+        }
+        self.groups.withdraw_lookahead(group, &affected);
+        for &seq in &affected {
+            self.owners.remove(&seq.to_string());
+        }
+        window.proofs.retain_mut(|proof| {
+            proof.sequences.retain(|seq| !affected.contains(seq));
+            !proof.sequences.is_empty()
+        });
+        self.failure
+            .as_mut()
+            .expect("current failure")
+            .ownership_rejection = Some(OwnershipRejection {
+            previous_owner,
+            assignment_id,
+            evidence,
+        });
+        Ok(())
     }
 }
 

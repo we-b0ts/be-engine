@@ -9,8 +9,11 @@ mod cache;
 mod configuration;
 mod engine;
 
-pub use crate::config::project_policy_path as policy_file;
-pub use configuration::{ConfigurationChange, configuration_changes, configuration_only_between};
+pub use crate::config::{REVIEWED_POLICY_PATH, project_policy_path as policy_file};
+pub use configuration::{
+    ConfigurationChange, configuration_changes, configuration_only_between,
+    reviewed_policy_only_between,
+};
 
 const RUNTIME_PROGRESS_PATHSPECS: &[&str] = &[
     ":(exclude).traffic-e2e/progress.yaml",
@@ -26,6 +29,16 @@ pub fn repository_fingerprint(target_root: &Path) -> Result<String> {
     let fingerprint = runtime_inputs_fingerprint(target_root, hash)?;
     cache::insert_repository(target_root.to_path_buf(), fingerprint.clone());
     Ok(fingerprint)
+}
+
+/// Managed Session timer anchors are local to one sealed recording.
+pub fn session_timer_plan_fingerprint(
+    target_root: &Path,
+    recording_id: &str,
+) -> Result<Option<String>> {
+    Ok(crate::replay_timer::read_plan(target_root, recording_id)?
+        .as_deref()
+        .map(crate::replay_timer::fingerprint))
 }
 
 /// Review identity excludes traffic policy, while verification retains it.
@@ -80,10 +93,17 @@ fn repository_files_hash(target_root: &Path, review: bool) -> Result<Fnv1a> {
     if let Some(hash) = cache::repository_files(target_root, review) {
         return Ok(hash);
     }
-    let policy = policy_file(target_root)?;
     let managed = crate::resolve_managed_directories(target_root)?;
+    let target = &managed[0].root;
+    let reviewed = target.join(REVIEWED_POLICY_PATH);
+    let policy = policy_file(target)?;
+    let excluded: &[&Path] = if review {
+        &[&reviewed, &policy]
+    } else {
+        &[&reviewed]
+    };
     if managed.len() == 1 {
-        let hash = directory_files_hash(&managed[0].root, review, &policy)?;
+        let hash = directory_files_hash(target, excluded)?;
         cache::insert_repository_files(target_root.to_path_buf(), review, hash);
         return Ok(hash);
     }
@@ -93,7 +113,7 @@ fn repository_files_hash(target_root: &Path, review: bool) -> Result<Fnv1a> {
         hash.update(directory.target_relative.as_os_str().as_encoded_bytes());
         hash.update(&[0]);
         hash.update(
-            directory_files_hash(&directory.root, review, &policy)?
+            directory_files_hash(&directory.root, excluded)?
                 .finish()
                 .as_bytes(),
         );
@@ -111,7 +131,7 @@ pub fn fresh_replay_identity(root: &Path) -> Result<String> {
     cache::fresh(|| replay_identity(root))
 }
 
-fn directory_files_hash(target_root: &Path, review: bool, policy: &Path) -> Result<Fnv1a> {
+fn directory_files_hash(target_root: &Path, excluded: &[&Path]) -> Result<Fnv1a> {
     let mut paths_args = vec![
         "ls-files",
         "--cached",
@@ -124,14 +144,11 @@ fn directory_files_hash(target_root: &Path, review: bool, policy: &Path) -> Resu
     ];
     paths_args.extend_from_slice(RUNTIME_PROGRESS_PATHSPECS);
     let listed = git_bytes(target_root, &paths_args)?;
+    let excluded = relative_git_paths(target_root, excluded);
     let mut paths = listed
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
-        .filter(|path| {
-            !review
-                || std::str::from_utf8(path)
-                    .is_ok_and(|relative| target_root.join(relative) != policy)
-        })
+        .filter(|path| !excluded.contains(path))
         .collect::<Vec<_>>();
     paths.sort_unstable();
     paths.dedup();
@@ -144,15 +161,19 @@ fn directory_files_hash(target_root: &Path, review: bool, policy: &Path) -> Resu
 }
 
 /// Compare a purpose's committed baseline with the current tracked and untracked
-/// files. Traffic policy, progress publication and private runtime are not code changes.
+/// files. This code check ignores traffic policy, reviewed strategies, progress
+/// publication and private runtime.
 pub fn matches_revision(target_root: &Path, revision: &str) -> Result<bool> {
     if let Some(matches) = cache::revision_matches(target_root, revision) {
         return Ok(matches);
     }
-    let policy = policy_file(target_root)?;
+    let managed = crate::resolve_managed_directories(target_root)?;
+    let target = &managed[0].root;
+    let policy = policy_file(target)?;
+    let reviewed = target.join(REVIEWED_POLICY_PATH);
     let mut matches = true;
-    for directory in crate::resolve_managed_directories(target_root)? {
-        if !directory_matches_revision(&directory.root, revision, &policy)? {
+    for directory in managed {
+        if !directory_matches_revision(&directory.root, revision, &[&policy, &reviewed])? {
             matches = false;
             break;
         }
@@ -161,10 +182,16 @@ pub fn matches_revision(target_root: &Path, revision: &str) -> Result<bool> {
     Ok(matches)
 }
 
-fn directory_matches_revision(target_root: &Path, revision: &str, policy: &Path) -> Result<bool> {
+fn directory_matches_revision(
+    target_root: &Path,
+    revision: &str,
+    excluded: &[&Path],
+) -> Result<bool> {
     let mut diff = vec![
         "diff",
         "--no-ext-diff",
+        "--no-renames",
+        "--relative",
         "--ignore-submodules=none",
         "--name-only",
         "-z",
@@ -174,13 +201,13 @@ fn directory_matches_revision(target_root: &Path, revision: &str, policy: &Path)
         crate::internal_runtime::LOCAL_GIT_PATHSPEC,
     ];
     diff.extend_from_slice(RUNTIME_PROGRESS_PATHSPECS);
-    if git_bytes(target_root, &diff)?
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .any(|p| {
-            std::str::from_utf8(p).map_or(true, |relative| target_root.join(relative) != policy)
-        })
-    {
+    let excluded = relative_git_paths(target_root, excluded);
+    let includes_change = |bytes: &[u8]| {
+        bytes
+            .split(|byte| *byte == 0)
+            .any(|path| !path.is_empty() && !excluded.contains(&path))
+    };
+    if includes_change(&git_bytes(target_root, &diff)?) {
         return Ok(false);
     }
     let mut untracked = vec![
@@ -193,12 +220,15 @@ fn directory_matches_revision(target_root: &Path, revision: &str, policy: &Path)
         crate::internal_runtime::LOCAL_GIT_PATHSPEC,
     ];
     untracked.extend_from_slice(RUNTIME_PROGRESS_PATHSPECS);
-    Ok(!git_bytes(target_root, &untracked)?
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .any(|p| {
-            std::str::from_utf8(p).map_or(true, |relative| target_root.join(relative) != policy)
-        }))
+    Ok(!includes_change(&git_bytes(target_root, &untracked)?))
+}
+
+fn relative_git_paths<'a>(root: &Path, paths: &[&'a Path]) -> Vec<&'a [u8]> {
+    paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(root).ok())
+        .map(|path| path.as_os_str().as_encoded_bytes())
+        .collect()
 }
 
 fn hash_repository_path(target_root: &Path, relative: &str, hash: &mut Fnv1a) -> Result<()> {

@@ -204,6 +204,34 @@ fn code_fingerprint_tracks_configured_managed_sibling() {
     git_ok(repository.path(), &["commit", "-m", "baseline"]);
 
     let baseline = code_fingerprint(&target).unwrap();
+    let review = review_fingerprint(&target).unwrap();
+    let verification = repository_fingerprint(&target).unwrap();
+    let replay = replay_identity(&target).unwrap();
+    let head = git_bytes(&target, &["rev-parse", "HEAD"]).unwrap();
+    let head = std::str::from_utf8(&head).unwrap().trim();
+
+    let reviewed = target.join(REVIEWED_POLICY_PATH);
+    fs::write(&reviewed, "version: 1\nstrategies: []\n").unwrap();
+    assert_eq!(code_fingerprint(&target).unwrap(), baseline);
+    assert_eq!(review_fingerprint(&target).unwrap(), review);
+    assert_eq!(repository_fingerprint(&target).unwrap(), verification);
+    assert_eq!(replay_identity(&target).unwrap(), replay);
+    assert!(matches_revision(&target, head).unwrap());
+    git_ok(repository.path(), &["add", "."]);
+    git_ok(
+        repository.path(),
+        &["commit", "-qm", "review automatic strategies"],
+    );
+    assert_eq!(repository_fingerprint(&target).unwrap(), verification);
+    assert!(matches_revision(&target, head).unwrap());
+
+    let sibling_review = sibling.join(REVIEWED_POLICY_PATH);
+    fs::create_dir_all(sibling_review.parent().unwrap()).unwrap();
+    fs::write(&sibling_review, "version: 1\nstrategies: []\n").unwrap();
+    assert_ne!(code_fingerprint(&target).unwrap(), baseline);
+    assert!(!matches_revision(&target, head).unwrap());
+    fs::remove_file(sibling_review).unwrap();
+
     fs::write(
         sibling.join("src/lib.rs"),
         "pub fn public() { println!(\"changed\"); }\n",

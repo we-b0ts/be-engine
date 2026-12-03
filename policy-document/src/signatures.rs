@@ -9,12 +9,23 @@ pub enum SignatureDefinition {
     Jwt {
         algorithm: SignatureAlgorithm,
         key: StartupKey,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(
+            default = "inference_enabled",
+            skip_serializing_if = "is_inference_enabled"
+        )]
         infer: bool,
     },
     Md5SortedFields {
         key: StartupKey,
     },
+}
+
+fn inference_enabled() -> bool {
+    true
+}
+
+fn is_inference_enabled(enabled: &bool) -> bool {
+    *enabled
 }
 
 impl SignatureDefinition {

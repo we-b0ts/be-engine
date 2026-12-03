@@ -1,5 +1,12 @@
 //! Target waits attached to the live recorded event frontier.
+mod checkpoint;
+mod inference;
+pub(in crate::replay) use inference::Journal as InferenceJournal;
+mod learned;
+mod optimistic;
+pub(super) use optimistic::{OptimisticWake, RecentWakes};
 mod plan;
+mod reviewed;
 mod transport;
 
 #[cfg(test)]
@@ -15,6 +22,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use traffic_replay::{SequencePlan, SequenceRuntime};
 
+pub(super) use self::checkpoint::settle_cancellation;
+pub(super) use self::plan::Anchor as TimerAnchor;
 use self::plan::{Anchor, Checkpoint, Plan};
 pub(super) use self::transport::Listener;
 use self::transport::Registration;
@@ -22,7 +31,7 @@ use self::transport::Registration;
 /// Optional timer control for one fast Replay session.
 #[derive(Clone, Debug)]
 pub struct ReplayTimerConfig {
-    pub plan_path: PathBuf,
+    pub plan_path: Option<PathBuf>,
     pub socket_path: PathBuf,
 }
 
@@ -36,6 +45,8 @@ enum TimerEventKind {
     End,
     #[serde(rename = "timer_cancelled")]
     Cancelled,
+    #[serde(rename = "timer_target_cancelled")]
+    TargetCancelled,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -58,18 +69,21 @@ pub(crate) struct Timers {
     active: Option<Active>,
     events: Vec<TimerEvent>,
     changed: watch::Sender<()>,
+    receipts: watch::Sender<()>,
 }
 
 #[derive(Debug)]
 struct Active {
     case_id: String,
     started: Instant,
-    stages: BTreeMap<u64, (u64, TimerEventKind)>,
+    stages: Vec<Option<(u64, TimerEventKind)>>,
+    cancel_checkpoints: BTreeMap<u64, Vec<usize>>,
 }
 
 struct Lease {
     case_id: String,
     epoch: u64,
+    checkpoint_index: usize,
     step: Checkpoint,
     sequence: Arc<SequenceRuntime>,
     scope_changed: watch::Receiver<()>,
@@ -78,7 +92,10 @@ struct Lease {
 impl Timers {
     pub(super) async fn load(config: &ReplayTimerConfig) -> Result<Self> {
         Ok(Self {
-            plan: Plan::load(&config.plan_path).await?,
+            plan: match &config.plan_path {
+                Some(path) => Plan::load(path).await?,
+                None => Plan::default(),
+            },
             ..Self::default()
         })
     }
@@ -94,25 +111,42 @@ impl Timers {
     pub(super) fn stream_session_anchors(
         &self,
         scope: &str,
-    ) -> Result<BTreeMap<u64, traffic_replay::EventKind>> {
+    ) -> Result<BTreeMap<u64, Vec<TimerAnchor>>> {
         self.plan.stream_session_anchors(scope)
     }
 
     pub(super) fn activate(&mut self, case: Option<&str>) {
         self.cancel_pending();
-        self.active = case
-            .filter(|case| !self.plan.checkpoints(case).is_empty())
-            .map(|case| Active {
+        self.active = case.and_then(|case| {
+            let steps = self.plan.checkpoints(case);
+            if steps.is_empty() {
+                return None;
+            }
+            let mut cancel_checkpoints = BTreeMap::<_, Vec<_>>::new();
+            for (index, step) in steps.iter().enumerate() {
+                if let Anchor::CancelBeforeEvent(sequence) = step.anchor {
+                    cancel_checkpoints.entry(sequence).or_default().push(index);
+                }
+            }
+            Some(Active {
                 case_id: case.to_owned(),
                 started: Instant::now(),
-                stages: BTreeMap::new(),
-            });
+                stages: vec![None; steps.len()],
+                cancel_checkpoints,
+            })
+        });
+        self.changed.send_replace(());
+        self.receipts.send_replace(());
+    }
+
+    pub(super) fn session_stopped(&self) {
         self.changed.send_replace(());
     }
 
     pub(super) fn epoch_changed(&mut self) {
         self.cancel_pending();
         self.changed.send_replace(());
+        self.receipts.send_replace(());
     }
 
     fn cancel_pending(&mut self) {
@@ -120,8 +154,13 @@ impl Timers {
             return;
         };
         let elapsed = offset_micros(active.started);
-        for step in self.plan.checkpoints(&active.case_id) {
-            let Some((epoch, kind)) = active.stages.get_mut(&step.anchor.sequence()) else {
+        for (step, stage) in self
+            .plan
+            .checkpoints(&active.case_id)
+            .iter()
+            .zip(&mut active.stages)
+        {
+            let Some((epoch, kind)) = stage else {
                 continue;
             };
             if matches!(kind, TimerEventKind::Start | TimerEventKind::Wake) {
@@ -141,6 +180,7 @@ impl Timers {
         self.plan
             .checkpoints(case)
             .iter()
+            .filter(|step| step.anchor.gates_event())
             .map(|step| step.anchor.sequence())
     }
 
@@ -154,16 +194,7 @@ impl Timers {
         epoch: u64,
         sequence: Option<Arc<SequenceRuntime>>,
     ) -> Result<Option<Lease>> {
-        let Some(step) = self
-            .plan
-            .checkpoints(&registration.case_id)
-            .iter()
-            .find(|step| {
-                step.site == registration.site
-                    && step.stream == registration.stream
-                    && step.occurrence == registration.occurrence
-            })
-        else {
+        let Some((checkpoint_index, step)) = self.plan.checkpoint(registration) else {
             return Ok(None);
         };
         ensure!(
@@ -173,15 +204,25 @@ impl Timers {
         let lease = Lease {
             case_id: registration.case_id.clone(),
             epoch,
+            checkpoint_index,
             step: step.clone(),
             sequence: sequence.context("Replay timer Case has no active dependency sequence")?,
             scope_changed: self.changed.subscribe(),
         };
         let active = self.active_for(&lease)?;
+        if let Anchor::CancelBeforeEvent(checkpoint) = lease.step.anchor {
+            ensure!(
+                lease
+                    .sequence
+                    .progress()
+                    .last_sequence
+                    .is_none_or(|last| last < checkpoint),
+                "Replay timer cancellation checkpoint was passed"
+            );
+        }
         ensure!(
-            active
-                .stages
-                .get(&lease.step.anchor.sequence())
+            active.stages[checkpoint_index]
+                .as_ref()
                 .is_none_or(|(old_epoch, kind)| {
                     *old_epoch != epoch && *kind == TimerEventKind::Cancelled
                 }),
@@ -200,9 +241,7 @@ impl Timers {
 
     fn record(&mut self, lease: &Lease, kind: TimerEventKind) -> Result<()> {
         let active = self.active_for(lease)?;
-        active
-            .stages
-            .insert(lease.step.anchor.sequence(), (lease.epoch, kind));
+        active.stages[lease.checkpoint_index] = Some((lease.epoch, kind));
         let elapsed = offset_micros(active.started);
         self.events.push(TimerEvent::new(
             &lease.case_id,
@@ -211,6 +250,9 @@ impl Timers {
             elapsed,
             kind,
         ));
+        if matches!(lease.step.anchor, Anchor::CancelBeforeEvent(_)) {
+            self.receipts.send_replace(());
+        }
         Ok(())
     }
 }
@@ -253,6 +295,6 @@ impl Lease {
             expected.sequence <= anchor.sequence(),
             "Replay timer anchor was passed"
         );
-        Ok(expected.sequence == anchor.sequence() && expected.kind == anchor.kind())
+        Ok(expected.sequence == anchor.sequence() && anchor.accepts(expected.kind))
     }
 }

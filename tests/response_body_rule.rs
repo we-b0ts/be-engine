@@ -81,7 +81,7 @@ fn typed_protobuf_rules_preserve_members_and_retire_legacy_authoring() {
     assert!(!initial.passed);
     assert_eq!(initial.body_codec, ResponseBodyCodec::Protobuf);
     assert!(
-        initial
+        !initial
             .body_diagnosis
             .as_ref()
             .unwrap()
@@ -161,12 +161,12 @@ fn typed_protobuf_rules_preserve_members_and_retire_legacy_authoring() {
         "POST /rpc/example",
         "protobuf",
         vec![json!({
-            "contract":{"kind":"unordered","selector":{"kind":"protobuf","field_path":[3],"alias":"/names","element_type":"string"}},
+            "contract":{"kind":"protobuf","field_path":[3],"alias":"/names","field_type":"string","repeated":true},
             "proof":source_proof()
         })],
     );
     assert!(
-        assert_recorded_response(ResponseAssertionOptions {
+        !assert_recorded_response(ResponseAssertionOptions {
             case_id: "case-1".into(),
             request: request.clone(),
             expected_response: expected.clone(),

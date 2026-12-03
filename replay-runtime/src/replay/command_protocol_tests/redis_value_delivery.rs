@@ -4,7 +4,7 @@ use traffic_contract::{codec::Codec, rule::FieldContract};
 use traffic_policy_value::{MessageSide, RuleBinding, ValueRule};
 
 const ORIGINAL: &str = r#"{"items":[1,2]}"#;
-const CHANGED: &str = r#"{ "items": [2, 1] }"#;
+const CHANGED: &str = r#"{ "items": [1, 2] }"#;
 const NIL: &[u8] = b"$-1\r\n";
 const OK: &[u8] = b"+OK\r\n";
 
@@ -134,8 +134,8 @@ async fn start_with_records(
             MessageSide::Request,
             RuleBinding {
                 rule: Arc::new(ValueRule {
-                    id: "unordered-items".into(),
-                    contract: FieldContract::Unordered,
+                    id: "ordered-items".into(),
+                    contract: FieldContract::Exact,
                 }),
                 selector: serde_json::json!({"kind":"value"}),
                 codec: Codec::Json,
@@ -167,6 +167,45 @@ async fn assert_all_consumed(report: &Path, expected: usize) {
         report["dependency_protocols"]["redis"]["unmatched"],
         serde_json::json!([])
     );
+}
+
+#[tokio::test]
+async fn first_redis_key_uses_its_affix_and_preserves_its_mapping_across_commands() {
+    const SCRIPT: &str = "return redis.call('GET', KEYS[1])";
+    let source: &[(&[&str], &[u8])] = &[
+        (&["SET", "source_session", ORIGINAL], OK),
+        (&["EVAL", SCRIPT, "1", "source_session"], NIL),
+        (&["GET", "source_session"], NIL),
+    ];
+    let (_temp, report, mut client, task) = start(source).await;
+    request(&mut client, &["SET", "target_session", ORIGINAL], OK).await;
+    request(&mut client, &["EVAL", SCRIPT, "1", "target_session"], NIL).await;
+    send(&mut client, &["GET", "another_session"]).await;
+    assert_closed(&mut client).await;
+    let report = wait_for_unmatched_count(&report, "redis", 1).await;
+    assert_eq!(report["dependency_protocols"]["redis"]["matched_count"], 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn first_redis_key_does_not_relax_command_arity_or_later_keys() {
+    let source: &[(&[&str], &[u8])] = &[(
+        &["MGET", "session:source", "other:source"],
+        b"*2\r\n$-1\r\n$-1\r\n",
+    )];
+    for target in [
+        &["GET", "session:target", "other:source"][..],
+        &["MGET", "session:target"][..],
+        &["MGET", "session:target", "other:target"][..],
+        &["MGET", "sessions:target", "other:source"][..],
+    ] {
+        let (_temp, report, mut client, task) = start(source).await;
+        send(&mut client, target).await;
+        assert_closed(&mut client).await;
+        let report = wait_for_unmatched_count(&report, "redis", 1).await;
+        assert_eq!(report["dependency_protocols"]["redis"]["matched_count"], 0);
+        task.abort();
+    }
 }
 
 #[tokio::test]
@@ -220,7 +259,7 @@ async fn redis_reads_the_exact_target_string_and_clears_it_after_later_writes() 
 }
 
 #[tokio::test]
-async fn finite_redis_eval_time_keeps_the_unbound_limit_strict() {
+async fn finite_redis_eval_time_keeps_the_key_and_unbound_limit_strict() {
     use sha2::{Digest, Sha256};
     use traffic_model::{
         attribution::DependencyOwner,
@@ -228,7 +267,7 @@ async fn finite_redis_eval_time_keeps_the_unbound_limit_strict() {
     };
 
     const SCRIPT: &str = "return {}";
-    const KEY: &str = "pending";
+    const KEY: &str = "pending:source";
     const EMPTY: &[u8] = b"*0\r\n";
     let temp = tempfile::tempdir().unwrap();
     let case_id = Uuid::new_v4();
@@ -288,36 +327,43 @@ async fn finite_redis_eval_time_keeps_the_unbound_limit_strict() {
     std::fs::write(&policy_path, format!(
         "format: traffic-policy/v3\nredis:\n  keys:\n    {KEY}:\n      commands:\n        - operation: EVAL\n          script: {{sha256: {digest}}}\n          arguments:\n            3: {{kind: time, formats: [unix_seconds]}}\n            4: {{kind: time, formats: [unix_seconds]}}\n"
     )).unwrap();
-    let report = temp.path().join("report.json");
-    let (address, task) =
-        spawn_replay_configured(&case, Some(report.clone()), Some(policy_path), vec![]).await;
-    let mut client = TcpStream::connect(address).await.unwrap();
-    let now = chrono::Utc::now().timestamp_micros() as f64 / 1_000_000.0;
-    let now_string = format!("{now:.6}");
-    let deadline = format!("{:.6}", now + 5.0);
-    request(
-        &mut client,
-        &["EVAL", SCRIPT, "1", KEY, &now_string, &deadline, "4"],
-        EMPTY,
-    )
-    .await;
+    for (attempt, (key, limit)) in [(KEY, "5"), ("pending:other", "4")].into_iter().enumerate() {
+        let report = temp.path().join(format!("report-{attempt}.json"));
+        let (address, task) = spawn_replay_configured(
+            &case,
+            Some(report.clone()),
+            Some(policy_path.clone()),
+            vec![],
+        )
+        .await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let now = chrono::Utc::now().timestamp_micros() as f64 / 1_000_000.0;
+        let now_string = format!("{now:.6}");
+        let deadline = format!("{:.6}", now + 5.0);
+        request(
+            &mut client,
+            &["EVAL", SCRIPT, "1", KEY, &now_string, &deadline, "4"],
+            EMPTY,
+        )
+        .await;
 
-    send(
-        &mut client,
-        &["EVAL", SCRIPT, "1", KEY, &now_string, &deadline, "5"],
-    )
-    .await;
-    assert_closed(&mut client).await;
-    let failed = wait_for_unmatched_count(&report, "redis", 1).await;
-    assert_eq!(failed["dependency_protocols"]["redis"]["matched_count"], 1);
-    assert_eq!(
-        failed["dependency_protocols"]["redis"]["unused_case"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    task.abort();
+        send(
+            &mut client,
+            &["EVAL", SCRIPT, "1", key, &now_string, &deadline, limit],
+        )
+        .await;
+        assert_closed(&mut client).await;
+        let failed = wait_for_unmatched_count(&report, "redis", 1).await;
+        assert_eq!(failed["dependency_protocols"]["redis"]["matched_count"], 1);
+        assert_eq!(
+            failed["dependency_protocols"]["redis"]["unused_case"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        task.abort();
+    }
 }
 
 #[tokio::test]
@@ -368,6 +414,72 @@ async fn redis_readback_uses_a_proven_set_between_independent_overlaps() {
     request(&mut writer, &["SET", "key", ORIGINAL], OK).await;
     request(&mut reader, &["SET", "key", ORIGINAL], OK).await;
     assert_all_consumed(&report, records.len()).await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn redis_script_updating_a_sorted_set_preserves_a_separate_generated_value() {
+    const POLL: &str = "local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1]); \
+        for _, member in ipairs(due) do redis.call('ZADD', KEYS[1], ARGV[2], member) end; return due";
+    let original = bulk(ORIGINAL);
+    let source: &[(&[&str], &[u8])] = &[
+        (&["SET", "lease", ORIGINAL], OK),
+        (&["GET", "lease"], &original),
+        (&["EVAL", POLL, "1", "due", "10", "20"], b"*0\r\n"),
+        (&["GET", "lease"], &original),
+    ];
+    let (_temp, report, mut client, task) = start(source).await;
+    request(&mut client, &["SET", "lease", CHANGED], OK).await;
+    request(&mut client, &["GET", "lease"], &bulk(CHANGED)).await;
+    request(&mut client, source[2].0, source[2].1).await;
+    request(&mut client, &["GET", "lease"], &bulk(CHANGED)).await;
+    assert_all_consumed(&report, source.len()).await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn redis_lock_scripts_only_invalidate_their_own_readback_proofs() {
+    const RELEASE: &str = "c3f8721cbb97f72bc19e972846bd7aaf91901658";
+    let original = bulk(ORIGINAL);
+    let source: &[(&[&str], &[u8])] = &[
+        (&["SET", "kept", ORIGINAL, "NX", "PX", "10000"], OK),
+        (&["EVALSHA", RELEASE, "1", "other", ORIGINAL], b":1\r\n"),
+        (&["GET", "kept"], &original),
+        (&["EVALSHA", RELEASE, "1", "kept", ORIGINAL], b":1\r\n"),
+        (&["GET", "kept"], &original),
+    ];
+    let connection = Uuid::new_v4();
+    let records = source
+        .iter()
+        .enumerate()
+        .map(|(index, (args, response))| {
+            let start = index as u64 * 10;
+            timed_exchange(
+                connection,
+                index as u64 + 1,
+                args,
+                response,
+                start..start + 1,
+            )
+        })
+        .collect::<Vec<_>>();
+    let (_temp, report, mut client, task) = start_with_records(&records).await;
+    request(
+        &mut client,
+        &["SET", "kept", CHANGED, "NX", "PX", "10000"],
+        OK,
+    )
+    .await;
+    request(&mut client, source[1].0, source[1].1).await;
+    request(&mut client, source[2].0, &bulk(CHANGED)).await;
+    request(
+        &mut client,
+        &["EVALSHA", RELEASE, "1", "kept", CHANGED],
+        source[3].1,
+    )
+    .await;
+    request(&mut client, source[4].0, &original).await;
+    assert_all_consumed(&report, source.len()).await;
     task.abort();
 }
 

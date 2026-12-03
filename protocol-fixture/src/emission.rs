@@ -36,6 +36,7 @@ impl Emission {
                     json!({"channel":self.channel,"ordinal":self.anchor}),
                 )?,
                 offset: std::time::Duration::from_micros(self.offset_micros),
+                allows_independent_reads: false,
             },
             response: Arc::new(Message(self.body.into())),
         })

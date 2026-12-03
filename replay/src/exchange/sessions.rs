@@ -23,6 +23,9 @@ impl SessionBindings {
         let Some(lane) = lane else {
             return owner.is_none();
         };
+        if bindings.is_empty() {
+            return true;
+        }
         let key = (protocol, endpoint.clone(), lane.to_owned());
         if bindings
             .get(&key)

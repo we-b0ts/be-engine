@@ -10,6 +10,7 @@ pub const COMPACT_RECORDING_SCHEMA: &str = "traffic-recording/v13";
 pub const SESSION_RECORDING_SCHEMA: &str = "traffic-recording/v14";
 pub const SCOPE_SCHEMA: &str = "traffic-dependency-scope/v4";
 pub const MANIFEST_FILE: &str = "dependency-manifest.json";
+pub const PYTHON_HASH_SEED_ENV: &str = "PYTHONHASHSEED";
 
 pub mod identity;
 
@@ -249,6 +250,8 @@ pub struct RecordingManifest<CaseId = Uuid> {
     pub process_epochs: Vec<Uuid>,
     pub capture_policy_identity: String,
     pub source_artifact: SourceArtifactIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_python_hash_seed: Option<u32>,
     pub sealed: bool,
     pub capture_complete: bool,
     pub coverage: CaptureCoverage,
@@ -315,6 +318,7 @@ impl<CaseId> RecordingManifest<CaseId> {
             process_epochs: self.process_epochs,
             capture_policy_identity: self.capture_policy_identity,
             source_artifact: self.source_artifact,
+            source_python_hash_seed: self.source_python_hash_seed,
             sealed: self.sealed,
             capture_complete: self.capture_complete,
             coverage: self.coverage,

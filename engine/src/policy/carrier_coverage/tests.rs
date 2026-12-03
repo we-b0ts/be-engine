@@ -101,15 +101,17 @@ fn unsupported_cells_are_explicit_instead_of_claiming_protocol_equivalence() {
                 format: crate::policy::IdentityFormat::Uuid,
             }
         )
-        .is_err()
+        .is_ok()
     );
     value_capability_support(query.clone(), CapabilityId::RelativeTime)
         .require()
         .unwrap();
     query.codec = CodecKind::Scalar;
-    value_capability_support(query.clone(), CapabilityId::Unordered)
-        .require()
-        .unwrap();
+    assert!(
+        value_capability_support(query.clone(), CapabilityId::Unordered)
+            .require()
+            .is_err()
+    );
     assert!(
         crate::policy::validate_contract_binding(
             &crate::policy::Codec::Scalar,

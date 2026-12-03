@@ -18,8 +18,9 @@ not an old-format fallback hidden behind the new schema.
 
 ## Current global field authoring
 
-`traffic-policy/v3` declares one carrier-independent `json.fields` map. Fields
-use `kind: time` or `kind: identity` with `formats`, or `kind: unordered`.
+`traffic-policy/v3` declares one carrier-independent `json.fields` map.
+Use explicit fields for overrides of the engine's automatic comparisons.
+JSON arrays compare elements in order.
 Source capture groups asynchronous boundaries under `recording.async_api`, before
 optional `recording.case_paths`. The latter uses root `source_revision`; the two
 fields are independent. Legacy root `async_api` remains readable, but dual

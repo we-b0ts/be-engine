@@ -2,7 +2,7 @@ use super::*;
 
 fn completed() -> serde_json::Value {
     json!({"format":"traffic-policy/v3","json":{"fields":{
-        "/members":{"kind":"unordered"},
+        "/members":{"kind":"exact"},
         "/status/completedAt":{"kind":"time","formats":[{"format":"iso8601_naive","utc_offset":"+00:00"}]}
     }}})
 }

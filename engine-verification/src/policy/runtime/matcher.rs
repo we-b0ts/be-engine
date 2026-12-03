@@ -27,7 +27,8 @@ impl ReplayPolicyRuntime {
         cases: &BTreeMap<String, ReplayCase>,
         observe_sources: bool,
     ) -> Result<Self> {
-        let loaded = load_replay_policy(path)?;
+        let mut loaded = load_replay_policy(path)?;
+        loaded.enable_positional_identities();
         for case in cases.values() {
             ensure!(
                 case.dir.join("expected-response.json").is_file()

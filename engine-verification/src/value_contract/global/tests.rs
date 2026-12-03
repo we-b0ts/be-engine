@@ -21,8 +21,8 @@ fn clocks() -> AnchorClocks {
 }
 
 #[test]
-fn registered_global_policy_preserves_byte_scalars_and_logical_arrays() {
-    let plan = plan("  '': {kind: policy, id: unordered}\n");
+fn exact_comparison_preserves_byte_scalars_and_logical_array_order() {
+    let plan = plan("  '': {kind: exact}\n");
     let bytes = Codec::registered("bytes", serde_json::Value::Null).unwrap();
     let source = CodecView::decode(&bytes, b"ab").unwrap();
     let target = CodecView::decode(&bytes, b"ba").unwrap();
@@ -32,28 +32,12 @@ fn registered_global_policy_preserves_byte_scalars_and_logical_arrays() {
             .passed()
     );
     assert!(
-        compare(b"[1,2]", b"[2,1]", &plan, &[], AnchorClocks::default())
+        !compare(b"[1,2]", b"[2,1]", &plan, &[], AnchorClocks::default())
             .unwrap()
             .passed()
     );
     assert!(
         !compare(b"ab", b"ba", &plan, &[], AnchorClocks::default())
-            .unwrap()
-            .passed()
-    );
-}
-
-#[test]
-fn automatic_codec_selection_applies_registered_rules_to_plain_strings() {
-    let plan =
-        plan("  '': {kind: policy, id: unordered-joined-string, options: {separator: ','}}\n");
-    assert!(
-        compare(b"a,b,a", b"b,a,a", &plan, &[], AnchorClocks::default())
-            .unwrap()
-            .passed()
-    );
-    assert!(
-        !compare(b"a,b,a", b"b,a", &plan, &[], AnchorClocks::default())
             .unwrap()
             .passed()
     );
@@ -159,12 +143,12 @@ fn legacy_duration_declarations_use_registered_comparison_and_keep_equal_values_
 }
 
 #[test]
-fn automatic_json_composes_time_identity_unordered_and_strict_remainder() {
+fn automatic_json_composes_time_identity_and_ordered_remainder() {
     let plan = plan(
-        "  /created_at: {kind: time, formats: [unix_seconds]}\n  /item_id: {kind: identity, formats: [{prefix: msg_, hex: 4}]}\n  /item/id: {kind: identity, formats: [{prefix: msg_, hex: 4}]}\n  /values: {kind: unordered}\n",
+        "  /created_at: {kind: time, formats: [unix_seconds]}\n  /item_id: {kind: identity, formats: [{prefix: msg_, hex: 4}]}\n  /item/id: {kind: identity, formats: [{prefix: msg_, hex: 4}]}\n  /values: {kind: exact}\n",
     );
     let source = br#"{"created_at":1010,"item_id":"msg_abcd","item":{"id":"msg_abcd"},"values":[1,2,2],"stable":true}"#;
-    let target = br#"{"created_at":2010,"item_id":"msg_1234","item":{"id":"msg_1234"},"values":[2,1,2],"stable":true}"#;
+    let target = br#"{"created_at":2010,"item_id":"msg_1234","item":{"id":"msg_1234"},"values":[1,2,2],"stable":true}"#;
     let result = compare(source, target, &plan, &[], clocks()).unwrap();
     assert!(result.passed(), "{:?}", result.differences);
     assert!(result.evaluated.contains(GLOBAL_JSON_ID));
@@ -194,7 +178,7 @@ fn automatic_json_composes_time_identity_unordered_and_strict_remainder() {
     assert!(
         !compare(
             source,
-            text.replace("[2,1,2]", "[2,1,1]").as_bytes(),
+            text.replace("[1,2,2]", "[2,1,1]").as_bytes(),
             &plan,
             &[],
             clocks()
@@ -656,24 +640,6 @@ fn equal_scalars_need_no_time_format_or_clock_but_keep_identity_anchors() {
                 .passed()
         );
     }
-}
-
-#[test]
-fn equal_whole_json_still_anchors_nested_ids_and_unordered_pairing_chooses_equality() {
-    let policy =
-        plan("  /rows: {kind: unordered}\n  /rows/*/id: {kind: identity, formats: [{hex: 4}]}\n");
-    let source = json!({"rows":[{"id":"aaaa","name":"A"},{"id":"bbbb","name":"B"}]});
-    let equal = compare_logical(&source, &source, &policy, &[], Default::default()).unwrap();
-    assert!(equal.passed());
-    assert_eq!(equal.identity_pairs().len(), 2);
-    // Same-index ID equality cannot anchor an element before stable members
-    // determine its actual unordered partner.
-    let swapped = json!({"rows":[{"id":"aaaa","name":"B"},{"id":"bbbb","name":"A"}]});
-    let swapped = compare_logical(&source, &swapped, &policy, &[], Default::default()).unwrap();
-    assert!(swapped.passed(), "{:?}", swapped.differences);
-    let mut combined = equal;
-    combined.merge_and_validate(swapped);
-    assert!(!combined.passed());
 }
 
 #[test]

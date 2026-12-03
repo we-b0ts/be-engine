@@ -43,22 +43,51 @@ fn signing_date_is_independent_of_authorization() {
         prepared
             .compare(target, clocks, contracts.metadata())
             .unwrap()
-            .passed()
     };
-    assert!(compare(&request(TARGET_DATE)));
-    assert!(!compare(&request(SOURCE_DATE)));
-    assert!(!compare(&request("20261127T032000Z")));
-    assert!(!compare(&request("20261131T031000Z")));
+    let matched = compare(&request(TARGET_DATE));
+    assert!(matched.passed());
+    assert!(matched.inferences.is_empty());
+    assert!(!compare(&request(SOURCE_DATE)).passed());
+    assert!(!compare(&request("20261127T032000Z")).passed());
+    assert!(!compare(&request("20261131T031000Z")).passed());
     let mut missing = request(TARGET_DATE);
     missing.headers.remove("x-amz-date");
-    assert!(!compare(&missing));
+    assert!(!compare(&missing).passed());
     let mut repeated = request(TARGET_DATE);
     repeated
         .headers
         .get_mut("x-amz-date")
         .unwrap()
         .push(TARGET_DATE.into());
-    assert!(!compare(&repeated));
+    assert!(!compare(&repeated).passed());
+}
+
+#[test]
+fn signing_date_preserves_the_two_second_tolerance_at_its_wire_precision() {
+    let source = request("20261129T151833Z");
+    let target = request("20261129T194258Z");
+    let source_observation = "2026-11-29T15:18:33.803630876Z".parse().unwrap();
+    let clocks = |target: &str| AnchorClocks {
+        dependency: ClockPair {
+            source: Some(source_observation),
+            target: Some(target.parse().unwrap()),
+        },
+        ..Default::default()
+    };
+    let observed = clocks("2026-11-29T19:43:00.863318682Z");
+    let binding = binding(&source, observed, &[]).unwrap().unwrap();
+    let prepared = crate::value_extensions::prepare_message(&source, &[binding]).unwrap();
+    let contracts = crate::value_extensions::strict_values();
+    let compare = |clocks| {
+        prepared
+            .compare(&target, clocks, contracts.metadata())
+            .unwrap()
+    };
+    let matched = compare(observed);
+    assert!(matched.passed());
+    assert!(matched.inferences.is_empty());
+    assert!(compare(clocks("2026-11-29T19:43:01.803630875Z")).passed());
+    assert!(!compare(clocks("2026-11-29T19:43:01.803630876Z")).passed());
 }
 
 #[test]

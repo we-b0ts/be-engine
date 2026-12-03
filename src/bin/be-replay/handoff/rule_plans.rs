@@ -319,6 +319,8 @@ impl super::Workflow {
     }
 
     pub(crate) fn add_rule_plan(&mut self, root: &Path, head: &str, plan: RulePlan) -> Result<()> {
+        self.policy_findings
+            .require_finding_delivery(plan.sequences())?;
         let current = committed_policy(root, head, &plan.plan.policy_path)?;
         plan.verify(root, &plan.plan.policy_path, &current)?;
         rules::preview(&current, &plan.plan.request.proposal, |_| true)
@@ -393,7 +395,7 @@ fn git_blob(root: &Path, commit: &str, path: &Path) -> Result<String> {
         path.display()
     );
     let object = format!(
-        "{commit}:{}",
+        "{commit}:./{}",
         path.to_str().context("policy path is not UTF-8")?
     );
     let output = Command::new("git")

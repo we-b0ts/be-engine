@@ -86,12 +86,7 @@ impl Observer {
             Self::Replay(claim) => {
                 let claim = claim.clone();
                 Some(Box::pin(async move {
-                    claim
-                        .wait_body_delivery_after(
-                            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
-                            after,
-                        )
-                        .await
+                    claim.wait_next_body_delivery(after).await
                 }))
             }
         }

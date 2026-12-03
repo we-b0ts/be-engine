@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use traffic_engine_e2e_contract::{
     E2eEventSessionApiProgress, E2eEventSessionCaseProgress, E2eEventSessionCounts,
-    E2eEventSessionPhase, E2eEventSessionSequenceProgress, E2eEventSessionStatusProgress,
+    E2eEventSessionIdentity, E2eEventSessionPhase, E2eEventSessionSequenceProgress,
+    E2eEventSessionStatusProgress,
 };
 use uuid::Uuid;
 
@@ -31,22 +32,27 @@ pub(super) const PROGRESS: &str = "event-progress.json";
 enum LatestAttempt {
     Registered {
         id: Uuid,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        previous_events: Option<E2eEventSessionSequenceProgress>,
+        #[serde(flatten)]
+        baseline: AttemptBaseline,
     },
     Legacy(Uuid),
 }
 
 impl LatestAttempt {
-    fn into_parts(self) -> (Uuid, Option<E2eEventSessionSequenceProgress>) {
+    fn into_parts(self) -> (Uuid, AttemptBaseline) {
         match self {
-            Self::Registered {
-                id,
-                previous_events,
-            } => (id, previous_events),
-            Self::Legacy(id) => (id, None),
+            Self::Registered { id, baseline } => (id, baseline),
+            Self::Legacy(id) => (id, AttemptBaseline::default()),
         }
     }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct AttemptBaseline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_events: Option<E2eEventSessionSequenceProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_attempt: Option<E2eEventSessionIdentity>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,9 +95,9 @@ pub(super) fn begin(
     initial: &E2eEventSessionResult,
 ) -> Result<ReplayLock> {
     let latest_path = attempts.join(LATEST_ATTEMPT);
-    let previous_events = match read_optional::<LatestAttempt>(&latest_path)? {
-        Some(latest) => previous_events(attempts, latest.into_parts().0)?,
-        None => None,
+    let baseline = match read_optional::<LatestAttempt>(&latest_path)? {
+        Some(latest) => previous_baseline(attempts, latest.into_parts().0, initial)?,
+        None => AttemptBaseline::default(),
     };
     let directory = attempts.join(attempt_id.simple().to_string());
     let lock = File::options()
@@ -106,21 +112,35 @@ pub(super) fn begin(
         &latest_path,
         &LatestAttempt::Registered {
             id: attempt_id,
-            previous_events,
+            baseline,
         },
     )?;
     Ok(lock)
 }
 
-fn previous_events(attempts: &Path, id: Uuid) -> Result<Option<E2eEventSessionSequenceProgress>> {
+fn previous_baseline(
+    attempts: &Path,
+    id: Uuid,
+    initial: &E2eEventSessionResult,
+) -> Result<AttemptBaseline> {
     let directory = attempts.join(id.simple().to_string());
     if let Some(result) = read_optional::<E2eEventSessionResult>(&directory.join(FINAL_RESULT))? {
-        return Ok(Some(E2eEventSessionSequenceProgress {
-            last_sequence: result.events.last_sequence,
-            complete: result.events.complete,
-        }));
+        let previous_attempt = (result.attempt_id == id.simple().to_string()
+            && result.run_key == initial.run_key
+            && result.recording_root == initial.recording_root)
+            .then(|| result.identity());
+        return Ok(AttemptBaseline {
+            previous_events: Some(E2eEventSessionSequenceProgress {
+                last_sequence: result.events.last_sequence,
+                complete: result.events.complete,
+            }),
+            previous_attempt,
+        });
     }
-    read_optional(&directory.join(PROGRESS))
+    Ok(AttemptBaseline {
+        previous_events: read_optional(&directory.join(PROGRESS))?,
+        previous_attempt: None,
+    })
 }
 
 pub(super) fn finish(directory: &Path, result: &E2eEventSessionResult) -> Result<()> {
@@ -190,17 +210,18 @@ fn inspect_status(
     let run_root = crate::internal_runtime::root(&target_root).join(&run_key);
     let attempts = attempts_root(&run_root, &recording_root);
     let selected = match attempt_id {
-        Some(id) => Some((id, None)),
+        Some(id) => Some((id, AttemptBaseline::default())),
         None => read_optional::<LatestAttempt>(&attempts.join(LATEST_ATTEMPT))?
             .map(LatestAttempt::into_parts),
     };
-    let Some((id, previous_events)) = selected else {
+    let Some((id, baseline)) = selected else {
         return Ok((
             E2eEventSessionStatus {
                 state: E2eEventSessionState::NotStarted,
                 progress: None,
                 attempt: None,
                 previous_events: None,
+                previous_attempt: None,
             },
             attempts,
         ));
@@ -259,7 +280,8 @@ fn inspect_status(
                 cases: attempt.cases,
             }),
             attempt: Some(attempt),
-            previous_events,
+            previous_events: baseline.previous_events,
+            previous_attempt: baseline.previous_attempt,
         },
         attempts,
     ))

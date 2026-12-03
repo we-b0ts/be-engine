@@ -13,6 +13,30 @@ pub trait RuleRuntime: Send + Sync + 'static {
 
     fn prepare(message: &dyn ProtocolMessage, bindings: &Self::Bindings) -> Result<Self::Prepared>;
     fn structure(prepared: &Self::Prepared) -> &Value;
+    /// The original prepared values, when available for exact candidate previews.
+    fn projection(_prepared: &Self::Prepared) -> Option<&ProjectedMessage> {
+        None
+    }
+    /// The prepared key matcher excludes this physical Target key.
+    fn excludes_cache_key(_prepared: &Self::Prepared, _key: &[u8]) -> bool {
+        false
+    }
+    fn indexed_structure(prepared: &Self::Prepared) -> &Value {
+        Self::structure(prepared)
+    }
+    fn deferred_lookup_structure(_structure: &Value) -> Option<Value> {
+        None
+    }
+    fn allows_deferred_structure(_prepared: &Self::Prepared, _actual: &Value) -> bool {
+        false
+    }
+    fn allows_deferred_alternative(
+        _prepared: &Self::Prepared,
+        _source: &ProjectedMessage,
+        _actual: &ProjectedMessage,
+    ) -> bool {
+        false
+    }
     fn compare(
         prepared: &Self::Prepared,
         actual: &dyn ProtocolMessage,
@@ -20,6 +44,12 @@ pub trait RuleRuntime: Send + Sync + 'static {
         metadata: &Self::Metadata,
     ) -> Result<Self::Comparison>;
     fn passed(comparison: &Self::Comparison) -> bool;
+    fn has_deferred_findings(_prepared: &Self::Prepared, _comparison: &Self::Comparison) -> bool {
+        false
+    }
+    fn inferred_identity_count(_comparison: &Self::Comparison) -> usize {
+        0
+    }
 }
 
 /// The default execution port checks exact native facts and projected bytes.
@@ -40,19 +70,16 @@ impl RuleRuntime for ExactRules {
     fn structure(prepared: &ProjectedMessage) -> &Value {
         &prepared.structure
     }
+    fn projection(prepared: &ProjectedMessage) -> Option<&ProjectedMessage> {
+        Some(prepared)
+    }
     fn compare(
         prepared: &ProjectedMessage,
         actual: &dyn ProtocolMessage,
         _context: (),
         _metadata: &(),
     ) -> Result<bool> {
-        let actual = actual.project()?;
-        Ok(prepared.structure == actual.structure
-            && prepared.values.keys().eq(actual.values.keys())
-            && prepared.values.iter().all(|(location, source)| {
-                let target = &actual.values[location];
-                source.scalar_encoding == target.scalar_encoding && source.bytes == target.bytes
-            }))
+        Ok(prepared.exactly_matches(&actual.project()?))
     }
     fn passed(comparison: &bool) -> bool {
         *comparison

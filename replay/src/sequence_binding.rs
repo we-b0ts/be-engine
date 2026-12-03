@@ -113,6 +113,65 @@ impl SequenceBinding {
         run.position(runtime, dependency)
     }
 
+    pub(crate) fn request_window_end(
+        &self,
+        index: usize,
+        span: std::time::Duration,
+    ) -> Option<crate::stream::RequestWindow> {
+        let (_, runtime) = self.session_run()?;
+        runtime.request_window_end(index.try_into().ok()?, span)
+    }
+
+    pub(crate) fn concurrent_request_tail(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        self.session_run()
+            .into_iter()
+            .filter(|(_, runtime)| runtime.is_streaming())
+            .flat_map(|(run, runtime)| {
+                runtime.concurrent_request_tail().into_iter().filter_map(
+                    move |(dependency, crossed_output)| {
+                        run.position(runtime, dependency)
+                            .map(|index| (index, crossed_output))
+                    },
+                )
+            })
+    }
+
+    pub(crate) fn concurrent_read_window(
+        &self,
+        head: crate::SourceEvent,
+    ) -> Option<crate::stream::RequestWindow> {
+        self.session_run()?.1.concurrent_read_window(head)
+    }
+
+    pub(crate) fn is_streaming_session(&self) -> bool {
+        self.session_run()
+            .is_some_and(|(_, runtime)| runtime.is_streaming())
+    }
+
+    pub(crate) fn plan_early_reply(
+        &self,
+        dependency: u64,
+        order: crate::early_reply::ReplyOrder,
+    ) -> Option<crate::early_reply::EarlyReply> {
+        self.session_run()?.1.plan_early_reply(dependency, order)
+    }
+
+    pub(crate) fn request_early_read_window(&self, head: crate::SourceEvent) {
+        if let Some((_, runtime)) = self.session_run() {
+            runtime.request_early_read_window(head);
+        }
+    }
+
+    pub(crate) fn claim_early_reply(
+        &self,
+        reply: crate::early_reply::EarlyReply,
+    ) -> Result<Option<SequenceClaim>> {
+        let (run, _) = self
+            .session_run()
+            .context("early reply has no live Session")?;
+        run.runtimes[0].claim_early_reply(reply)
+    }
+
     fn position(&self, runtime: &SequenceRuntime, dependency: u64) -> Option<usize> {
         if runtime.is_streaming() {
             usize::try_from(dependency).ok()

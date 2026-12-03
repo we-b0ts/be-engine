@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use traffic_policy::ValueScope as ClockScope;
 mod automatic;
-pub use automatic::{recognize_timestamp, timestamp_format};
+pub use automatic::{
+    DEFAULT_EPOCH_WINDOW_DAYS, recognize_epoch, recognize_fractional_epoch_seconds,
+    recognize_timestamp, recognize_timestamp_text, timestamp_format,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,12 +68,39 @@ pub enum TimestampFormat {
     UnixSeconds,
     UnixMilliseconds,
     UnixMicroseconds,
+    UnixNanoseconds,
     Rfc3339,
     AmzDate,
     Iso8601Naive,
     SqlDatetime,
     /// A civil YYYY-MM-DD value relative to the request's declared local day.
     CalendarDate,
+}
+
+impl TimestampFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnixSeconds => "unix_seconds",
+            Self::UnixMilliseconds => "unix_milliseconds",
+            Self::UnixMicroseconds => "unix_microseconds",
+            Self::UnixNanoseconds => "unix_nanoseconds",
+            Self::Rfc3339 => "rfc3339",
+            Self::AmzDate => "amz_date",
+            Self::Iso8601Naive => "iso8601_naive",
+            Self::SqlDatetime => "sql_datetime",
+            Self::CalendarDate => "calendar_date",
+        }
+    }
+
+    pub const fn is_epoch(self) -> bool {
+        matches!(
+            self,
+            Self::UnixSeconds
+                | Self::UnixMilliseconds
+                | Self::UnixMicroseconds
+                | Self::UnixNanoseconds
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +155,7 @@ pub fn core_format(format: TimestampFormat) -> Result<crate::TimestampFormat, Ti
         TimestampFormat::UnixSeconds => crate::TimestampFormat::UnixSeconds,
         TimestampFormat::UnixMilliseconds => crate::TimestampFormat::UnixMilliseconds,
         TimestampFormat::UnixMicroseconds => crate::TimestampFormat::UnixMicroseconds,
+        TimestampFormat::UnixNanoseconds => crate::TimestampFormat::UnixNanoseconds,
         TimestampFormat::Rfc3339 => crate::TimestampFormat::Rfc3339,
         TimestampFormat::AmzDate => crate::TimestampFormat::AmzDate,
         TimestampFormat::Iso8601Naive => crate::TimestampFormat::Iso8601Naive,
@@ -151,13 +182,7 @@ pub fn parse_time_pair(
 }
 
 pub fn parse_time_value(value: &Value, config: &TimeContract) -> Result<i128, TimeError> {
-    if matches!(
-        config.format,
-        TimestampFormat::UnixSeconds
-            | TimestampFormat::UnixMilliseconds
-            | TimestampFormat::UnixMicroseconds
-    ) && !value.is_number()
-    {
+    if config.format.is_epoch() && !value.is_number() {
         return Err(TimeError::InvalidValue);
     }
     let offset = config.offset().map_err(|_| TimeError::InvalidValue)?;

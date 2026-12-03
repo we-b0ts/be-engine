@@ -11,67 +11,6 @@ fn logical(value: serde_json::Value) -> Value {
     serde_json::from_value(value).unwrap()
 }
 
-#[test]
-fn collection_diagnosis_preserves_unselected_values_and_nested_array_order() {
-    let policy = traffic_extensions::policies()
-        .prepare("unordered", &Value::Null)
-        .unwrap();
-    let source = logical(serde_json::json!({"a/b":[[1,2],[3,4]],"exact":1}));
-    let target = logical(serde_json::json!({"a/b":[[3,4],[1,2]],"exact":2}));
-    let paths = diagnosis::discover(&policy, &source, &target, false).unwrap();
-    assert_eq!(paths, ["/a~1b"]);
-    let mut left = source;
-    let mut right = target;
-    assert!(!diagnosis::normalize(&policy, &mut left, &mut right, &paths[0]).unwrap());
-    assert_eq!(left.pointer("/exact"), Some(&logical(serde_json::json!(1))));
-    assert_ne!(left, right);
-}
-
-#[test]
-fn selected_wildcard_locations_keep_duplicate_counts() {
-    let policy = traffic_extensions::policies()
-        .prepare("unordered", &Value::Null)
-        .unwrap();
-    let mut source = logical(serde_json::json!({"items":[{"values":[1,1,2]}]}));
-    let mut target = logical(serde_json::json!({"items":[{"values":[2,1,1]}]}));
-    assert!(diagnosis::normalize(&policy, &mut source, &mut target, "/items/*/values").unwrap());
-    target = logical(serde_json::json!({"items":[{"values":[2,2,1]}]}));
-    assert!(!diagnosis::normalize(&policy, &mut source, &mut target, "/items/*/values").unwrap());
-}
-
-#[test]
-fn root_selection_is_explicit_and_bytes_keep_scalar_identity() {
-    let policy = traffic_extensions::policies()
-        .prepare("unordered", &Value::Null)
-        .unwrap();
-    let source = logical(serde_json::json!([1, 2]));
-    let target = logical(serde_json::json!([2, 1]));
-    assert!(
-        diagnosis::discover(&policy, &source, &target, false)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        diagnosis::discover(&policy, &source, &target, true).unwrap(),
-        [""]
-    );
-    assert!(
-        diagnosis::discover(
-            &policy,
-            &Value::Bytes(vec![1, 2]),
-            &Value::Bytes(vec![2, 1]),
-            true
-        )
-        .unwrap()
-        .is_empty()
-    );
-    assert!(
-        PolicyRegistry::default()
-            .prepare("unordered", &Value::Null)
-            .is_err()
-    );
-}
-
 struct CaseFold;
 
 impl PolicyProvider for CaseFold {

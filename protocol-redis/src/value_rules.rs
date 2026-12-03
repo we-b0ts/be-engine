@@ -7,7 +7,7 @@ use traffic_contract::compare::Comparison;
 use traffic_contract::identity::IdentityPair;
 use traffic_contract::time::ClockPair;
 
-use crate::values::{RedisContainer, RedisFieldValue, redis_field_values};
+use crate::values::{RedisContainer, RedisFieldValue, request_field_values};
 
 pub struct RequestComparison<I> {
     pub comparison: Comparison,
@@ -23,17 +23,20 @@ pub fn message_value_index(command: &str, length: usize) -> Option<usize> {
     }
 }
 
-pub fn request_values<'a>(command: &str, args: &'a [Vec<u8>]) -> Result<Vec<RedisFieldValue<'a>>> {
-    let mut values = redis_field_values(command, args, None)?;
+pub fn request_values<'a>(
+    command: &str,
+    args: &'a [impl AsRef<[u8]>],
+) -> Result<Vec<RedisFieldValue<'a>>> {
+    let mut values = request_field_values(command, args)?;
     if let Some(index) = message_value_index(command, args.len())
         && !values.iter().any(|value| value.argument == Some(index))
         && let (Some(key), Some(payload)) = (args.first(), args.get(index))
     {
         values.push(RedisFieldValue {
             container: RedisContainer::String,
-            key,
+            key: key.as_ref(),
             hash_field: None,
-            payload: Some(payload),
+            payload: Some(payload.as_ref()),
             stored: false,
             argument: Some(index),
             response: None,

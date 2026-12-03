@@ -257,6 +257,11 @@ fn authorization_fields(parameters: &str) -> Option<[&str; 3]> {
     Some([credential, signed, signature])
 }
 
+pub(crate) fn signed_header_names(parameters: &str) -> Option<impl Iterator<Item = &str>> {
+    let [_, names, _] = authorization_fields(parameters)?;
+    Some(names.split(';'))
+}
+
 struct SigV4Request {
     projection: ProjectedMessage,
     raw: Arc<dyn ProtocolMessage>,
@@ -264,6 +269,10 @@ struct SigV4Request {
 }
 
 impl ProtocolMessage for SigV4Request {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -277,6 +286,18 @@ impl ProtocolMessage for SigV4Request {
             structure: self.projection.structure.clone(),
             values: self.projection.values.clone(),
         })
+    }
+
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.raw.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.raw.position_kind()
+    }
+
+    fn position_operation(&self) -> &str {
+        self.raw.position_operation()
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {

@@ -70,6 +70,8 @@ missing capability. [Implementation delivery](api-implementer-delivery.md)
 
 ## Runtime Requirements
 
+- Use `brz_replay::tokio::time` for waits that affect observable I/O. Keep
+  clock selection and Replay configuration inside the SDK. [Target timers](target-timers.md)
 - Keep async target code on the repository's established runtime. With Tokio,
   blocking filesystem, process, compression, cryptographic, or CPU-heavy work
   requires bounded admission to `spawn_blocking` or a bounded dedicated pool.

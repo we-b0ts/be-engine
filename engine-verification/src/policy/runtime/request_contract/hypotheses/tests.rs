@@ -38,8 +38,10 @@ fn runtime() -> RequestContracts {
 #[test]
 fn hypothesis_failed_json_candidate_keeps_all_considered_leaf_rules() {
     let owner = runtime();
-    let before = json!({"a_id":A,"b_time":"2023-11-14T22:13:20Z","c_business":1}).to_string();
-    let after = json!({"a_id":B,"b_time":"not a timestamp","c_business":2}).to_string();
+    let before = json!({"id":A,"old_epoch":1600000000,"time":"2023-11-14T22:13:20Z","business":1})
+        .to_string();
+    let after =
+        json!({"id":B,"old_epoch":1600000010,"time":"not a timestamp","business":2}).to_string();
     let clocks = crate::value_contract::json::AnchorClocks {
         dependency: crate::value_contract::time::ClockPair {
             source: DateTime::from_timestamp(1700000000, 0),
@@ -56,11 +58,11 @@ fn hypothesis_failed_json_candidate_keeps_all_considered_leaf_rules() {
     );
     assert!(owner.retain_hypothesis_preview(preview).is_none());
     let attempts = owner.hypothesis_attempts();
-    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts.len(), 2);
     assert!(attempts.iter().all(|a| a.status == "rejected"));
     assert_eq!(
         attempts.iter().filter(|a| a.validation == "passed").count(),
-        1
+        2
     );
     let output = serde_json::to_string(&attempts).unwrap();
     assert!(!output.contains(A) && !output.contains(B) && !output.contains("not a timestamp"));
@@ -116,14 +118,20 @@ fn stopped_journal_preserves_rejected_hints_and_prevents_unsafe_delivery() {
     drop(executor);
     let mut owner = runtime();
     owner.hypothesis_journal = Some(journal);
-    let before = json!({"id":A});
-    let after = json!({"id":B});
+    let before = json!({"old_epoch":1600000000});
+    let after = json!({"old_epoch":1600000010});
     let preview = crate::value_contract::hypothesis::preview_values(
         "case",
         &before,
         &after,
         owner.global_json().unwrap(),
-        Default::default(),
+        crate::value_contract::json::AnchorClocks {
+            dependency: crate::value_contract::time::ClockPair {
+                source: DateTime::from_timestamp(1700000000, 0),
+                target: DateTime::from_timestamp(1700000010, 0),
+            },
+            ..Default::default()
+        },
     );
     assert!(owner.retain_hypothesis_preview(preview).is_none());
     assert_eq!(owner.hypothesis_attempts().len(), 1);

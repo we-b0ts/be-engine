@@ -1,0 +1,295 @@
+//! Reserve a complete reply ahead of the streaming frontier. Only a real
+//! wire receipt can retire its admission, output start and completion.
+use anyhow::{Context, Result, ensure};
+use std::collections::{HashSet, VecDeque};
+
+use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent};
+
+pub(crate) const MAX_EVENTS: usize = 4096;
+pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplyOrder {
+    IndependentRead,
+    ConcurrentRead,
+    Fifo,
+}
+
+/// A proof about one immutable buffered span, checked before a wire reservation.
+pub(crate) struct EarlyReply {
+    pub(crate) head: u64,
+    pub(crate) start: SourceEvent,
+    pub(crate) receipt: SourceEvent,
+    pub(crate) crossed: HashSet<u64>,
+    // Streamed headers and rows precede the final start/receipt pair above.
+    prefix: Vec<(SourceEvent, SourceEvent)>,
+    slot: SlotState,
+    order: ReplyOrder,
+}
+
+#[derive(Debug)]
+pub(crate) struct EarlyDelivery {
+    pub(crate) first_start: u64,
+    remaining: VecDeque<DeliveryTicket>,
+}
+
+impl EarlyDelivery {
+    /// After the initial reservation, a newly registered timer still gates the
+    /// next header, row or framing end on this wire.
+    pub(crate) fn reserve_next(
+        &mut self,
+        head: SourceEvent,
+        timers: &crate::runtime::SourceTimers,
+    ) -> Option<DeliveryTicket> {
+        let next = self.remaining.front()?;
+        let gated = if head.sequence == next.id {
+            // The ordinary frontier can authorize this write immediately. A
+            // timer at its later receipt gates retirement there.
+            timers.gates(head)
+        } else {
+            timers.gates_window(head.sequence, next.receipt)
+        };
+        if gated {
+            return None;
+        }
+        self.remaining.pop_front()
+    }
+}
+
+impl EarlyReply {
+    pub(crate) fn first_start(&self) -> SourceEvent {
+        self.prefix.first().map_or(self.start, |&(start, _)| start)
+    }
+
+    fn covers_frontier(&self, sequence: u64) -> bool {
+        if self.order != ReplyOrder::Fifo {
+            return sequence == self.head;
+        }
+        // A FIFO prefix was authorized by a real match on this wire. As other
+        // wires advance, the remaining events are a suffix of the checked span.
+        // Once our own request or output is current, ordinary delivery owns it.
+        let ordered_event = if self.slot == SlotState::Available {
+            self.receipt.dependency_sequence
+        } else {
+            self.start.sequence
+        };
+        (self.head..ordered_event).contains(&sequence)
+    }
+}
+
+impl SequenceScheduler {
+    pub(crate) fn has_waiting_early_stream(&self) -> bool {
+        self.early_replies
+            .values()
+            .any(|early| !early.remaining.is_empty())
+    }
+
+    pub(crate) fn plan_early_reply(
+        &self,
+        dependency: u64,
+        order: ReplyOrder,
+    ) -> Option<EarlyReply> {
+        let head = self.expected()?;
+        if self.failed
+            || head.dependency_sequence == dependency
+            || self.early_replies.contains_key(&dependency)
+        {
+            return None;
+        }
+        let slot = self.slot_status(dependency)?;
+        let mut admitted = match slot {
+            SlotState::Available
+                if (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
+                    && head.sequence < dependency =>
+            {
+                false
+            }
+            SlotState::Admitted
+                if order != ReplyOrder::ConcurrentRead && head.sequence > dependency =>
+            {
+                true
+            }
+            _ => return None,
+        };
+        let mut start = None;
+        let mut prefix = Vec::new();
+        let mut crossed = HashSet::new();
+        let mut crossed_request = false;
+        for offset in 0..MAX_EVENTS {
+            let Some(entry) = self.event_at(self.cursor + offset) else {
+                tracing::trace!(
+                    head = head.sequence,
+                    dependency,
+                    offset,
+                    "early reply awaits Source output"
+                );
+                return None;
+            };
+            let event = entry.source;
+            if event.offset_micros - head.offset_micros > MAX_SOURCE_GAP_MICROS
+                || self.event_is_gated(event)
+            {
+                tracing::debug!(
+                    head = head.sequence,
+                    dependency,
+                    barrier = event.sequence,
+                    "early reply reached a time limit or event gate"
+                );
+                return None;
+            }
+            if event.dependency_sequence == dependency {
+                let stream_start = if prefix.is_empty() {
+                    EventKind::ResponseHeadersStarted
+                } else {
+                    EventKind::ResponsePartStarted
+                };
+                match event.kind {
+                    EventKind::Request if !admitted => admitted = true,
+                    kind if order == ReplyOrder::ConcurrentRead
+                        && kind == stream_start
+                        && admitted
+                        && start.is_none() =>
+                    {
+                        start = Some(event);
+                    }
+                    EventKind::ResponseHeaders | EventKind::ResponsePart
+                        if order == ReplyOrder::ConcurrentRead =>
+                    {
+                        let started = start.take()?;
+                        if started.kind.delivered() != event.kind
+                            || entry.receipt_start != Some(started.sequence)
+                        {
+                            return None;
+                        }
+                        prefix.push((started, event));
+                    }
+                    EventKind::ResponseEndStarted if admitted && start.is_none() => {
+                        start = Some(event);
+                    }
+                    EventKind::ResponseEnd => {
+                        let start = start?;
+                        return (start.kind == EventKind::ResponseEndStarted
+                            && entry.receipt_start == Some(start.sequence)
+                            && (order == ReplyOrder::Fifo
+                                || slot == SlotState::Available
+                                || crossed_request))
+                            .then_some(EarlyReply {
+                                head: head.sequence,
+                                start,
+                                receipt: event,
+                                crossed,
+                                prefix,
+                                slot,
+                                order,
+                            });
+                    }
+                    _ => return None,
+                }
+                continue;
+            }
+            // Two physical connections can still serve sequential operations.
+            // The second request must have begun while the first was in flight.
+            if order == ReplyOrder::ConcurrentRead
+                && !admitted
+                && event.dependency_sequence == head.dependency_sequence
+                && event.kind.is_terminal()
+            {
+                return None;
+            }
+            // The driver still starts these requests and verifies their outputs
+            // at the Source frontier. Only the reserved exchange can reply early.
+            if matches!(
+                event.kind,
+                EventKind::PrimaryRequest
+                    | EventKind::PrimaryResponseHeaders
+                    | EventKind::PrimaryResponsePart
+                    | EventKind::PrimaryResponseTrailers
+                    | EventKind::PrimaryResponseEnd
+            ) {
+                continue;
+            }
+            if !matches!(
+                event.kind,
+                EventKind::Request
+                    | EventKind::Message
+                    | EventKind::ResponseHeadersStarted
+                    | EventKind::ResponseHeaders
+                    | EventKind::ResponsePartStarted
+                    | EventKind::ResponsePart
+                    | EventKind::ResponseEndStarted
+                    | EventKind::ResponseEnd
+            ) {
+                tracing::debug!(head = head.sequence, dependency, barrier = event.sequence, kind = ?event.kind, "early reply reached an ordered event");
+                return None;
+            }
+            crossed_request |= event.kind == EventKind::Request;
+            if order != ReplyOrder::Fifo {
+                crossed.insert(event.dependency_sequence);
+            }
+        }
+        tracing::debug!(
+            head = head.sequence,
+            dependency,
+            "early reply reached the event limit"
+        );
+        None
+    }
+
+    pub(crate) fn reserve_early_reply(
+        &mut self,
+        plan: EarlyReply,
+    ) -> Result<Option<DeliveryTicket>> {
+        let dependency = plan.receipt.dependency_sequence;
+        ensure!(!self.failed, "Replay sequence has failed");
+        let Some(head) = self
+            .expected()
+            .filter(|head| plan.covers_frontier(head.sequence))
+        else {
+            return Ok(None);
+        };
+        // A Target timer can register after the immutable span was checked.
+        if self.slot_status(dependency) != Some(plan.slot)
+            || self.source_timers.gates_window(head.sequence, plan.receipt)
+        {
+            return Ok(None);
+        }
+        if plan.head != head.sequence {
+            tracing::debug!(
+                preview = plan.head,
+                head = head.sequence,
+                dependency,
+                "reserve FIFO reply after Source progress"
+            );
+        }
+        let count = u64::try_from(plan.prefix.len())? + 1;
+        let previous = self.generation;
+        self.generation = previous
+            .checked_add(count)
+            .context("delivery generation exhausted")?;
+        let mut tickets = plan
+            .prefix
+            .into_iter()
+            .chain([(plan.start, plan.receipt)])
+            .enumerate()
+            .map(|(offset, (start, receipt))| {
+                let ticket = DeliveryTicket {
+                    id: start.sequence,
+                    receipt,
+                    generation: previous + offset as u64 + 1,
+                };
+                self.pending_delivery.insert(ticket.id, (ticket, false));
+                ticket
+            });
+        let ticket = tickets.next().expect("early reply has a terminal boundary");
+        let remaining = tickets.collect();
+        self.early_replies.insert(
+            dependency,
+            EarlyDelivery {
+                first_start: ticket.id,
+                remaining,
+            },
+        );
+        self.set_slot(dependency, SlotState::Delivering);
+        Ok(Some(ticket))
+    }
+}

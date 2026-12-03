@@ -1,4 +1,21 @@
 use super::*;
+
+#[test]
+fn dependency_delivery_does_not_spend_identity_quota_on_unchanged_positions() {
+    let mut comparison = Comparison::default();
+    for _ in 0..21_000 {
+        comparison.observe_positional_bytes("/row", b"same", b"same");
+    }
+    comparison.observe_positional_bytes("/changed", b"source", b"target");
+    comparison
+        .identities
+        .observe(&json!("explicit"), &json!("explicit"))
+        .unwrap();
+    assert_eq!(comparison.identity_pairs().len(), 21_002);
+    let delivery = comparison.dependency_delivery_identity_pairs();
+    assert_eq!(delivery.len(), 2);
+    assert!(crate::identity::IdentityDecision::prepare("test", delivery).is_ok());
+}
 use serde_json::json;
 
 fn contract(format: IdentityFormat) -> FieldContract {

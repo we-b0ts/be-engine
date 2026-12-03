@@ -33,99 +33,100 @@ pub fn fields(
     source: &Value,
     facts: &Value,
 ) -> Result<Vec<InferredField>> {
-    let mut output = Vec::new();
-    let mut remaining = MAX_NODES;
-    let mut pointer = String::new();
-    let complete = visit(
-        registry,
-        source,
-        facts,
-        &mut pointer,
-        0,
-        &mut remaining,
-        &mut output,
-    )?;
-    ensure!(
-        complete || output.is_empty(),
-        "policy inference exceeds its bounded Source inventory"
-    );
-    Ok(output)
+    fields_excluding(registry, source, facts, |_| false)
 }
 
-fn visit(
+pub fn fields_excluding(
     registry: &PolicyRegistry,
     source: &Value,
     facts: &Value,
-    pointer: &mut String,
-    depth: usize,
-    remaining: &mut usize,
-    output: &mut Vec<InferredField>,
-) -> Result<bool> {
-    let inferred = registry.infer(source, facts)?;
-    if inferred.is_none() && !matches!(source, Value::Object(_) | Value::Array(_)) {
-        return Ok(true);
-    }
-    if depth > MAX_DEPTH || *remaining == 0 {
-        return Ok(false);
-    }
-    *remaining -= 1;
-    if let Some(inferred) = inferred {
-        ensure!(
-            output.len() < MAX_FIELDS,
-            "inferred value-field inventory exceeds its bound"
-        );
-        let rule_id = inferred.rule_id;
-        output.push(InferredField {
-            pointer: pointer.clone(),
-            rule_id,
-            contract: contract(inferred)?,
-        });
-        return Ok(true);
-    }
-    let prefix_len = pointer.len();
-    match source {
-        Value::Object(values) => {
-            for (key, value) in values {
-                if key == "\0protobuf" {
-                    continue;
-                }
-                path::push_segment(pointer, key);
-                let complete = visit(
-                    registry,
-                    value,
-                    facts,
-                    pointer,
-                    depth + 1,
-                    remaining,
-                    output,
-                )?;
-                pointer.truncate(prefix_len);
-                if !complete {
-                    return Ok(false);
+    excludes: impl Fn(&str) -> bool,
+) -> Result<Vec<InferredField>> {
+    select(source, |value| registry.infer(value, facts), excludes)
+}
+
+fn select(
+    source: &Value,
+    infer: impl Fn(&Value) -> Result<Option<PolicyInference>>,
+    excludes: impl Fn(&str) -> bool,
+) -> Result<Vec<InferredField>> {
+    let mut visit = InferenceWalk {
+        infer,
+        excludes,
+        remaining: MAX_NODES,
+        output: Vec::new(),
+    };
+    let complete = visit.value(source, &mut String::new(), 0)?;
+    ensure!(
+        complete || visit.output.is_empty(),
+        "policy inference exceeds its bounded Source inventory"
+    );
+    Ok(visit.output)
+}
+
+struct InferenceWalk<I, E> {
+    infer: I,
+    excludes: E,
+    remaining: usize,
+    output: Vec<InferredField>,
+}
+
+impl<I, E> InferenceWalk<I, E>
+where
+    I: Fn(&Value) -> Result<Option<PolicyInference>>,
+    E: Fn(&str) -> bool,
+{
+    fn value(&mut self, source: &Value, pointer: &mut String, depth: usize) -> Result<bool> {
+        if (self.excludes)(pointer) {
+            return Ok(true);
+        }
+        if depth > MAX_DEPTH || self.remaining == 0 {
+            return Ok(false);
+        }
+        self.remaining -= 1;
+        let inferred = (self.infer)(source)?;
+        if let Some(inferred) = inferred {
+            ensure!(
+                self.output.len() < MAX_FIELDS,
+                "inferred value-field inventory exceeds its bound"
+            );
+            let rule_id = inferred.rule_id;
+            self.output.push(InferredField {
+                pointer: pointer.clone(),
+                rule_id,
+                contract: contract(inferred)?,
+            });
+            return Ok(true);
+        }
+        let prefix_len = pointer.len();
+        match source {
+            Value::Object(values) => {
+                for (key, value) in values {
+                    if key == "\0protobuf" {
+                        continue;
+                    }
+                    path::push_segment(pointer, key);
+                    let complete = self.value(value, pointer, depth + 1)?;
+                    pointer.truncate(prefix_len);
+                    if !complete {
+                        return Ok(false);
+                    }
                 }
             }
-        }
-        Value::Array(values) => {
-            for (index, value) in values.iter().enumerate() {
-                write!(pointer, "/{index}").expect("writing to a String cannot fail");
-                let complete = visit(
-                    registry,
-                    value,
-                    facts,
-                    pointer,
-                    depth + 1,
-                    remaining,
-                    output,
-                )?;
-                pointer.truncate(prefix_len);
-                if !complete {
-                    return Ok(false);
+            Value::Array(values) => {
+                for (index, value) in values.iter().enumerate() {
+                    write!(pointer, "/{index}").expect("writing to a String cannot fail");
+                    let complete = self.value(value, pointer, depth + 1)?;
+                    pointer.truncate(prefix_len);
+                    if !complete {
+                        return Ok(false);
+                    }
                 }
             }
+            _ => (),
         }
-        _ => (),
+        Ok(true)
     }
-    Ok(true)
 }
 
 #[cfg(test)]

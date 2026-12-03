@@ -53,6 +53,10 @@ pub fn compare(
                 comparison
             };
         comparison.scope_schema_clocks(index);
+        comparison.scope_identity_positions(&["sse", &pointer]);
+        comparison
+            .inferences
+            .scope(Some("json"), Some(&pointer), None);
         for difference in &mut comparison.differences {
             difference.pointer = format!("{pointer}/data{}", difference.pointer);
         }

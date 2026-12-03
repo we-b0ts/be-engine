@@ -690,7 +690,7 @@ async fn registered_protocol_uses_authored_global_json_rules_through_normal_repl
 }
 
 #[tokio::test]
-async fn a_failed_native_request_reports_registered_policy_findings_and_source_references() {
+async fn a_failed_native_request_reports_source_references_without_retired_policy_findings() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let recording = record_with_value(false, "red,blue,red").await;
         let replay = Replay::start(&recording, true).await;
@@ -719,32 +719,10 @@ async fn a_failed_native_request_reports_registered_policy_findings_and_source_r
                 .is_some_and(|differences| !differences.is_empty())
         );
         let findings = traffic_protocol::report::findings::candidate_findings(failed, NATIVE);
-        let finding = findings
-            .iter()
-            .find(|finding| finding["policy"] == "unordered-joined-string")
-            .unwrap();
-        assert_eq!(finding["source_path"], "/fixed");
-        assert_eq!(finding["native_location"], "document");
-        assert_eq!(
-            finding["origin"]["target_observation_id"],
-            failed["target_observation_id"]
-        );
-        let evidence = crate::replay::report::build_dependency_evidence(
-            &report,
-            recording.providers.report_codecs(),
-        );
-        let facts = json!({"clusters":evidence.clusters});
-        let diagnosed = recording
-            .providers
-            .report_codecs()
-            .diagnose(&facts)
-            .unwrap();
         assert!(
-            diagnosed.details["policy_findings"]
-                .as_array()
-                .unwrap()
+            findings
                 .iter()
-                .any(|finding| finding["policy"] == "unordered-joined-string")
+                .all(|finding| finding["policy"] != "unordered-joined-string")
         );
         assert_eq!(
             std::fs::read(recording.root.join("dependencies.tsv")).unwrap(),

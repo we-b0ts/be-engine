@@ -49,7 +49,7 @@ impl<P: ValuePolicy + ?Sized> RequestContext<'_, P> {
         }
         if let Some(json) = self.policy.document()
             && let crate::sql::Token::Bytes(bytes) = source
-            && (10..=35).contains(&bytes.len())
+            && (4..=256).contains(&bytes.len())
             && std::str::from_utf8(bytes).is_ok()
             && let Some(selected) = global_scalar_selection(
                 json,

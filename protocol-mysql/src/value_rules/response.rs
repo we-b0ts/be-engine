@@ -54,8 +54,8 @@ pub fn response_selection<E>(
         .value
         .as_ref()
         .and_then(Value::as_str)
-        .is_some_and(|value| (10..=35).contains(&value.len()))
-        || source.raw.as_ref().is_some_and(|raw| raw.data.len() <= 48);
+        .is_some_and(|value| (4..=256).contains(&value.len()))
+        || source.raw.as_ref().is_some_and(|raw| raw.data.len() <= 344);
     if standard_scalar_candidate
         && matches!(source.kind.as_str(), "string" | "date" | "datetime")
         && let Some(json) = policy.document()

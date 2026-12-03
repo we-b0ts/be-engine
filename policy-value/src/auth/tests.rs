@@ -115,3 +115,30 @@ fn auth_carriers_preserve_wire_remainder_and_reject_duplicate_query_names() {
             .is_none()
     );
 }
+
+#[test]
+fn ordinary_urls_fall_back_to_identity_without_relaxing_signed_urls() {
+    let matcher = Matcher::new(vec![
+        PreparedKey::new(Algorithm::HS256, b"state key").unwrap(),
+    ]);
+    let auth =
+        Metadata::new(&compare::ExplicitRules, Some(matcher)).with_positional_identities(true);
+    let compare = |source: &str, target: &str| {
+        let source = serde_json::from_value(json!({"url": source})).unwrap();
+        let target = serde_json::from_value(json!({"url": target})).unwrap();
+        compare::compare_logical_all(&source, &target, &[], &[], &[], clocks(), &[], auth.rules())
+    };
+    let plain = compare(
+        "https://example.test/open?id=1",
+        "https://example.test/open?id=2",
+    );
+    assert!(plain.passed());
+    assert!(plain.evaluated.contains("builtin.identity"));
+
+    let source = token(b"state key", "subject", 100);
+    let target = token(b"state key", "subject", 200);
+    let source = format!("https://example.test/open?k={source}&other=1");
+    let target = format!("https://example.test/open?k={target}&other=2");
+    assert!(!compare(&source, &target).passed());
+    assert!(!compare("/open?%58-Amz-Signature=broken", "/open?id=2").passed());
+}

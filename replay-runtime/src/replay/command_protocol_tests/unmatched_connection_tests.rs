@@ -85,6 +85,8 @@ async fn unmatched_redis_closes_connection_retains_blocker_and_accepts_fresh_con
 async fn recorded_redis_error_keeps_connection_usable() {
     let connection = Uuid::new_v4();
     let mut error = redis_dependency(connection, 1, "first", b"-ERR source rejected\r\n");
+    error["command"] = "EVAL".into();
+    error["args"] = serde_json::json!([capture_json(b"return 1"), capture_json(b"1")]);
     error["response_kind"] = "error".into();
     let (_temp, path, addr, task) = fixture(&[
         error,
@@ -92,7 +94,12 @@ async fn recorded_redis_error_keeps_connection_usable() {
     ])
     .await;
     let mut client = TcpStream::connect(addr).await.unwrap();
-    request(&mut client, &["GET", "first"], b"-ERR source rejected\r\n").await;
+    request(
+        &mut client,
+        &["EVAL", "return 1", "1"],
+        b"-ERR source rejected\r\n",
+    )
+    .await;
     request(&mut client, &["GET", "second"], b"$1\r\n2\r\n").await;
     let report = wait_for_matched_count(&path, "redis", 2).await;
     assert!(

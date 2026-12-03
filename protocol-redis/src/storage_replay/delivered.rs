@@ -1,11 +1,11 @@
 //! Live Redis write receipts, indexed by the locations each mutation can cover.
-use std::{collections::HashMap, collections::hash_map::Entry};
+use std::{collections::HashMap, collections::hash_map::Entry, sync::Arc};
 
 use bytes::Bytes;
 use tokio::time::Instant;
 use traffic_protocol::connection::Endpoint;
 
-use super::Location;
+use super::{Location, facts::ChangedValue};
 
 type Order = (Instant, usize);
 
@@ -13,7 +13,7 @@ pub struct Receipt {
     pub completed_at: Instant,
     pub index: usize,
     pub argument: Option<usize>,
-    pub value: Option<Bytes>,
+    pub value: Option<Arc<ChangedValue>>,
 }
 
 impl Receipt {
@@ -63,6 +63,17 @@ impl State {
             .flatten()
             .filter_map(|root| root.latest(path.clone()))
             .max_by_key(|receipt| receipt.order())
+    }
+
+    pub fn current_write(
+        &self,
+        endpoint: &Endpoint,
+        location: &Location,
+        index: usize,
+        argument: usize,
+    ) -> Option<&Receipt> {
+        self.latest(endpoint, location)
+            .filter(|receipt| receipt.index == index && receipt.argument == Some(argument))
     }
 
     pub fn clear_case(&mut self) {

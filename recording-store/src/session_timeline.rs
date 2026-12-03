@@ -16,6 +16,19 @@ pub enum SessionTimelineEvent {
 }
 
 pub fn read(root: &Path) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
+    read_with(root, recording::ReadPurpose::Evidence)
+}
+
+pub fn read_for_replay(
+    root: &Path,
+) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
+    read_with(root, recording::ReadPurpose::Replay)
+}
+
+pub(crate) fn read_with(
+    root: &Path,
+    purpose: recording::ReadPurpose,
+) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
         manifest.capture_complete,
@@ -28,7 +41,7 @@ pub fn read(root: &Path) -> Result<impl Iterator<Item = Result<SessionTimelineEv
             .any(|file| file.path == session::FILE && file.length > 0),
         "sealed recording has no session event stream"
     );
-    let input = crate::session_integrity::events(&root, &manifest)?;
+    let input = crate::session_integrity::events_with(&root, &manifest, purpose)?;
     let mut input = BufReader::with_capacity(64 * 1024, input);
     let mut row = Vec::new();
     let mut previous = (0, 0);

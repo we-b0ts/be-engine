@@ -7,9 +7,9 @@ fn plan() -> CompiledJsonPolicy {
 #[test]
 fn multiple_unproven_fields_match_temporarily_and_keep_proof_drafts() {
     let a =
-        br#"{"id":"123e4567-e89b-42d3-a456-426614174000","created_at":1700000000,"text":"same"}"#;
+        br#"{"id":"123e4567-e89b-42d3-a456-426614174000","old_epoch":1600000000,"old_epoch_ms":1600000000000,"text":"same"}"#;
     let b =
-        br#"{"id":"123e4567-e89b-42d3-a456-426614174001","created_at":1700000010,"text":"same"}"#;
+        br#"{"id":"123e4567-e89b-42d3-a456-426614174001","old_epoch":1600000010,"old_epoch_ms":1600000010000,"text":"same"}"#;
     let clocks = AnchorClocks {
         dependency: crate::value_contract::time::ClockPair {
             source: chrono::DateTime::from_timestamp(1700000000, 0),
@@ -19,7 +19,7 @@ fn multiple_unproven_fields_match_temporarily_and_keep_proof_drafts() {
     };
     let checked = preview("case", a, b, &plan(), clocks).unwrap();
     assert!(checked.passed());
-    assert_eq!(checked.pre_matches.len(), 2);
+    assert_eq!(checked.pre_matches.len(), 3);
     assert_eq!(checked.identity_pairs().len(), 1);
     for candidate in checked.pre_matches {
         assert!(candidate.source_proof_required);
@@ -55,11 +55,11 @@ fn structural_changes_business_scalars_unknown_bytes_and_declared_failures_stay_
 }
 
 #[test]
-fn builtin_dates_never_become_provisional_rule_hints_even_when_another_field_needs_one() {
+fn builtins_never_become_provisional_rule_hints_even_when_another_field_needs_one() {
     let source =
-        br#"{"id":"123e4567-e89b-42d3-a456-426614174000","at":"2020-01-01T00:00:00.123Z"}"#;
+        br#"{"id":"123e4567-e89b-42d3-a456-426614174000","at":"2020-01-01T00:00:00.123Z","old_epoch":1000000000}"#;
     let target =
-        br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123Z"}"#;
+        br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123Z","old_epoch":1031622400}"#;
     let clocks = AnchorClocks::for_request(
         Default::default(),
         crate::value_contract::time::ClockPair {
@@ -71,21 +71,21 @@ fn builtin_dates_never_become_provisional_rule_hints_even_when_another_field_nee
     let plan = plan();
     let preview = super::super::hypothesis::preview_json("case", source, target, &plan, clocks);
     let comparison = preview.comparison.unwrap();
-    assert_eq!(comparison.pre_matches.len(), 1);
+    assert_eq!(comparison.pre_matches.len(), 2);
     assert!(
         preview
             .attempts
             .iter()
-            .all(|attempt| attempt.candidate.pointer == "/id")
+            .all(|attempt| matches!(attempt.candidate.pointer.as_str(), "/old_epoch" | "/id"))
     );
     let invalid =
-        br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123000Z"}"#;
+        br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123000Z","old_epoch":1031622400}"#;
     let preview = super::super::hypothesis::preview_json("case", source, invalid, &plan, clocks);
     assert!(preview.comparison.is_none());
     assert!(
         preview
             .attempts
             .iter()
-            .all(|attempt| attempt.candidate.pointer == "/id")
+            .all(|attempt| matches!(attempt.candidate.pointer.as_str(), "/old_epoch" | "/id"))
     );
 }

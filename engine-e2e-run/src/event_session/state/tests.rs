@@ -1,5 +1,5 @@
 use super::*;
-use crate::E2eEventSessionProgress;
+use crate::{E2eEventSessionDeferredFindings, E2eEventSessionProgress};
 
 #[test]
 fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
@@ -23,6 +23,7 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     let mut result = E2eEventSessionResult {
         target_commit: None,
         target_inputs: None,
+        timer_plan_fingerprint: None,
         engine_revision: None,
         target_image_id: None,
         run_key: run_key.into(),
@@ -48,6 +49,12 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
         matched: 2,
         total: Some(3),
         last_sequence: Some(5),
+        deferred_findings: Some(E2eEventSessionDeferredFindings {
+            first_sequence: 4,
+            count: 2,
+            retained: 1,
+            evidence: first_dir.join("deferred-response-findings.jsonl"),
+        }),
         ..Default::default()
     };
     result.phase = E2eEventSessionPhase::Replaying;
@@ -73,15 +80,22 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     );
     assert_eq!(progress.apis, result.apis);
     assert_eq!(progress.cases, result.cases);
-    assert_eq!(current.attempt.unwrap().events.last_sequence, Some(5));
+    assert_eq!(current.attempt.unwrap().events, result.events);
     assert_eq!(
         status_e2e_event_session(&target, &other_recording, Some(run_key), None)?.state,
         E2eEventSessionState::NotStarted
     );
 
     result.error = Some("Target request differed".into());
+    result.target_commit = Some("first-target".into());
+    let first_identity = result.identity();
     finish(&first_dir, &result)?;
-    assert_eq!(status(None)?.state, E2eEventSessionState::Failed);
+    let final_status = status(None)?;
+    assert_eq!(final_status.state, E2eEventSessionState::Failed);
+    assert_eq!(
+        final_status.attempt.unwrap().events.deferred_findings,
+        result.events.deferred_findings
+    );
     drop(running);
     assert_eq!(status(None)?.attempt.unwrap().engine_revision, None);
     store::write_yaml(
@@ -127,8 +141,10 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
             complete: false,
         })
     );
+    assert_eq!(current.previous_attempt, Some(first_identity));
     assert_eq!(status(Some(first))?.state, E2eEventSessionState::Failed);
     assert_eq!(status(Some(first))?.previous_events, None);
+    assert_eq!(status(Some(first))?.previous_attempt, None);
     let first_evidence = || event_session_report(&target, &recording, run_key, first);
     assert_eq!(first_evidence()?, first_report);
     assert!(event_session_report(&target, &other_recording, run_key, first).is_err());
@@ -154,13 +170,15 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     result.report = third_dir.join(".active/reports/replay.json");
     result.events = Default::default();
     let running = begin(&attempts, third, &result)?;
+    let current = status(None)?;
     assert_eq!(
-        status(None)?.previous_events,
+        current.previous_events,
         Some(E2eEventSessionSequenceProgress {
             last_sequence: Some(7),
             complete: false,
         })
     );
+    assert_eq!(current.previous_attempt, None);
     result.events = E2eEventSessionProgress {
         matched: 3,
         total: Some(3),

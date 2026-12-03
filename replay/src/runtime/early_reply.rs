@@ -1,0 +1,403 @@
+//! Keep early replies in the normal delivery and cancellation lifecycle.
+use super::*;
+use crate::early_reply::{EarlyReply, MAX_SOURCE_GAP_MICROS, ReplyOrder};
+
+impl SequenceRuntime {
+    pub(crate) fn request_early_read_window(&self, head: SourceEvent) {
+        if !self.streaming || self.fast_gap_cap.is_none() {
+            return;
+        }
+        let mut state = self.state.lock().expect("sequence runtime poisoned");
+        if state.scheduler.expected() != Some(head) || state.scheduler.event_is_gated(head) {
+            return;
+        }
+        let until = head.offset_micros.saturating_add(MAX_SOURCE_GAP_MICROS);
+        self.extend_buffer(&mut state, until);
+    }
+
+    pub(crate) fn plan_early_reply(
+        &self,
+        dependency: u64,
+        order: ReplyOrder,
+    ) -> Option<EarlyReply> {
+        if !self.streaming || self.fast_gap_cap.is_none() {
+            return None;
+        }
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        if state.message_batch_reserved {
+            return None;
+        }
+        state.scheduler.plan_early_reply(dependency, order)
+    }
+
+    pub(crate) fn claim_early_reply(
+        self: &Arc<Self>,
+        plan: EarlyReply,
+    ) -> Result<Option<SequenceClaim>> {
+        let mut state = self.state.lock().expect("sequence runtime poisoned");
+        let dependency = plan.receipt.dependency_sequence;
+        let Some(delivery) = state.reserve_early_reply(plan, self.fast_gap_cap)? else {
+            return Ok(None);
+        };
+        Ok(Some(SequenceClaim(Arc::new(Claim {
+            runtime: self.clone(),
+            dependency,
+            early_reply_possible: false,
+            delivery: Mutex::new(delivery),
+        }))))
+    }
+}
+
+impl State {
+    fn reserve_early_reply(
+        &mut self,
+        plan: EarlyReply,
+        cap: Option<Duration>,
+    ) -> Result<Option<Delivery>> {
+        if self.message_batch_reserved || self.target_exited {
+            return Ok(None);
+        }
+        let not_before = self.event_due(
+            plan.first_start(),
+            Some(cap.context("early replies require fast Replay")?),
+        );
+        let Some(ticket) = self.scheduler.reserve_early_reply(plan)? else {
+            return Ok(None);
+        };
+        Ok(Some(Delivery::Reserved {
+            ticket,
+            source: ticket.receipt,
+            after_target_exit: false,
+            not_before,
+        }))
+    }
+}
+
+impl SequenceClaim {
+    pub fn early_reply_possible(&self) -> bool {
+        self.0.early_reply_possible
+    }
+
+    pub fn early_reply_updates(&self) -> watch::Receiver<u64> {
+        self.0.runtime.subscribe()
+    }
+
+    pub fn reserve_fifo_reply(&self) -> Result<bool> {
+        match self.plan_admitted_early_reply(ReplyOrder::Fifo) {
+            Some(plan) => self.reserve_admitted_early_reply(plan),
+            None => {
+                if let Some(head) = self.0.runtime.expected() {
+                    self.0.runtime.request_early_read_window(head);
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    pub(crate) fn plan_admitted_early_reply(&self, order: ReplyOrder) -> Option<EarlyReply> {
+        self.0
+            .early_reply_possible
+            .then(|| self.0.runtime.plan_early_reply(self.0.dependency, order))
+            .flatten()
+    }
+
+    pub(crate) fn reserve_admitted_early_reply(&self, plan: EarlyReply) -> Result<bool> {
+        let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
+        let runtime = &self.0.runtime;
+        let mut state = runtime.state.lock().expect("sequence runtime poisoned");
+        // An ordered output may have become available while checking the
+        // protocol facts. In that case the usual writer still owns it.
+        if matches!(*delivery, Delivery::Waiting)
+            && let Some(reserved) = state.reserve_early_reply(plan, runtime.fast_gap_cap)?
+        {
+            *delivery = reserved;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(sequence: u64, dependency: u64, kind: EventKind, start: Option<u64>) -> StreamEvent {
+        StreamEvent {
+            source: SourceEvent {
+                sequence,
+                dependency_sequence: dependency,
+                offset_micros: sequence,
+                kind,
+            },
+            receipt_start: start,
+        }
+    }
+
+    fn schedule() -> Vec<StreamEvent> {
+        use EventKind::*;
+        vec![
+            event(1, 1, Request, None),
+            event(2, 1, ResponseEndStarted, None),
+            event(3, 1, ResponseEnd, Some(2)),
+            event(4, 4, Request, None),
+            event(5, 4, ResponseEndStarted, None),
+            event(6, 4, ResponseEnd, Some(5)),
+        ]
+    }
+
+    #[tokio::test]
+    async fn settles_a_flushed_reply_only_at_its_source_position() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(schedule(), true)?;
+        let plan = runtime
+            .plan_early_reply(4, ReplyOrder::IndependentRead)
+            .unwrap();
+        let early = runtime.claim_early_reply(plan)?.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        early.wait_delivery(deadline).await?;
+        early.publish()?;
+        assert_eq!(runtime.progress().matched, 0);
+        assert!(!early.complete());
+
+        let first = runtime.admit(1)?;
+        first.wait_delivery(deadline).await?;
+        first.publish()?;
+        assert!(early.complete());
+        assert_eq!(runtime.progress().last_sequence, Some(6));
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fifo_predecessor_can_flush_after_another_wire_advances_the_frontier() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(schedule(), true)?;
+        let plan = runtime.plan_early_reply(4, ReplyOrder::Fifo).unwrap();
+        let duplicate = runtime.plan_early_reply(4, ReplyOrder::Fifo).unwrap();
+        let first = runtime.admit(1)?;
+        let early = runtime.claim_early_reply(plan)?.unwrap();
+        assert!(runtime.claim_early_reply(duplicate)?.is_none());
+        let deadline = Instant::now() + Duration::from_secs(1);
+        early.wait_delivery(deadline).await?;
+        early.publish()?;
+        assert_eq!(runtime.expected().unwrap().sequence, 2);
+        first.wait_delivery(deadline).await?;
+        first.publish()?;
+        assert!(early.complete());
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_previews_yield_to_the_current_request() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(schedule(), true)?;
+        let read = runtime
+            .plan_early_reply(4, ReplyOrder::IndependentRead)
+            .unwrap();
+        let fifo = runtime.plan_early_reply(4, ReplyOrder::Fifo).unwrap();
+        let first = runtime.admit(1)?;
+        assert!(runtime.claim_early_reply(read)?.is_none());
+        let deadline = Instant::now() + Duration::from_secs(1);
+        first.wait_delivery(deadline).await?;
+        first.publish()?;
+        assert!(runtime.claim_early_reply(fifo)?.is_none());
+        let ordered = runtime.admit(4)?;
+        ordered.wait_delivery(deadline).await?;
+        ordered.publish()?;
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn competing_message_batch_leaves_a_previewed_request_available() -> Result<()> {
+        use EventKind::*;
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        let mut events = schedule();
+        events[0].source.kind = Message;
+        events[3].source.kind = Message;
+        events.extend([
+            event(7, 7, Request, None),
+            event(8, 7, ResponseEndStarted, None),
+            event(9, 7, ResponseEnd, Some(8)),
+        ]);
+        runtime.push_stream(events, true)?;
+        let plan = runtime.plan_early_reply(7, ReplyOrder::Fifo).unwrap();
+        let batch = runtime.reserve_message_batch(&[1, 4])?;
+        assert!(runtime.claim_early_reply(plan)?.is_none());
+        batch.publish_prefix(2)?;
+        let ordered = runtime.admit(7)?;
+        ordered
+            .wait_delivery(Instant::now() + Duration::from_secs(1))
+            .await?;
+        ordered.publish()?;
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn early_previews_recheck_timers_registered_before_reservation() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(schedule(), true)?;
+        let plan = || runtime.plan_early_reply(4, ReplyOrder::Fifo).unwrap();
+        let read = plan();
+        let gate = runtime.hold_learned_timer(2).unwrap();
+        assert!(runtime.claim_early_reply(read)?.is_none());
+        drop(gate);
+
+        let read = plan();
+        let wait = runtime
+            .register_source_timer(false, None, |_| Ok(4))?
+            .unwrap();
+        assert!(runtime.claim_early_reply(read)?.is_none());
+        drop(wait);
+
+        let read = plan();
+        let _later = runtime.hold_learned_timer(9).unwrap();
+        let early = runtime.claim_early_reply(read)?.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        early.wait_delivery(deadline).await?;
+        early.publish()?;
+        let first = runtime.admit(1)?;
+        first.wait_delivery(deadline).await?;
+        first.publish()?;
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admitted_fifo_preview_yields_when_its_output_reaches_the_frontier() -> Result<()> {
+        use EventKind::*;
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(
+            vec![
+                event(1, 1, Request, None),
+                event(2, 2, Request, None),
+                event(3, 2, ResponseEndStarted, None),
+                event(4, 2, ResponseEnd, Some(3)),
+                event(5, 1, ResponseEndStarted, None),
+                event(6, 1, ResponseEnd, Some(5)),
+            ],
+            true,
+        )?;
+        let first = runtime.admit(1)?;
+        let plan = first.plan_admitted_early_reply(ReplyOrder::Fifo).unwrap();
+        let second = runtime.admit(2)?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        second.wait_delivery(deadline).await?;
+        second.publish()?;
+        assert!(!first.reserve_admitted_early_reply(plan)?);
+        first.wait_delivery(deadline).await?;
+        first.publish()?;
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropped_early_claim_does_not_advance_past_an_unwritten_request() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(schedule(), true)?;
+        let early = runtime
+            .claim_early_reply(
+                runtime
+                    .plan_early_reply(4, ReplyOrder::IndependentRead)
+                    .unwrap(),
+            )?
+            .unwrap();
+        let first = runtime.admit(1)?;
+        first
+            .wait_delivery(Instant::now() + Duration::from_secs(1))
+            .await?;
+        first.publish()?;
+        assert_eq!(runtime.progress().last_sequence, Some(3));
+        drop(early);
+        assert!(runtime.failed());
+        assert_eq!(runtime.expected().unwrap().sequence, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn requires_complete_output_and_respects_driver_and_timer_barriers() -> Result<()> {
+        let fast = Some(Duration::ZERO);
+        let gated = SequenceRuntime::streaming_session(fast, [5]);
+        gated.push_stream(schedule(), true)?;
+        assert!(
+            gated
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
+
+        let timed = SequenceRuntime::streaming_session(None, []);
+        timed.push_stream(schedule(), true)?;
+        assert!(
+            timed
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
+
+        let driver = SequenceRuntime::streaming_session(fast, []);
+        let mut events = schedule();
+        events[4] = event(5, 0, EventKind::SessionReady, None);
+        events[5] = event(6, 4, EventKind::ResponseEndStarted, None);
+        events.push(event(7, 4, EventKind::ResponseEnd, Some(6)));
+        driver.push_stream(events, true)?;
+        assert!(
+            driver
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
+
+        let incomplete = SequenceRuntime::streaming_session(fast, []);
+        let mut events = schedule();
+        let receipt = events.pop().unwrap();
+        incomplete.push_stream(events, false)?;
+        assert!(
+            incomplete
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
+        incomplete.push_stream(vec![receipt], true)?;
+        assert!(
+            incomplete
+                .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn requests_a_bounded_window_without_advancing_primary_events() -> Result<()> {
+        use EventKind::*;
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        let initial = vec![
+            event(1, 1, Request, None),
+            event(2, 1, ResponseEndStarted, None),
+            event(3, 1, ResponseEnd, Some(2)),
+            event(4, 0, PrimaryResponseEnd, None),
+        ];
+        runtime.push_stream(initial, false)?;
+        assert!(!runtime.needs_stream_refill(3));
+        runtime.request_early_read_window(runtime.expected().unwrap());
+        assert!(runtime.needs_stream_refill(3));
+
+        let mut tail = (5..80)
+            .map(|sequence| event(sequence, 0, PrimaryResponsePart, None))
+            .collect::<Vec<_>>();
+        let mut request = event(80, 80, Request, None);
+        request.source.offset_micros = 125_000;
+        let mut start = event(81, 80, ResponseEndStarted, None);
+        start.source.offset_micros = 126_000;
+        let mut receipt = event(82, 80, ResponseEnd, Some(81));
+        receipt.source.offset_micros = 127_000;
+        tail.extend([request, start, receipt]);
+        runtime.push_stream(tail, true)?;
+        assert!(!runtime.needs_stream_refill(3));
+        assert!(
+            runtime
+                .plan_early_reply(80, ReplyOrder::IndependentRead)
+                .is_some()
+        );
+        assert_eq!(runtime.progress().matched, 0);
+        Ok(())
+    }
+}

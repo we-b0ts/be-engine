@@ -8,7 +8,10 @@ use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
 use super::signatures::declarations::{JwtResponse, Request};
-use crate::native::{CipherEnvelope, EncryptionKey, GeneratedEffect, GeneratedResponse, Proven};
+use crate::native::{
+    CipherEnvelope, EncryptionKey, GeneratedEffect, GeneratedResponse, Proven,
+    ResponseIdentityEffect,
+};
 use crate::{NativeEffect, NativeMatch, NativeRule, PolicyRule, Proof, SignatureDefinition};
 
 pub const PREFIX: &str = "api.binding.";
@@ -84,6 +87,7 @@ pub struct DecodedJson {
 pub enum ResponseJson {
     Signature(JwtResponse),
     Decoded(DecodedJson),
+    Identity(ResponseIdentity),
 }
 
 #[derive(Deserialize)]
@@ -91,7 +95,23 @@ pub enum ResponseJson {
 pub enum ResponseHeader {
     Signature(JwtResponse),
     Date(HeaderDate),
+    Identity(ResponseIdentity),
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseIdentity {
+    pub kind: IdentityKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityKind {
+    Identity,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CipherBinding {
@@ -124,7 +144,7 @@ pub fn lower(
 ) -> Result<NativeRule> {
     ensure!(
         api != "*",
-        "response codec bindings require a concrete API selector"
+        "response bindings require a concrete API selector"
     );
     let mut rule = serde_yaml::to_value(NativeRule {
         id: "api.binding.pending".into(),
@@ -152,6 +172,21 @@ pub fn lower(
     );
     context.compile_native(&rule)?;
     Ok(rule)
+}
+
+fn lower_identity(
+    api: &str,
+    effect: ResponseIdentityEffect,
+    declaration: ResponseIdentity,
+    context: &crate::AuthoringContext<'_>,
+) -> Result<Value> {
+    let IdentityKind::Identity = declaration.kind;
+    Ok(serde_yaml::to_value(lower(
+        api,
+        serde_yaml::to_value(NativeEffect::ResponseIdentity(effect))?,
+        declaration.proof.as_ref(),
+        context,
+    )?)?)
 }
 
 pub fn expand(
@@ -223,6 +258,14 @@ pub fn expand(
                     ResponseJson::Signature(signature) => {
                         json.insert(pointer.into(), serde_yaml::to_value(signature)?);
                     }
+                    ResponseJson::Identity(declaration) => {
+                        output.push(lower_identity(
+                            &api,
+                            ResponseIdentityEffect::Json { pointer },
+                            declaration,
+                            context,
+                        )?);
+                    }
                 }
             }
             if !json.is_empty() {
@@ -257,6 +300,14 @@ pub fn expand(
                     }
                     ResponseHeader::Signature(signature) => {
                         headers.insert(header.into(), serde_yaml::to_value(signature)?);
+                    }
+                    ResponseHeader::Identity(declaration) => {
+                        output.push(lower_identity(
+                            &api,
+                            ResponseIdentityEffect::Header { header },
+                            declaration,
+                            context,
+                        )?);
                     }
                 }
             }
@@ -340,6 +391,17 @@ pub fn compact(
         return Ok(false);
     }
     let (collection, name, value) = match &native.effect {
+        NativeEffect::ResponseIdentity(effect) => {
+            let (collection, name) = match effect {
+                ResponseIdentityEffect::Json { pointer } => ("json", pointer),
+                ResponseIdentityEffect::Header { header } => ("headers", header),
+            };
+            let value = serde_yaml::to_value(ResponseIdentity {
+                kind: IdentityKind::Identity,
+                proof: native.proof.clone(),
+            })?;
+            (Some(collection), name.clone(), value)
+        }
         NativeEffect::ResponseGenerated(effect) if effect.fields.len() == 1 => {
             let (pointer, field) = effect.fields.iter().next().expect("one field");
             let GeneratedResponse::EncryptedJson {

@@ -32,7 +32,7 @@ fn repeated_scalar_elements_keep_their_declared_type_without_changing_collection
     assert!(validate_contract_binding(&codec, "/numbers/00", &time).is_err());
     assert!(validate_contract_binding(&codec, "/numbers/name", &time).is_err());
     assert!(validate_contract_binding(&codec, "/numbers/*/unknown", &time).is_err());
-    assert!(validate_contract_binding(&codec, "/numbers", &FieldContract::Unordered).is_ok());
+    assert!(validate_contract_binding(&codec, "/numbers", &FieldContract::Unordered).is_err());
     assert!(validate_contract_binding(&codec, "/numbers/*", &FieldContract::Unordered).is_err());
 }
 

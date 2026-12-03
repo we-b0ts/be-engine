@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn accepts_codec_only_then_reviewable_protobuf_paths() {
+fn accepts_codec_only_and_rejects_retired_protobuf_order_paths() {
     let codec_only = serde_yaml::from_str::<ResponseRules>(
         r#"
 protobuf:
@@ -28,9 +28,7 @@ protobuf:
 "#,
     )
     .unwrap();
-    validate_response_rules(&reviewed, traffic_extensions::policies()).unwrap();
-    let path = &reviewed.protobuf["MOTAN /rpc/example"].unordered[0];
-    assert_eq!(path.field_path.display_path(), "3.1.6.3");
+    assert!(validate_response_rules(&reviewed, traffic_extensions::policies()).is_err());
 }
 
 #[test]
@@ -95,7 +93,7 @@ protobuf:
 }
 
 #[test]
-fn accepts_reviewable_hessian2_value_paths() {
+fn rejects_retired_hessian2_value_paths() {
     let rules = serde_yaml::from_str::<ResponseRules>(
         r#"
 hessian2:
@@ -108,12 +106,7 @@ hessian2:
     )
     .unwrap();
 
-    validate_response_rules(&rules, traffic_extensions::policies()).unwrap();
-    let path = &rules.hessian2["MOTAN /rpc/example"].unordered[0];
-    assert_eq!(
-        path.value_path.display_path(),
-        "$.ruleCollection.groups[*].whiteList"
-    );
+    assert!(validate_response_rules(&rules, traffic_extensions::policies()).is_err());
 }
 
 #[test]
@@ -153,7 +146,7 @@ protobuf:
 }
 
 #[test]
-fn accepts_reviewable_hessian2_joined_string_paths() {
+fn rejects_retired_hessian2_joined_string_paths() {
     let rules = serde_yaml::from_str::<ResponseRules>(
         r#"
 hessian2:
@@ -167,14 +160,11 @@ hessian2:
     )
     .unwrap();
 
-    validate_response_rules(&rules, traffic_extensions::policies()).unwrap();
-    let joined = &rules.hessian2["MOTAN /rpc/example"].unordered_joined_string[0];
-    assert_eq!(joined.value_path.display_path(), "$.result.whiteList");
-    assert_eq!(joined.separator, ",");
+    assert!(validate_response_rules(&rules, traffic_extensions::policies()).is_err());
 }
 
 #[test]
-fn accepts_reviewable_protobuf_joined_string_paths() {
+fn rejects_retired_protobuf_joined_string_paths() {
     let rules = serde_yaml::from_str::<ResponseRules>(
         r#"
 protobuf:
@@ -189,10 +179,7 @@ protobuf:
     )
     .unwrap();
 
-    validate_response_rules(&rules, traffic_extensions::policies()).unwrap();
-    let joined = &rules.protobuf["MOTAN /rpc/example"].unordered_joined_string[0];
-    assert_eq!(joined.field_path.display_path(), "3.1");
-    assert_eq!(joined.field_type, ProtobufJoinedStringFieldType::String);
+    assert!(validate_response_rules(&rules, traffic_extensions::policies()).is_err());
 }
 
 #[test]

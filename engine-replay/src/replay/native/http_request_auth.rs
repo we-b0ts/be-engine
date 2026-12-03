@@ -1,17 +1,28 @@
-//! Authentication comparison for unresolved HTTP header and query slots.
+//! Authenticated and inferred comparison for unresolved HTTP request values.
+use std::sync::Arc;
+
 use serde_json::Value;
-use traffic_contract::compare::{self, AnchorClocks, Comparison, LeafContext, VerifiedField};
+use traffic_contract::compare::{AnchorClocks, Comparison};
 use traffic_policy_value::{
-    auth::{Carrier, Matcher, RULE_ID},
+    DocumentPolicy,
+    auth::{Carrier, Matcher},
     formats::url::Document as UrlDocument,
     host::NativeRequestFallback,
 };
-use traffic_protocol::message::ProjectedMessage;
+use traffic_protocol::{connection::Endpoint, message::ProjectedMessage};
+use traffic_protocol_http::message::{has_presigned_query_marker, header_signature_covers_uri};
+
+mod inferred_values;
+use inferred_values::UriValues;
 
 const AUTHORIZATION: &str = "/headers/authorization/0";
 const QUERY: &str = "/uri/query/";
+const PATH: &str = "/uri/path/";
 
-pub(super) struct Fallback(pub Matcher);
+pub(super) struct Fallback {
+    matcher: Matcher,
+    uri_values: Option<UriValues>,
+}
 
 impl NativeRequestFallback for Fallback {
     fn compare(
@@ -37,33 +48,66 @@ impl NativeRequestFallback for Fallback {
             });
         }
 
-        if !unmatched.iter().any(|location| location.starts_with(QUERY)) {
+        let query_changed = unmatched.iter().any(|location| location.starts_with(QUERY));
+        if !query_changed
+            && (self.uri_values.is_none()
+                || !unmatched.iter().any(|location| location.starts_with(PATH)))
+        {
             return result;
         }
-        let (Some(source_uri), Some(target_uri)) = (query_uri(source), query_uri(target)) else {
+        if [source, target]
+            .into_iter()
+            .any(header_signature_covers_uri)
+        {
             return result;
-        };
-        let Some(presigned) = presigned_query(&source_uri) else {
-            return result;
-        };
-        if presigned {
+        }
+        let query = query_changed
+            .then(|| query_uri(source).zip(query_uri(target)))
+            .flatten();
+        let presigned = query
+            .as_ref()
+            .and_then(|(source_uri, _)| presigned_query(source_uri));
+        if presigned == Some(true)
+            || [source, target]
+                .into_iter()
+                .any(|message| has_presigned_query_marker(&message.structure))
+        {
             // A presigned request covers the complete URI, including its other
             // query values. Interpret its signature fields as a single group.
-            if let Some(compared) =
-                self.compare_values(&source_uri, &target_uri, Carrier::Value, clocks)
+            if presigned == Some(true)
+                && let Some((source_uri, target_uri)) = query
+                && let Some(mut compared) =
+                    self.compare_values(&source_uri, &target_uri, Carrier::Value, clocks)
             {
+                compared
+                    .inferences
+                    .scope(Some("http"), Some("/uri/query"), None);
                 result.merge_and_validate(compared);
                 unmatched.retain(|location| !location.starts_with(QUERY));
             }
             return result;
         }
         unmatched.retain(|location| {
-            if !location.starts_with(QUERY) {
+            let query_slot = location.starts_with(QUERY);
+            if !query_slot && !location.starts_with(PATH) {
                 return true;
             }
-            let Some(compared) =
+            let authenticated = if query_slot && presigned == Some(false) {
                 self.compare_slot(source, target, location, Carrier::QueryParameter, clocks)
-            else {
+            } else {
+                None
+            };
+            let compared = authenticated.or_else(|| {
+                self.uri_values.as_ref()?.compare(
+                    source,
+                    target,
+                    location,
+                    query_slot,
+                    &self.matcher,
+                    clocks,
+                )
+            });
+            let Some(compared) = compared else {
                 return true;
             };
             result.merge_and_validate(compared);
@@ -74,6 +118,22 @@ impl NativeRequestFallback for Fallback {
 }
 
 impl Fallback {
+    pub(super) fn new(matcher: Matcher) -> Self {
+        Self {
+            matcher,
+            uri_values: None,
+        }
+    }
+
+    pub(super) fn with_inferred_uri_values(
+        mut self,
+        endpoint: &Endpoint,
+        policy: Option<Arc<dyn DocumentPolicy>>,
+    ) -> Self {
+        self.uri_values = Some(UriValues::new(endpoint, policy));
+        self
+    }
+
     fn compare_slot(
         &self,
         source: &ProjectedMessage,
@@ -86,6 +146,7 @@ impl Fallback {
         let target = std::str::from_utf8(&target.values.get(location)?.bytes).ok()?;
         let mut result = self.compare_values(source, target, carrier, clocks)?;
         result.scope_observations(location);
+        result.inferences.scope(Some("http"), Some(location), None);
         Some(result)
     }
 
@@ -96,26 +157,15 @@ impl Fallback {
         carrier: Carrier,
         clocks: AnchorClocks,
     ) -> Option<Comparison> {
-        // Use the same staged identity and observation handling as decoded values.
-        let verify = |context: LeafContext<'_>| {
-            self.0
-                .compare(source, target, carrier, context.clocks)
-                .ok_or_else(|| "authentication values differ".to_owned())
-        };
-        let field = VerifiedField {
-            rule_id: RULE_ID,
-            pointer: "",
-            verifier: &verify,
-        };
-        let result = compare::compare_with_verified(
-            &Value::String(source.to_owned()),
-            &Value::String(target.to_owned()),
-            &[],
-            &[],
-            &[field],
-            clocks,
-        );
-        result.passed().then_some(result)
+        let (rule, observed) = self
+            .matcher
+            .compare_with_rule(source, target, carrier, clocks)?;
+        let mut result = Comparison::from_verified_scalar(rule, observed);
+        if !result.passed() {
+            return None;
+        }
+        result.inferences.record(rule, "");
+        Some(result)
     }
 }
 
@@ -170,7 +220,18 @@ fn query_uri(message: &ProjectedMessage) -> Option<String> {
 mod tests {
     use super::*;
     use traffic_contract::time::ClockPair;
+    use traffic_policy_value::PreparedMessage;
+    use traffic_protocol_http::headers::{
+        deferred_request_header_name, request_structure_without_deferred_headers,
+    };
     use traffic_protocol_http::message::RequestMessage;
+
+    fn defer_headers(prepared: PreparedMessage) -> PreparedMessage {
+        prepared.with_deferred_request_headers(
+            request_structure_without_deferred_headers,
+            deferred_request_header_name,
+        )
+    }
 
     fn clocks() -> AnchorClocks {
         AnchorClocks {
@@ -180,6 +241,71 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn managed_uri_guesses_require_the_same_method_path_and_query_shape() -> anyhow::Result<()> {
+        use traffic_protocol_http::message::{
+            align_managed_request, managed_request_candidate_structure,
+        };
+
+        let request = |method: &str, uri: &str| RequestMessage {
+            method: method.into(),
+            uri: uri.into(),
+            headers: Default::default(),
+            body: bytes::Bytes::from_static(b"same body"),
+        };
+        let endpoint = Endpoint {
+            host: "dependency.test".into(),
+            port: 443,
+        };
+        let source = request("GET", "https://dependency.test/source/id?a=source&b=keep");
+        let prepared = crate::value_extensions::prepare_message(&source, &[])?
+            .with_deferred_request_headers(
+                managed_request_candidate_structure,
+                deferred_request_header_name,
+            )
+            .with_request_location_alignment(align_managed_request)
+            .with_request_fallback(
+                Fallback::new(Matcher::default()).with_inferred_uri_values(&endpoint, None),
+            );
+        let contracts = crate::value_extensions::strict_values();
+        let compare =
+            |request: &RequestMessage| prepared.compare(request, clocks(), contracts.metadata());
+        let exact = compare(&source)?;
+        assert!(exact.passed() && exact.inferences.is_empty());
+        let changed = compare(&request(
+            "GET",
+            "https://dependency.test/target/id?b=keep&a=target",
+        ))?;
+        assert!(changed.passed(), "{:?}", changed.differences);
+        assert_eq!(changed.identity_pairs().len(), 2);
+        assert!(!changed.inferences.is_empty());
+        for request in [
+            request("POST", "https://dependency.test/target/id?b=keep&a=target"),
+            request("GET", "https://other.test/target/id?b=keep&a=target"),
+            request(
+                "GET",
+                "https://dependency.test:444/target/id?b=keep&a=target",
+            ),
+            request("GET", "https://dependency.test/target/?b=keep&a=target"),
+            request("GET", "https://dependency.test/target/id?b=keep&c=target"),
+            request(
+                "GET",
+                "https://dependency.test/target/id?b=keep&a=target&a=other",
+            ),
+            request(
+                "GET",
+                "https://dependency.test/target/id?b=keep&a=eyJabc.invalid.sig",
+            ),
+        ] {
+            assert!(
+                !compare(&request)?.passed(),
+                "unexpected match for {}",
+                request.uri
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -198,7 +324,7 @@ mod tests {
         let source = request(uri("20261126", &"a".repeat(64)));
         let prepared = crate::value_extensions::prepare_message(&source, &[])
             .unwrap()
-            .with_request_fallback(Fallback(Matcher::default()));
+            .with_request_fallback(Fallback::new(Matcher::default()));
         let contracts = crate::value_extensions::strict_values();
         let compare = |target: RequestMessage| {
             prepared
@@ -209,7 +335,11 @@ mod tests {
         let target_uri = uri("20261127", &"b".repeat(64));
         let accepted = compare(request(target_uri.clone()));
         assert!(accepted.passed());
-        assert_eq!(accepted.time_validations[RULE_ID], 1);
+        assert_eq!(
+            accepted.time_validations[traffic_policy_value::auth::SIGV4_RULE_ID],
+            1
+        );
+        assert!(accepted.inferences.is_empty());
 
         let changed_query = compare(request(target_uri.replace("partNumber=1", "partNumber=2")));
         assert!(!changed_query.passed());
@@ -220,6 +350,72 @@ mod tests {
         assert!(!rejected.passed());
         assert!(rejected.time_validations.is_empty());
         assert!(rejected.identity_pairs().is_empty());
+    }
+
+    #[test]
+    fn deferred_headers_keep_other_request_facts_exact() -> anyhow::Result<()> {
+        let request = || RequestMessage {
+            method: "POST".into(),
+            uri: "/jobs?limit=1".into(),
+            body: bytes::Bytes::from_static(b"payload"),
+            headers: [
+                ("host".into(), vec!["example.invalid".into()]),
+                ("x-changed".into(), vec!["before".into()]),
+                ("x-missing".into(), vec!["value".into()]),
+                ("x-repeated".into(), vec!["one".into(), "two".into()]),
+            ]
+            .into(),
+        };
+        let changed = || {
+            let mut actual = request();
+            actual
+                .headers
+                .insert("x-added".into(), vec!["value".into()]);
+            actual
+                .headers
+                .insert("x-changed".into(), vec!["after".into()]);
+            actual.headers.remove("x-missing");
+            actual.headers.get_mut("x-repeated").unwrap().pop();
+            actual
+        };
+        let contracts = crate::value_extensions::strict_values();
+        let strict = crate::value_extensions::prepare_message(&request(), &[])?;
+        assert!(
+            !strict
+                .compare(&changed(), clocks(), contracts.metadata())?
+                .passed()
+        );
+        let prepared = defer_headers(strict);
+        let compare = |actual: RequestMessage| {
+            prepared
+                .compare(&actual, clocks(), contracts.metadata())
+                .unwrap()
+        };
+        assert!(compare(request()).deferred_http_request_headers.is_empty());
+        let accepted = compare(changed());
+        assert!(accepted.passed());
+        assert_eq!(
+            accepted.deferred_http_request_headers,
+            ["x-added", "x-changed", "x-missing", "x-repeated"]
+        );
+        let mut body = changed();
+        body.body = bytes::Bytes::from_static(b"different payload");
+        let mut method = changed();
+        method.method = "PUT".into();
+        let mut path = changed();
+        path.uri = "/elsewhere?limit=1".into();
+        let mut query = changed();
+        query.uri = "/jobs?limit=2".into();
+        let mut routing = changed();
+        routing
+            .headers
+            .insert("host".into(), vec!["elsewhere.invalid".into()]);
+        for mismatch in [body, method, path, query, routing] {
+            let rejected = compare(mismatch);
+            assert!(!rejected.passed());
+            assert!(rejected.deferred_http_request_headers.is_empty());
+        }
+        Ok(())
     }
 
     #[test]
@@ -258,12 +454,24 @@ mod tests {
         for duplicate in [false, true] {
             let prepared =
                 crate::value_extensions::prepare_message(&request(SOURCE, duplicate), &[])?
-                    .with_request_fallback(Fallback(matcher.clone()));
+                    .with_request_fallback(Fallback::new(matcher.clone()));
             let result =
                 prepared.compare(&request(TARGET, duplicate), clocks(), contracts.metadata())?;
             assert_eq!(result.passed(), !duplicate);
             assert_eq!(result.identity_pairs().len(), usize::from(!duplicate));
         }
+        let prepared = defer_headers(
+            crate::value_extensions::prepare_message(&request(SOURCE, false), &[])?
+                .with_request_fallback(Fallback::new(matcher)),
+        );
+        let mut actual = request(TARGET, false);
+        actual
+            .headers
+            .insert("x-added".into(), vec!["value".into()]);
+        let compared = prepared.compare(&actual, clocks(), contracts.metadata())?;
+        assert!(compared.passed());
+        assert_eq!(compared.deferred_http_request_headers, ["x-added"]);
+        assert_eq!(compared.identity_pairs().len(), 1);
         Ok(())
     }
 }

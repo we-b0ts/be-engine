@@ -1,4 +1,8 @@
 use super::*;
+use serde_json::json;
+use traffic_e2e::E2eEventSessionState;
+
+mod gap_revisions;
 
 const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -9,6 +13,7 @@ fn failed_attempt(id: u128, base: &str) -> E2eEventSessionResult {
         recording_root: "fixture".into(),
         target_commit: Some(base.to_owned()),
         target_inputs: None,
+        timer_plan_fingerprint: None,
         engine_revision: None,
         target_image_id: None,
         passed: false,
@@ -89,7 +94,7 @@ fn commit(root: &Path, name: &str) -> String {
 fn assignment_id(workflow: &Workflow, group: &str) -> Uuid {
     workflow
         .groups
-        .assignments()
+        .assignments(&BTreeSet::new())
         .as_array()
         .unwrap()
         .iter()
@@ -120,6 +125,7 @@ fn fix(group: &str, assignment_id: Uuid, commit: &str, sequences: &[u64]) -> Rec
             commit: commit.to_owned(),
             sequences: sequences.iter().copied().collect(),
             checks: vec!["fixture implementation checks".to_owned()],
+            policy_findings: BTreeSet::new(),
         }],
     }
 }
@@ -143,6 +149,157 @@ fn candidate(attempt: &E2eEventSessionResult, head: &str, delivered: &[&str]) ->
         included_rule_plans: BTreeSet::new(),
         checks: vec!["fixture integration checks".to_owned()],
     }
+}
+
+#[test]
+fn a_pending_fix_accepts_additional_window_sequences_at_the_same_commit() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    git(root, &["init", "-q"]);
+    let base = commit(root, "base");
+    let repair = commit(root, "repair");
+    let attempt = failed_attempt(1, &base);
+    let group = "gateway";
+    let scope = "api:/gateway";
+    let mut workflow = workflow_at_failure(&attempt, 9);
+    workflow
+        .groups
+        .enqueue(group, item(scope, &[11, 13]), &base);
+    workflow.reserve_worktrees(|| Ok(1))?;
+    let original = assignment_id(&workflow, group);
+    start_worker(&mut workflow, group, original);
+    let submit = |workflow: &mut Workflow, assignment, sequences| {
+        workflow.report(
+            root,
+            &base,
+            Some(&attempt),
+            None,
+            None,
+            fix(group, assignment, &repair, sequences),
+        )
+    };
+    submit(&mut workflow, original, &[11])?;
+    workflow.set_owner(owner(9, scope, group), &base)?;
+    assert!(submit(&mut workflow, original, &[9, 11, 99]).is_err());
+    assert!(workflow.groups.pending(group, 9));
+    submit(&mut workflow, original, &[9, 11, 13])?;
+    assert!(workflow.window_ready());
+
+    workflow.groups.enqueue(group, item(scope, &[17]), &base);
+    workflow.reserve_worktrees(|| Ok(1))?;
+    let current = assignment_id(&workflow, group);
+    assert_ne!(current, original);
+    start_worker(&mut workflow, group, current);
+    assert!(submit(&mut workflow, original, &[17]).is_err());
+    submit(&mut workflow, current, &[17])?;
+
+    let mut workflow: Workflow = serde_json::from_value(serde_json::to_value(workflow)?)?;
+    submit(&mut workflow, original, &[11])?;
+    submit(&mut workflow, current, &[17])?;
+    let fixes = workflow.groups.ready_fixes().collect::<Vec<_>>();
+    assert_eq!(fixes.len(), 1);
+    assert_eq!(fixes[0].commit, repair);
+    assert_eq!(fixes[0].sequences, [9, 11, 13, 17].into());
+    Ok(())
+}
+
+#[test]
+fn a_reviewed_target_defect_requires_its_own_fix_even_after_a_pass() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    git(root, &["init", "-q"]);
+    let base = commit(root, "base");
+    let mut attempt = failed_attempt(1, &base);
+    attempt.passed = true;
+    let mut workflow = Workflow::default();
+    let finding_id = "fixed-config-value";
+    workflow.record_policy_findings(
+        root,
+        &base,
+        &attempt,
+        vec![PolicyFinding::new(
+            finding_id.into(),
+            7,
+            json!({"rule":"builtin.identity","pointer":"/setting"}),
+            "Source and Target load different settings".into(),
+            PolicyDisposition::TargetDefect {
+                scope: "job:startup".into(),
+                group: "gateway".into(),
+            },
+        )?],
+    )?;
+    workflow
+        .groups
+        .enqueue("other", item("job:other", &[23]), &base);
+    workflow.retire_lookahead_work();
+    assert!(!workflow.has_lookahead_work());
+    workflow
+        .groups
+        .reopen("other", item("job:other", &[23]), &base);
+    let mut slot = 0;
+    workflow.reserve_worktrees(|| {
+        slot += 1;
+        Ok(slot)
+    })?;
+    let gateway = assignment_id(&workflow, "gateway");
+    let other = assignment_id(&workflow, "other");
+    start_worker(&mut workflow, "gateway", gateway);
+    start_worker(&mut workflow, "other", other);
+    let changed = commit(root, "unrelated fix");
+    workflow.report(
+        root,
+        &changed,
+        Some(&attempt),
+        None,
+        None,
+        fix("other", other, &changed, &[23]),
+    )?;
+    assert!(workflow.ready_integration(None).is_none());
+    let report = workflow.report(
+        root,
+        &changed,
+        Some(&attempt),
+        None,
+        None,
+        Receipt::Confirmed {
+            group: "gateway".into(),
+            assignment_id: gateway,
+            sequences: [7].into(),
+            format: FormatConclusion::Matches,
+        },
+    );
+    assert!(
+        report
+            .unwrap_err()
+            .to_string()
+            .contains("reviewed policy fix")
+    );
+    let repaired = commit(root, "correct the gateway setting");
+    let mut delivery = fix("gateway", gateway, &repaired, &[7]);
+    let Receipt::Fixes { fixes } = &mut delivery else {
+        unreachable!()
+    };
+    fixes[0].policy_findings.insert(finding_id.into());
+    workflow.report(root, &repaired, Some(&attempt), None, None, delivery)?;
+    let mut candidate = Candidate {
+        attempt_id: attempt_uuid(&attempt)?,
+        commit: repaired.clone(),
+        included_fixes: [changed].into(),
+        included_rule_plans: BTreeSet::new(),
+        checks: Vec::new(),
+    };
+    assert!(
+        workflow
+            .accept_candidate(root, &repaired, &attempt, None, candidate.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("reviewed Target repair")
+    );
+    candidate.included_fixes.insert(repaired.clone());
+    workflow.accept_candidate(root, &repaired, &attempt, None, candidate)?;
+    assert_eq!(workflow.candidate_commit(&attempt), Some(repaired.as_str()));
+    assert!(workflow.has_policy_findings());
+    Ok(())
 }
 
 #[test]
@@ -173,13 +330,14 @@ fn ownership_reuses_the_existing_group_and_only_accepts_the_current_sequence() {
     workflow
         .reserve_worktrees(|| panic!("reuse the assigned worktree"))
         .unwrap();
-    let action = workflow.with_assignments(
+    let action = workflow.prioritize_worker_action(
         workflow.repair_action(workflow.failure_owner(9).unwrap()),
-        AssignmentDetail::Full,
-        false,
+        E2eEventSessionState::Failed,
     );
-    assert_eq!(action["kind"], "dispatch_required");
-    let assignments = action["details"]["assignments"].as_array().unwrap();
+    let mut status = json!({"action":action});
+    workflow.attach_handoff(&mut status, AssignmentDetail::Full);
+    assert_eq!(status["action"]["kind"], "dispatch_required");
+    let assignments = status["handoff"]["assignments"].as_array().unwrap();
     assert_eq!(assignments.len(), 1);
     assert_eq!(assignments[0]["name"], "api-implementer-2");
     assert_eq!(assignments[0]["assignment_id"], lease.simple().to_string());
@@ -292,12 +450,12 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
         .ready_integration(workflow.failure_owner(9))
         .unwrap();
     let task = Task::integration(&attempt.run_key, &attempt.attempt_id, ready, Some(9));
-    let action =
-        workflow.with_assignments(workflow.task_action(&task), AssignmentDetail::Full, false);
-    assert_eq!(action["kind"], "dispatch_task");
-    assert_eq!(action["details"]["fixes"].as_array().unwrap().len(), 3);
+    let mut status = json!({"action":workflow.task_action(&task)});
+    workflow.attach_handoff(&mut status, AssignmentDetail::Full);
+    assert_eq!(status["action"]["kind"], "dispatch_task");
+    assert_eq!(status["handoff"]["fixes"].as_array().unwrap().len(), 3);
     assert_eq!(
-        action["details"]["assignments"][0]["items"][0]["sequences"],
+        status["handoff"]["assignments"][0]["items"][0]["sequences"],
         json!([13])
     );
     workflow
@@ -350,7 +508,9 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
     assert_eq!(workflow.candidate_commit(&attempt), Some(repair.as_str()));
 
     let retry = failed_attempt(3, &repair);
-    observe_fixture_window(&mut workflow, &retry, 9);
+    workflow
+        .observe_failure(root, root, &repair, &retry, 9)
+        .unwrap();
     workflow.reserve_worktrees(|| Ok(0)).unwrap();
     assert!(!workflow.has_candidate(&retry));
     assert!(workflow.groups.pending("refresh", 9));
@@ -362,7 +522,8 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
 
 #[test]
 fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
-    let attempt = failed_attempt(1, BASE);
+    let mut attempt = failed_attempt(1, BASE);
+    attempt.engine_revision = Some("failed-engine".into());
     let root = Path::new(".");
     let mut workflow = workflow_at_failure(&attempt, 9);
     workflow
@@ -410,27 +571,164 @@ fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
             gap("Observed rejected frame."),
         )
         .unwrap();
+    let mut blocked = json!({"action":workflow.repair_action(workflow.failure_owner(9).unwrap())});
+    workflow.attach_handoff(&mut blocked, AssignmentDetail::Summary);
+    assert_eq!(blocked["action"]["kind"], "engine_update_required");
     assert_eq!(
-        workflow.repair_action(workflow.failure_owner(9).unwrap())["kind"],
-        "setup_required"
+        blocked["action"]["details"]["reported_engine_revision"],
+        "failed-engine"
     );
+    assert!(blocked["action"]["details"].get("evidence").is_none());
+    assert!(blocked.get("parallel_actions").is_none());
+    let mut detail = json!({"action":blocked["action"]});
+    workflow.attach_handoff(&mut detail, AssignmentDetail::Full);
+    assert_eq!(
+        detail["handoff"]["assignments"][0]["worker_status"],
+        "waiting_for_engine"
+    );
+
+    let waiting = workflow.prioritize_worker_action(
+        json!({"kind":"wait_required", "query":["status"]}),
+        E2eEventSessionState::Running,
+    );
+    let mut active = json!({"action":waiting});
+    workflow.attach_handoff(&mut active, AssignmentDetail::Summary);
+    assert_eq!(active["action"]["kind"], "wait_required");
+    assert_eq!(active["action"]["query"], json!(["status"]));
+    assert_eq!(active["parallel_actions"], blocked["parallel_actions"]);
 
     let retry = failed_attempt(2, BASE);
     observe_fixture_window(&mut workflow, &retry, 9);
-    let action = workflow.with_assignments(
+    let action = workflow.prioritize_worker_action(
         workflow.repair_action(workflow.failure_owner(9).unwrap()),
-        AssignmentDetail::Full,
-        false,
+        E2eEventSessionState::Failed,
     );
-    assert_eq!(action["kind"], "worker_status_required");
+    let mut status = json!({"action":action});
+    workflow.attach_handoff(&mut status, AssignmentDetail::Full);
+    assert_eq!(status["action"]["kind"], "worker_status_required");
     assert_eq!(
-        action["details"]["assignments"][0]["name"],
+        status["handoff"]["assignments"][0]["name"],
         "api-implementer-1"
     );
 }
 
 #[test]
-fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
+fn an_upgraded_replay_retires_only_engine_gaps_in_its_matched_prefix() {
+    let attempt = failed_attempt(1, BASE);
+    let mut workflow = workflow_at_failure(&attempt, 9);
+    workflow
+        .set_owner(owner(9, "startup", "startup"), BASE)
+        .unwrap();
+    workflow
+        .groups
+        .reopen("startup", item("startup", &[15]), BASE);
+    workflow
+        .window
+        .as_mut()
+        .unwrap()
+        .coverage
+        .as_mut()
+        .unwrap()
+        .reopen(15);
+    workflow.reserve_worktrees(|| Ok(0)).unwrap();
+    let lease = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", lease);
+    workflow
+        .groups
+        .accept_gap(Gap {
+            group: "startup".into(),
+            assignment_id: lease,
+            sequences: [9, 15].into(),
+            evidence: "Source requests failed to receive their recorded responses".into(),
+            engine_revision: Some("old".into()),
+            attempt: None,
+        })
+        .unwrap();
+
+    let mut same_engine = failed_attempt(2, BASE);
+    same_engine.engine_revision = Some("old".into());
+    same_engine.events.last_sequence = Some(11);
+    assert!(workflow.check_replayed_failures(&same_engine, 12).unwrap());
+    assert!(workflow.groups.gap_for_sequence(9).is_some());
+
+    let mut upgraded = failed_attempt(3, BASE);
+    upgraded.engine_revision = Some("upgraded".into());
+    upgraded.events.last_sequence = Some(11);
+    workflow
+        .reuse_window(
+            BASE,
+            attempt_uuid(&upgraded).unwrap(),
+            12,
+            Some(traffic_e2e::session::WindowOwner {
+                scope: "job:refresh".into(),
+                group: Some("refresh".into()),
+            }),
+        )
+        .unwrap();
+    assert!(workflow.check_replayed_failures(&upgraded, 12).unwrap());
+    assert!(workflow.groups.gap_for_sequence(9).is_none());
+    assert!(!workflow.groups.pending("startup", 9));
+    assert!(workflow.groups.gap_for_sequence(15).is_some());
+    assert_eq!(workflow.pending_confirmation().unwrap(), [12, 15].into());
+    assert_eq!(
+        workflow.repair_action(workflow.failure_owner(12).unwrap())["kind"],
+        "implementation_required"
+    );
+}
+
+#[test]
+fn a_proven_driver_exclusion_closes_an_old_gap_before_the_new_frontier() -> Result<()> {
+    let attempt = failed_attempt(1, BASE);
+    let mut workflow = workflow_at_failure(&attempt, 9);
+    workflow.set_owner(owner(9, "startup", "startup"), BASE)?;
+    workflow
+        .groups
+        .reopen("startup", item("startup", &[10, 15]), BASE);
+    let coverage = workflow.window.as_mut().unwrap().coverage.as_mut().unwrap();
+    coverage.reopen(10);
+    coverage.reopen(15);
+    workflow.reserve_worktrees(|| Ok(0))?;
+    let lease = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", lease);
+    workflow.groups.accept_gap(Gap {
+        group: "startup".into(),
+        assignment_id: lease,
+        sequences: [9, 10, 15].into(),
+        evidence: "Source driver control was scheduled as business SQL".into(),
+        engine_revision: Some("old".into()),
+        attempt: None,
+    })?;
+
+    let directory = tempfile::tempdir()?;
+    let mut retry = failed_attempt(2, BASE);
+    retry.report = directory.path().join("replay-report.json");
+    retry.engine_revision = Some("new".into());
+    retry.events.last_sequence = Some(8);
+    retry.events.expected = Some(json!({"sequence":12, "kind":"request"}));
+    std::fs::write(
+        &retry.report,
+        serde_json::to_vec(&json!({
+            "finalized":true,
+            "session_dependency_exclusions":[
+                {"sequence":9,"proof":"mysql_sqlalchemy_pymysql"},
+                {"sequence":15,"proof":"mysql_sqlalchemy_pymysql"}
+            ]
+        }))?,
+    )?;
+    workflow.reuse_window(BASE, attempt_uuid(&retry)?, 12, None)?;
+    assert!(workflow.check_replayed_failures(&retry, 12)?);
+    assert!(workflow.groups.gap_for_sequence(9).is_none());
+    assert!(workflow.groups.gap_for_sequence(10).is_some());
+    assert!(workflow.groups.gap_for_sequence(15).is_some());
+    assert_eq!(
+        workflow.pending_confirmation().unwrap(),
+        [10, 12, 15].into()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
     use traffic_e2e::session::{DispatchWindow, WindowMatch, WindowMatchKind, WindowOwner};
 
     let candidate = |sequence| WindowMatch {
@@ -441,16 +739,31 @@ fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
             group: Some("accounts".into()),
         }),
     };
-    let dispatch = |from| DispatchWindow {
-        from_seq: from,
+    let dispatch = DispatchWindow {
+        from_seq: 5,
         through_seq: 20,
         apis: Vec::new(),
-        matches: [(12, candidate(12)), (17, candidate(17))].into(),
+        matches: [
+            (12, candidate(12)),
+            (17, candidate(17)),
+            (
+                19,
+                WindowMatch {
+                    kind: WindowMatchKind::DependencyRequest,
+                    exchange_sequence: 19,
+                    owner: None,
+                },
+            ),
+        ]
+        .into(),
         failure_owner: None,
     };
     let mut workflow = Workflow::default();
     workflow
-        .observe_window(BASE, Uuid::from_u128(1), 5, dispatch(5))
+        .observe_window(BASE, Uuid::from_u128(1), 5, dispatch)
+        .unwrap();
+    let task = workflow
+        .lookahead_task("fixture", &failed_attempt(1, BASE).attempt_id)
         .unwrap();
     workflow.reserve_worktrees(|| Ok(0)).unwrap();
     let assignment = assignment_id(&workflow, "accounts");
@@ -459,7 +772,7 @@ fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
         .confirm(
             serde_json::from_value(json!({
                 "group":"accounts", "assignment_id":assignment,
-                "sequences":[12], "format":"matches", "rule":"not_needed",
+                "sequences":[12], "format":"matches",
             }))
             .unwrap(),
         )
@@ -469,15 +782,97 @@ fn a_new_attempt_reopens_checked_work_in_the_overlapping_window() {
         [17].into()
     );
 
-    workflow
-        .observe_window(BASE, Uuid::from_u128(2), 7, dispatch(7))
-        .unwrap();
-    assert_eq!(
+    let missing = tempfile::tempdir().unwrap();
+    let root = missing.path();
+    for (id, seq) in [(2, 20), (3, 3), (4, 12)] {
         workflow
-            .assignment_sequences(assignment, Some("api:/accounts"))
-            .unwrap(),
-        [12, 17].into()
+            .owners
+            .insert(seq.to_string(), owner(seq, "api:/accounts", "accounts"));
+        let retry = failed_attempt(id, BASE);
+        workflow
+            .observe_failure(root, root, BASE, &retry, seq)
+            .unwrap();
+        assert!(workflow.failure_observed(&retry, seq));
+        assert_eq!(
+            workflow
+                .lookahead_task("fixture", &retry.attempt_id)
+                .unwrap()
+                .id(),
+            task.id()
+        );
+        let progress = workflow.read_window_progress().unwrap();
+        assert_eq!(progress["from_seq"], 5);
+        assert_eq!(progress["through_seq"], 20);
+        assert_eq!(
+            workflow.pending_confirmation().unwrap().contains(&12),
+            seq == 12
+        );
+    }
+    assert_eq!(
+        workflow.assignment_sequences(assignment, None).unwrap(),
+        [3, 12, 17, 20].into()
     );
+
+    // Above the inclusive bound, the coordinator asks Source for a fresh window.
+    workflow
+        .owners
+        .insert("21".into(), owner(21, "api:/accounts", "accounts"));
+    assert!(
+        workflow
+            .observe_failure(root, root, BASE, &failed_attempt(5, BASE), 21)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_fresh_match_closes_only_prior_unassigned_failures_outside_the_window_inventory() {
+    use traffic_e2e::session::{DispatchWindow, WindowMatch, WindowMatchKind};
+
+    let mut workflow = Workflow::default();
+    workflow
+        .observe_window(
+            BASE,
+            Uuid::from_u128(1),
+            5,
+            DispatchWindow {
+                from_seq: 5,
+                through_seq: 20,
+                apis: Vec::new(),
+                matches: [(
+                    8,
+                    WindowMatch {
+                        kind: WindowMatchKind::DependencyRequest,
+                        exchange_sequence: 8,
+                        owner: None,
+                    },
+                )]
+                .into(),
+                failure_owner: None,
+            },
+        )
+        .unwrap();
+    workflow
+        .owners
+        .insert("7".into(), owner(7, "startup", "startup"));
+    for (attempt, seq) in [(2, 7), (3, 15), (4, 12)] {
+        workflow
+            .reuse_window(BASE, Uuid::from_u128(attempt), seq, None)
+            .unwrap();
+    }
+    let mut retry = failed_attempt(4, BASE);
+    retry.events.last_sequence = Some(11);
+    assert_eq!(
+        workflow.pending_confirmation().unwrap(),
+        [5, 7, 8, 12, 15].into()
+    );
+    assert!(workflow.check_replayed_failures(&retry, 12).unwrap());
+    assert_eq!(
+        workflow.pending_confirmation().unwrap(),
+        [7, 8, 12, 15].into()
+    );
+    let mut restored: Workflow =
+        serde_json::from_value(serde_json::to_value(workflow).unwrap()).unwrap();
+    assert!(!restored.check_replayed_failures(&retry, 12).unwrap());
 }
 
 #[test]
@@ -576,7 +971,7 @@ fn migrating_a_legacy_window_reuses_its_candidate_repair_and_awaits_new_confirma
     start_worker(&mut restored, "refresh", lease);
     let confirmation = serde_json::from_value(json!({
         "kind":"confirmed", "group":"refresh", "assignment_id":lease,
-        "sequences":[12], "format":"matches", "rule":"not_needed"
+        "sequences":[12], "format":"matches"
     }))
     .unwrap();
     restored

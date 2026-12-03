@@ -156,6 +156,138 @@ fn pooled_connection_requires_complete_idle_setup_and_an_ordinary_read() {
 }
 
 #[test]
+fn pooled_connection_proves_repeated_idle_checkout_pairs() {
+    use traffic_protocol::connection::ReplaySessionStep;
+
+    let mut rows = pooled_connection();
+    let mode = rows[4].clone();
+    let commit = rows[5].clone();
+    rows.splice(6..6, [mode.clone(), commit.clone()]);
+    let mut rollback = commit.clone();
+    rollback["sql"] = json!("ROLLBACK");
+    rollback["server_status_before"] = json!(1);
+    rows.extend([rollback, mode.clone(), commit.clone(), mode, commit]);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let sequence = index as u64 + 1;
+        row["query_sequence"] = json!(sequence);
+        row["capture"]["sequence"] = json!(sequence * 10);
+        row["capture"]["protocol_ref"] =
+            json!(ProtocolRef::connection("mysql", Uuid::nil(), sequence));
+    }
+    let plan = Native
+        .prepare_event_session(&rows.iter().enumerate().collect::<Vec<_>>())
+        .unwrap();
+    for index in [2, 4, 5, 6, 7, 10, 11, 12, 13] {
+        assert_eq!(
+            plan.driver_prelude[&index],
+            DriverPrelude::MysqlSqlalchemyPymysql
+        );
+    }
+    assert!(!plan.driver_prelude.contains_key(&8));
+    assert_eq!(
+        plan.driver_prelude[&9],
+        DriverPrelude::MysqlReadOnlyTransactionEnd
+    );
+    assert_ne!(plan.steps.get(&8), Some(&ReplaySessionStep::Unverified));
+
+    rows[10]["sql"] = json!("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    let retained = proven(&rows);
+    for index in 10..14 {
+        assert!(!retained.contains_key(&index));
+    }
+}
+
+#[test]
+fn metadata_error_and_verified_rollback_allow_later_checkout_proof() -> Result<()> {
+    use traffic_protocol::evidence::EvidenceAdapter;
+    let mut rows = startup();
+    rows[12]["sql"] = json!("DESCRIBE `schema`.`migration_table`");
+    rows[12]["response"] =
+        json!({"status":"error","error_code":1146,"error_message":"table is absent"});
+    rows[13]["server_status_before"] = Value::Null;
+    let mode = rows[4].clone();
+    let commit = rows[5].clone();
+    rows.extend([mode.clone(), commit.clone(), mode, commit]);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let query = index as u64 + 1;
+        row["query_sequence"] = json!(query);
+        row["capture_complete"] = json!(true);
+        row["capture"]["sequence"] = json!(query * 4);
+        row["capture"]["protocol_ref"] =
+            json!(ProtocolRef::connection("mysql", Uuid::nil(), query));
+    }
+    let exclusions = proven(&rows);
+    assert_eq!(exclusions[&13], DriverPrelude::MysqlIdleMetadataRollback);
+    assert!(!exclusions.contains_key(&12));
+    for position in [14, 15] {
+        assert_eq!(exclusions[&position], DriverPrelude::MysqlSqlalchemyPymysql);
+    }
+
+    // Older schedules carry the rollback proof but not these later exclusions.
+    for (required, expected) in [
+        (vec![], vec![60, 64, 68, 72]),
+        (vec![61, 80], vec![60, 64, 68, 72]),
+        (vec![60], vec![68, 72]),
+        (vec![64], vec![68, 72]),
+        (vec![60, 72], vec![]),
+    ] {
+        let retained = std::sync::Arc::new(required.iter().copied().collect());
+        let mut facts = crate::evidence::NativeEvidence
+            .session_prelude_continuation(DriverPrelude::MysqlIdleMetadataRollback, 56, &retained)
+            .unwrap();
+        for row in &rows[13..] {
+            facts.observe(row)?;
+        }
+        let continued = facts
+            .finish()?
+            .into_iter()
+            .map(|decision| {
+                assert!(decision.step.is_none());
+                assert_eq!(
+                    decision.driver_prelude,
+                    Some(DriverPrelude::MysqlSqlalchemyPymysql)
+                );
+                decision.sequence
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(continued, expected, "required requests {required:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_equivalent_next_transaction_isolation_can_use_a_driver_prelude() {
+    use traffic_protocol::message::ProtocolMessage;
+    let connection = Uuid::from_u128(1);
+    let next = ProtocolRef::connection("mysql", connection, 78);
+    for (sql, eligible) in [
+        ("SET TRANSACTION ISOLATION LEVEL READ COMMITTED", true),
+        (
+            "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            false,
+        ),
+        ("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED", false),
+        ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", false),
+        ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", false),
+    ] {
+        let request = crate::message::RequestMessage {
+            command: "COM_QUERY".into(),
+            sql: Some(sql.into()),
+            params: None,
+            database: None,
+            username: None,
+        };
+        let expected = eligible.then(|| {
+            (
+                ProtocolRef::connection("mysql", connection, 77),
+                DriverPrelude::MysqlSqlalchemyPymysql,
+            )
+        });
+        assert_eq!(request.local_control_prelude(&next), expected);
+    }
+}
+
+#[test]
 fn event_session_keeps_a_missing_table_error_as_a_matchable_application_event() {
     use traffic_protocol::connection::ReplaySessionStep;
     let mut rows = startup();

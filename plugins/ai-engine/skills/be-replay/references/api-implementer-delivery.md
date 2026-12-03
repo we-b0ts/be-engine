@@ -12,15 +12,20 @@ absolute path or a path relative to the receipt JSON.
 Use the ID from the full handoff for the original recording. Pass along any
 required startup inputs so the coordinator can apply them before Replay.
 
+When the window adds sequences covered by a repair awaiting integration,
+submit the additional sequences with the same commit and current assignment
+ID. Replay adds them to that repair's delivery.
+
 For assigned window sequences that need no change, return `kind: confirmed`
-with the group, assignment ID, sequence file, `format: matches`, and
-`rule: not_needed` or `rule: covered`. Group confirmations by the same rule
-result. A first-run API that is already implemented uses a `kind: review`
+with the group, assignment ID, sequence file, and `format: matches`. Replay
+evaluates value strategies from its own evidence. A first-run API that is
+already implemented uses a `kind: review`
 receipt with route and handler tests. [Confirmation format](session-regression.md#confirm-window-sequences)
 
 Send an evidence-backed `kind: claim` receipt for unassigned dependencies
 before submitting a result that covers them. The claim establishes ownership.
-Deliver a confirmation, tested fix, or rule plan in the same assignment.
+Deliver a confirmation or tested fix in the same assignment. Use a rule
+plan when evidence establishes that Replay needs an explicit policy change.
 [Claim format](session-regression.md#claim-window-dependencies)
 
 For a confirmed engine gap, return the group, assignment ID, Source

@@ -10,14 +10,14 @@ use traffic_protocol::{
 #[test]
 fn the_same_registered_policy_compares_http_redis_and_mysql_values() {
     let rule = Arc::new(ValueRule {
-        id: "collection".into(),
+        id: "external-id".into(),
         contract: serde_json::from_value::<FieldContract>(json!({
-            "kind":"policy", "id":"unordered-joined-string", "version":1,
-            "options":{"separator":","}
+            "kind":"policy", "id":"identity", "version":1,
+            "options":{"format":"string"}
         }))
         .unwrap(),
     });
-    for (target, passes) in [("red,red,blue", true), ("red,blue", false)] {
+    for (target, passes) in [("red,red,blue", true), ("", false)] {
         let source = "red,blue,red";
         let http = |value: &str| {
             Arc::new(traffic_protocol_http::message::RequestMessage {

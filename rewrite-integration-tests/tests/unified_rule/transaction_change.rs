@@ -20,7 +20,7 @@ fn fixture() -> Fixture {
     });
     fixture.replace_response_bodies(
         br#"{"id":"11111111-1111-4111-8111-111111111111","members":[1,2],"business":"exact"}"#,
-        br#"{"id":"22222222-2222-4222-8222-222222222222","members":[2,1],"business":"exact"}"#,
+        br#"{"id":"22222222-2222-4222-8222-222222222222","members":[1,2],"business":"exact"}"#,
     );
     fixture
 }

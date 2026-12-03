@@ -1,0 +1,225 @@
+//! Live Target observations and their bounded arbitration at one Source slot.
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
+};
+
+use chrono::{DateTime, Utc};
+use tokio::time::Instant;
+use traffic_engine_replay::replay::native::request::SessionOwner;
+use traffic_protocol::{
+    ProtocolId,
+    connection::{Endpoint, RequestSession},
+    message::ProtocolMessage,
+};
+use traffic_replay::{SequenceRuntime, exchange::REQUEST_MATCH_GRACE};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub(in crate::replay) struct PendingCandidate {
+    pub message: Arc<dyn ProtocolMessage>,
+    pub observed: DateTime<Utc>,
+    pub case: Option<String>,
+    pub epoch: u64,
+    pub session: Option<Uuid>,
+    pub lane: Option<String>,
+    pub request_session: Option<RequestSession>,
+    pub owner: Option<SessionOwner>,
+}
+
+struct Entry {
+    protocol: ProtocolId,
+    endpoint: Endpoint,
+    retained: bool,
+    candidate: Option<PendingCandidate>,
+}
+
+struct Grace {
+    head: usize,
+    until: Instant,
+    runtime: Weak<SequenceRuntime>,
+}
+
+#[derive(Default)]
+struct Queue {
+    entries: BTreeMap<(usize, Uuid), Entry>,
+    grace: Option<Grace>,
+}
+
+#[derive(Default)]
+pub(in crate::replay) struct PendingRequests {
+    queue: Arc<Mutex<Queue>>,
+}
+
+impl std::fmt::Debug for PendingRequests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingRequests").finish_non_exhaustive()
+    }
+}
+
+impl PendingRequests {
+    pub(in crate::replay) fn track(
+        &self,
+        index: usize,
+        id: Uuid,
+        protocol: ProtocolId,
+        endpoint: &Endpoint,
+        retained: bool,
+        candidate: Option<PendingCandidate>,
+    ) -> PendingObservation {
+        let key = (index, id);
+        self.queue.lock().expect("pending requests").entries.insert(
+            key,
+            Entry {
+                protocol,
+                endpoint: endpoint.clone(),
+                retained,
+                candidate,
+            },
+        );
+        PendingObservation {
+            queue: self.queue.clone(),
+            key,
+        }
+    }
+
+    pub(in crate::replay) fn first_for(
+        &self,
+        protocol: ProtocolId,
+        endpoint: &Endpoint,
+    ) -> Option<Uuid> {
+        self.queue
+            .lock()
+            .expect("pending requests")
+            .entries
+            .iter()
+            .find(|(_, entry)| {
+                entry.retained && entry.protocol == protocol && entry.endpoint == *endpoint
+            })
+            .map(|((_, id), _)| *id)
+    }
+
+    pub(in crate::replay) fn begin_arbitration(
+        &self,
+        head: usize,
+        later: Option<usize>,
+        runtime: &Arc<SequenceRuntime>,
+    ) -> Instant {
+        let mut queue = self.queue.lock().expect("pending requests");
+        if let Some(grace) = &queue.grace
+            && grace.head == head
+        {
+            return grace.until;
+        }
+        let until = Instant::now() + REQUEST_MATCH_GRACE;
+        tracing::debug!(
+            head,
+            later,
+            wait_ms = REQUEST_MATCH_GRACE.as_millis() as u64,
+            "opened dependency request arbitration"
+        );
+        queue.grace = Some(Grace {
+            head,
+            until,
+            runtime: Arc::downgrade(runtime),
+        });
+        // An already parked request can win immediately, even when this
+        // request is the first to discover the ambiguity at the current slot.
+        if !queue.entries.is_empty() {
+            runtime.wake_requests();
+        }
+        until
+    }
+
+    pub(in crate::replay) fn candidates(
+        &self,
+        protocol: ProtocolId,
+        endpoint: &Endpoint,
+        own: Option<Uuid>,
+    ) -> Vec<PendingCandidate> {
+        self.queue
+            .lock()
+            .expect("pending requests")
+            .entries
+            .iter()
+            .filter(|((_, id), entry)| {
+                Some(*id) != own && entry.protocol == protocol && entry.endpoint == *endpoint
+            })
+            .filter_map(|(_, entry)| entry.candidate.clone())
+            .collect()
+    }
+}
+
+pub(in crate::replay) struct PendingObservation {
+    queue: Arc<Mutex<Queue>>,
+    key: (usize, Uuid),
+}
+
+impl std::fmt::Debug for PendingObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PendingObservation")
+            .field(&self.key)
+            .finish()
+    }
+}
+
+impl Drop for PendingObservation {
+    fn drop(&mut self) {
+        let mut queue = self.queue.lock().expect("pending requests");
+        queue.entries.remove(&self.key);
+        if let Some(grace) = &queue.grace {
+            if let Some(runtime) = grace.runtime.upgrade()
+                && runtime
+                    .expected()
+                    .is_some_and(|e| e.sequence == grace.head as u64)
+            {
+                // A parked winner may be cancelled without advancing the Source.
+                drop(queue);
+                runtime.wake_requests();
+            } else {
+                queue.grace = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_live_waiters_on_the_expected_resource_can_supply_evidence() {
+        let pending = PendingRequests::default();
+        let cache = ProtocolId::new("redis");
+        let sql = ProtocolId::new("mysql");
+        let first = Endpoint {
+            host: "cache".into(),
+            port: 6379,
+        };
+        let other_port = Endpoint {
+            port: 6380,
+            ..first.clone()
+        };
+        let other_host = Endpoint {
+            host: "other".into(),
+            ..first.clone()
+        };
+        let track = |index, id, protocol, endpoint: &Endpoint| {
+            pending.track(index, id, protocol, endpoint, true, None)
+        };
+        let _sql = track(0, Uuid::new_v4(), sql, &first);
+        let _port = track(1, Uuid::new_v4(), cache, &other_port);
+        let _host = track(2, Uuid::new_v4(), cache, &other_host);
+        assert_eq!(pending.first_for(cache, &first), None);
+
+        let early = Uuid::new_v4();
+        let later = Uuid::new_v4();
+        let later_guard = track(4, later, cache, &first);
+        let early_guard = track(3, early, cache, &first);
+        assert_eq!(pending.first_for(cache, &first), Some(early));
+        drop(early_guard);
+        assert_eq!(pending.first_for(cache, &first), Some(later));
+        drop(later_guard);
+        assert_eq!(pending.first_for(cache, &first), None);
+    }
+}

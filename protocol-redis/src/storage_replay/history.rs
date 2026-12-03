@@ -1,7 +1,7 @@
 //! Source ordering for writes and invalidation boundaries at Redis storage locations.
 use std::{collections::HashMap, sync::OnceLock};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::Endpoint;
@@ -39,6 +39,13 @@ impl Stamp {
             start,
             end,
         }
+    }
+
+    pub(super) fn within_lifetime(self, read: Self, lifetime: TimeDelta) -> bool {
+        self.start
+            .and_then(|start| start.checked_add_signed(lifetime))
+            .zip(read.end)
+            .is_some_and(|(earliest_expiry, read_end)| read_end < earliest_expiry)
     }
 
     fn bounds(self) -> Bounds {
@@ -354,14 +361,14 @@ impl ScopeHistory {
     /// operations and the read precedes all operations outside that prefix.
     pub(super) fn writer(
         &self,
-        run: &Self,
+        run: Option<&Self>,
         endpoint: &Endpoint,
         read: Stamp,
         value: &Location,
     ) -> Option<Effect> {
         let mut tails = Vec::new();
         for location in value.related() {
-            for scope in [self, run] {
+            for scope in std::iter::once(self).chain(run) {
                 if let Some(timeline) = scope
                     .locations
                     .get(endpoint)

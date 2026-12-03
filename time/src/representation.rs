@@ -8,6 +8,7 @@ pub fn validate(source: &Value, target: &Value, format: TimestampFormat) -> Resu
         TimestampFormat::UnixSeconds
             | TimestampFormat::UnixMilliseconds
             | TimestampFormat::UnixMicroseconds
+            | TimestampFormat::UnixNanoseconds
     ) {
         return super::validate_numeric_category(source, target);
     }

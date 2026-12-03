@@ -7,29 +7,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Candidate, Workflow};
+use super::{Candidate, Workflow, attempt_uuid};
 
+// Stored confirmations omit obsolete receipt fields when saved again.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Confirmation {
+pub(super) struct Confirmation {
     pub group: String,
     pub assignment_id: Uuid,
     pub sequences: BTreeSet<u64>,
-    format: FormatConclusion,
-    rule: RuleConclusion,
+    pub format: FormatConclusion,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum FormatConclusion {
+pub(crate) enum FormatConclusion {
     Matches,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum RuleConclusion {
-    NotNeeded,
-    Covered,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -60,6 +52,34 @@ impl WindowCoverage {
 
     pub fn is_applied(&self, seq: u64) -> bool {
         self.applied.contains(&seq)
+    }
+
+    pub fn required_subset(&self, sequences: &BTreeSet<u64>) -> BTreeSet<u64> {
+        self.required.intersection(sequences).copied().collect()
+    }
+
+    pub fn mark_replayed_failures(&mut self, through: u64, is_unassigned: impl Fn(u64) -> bool) {
+        self.applied.extend(
+            self.required
+                .range(..=through)
+                .copied()
+                .filter(|&seq| is_unassigned(seq)),
+        );
+    }
+
+    pub fn reopen(&mut self, seq: u64) {
+        self.required.insert(seq);
+        self.applied.remove(&seq);
+        self.confirmations.retain_mut(|confirmation| {
+            confirmation.sequences.remove(&seq);
+            !confirmation.sequences.is_empty()
+        });
+    }
+
+    pub fn reopen_if_required(&mut self, seq: u64) {
+        if self.required.contains(&seq) {
+            self.reopen(seq);
+        }
     }
 
     fn acknowledged(&self, seq: u64) -> bool {
@@ -141,6 +161,56 @@ impl Workflow {
     pub fn window_ready(&self) -> bool {
         self.pending_confirmation()
             .is_some_and(|pending| pending.is_empty())
+    }
+
+    pub fn reported_frontier_gap(
+        &self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+        seq: u64,
+    ) -> bool {
+        self.failure_observed(attempt, seq) && self.groups.gap_for_sequence(seq).is_some()
+    }
+
+    pub fn engine_retry_pending_gaps(
+        &self,
+        attempt: &traffic_e2e::E2eEventSessionResult,
+        engine_revision: &str,
+    ) -> Option<usize> {
+        let failure = self.failure.as_ref()?;
+        if failure.attempt_id != attempt_uuid(attempt).ok()? || self.window_changes_ready() {
+            return None;
+        }
+        let window = self.window.as_ref()?;
+        let pending = self.pending_confirmation()?;
+        let has_older_gap = |seq| {
+            !window.is_unowned(seq)
+                && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
+                    // The failed attempt owns the frontier evidence, including
+                    // receipts written by a CLI upgraded after that attempt.
+                    let failed_revision = (seq == failure.seq)
+                        .then_some(attempt.engine_revision.as_deref())
+                        .flatten();
+                    failed_revision
+                        .or(gap.engine_revision.as_deref())
+                        .or(attempt.engine_revision.as_deref())
+                        .is_some_and(|reported| reported != engine_revision)
+                })
+        };
+        // A confirmation changes window coverage. Only a fresh Replay can
+        // verify the engine gap at the failed frontier.
+        if has_older_gap(failure.seq) {
+            let later_gaps = pending
+                .iter()
+                .copied()
+                .filter(|&seq| seq != failure.seq && has_older_gap(seq))
+                .count();
+            return Some(1 + later_gaps);
+        }
+        pending
+            .iter()
+            .copied()
+            .all(has_older_gap)
+            .then_some(pending.len())
     }
 
     pub fn window_changes_ready(&self) -> bool {
@@ -228,9 +298,12 @@ impl Workflow {
         }
         let gap = self.groups.gap_for_sequence(seq)?;
         Some(json!({
-            "kind":"setup_required",
-            "summary":"Resolve the reported gap for the first pending window sequence.",
-            "details":{"seq":seq, "group":gap.group, "evidence":gap.evidence}
+            "kind":"engine_update_required",
+            "summary":"Follow up on the reported gap and install the engine revision that addresses it.",
+            "details":{
+                "reason":"reported_engine_gap", "seq":seq, "group":gap.group,
+                "reported_engine_revision":gap.engine_revision
+            }
         }))
     }
 }

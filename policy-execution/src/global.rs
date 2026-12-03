@@ -59,10 +59,18 @@ pub fn compare<R: ValueRule + ?Sized>(
         });
     };
     let source_value = codec.decode(source)?;
-    let target_value = codec
-        .decode(target)
+    let target_value = (source != target)
+        .then(|| codec.decode(target))
+        .transpose()
         .context("Target payload violates the Source content codec")?;
-    compare_decoded(context, &source_value, &target_value, plan, rules, clocks)
+    compare_decoded(
+        context,
+        &source_value,
+        target_value.as_ref().unwrap_or(&source_value),
+        plan,
+        rules,
+        clocks,
+    )
 }
 
 pub fn compare_decoded<R: ValueRule + ?Sized>(
@@ -87,6 +95,7 @@ pub fn compare_decoded_with_time_copies<R: ValueRule + ?Sized>(
 ) -> Result<Comparison> {
     if plan.fields().is_empty()
         && rules.is_empty()
+        && !plan.infers_positional_identities()
         && source.logical_comparison_view(&[]) == target.logical_comparison_view(&[])
     {
         return Ok(Comparison::default());
@@ -159,10 +168,12 @@ fn compare_decoded_selected<R: ValueRule + ?Sized>(
     {
         paths.extend(matcher.matching_string_paths(source.value(), target.value(), clocks));
     }
-    let source_view = source.logical_comparison_view(&paths);
-    let target_view = target.logical_comparison_view(&paths);
+    let positional = plan.infers_positional_identities() && source.codec_id() != "bytes";
+    let source_view = source.logical_positional_view(&paths, positional);
+    let target_view = target.logical_positional_view(&paths, positional);
     let fields = comparison_fields(&source.logical, &selected, rules);
-    let auth = traffic_policy_value::auth::Metadata::new(context.metadata, matcher);
+    let auth = traffic_policy_value::auth::Metadata::for_plan(context.metadata, plan)
+        .with_positional_identities(positional);
     let context = &ExecutionContext {
         metadata: auth.rules(),
         ..*context
@@ -179,6 +190,7 @@ fn compare_decoded_selected<R: ValueRule + ?Sized>(
     comparison
         .evaluated
         .extend(selected.iter().map(|field| field.rule_id.into()));
+    comparison.scope_codec_positions(source);
     Ok(comparison)
 }
 
@@ -202,12 +214,16 @@ pub fn compare_logical_with_time_copies<R: ValueRule + ?Sized>(
     clocks: AnchorClocks,
     copies: &[&dyn json::ValueCopyProof],
 ) -> Result<Comparison> {
-    if plan.fields().is_empty() && rules.is_empty() && source == target {
+    if plan.fields().is_empty()
+        && rules.is_empty()
+        && !plan.infers_positional_identities()
+        && source == target
+    {
         return Ok(Comparison::default());
     }
     let selected = selected_fields(context, source, plan, rules, clocks)?;
     let protocols = traffic_policy_value::formats::checks(plan, source)?;
-    let auth = traffic_policy_value::auth::Metadata::new(context.metadata, plan.auth_matcher());
+    let auth = traffic_policy_value::auth::Metadata::for_plan(context.metadata, plan);
     let context = &ExecutionContext {
         metadata: auth.rules(),
         ..*context
@@ -342,7 +358,7 @@ pub fn compare_projected_fields(
         }
     };
     let native = traffic_policy_value::formats::checks(plan, source.json())?;
-    let auth = traffic_policy_value::auth::Metadata::new(context.metadata, plan.auth_matcher());
+    let auth = traffic_policy_value::auth::Metadata::for_plan(context.metadata, plan);
     let context = &ExecutionContext {
         metadata: auth.rules(),
         ..*context

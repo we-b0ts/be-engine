@@ -11,9 +11,8 @@ fn field_addition_and_json_replacement_preserve_project_time_settings() {
         "time":{"default_utc_offset":"+05:30"},
         "json":{"fields":{"/created":{"kind":"time","formats":["rfc3339"]}}}}));
     let mut current = original.clone();
-    let addition = policy(
-        json!({"format":"traffic-policy/v3","json":{"fields":{"/items":{"kind":"unordered"}}}}),
-    );
+    let addition =
+        policy(json!({"format":"traffic-policy/v3","json":{"fields":{"/items":{"kind":"exact"}}}}));
     merge(&mut current, &addition).unwrap();
     assert_eq!(current.time, original.time);
     let replacement = policy(json!({"format":"traffic-policy/v3","json":{"fields":{}}}));
@@ -70,7 +69,7 @@ fn formats_append_in_original_order_and_reapplication_is_a_noop() {
         ),
     ] {
         let mut current = policy(
-            json!({"format":"traffic-policy/v3","json":{"fields":{"/value":first,"/retained":{"kind":"unordered"}}}}),
+            json!({"format":"traffic-policy/v3","json":{"fields":{"/value":first,"/retained":{"kind":"exact"}}}}),
         );
         let proposed =
             policy(json!({"format":"traffic-policy/v3","json":{"fields":{"/value":addition}}}));

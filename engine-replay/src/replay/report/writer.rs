@@ -14,6 +14,7 @@ pub async fn clear_report_artifacts(report_path: Option<&Path>) -> Result<()> {
     for path in [
         report_path.to_path_buf(),
         dependency_evidence_path(report_path),
+        policy_inference_path(report_path),
     ] {
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {}
@@ -28,12 +29,45 @@ pub async fn clear_report_artifacts(report_path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+pub fn policy_inference_path(report: &Path) -> PathBuf {
+    let stem = report
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("replay-report");
+    report.with_file_name(format!("{stem}-policy-inference.json"))
+}
+
+pub fn policy_inference_preview_path(report: &Path) -> PathBuf {
+    report.with_file_name("policy-inference-at-first-failure.json")
+}
+
+pub async fn attach_policy_inference(
+    report_path: &Path,
+    report: &mut Value,
+    trace: &traffic_contract::compare::InferenceTrace,
+) -> Result<()> {
+    // An empty finalized Session trace is required to verify repaired findings.
+    if !trace.is_empty() || report.get("session_events").is_some_and(Value::is_object) {
+        let path = policy_inference_path(report_path);
+        write_report_value(&path, trace).await?;
+        report["policy_inference"] = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("policy inference file name is UTF-8")
+            .into();
+    }
+    Ok(())
+}
+
 pub async fn write_final_report_value(
     report_path: PathBuf,
     report: &Value,
     codecs: &traffic_protocol::report::CodecRegistry,
 ) -> Result<()> {
-    write_report_value(&report_path, report).await?;
+    if let Err(error) = write_report_value(&report_path, report).await {
+        let _ = clear_report_artifacts(Some(&report_path)).await;
+        return Err(error);
+    }
     let evidence = build_dependency_evidence(report, codecs);
     if let Err(error) = write_report_value(&dependency_evidence_path(&report_path), &evidence).await
     {

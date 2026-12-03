@@ -83,6 +83,7 @@ fn compact_response_releases_decoder_before_replay_and_falls_back_for_another_ow
                 input: RecordedInput::Emission {
                     after: ProtocolRef::connection("redis", Uuid::nil(), 1),
                     offset: Default::default(),
+                    allows_independent_reads: false,
                 },
                 response: Arc::new(TestResponse {
                     stored: true,

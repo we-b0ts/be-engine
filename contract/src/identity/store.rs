@@ -10,8 +10,10 @@ use sha2::{Digest, Sha256};
 const MAX_CASE_ENTITIES: usize = 4096;
 const MAX_RUN_ENTITIES: usize = 32768;
 const MAX_SESSION_ENTITIES: usize = 262_144;
+const MAX_CASE_POSITIONS: usize = 65_536;
+const MAX_RUN_POSITIONS: usize = 1_048_576;
 const SESSION_ENTITIES_PER_DEPENDENCY: usize = 8;
-const MAX_PROPOSAL_PAIRS: usize = 16384;
+const MAX_PROPOSAL_PAIRS: usize = 20_480;
 const MAX_PROPOSAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CASE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
@@ -43,6 +45,9 @@ pub struct IdentityPair {
     // These private keys are never authored or included in public reports.
     pub source: String,
     pub target: String,
+    /// Comparison-only pairs contain typed fingerprints and a logical position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
 }
 
 impl std::fmt::Debug for IdentityPair {
@@ -62,10 +67,33 @@ struct PreparedPair {
 
 impl PreparedPair {
     fn prepare(pair: IdentityPair) -> Result<Self> {
+        if let Some(position) = &pair.position {
+            let at_position = |scalar: &str| -> Result<Fingerprint> {
+                ensure!(
+                    [position.as_str(), scalar].into_iter().all(|digest| {
+                        digest.len() == 64
+                            && digest
+                                .bytes()
+                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    }),
+                    "invalid positional identity fingerprint"
+                );
+                let mut digest = Sha256::new();
+                digest.update(b"traffic.replay.positional-scalar.v1");
+                digest.update(position);
+                digest.update(scalar);
+                Ok(digest.finalize().into())
+            };
+            return Ok(Self {
+                source: at_position(&pair.source)?,
+                target: at_position(&pair.target)?,
+                pair,
+            });
+        }
         let mut representation = None;
         for encoded in [&pair.source, &pair.target] {
             ensure!(
-                encoded.len() <= 64 * 1024 * 6 + 2,
+                encoded.len() <= super::MAX_STRING_BYTES * 6 + 2,
                 "identity scalar exceeds its bounded representation"
             );
             let value: Value = serde_json::from_str(encoded)
@@ -94,6 +122,10 @@ impl PreparedPair {
             target: Sha256::digest(pair.target.as_bytes()).into(),
             pair,
         })
+    }
+
+    fn injective(&self) -> bool {
+        self.pair.position.is_none()
     }
 }
 
@@ -180,8 +212,19 @@ impl IdentityDecision {
 struct Bindings {
     forward: BTreeMap<Fingerprint, (Fingerprint, Box<str>)>,
     reverse: BTreeMap<Fingerprint, Fingerprint>,
+    positions: BTreeMap<Fingerprint, Fingerprint>,
     entities: usize,
     bytes: usize,
+}
+
+impl Bindings {
+    fn committed_target(&self, pair: &PreparedPair) -> Option<Fingerprint> {
+        if pair.injective() {
+            self.forward.get(&pair.source).map(|(target, _)| *target)
+        } else {
+            self.positions.get(&pair.source).copied()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -189,6 +232,7 @@ pub struct IdentityStore {
     scopes: BTreeMap<IdentityScope, Bindings>,
     session_limit: Option<usize>,
     entities: usize,
+    positions: usize,
     bytes: usize,
     revision: u64,
 }
@@ -216,7 +260,7 @@ impl std::fmt::Debug for IdentityStore {
 }
 
 impl IdentityStore {
-    /// Identifies the current committed correspondences in this store.
+    /// Identifies the current committed correspondences available for delivery.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -245,6 +289,7 @@ impl IdentityStore {
     pub fn begin_case(&mut self, case: &str) {
         if let Some(case) = self.scopes.remove(&IdentityScope::Case(case.into())) {
             self.entities -= case.entities;
+            self.positions -= case.positions.len();
             self.bytes -= case.bytes;
             self.advance_revision();
         }
@@ -254,7 +299,7 @@ impl IdentityStore {
     pub fn has_case(&self, case: &str) -> bool {
         self.scopes
             .get(&IdentityScope::Case(case.into()))
-            .is_some_and(|case| case.entities > 0)
+            .is_some_and(|case| case.entities > 0 || !case.positions.is_empty())
     }
 
     /// Validate committed correspondences plus a small proposal-local overlay.
@@ -263,11 +308,41 @@ impl IdentityStore {
         self.validate_with_preview(decision, None)
     }
 
+    /// A speculative request match may not assign an already exact value
+    /// to a new Source scalar at the same position.
+    pub fn validate_inferred_request(
+        &self,
+        decision: &IdentityDecision,
+        preview: Option<&IdentityPreview>,
+    ) -> Result<()> {
+        self.inferred_request_mapping_cost(decision, preview)
+            .map(|_| ())
+    }
+
+    /// Count only newly proposed, unequal correspondences. Exact anchors and
+    /// mappings proven by a previous exchange are free when ranking requests.
+    pub fn inferred_request_mapping_cost(
+        &self,
+        decision: &IdentityDecision,
+        preview: Option<&IdentityPreview>,
+    ) -> Result<usize> {
+        self.validate_proposal(decision, preview, true)
+    }
+
     pub fn validate_with_preview(
         &self,
         decision: &IdentityDecision,
         preview: Option<&IdentityPreview>,
     ) -> Result<()> {
+        self.validate_proposal(decision, preview, false).map(|_| ())
+    }
+
+    fn validate_proposal(
+        &self,
+        decision: &IdentityDecision,
+        preview: Option<&IdentityPreview>,
+        inferred_request: bool,
+    ) -> Result<usize> {
         ensure!(
             preview.is_none_or(|preview| preview.decision.scope == decision.scope),
             "identity proposals have different scopes"
@@ -290,33 +365,48 @@ impl IdentityStore {
         let mut forward = BTreeMap::new();
         let mut reverse = BTreeMap::new();
         let mut added = 0;
+        let mut added_positions = 0;
         let mut added_bytes = 0;
-        for pair in staged.chain(&decision.pairs) {
+        let mut new_mappings = 0;
+        let staged_count = preview.map_or(0, |p| p.decision.pairs.len());
+        for (index, pair) in staged.chain(&decision.pairs).enumerate() {
             let source = pair.source;
             let target = pair.target;
+            let committed = bindings.and_then(|scope| scope.committed_target(pair));
             ensure!(
-                bindings
-                    .and_then(|scope| scope.forward.get(&pair.source))
-                    .is_none_or(|(target, _)| target == &pair.target)
-                    && bindings
-                        .and_then(|scope| scope.reverse.get(&pair.target))
-                        .is_none_or(|source| source == &pair.source)
+                committed.is_none_or(|previous| previous == target)
                     && forward
                         .get(&source)
                         .is_none_or(|target| target == &pair.target)
-                    && reverse
-                        .get(&target)
-                        .is_none_or(|source| source == &pair.source),
+                    && (!pair.injective()
+                        || (bindings
+                            .and_then(|scope| scope.reverse.get(&target))
+                            .is_none_or(|previous| previous == &source)
+                            && reverse
+                                .get(&target)
+                                .is_none_or(|previous| previous == &source))),
                 "identity equality relationship changed"
             );
-            if bindings.is_none_or(|scope| !scope.forward.contains_key(&pair.source))
-                && !forward.contains_key(&source)
-            {
-                added += 1;
-                added_bytes += pair.pair.target.len();
+            let inferred = inferred_request && index >= staged_count && source != target;
+            if inferred && committed.is_none() && !pair.injective() {
+                ensure!(
+                    bindings.and_then(|b| b.positions.get(&target)) != Some(&target),
+                    "inferred request value belongs to an exact Source anchor"
+                );
+            }
+            if committed.is_none() && !forward.contains_key(&source) {
+                new_mappings += usize::from(inferred);
+                if pair.injective() {
+                    added += 1;
+                    added_bytes += pair.pair.target.len();
+                } else {
+                    added_positions += 1;
+                }
             }
             forward.insert(source, pair.target);
-            reverse.insert(target, pair.source);
+            if pair.injective() {
+                reverse.insert(target, source);
+            }
         }
         let scope_entities = bindings.map_or(0, |scope| scope.entities) + added;
         match &decision.scope {
@@ -330,6 +420,11 @@ impl IdentityStore {
                 );
             }
             IdentityScope::Case(_) => {
+                ensure!(
+                    bindings.map_or(0, |scope| scope.positions.len()) + added_positions
+                        <= MAX_CASE_POSITIONS,
+                    "positional identity count exceeds its case bound"
+                );
                 ensure!(
                     scope_entities <= MAX_CASE_ENTITIES,
                     "identity relationship exceeds 4096 entities per case"
@@ -352,7 +447,11 @@ impl IdentityStore {
             self.bytes + added_bytes <= MAX_RUN_BYTES,
             "identity relationship exceeds its replay byte bound"
         );
-        Ok(())
+        ensure!(
+            self.positions + added_positions <= MAX_RUN_POSITIONS,
+            "positional identity count exceeds its replay bound"
+        );
+        Ok(new_mappings)
     }
 
     /// Index only the candidate's staged relationships. Committed tokens are
@@ -388,9 +487,31 @@ impl IdentityStore {
         preview: Option<&IdentityPreview>,
     ) -> Result<bool> {
         let pair = PreparedPair::prepare(pair)?;
+        if !pair.injective() {
+            return Ok(self
+                .scopes
+                .get(scope)
+                .and_then(|bindings| bindings.committed_target(&pair))
+                .or_else(|| {
+                    let preview = preview.filter(|preview| &preview.decision.scope == scope)?;
+                    preview.target(&pair.source).map(|(target, _)| target)
+                })
+                == Some(pair.target));
+        }
         Ok(self
             .target(scope, &pair.source, preview)
             .is_some_and(|(target, _)| target == pair.target))
+    }
+
+    /// Read the complete Target representation of an already observed value.
+    pub fn observed_target<'a>(
+        &'a self,
+        scope: &IdentityScope,
+        source: &PreparedIdentityLookup,
+        preview: Option<&'a IdentityPreview>,
+    ) -> Option<&'a str> {
+        self.target(scope, &source.0, preview)
+            .map(|(_, encoded)| encoded)
     }
 
     /// Recheck a previously validated delivery proposal against committed Session
@@ -404,13 +525,17 @@ impl IdentityStore {
         }
         let bindings = self.scopes.get(&IdentityScope::Session);
         let mut new_entities = 0usize;
+        let mut new_positions = 0usize;
         let mut new_bytes = 0usize;
         for pair in &decision.pairs {
-            if let Some((target, _)) = bindings.and_then(|scope| scope.forward.get(&pair.source)) {
-                // The committed forward and reverse maps are always paired.
-                if *target != pair.target {
+            if let Some(target) = bindings.and_then(|scope| scope.committed_target(pair)) {
+                if target != pair.target {
                     return false;
                 }
+                continue;
+            }
+            if !pair.injective() {
+                new_positions += 1;
                 continue;
             }
             if bindings.is_some_and(|scope| scope.reverse.contains_key(&pair.target)) {
@@ -422,6 +547,7 @@ impl IdentityStore {
         }
         bindings.map_or(0, |scope| scope.entities) + new_entities <= limit
             && self.bytes.saturating_add(new_bytes) <= MAX_RUN_BYTES
+            && self.positions + new_positions <= MAX_RUN_POSITIONS
     }
 
     /// Check that a prefetched decision only repeats permanent Session pairs.
@@ -432,9 +558,7 @@ impl IdentityStore {
         }
         let bindings = self.scopes.get(&IdentityScope::Session);
         decision.pairs.iter().all(|pair| {
-            bindings
-                .and_then(|scope| scope.forward.get(&pair.source))
-                .is_some_and(|(target, _)| *target == pair.target)
+            bindings.and_then(|scope| scope.committed_target(pair)) == Some(pair.target)
         })
     }
 
@@ -446,15 +570,25 @@ impl IdentityStore {
         let previous_entities = self.entities;
         let bindings = self.scopes.entry(decision.scope).or_default();
         for pair in decision.pairs {
+            if !pair.injective() {
+                if bindings
+                    .positions
+                    .insert(pair.source, pair.target)
+                    .is_none()
+                {
+                    self.positions += 1;
+                }
+                continue;
+            }
             if bindings.forward.contains_key(&pair.source) {
                 continue;
             }
             bindings.bytes += pair.pair.target.len();
             self.bytes += pair.pair.target.len();
+            bindings.reverse.insert(pair.target, pair.source);
             bindings
                 .forward
                 .insert(pair.source, (pair.target, pair.pair.target.into()));
-            bindings.reverse.insert(pair.target, pair.source);
             bindings.entities += 1;
             self.entities += 1;
         }
@@ -572,6 +706,21 @@ impl CommittedSessionDelivery {
     }
 }
 
+/// A complete string key prepared without imposing a legacy identity format.
+pub struct PreparedIdentityLookup(Fingerprint);
+
+impl PreparedIdentityLookup {
+    pub fn string(source: &str) -> Result<Self> {
+        ensure!(
+            source.len() <= super::MAX_STRING_BYTES,
+            "identity scalar exceeds its bounded representation"
+        );
+        Ok(Self(
+            Sha256::digest(serde_json::to_string(source)?.as_bytes()).into(),
+        ))
+    }
+}
+
 /// A complete Source value and an opaque validation policy supplied by its owner.
 pub struct PreparedIdentityDelivery {
     source: String,
@@ -606,6 +755,7 @@ impl PreparedIdentityDelivery {
             value,
             PreparedPair {
                 pair: IdentityPair {
+                    position: None,
                     source: self.source.clone(),
                     target: token.to_owned(),
                 },

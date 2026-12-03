@@ -30,10 +30,18 @@ invocation tool.
 
 | Role | Owns | Reference |
 | --- | --- | --- |
-| `issue-analyst` | Read-only API grouping and ownership of the failed event or unassigned window sequences | [Issue Analyst](references/issue-analyst.md) |
+| `issue-analyst` | Read-only API grouping, event ownership, and review of newly inferred Replay strategies | [Issue Analyst](references/issue-analyst.md) |
 | `api-implementer` | Window sequence confirmations, Target repairs, rule proposals, and focused tests for assigned work | [Implementer](references/api-implementer.md) |
 | `code-integrator` | Merge accepted fixes, apply selected rule plans, and deliver the exact candidate | [Code integrator](references/code-integrator.md) |
 
 Use the exact recording, attempt, revision, and worktree supplied with the
 assignment. Preserve sealed recordings, private evidence, and
 engine-generated `progress.yaml`. [Source Session commands and receipt formats](references/session-regression.md)
+
+Replay infers time, authenticated values, and ID correspondences at aligned
+value positions. The coordinator dispatches the analyst to review new
+strategies at the first mismatch or after a full pass. Commit accepted
+strategies in `.traffic-e2e/policy-reviewed.yaml`. [Automatic comparison and review](references/rule-policy.md)
+
+For waits that affect observable I/O or a task with `timer_review`, use the
+[Target timers guide](references/target-timers.md).

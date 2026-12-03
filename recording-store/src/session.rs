@@ -20,13 +20,18 @@ use uuid::Uuid;
 
 use crate::{
     format::{INLINE_BYTES, PayloadRef},
-    source::{recording, segment_window::SegmentWindow},
+    source::{
+        recording::{self, ReadPurpose},
+        segment_window::SegmentWindow,
+    },
 };
 
 pub const FILE: &str = "events.tsv";
 
 mod request_lookup;
-pub use request_lookup::{PrimaryRequestLocation, PrimaryRoute, first_primary_request};
+pub use request_lookup::{
+    PrimaryRequestLocation, PrimaryRoute, first_primary_request, primary_completion_offsets,
+};
 mod window;
 pub use window::{PrimaryDispatchWindow, WindowFailureOwner, primary_dispatch_window};
 
@@ -224,13 +229,29 @@ impl ReplayEvent {
 pub struct ReplayEvents {
     input: BufReader<Box<dyn Read + Send>>,
     segments: SegmentWindow,
+    run_id: String,
     recording_id: Uuid,
+    source_python_hash_seed: Option<u32>,
     first_sequence: u64,
     line: Vec<u8>,
     row: usize,
     previous: (u64, u64),
     source_started: bool,
     finished: bool,
+}
+
+impl ReplayEvents {
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    pub fn recording_epoch(&self) -> Uuid {
+        self.recording_id
+    }
+
+    pub fn source_python_hash_seed(&self) -> Option<u32> {
+        self.source_python_hash_seed
+    }
 }
 
 /// Open the complete primary event stream without loading its payloads.
@@ -240,7 +261,7 @@ pub struct ReplayEvents {
 /// The sealed payload files must remain unchanged while the reader or any of
 /// its returned byte slices are live.
 pub unsafe fn read_for_replay(root: &Path) -> Result<ReplayEvents> {
-    open(root, |root| {
+    open(root, ReadPurpose::Replay, |root| {
         // SAFETY: the caller maintains the lifetime of the immutable segments.
         unsafe { SegmentWindow::new(root) }
     })
@@ -248,6 +269,7 @@ pub unsafe fn read_for_replay(root: &Path) -> Result<ReplayEvents> {
 
 fn open(
     root: &Path,
+    purpose: ReadPurpose,
     open_segments: impl FnOnce(std::path::PathBuf) -> SegmentWindow,
 ) -> Result<ReplayEvents> {
     let (root, manifest) = recording::manifest(root)?;
@@ -262,11 +284,13 @@ fn open(
             .any(|file| file.path == FILE && file.length > 0),
         "sealed recording has no session events"
     );
-    let input = crate::session_integrity::events(&root, &manifest)?;
+    let input = crate::session_integrity::events_with(&root, &manifest, purpose)?;
     Ok(ReplayEvents {
         input: BufReader::new(input),
-        segments: open_segments(root).with_seal(&manifest),
+        segments: open_segments(root).with_manifest(&manifest, purpose),
+        run_id: manifest.run_id,
         recording_id: manifest.run_epoch,
+        source_python_hash_seed: manifest.source_python_hash_seed,
         first_sequence: 0,
         line: Vec::new(),
         row: 0,
@@ -287,7 +311,7 @@ pub fn evidence_events_from(
     root: &Path,
     first_sequence: u64,
 ) -> Result<impl Iterator<Item = Result<RecordedEvent<SessionEvent>>> + use<>> {
-    let mut events = open(root, SegmentWindow::new_copying)?;
+    let mut events = open(root, ReadPurpose::Evidence, SegmentWindow::new_copying)?;
     events.first_sequence = first_sequence;
     Ok(events.map(|event| {
         let RecordedEvent {

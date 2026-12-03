@@ -70,6 +70,7 @@ fn token(request: &Value) -> String {
 }
 fn pair(source: &str, target: &str) -> IdentityPair {
     IdentityPair {
+        position: None,
         source: serde_json::to_string(source).unwrap(),
         target: serde_json::to_string(target).unwrap(),
     }

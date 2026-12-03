@@ -1,4 +1,5 @@
 //! Explicit typed projection with a complete per-message raw remainder.
+mod positions;
 mod scalar;
 mod schema;
 mod wire;
@@ -35,6 +36,7 @@ struct Message {
 }
 #[derive(Debug, Clone)]
 struct StoredField {
+    number: u32,
     raw: Vec<u8>,
     tag: Vec<u8>,
     length_padding: usize,
@@ -45,6 +47,7 @@ enum Content {
     Raw,
     Scalar {
         pointer: String,
+        repeated: bool,
         kind: ProtobufType,
         value: Value,
     },
@@ -52,7 +55,10 @@ enum Content {
         kind: ProtobufType,
         elements: Vec<PackedElement>,
     },
-    Message(Message),
+    Message {
+        message: Message,
+        occurrence: Option<usize>,
+    },
 }
 #[derive(Debug, Clone)]
 struct PackedElement {
@@ -180,6 +186,7 @@ fn decode_message(
     let mut stored = fields
         .iter()
         .map(|field| StoredField {
+            number: field.number,
             raw: field.raw.to_vec(),
             tag: field.tag.to_vec(),
             length_padding: field.length_padding,
@@ -226,7 +233,10 @@ fn decode_message(
                     .expect("message projections are objects");
                 nested.insert(number.to_string(), projection.remove(INTERNAL_KEY).unwrap());
                 merge_objects(&mut logical, std::mem::take(projection))?;
-                stored[index].content = Content::Message(message);
+                stored[index].content = Content::Message {
+                    message,
+                    occurrence: None,
+                };
             }
             continue;
         };
@@ -264,7 +274,10 @@ fn decode_message(
                     depth + 1,
                 )?;
                 values.push(projection);
-                stored[index].content = Content::Message(message);
+                stored[index].content = Content::Message {
+                    message,
+                    occurrence: spec.repeated.then_some(position),
+                };
             }
             if spec.repeated {
                 insert(&mut logical, relative, Value::Array(values))?;
@@ -308,6 +321,7 @@ fn decode_message(
                 }
                 stored[index].content = Content::Scalar {
                     pointer: pointer(&element_path),
+                    repeated: spec.repeated,
                     kind: spec.field_type,
                     value: value.clone(),
                 };
@@ -388,31 +402,44 @@ fn merge_objects(target: &mut Map<String, Value>, source: Map<String, Value>) ->
     Ok(())
 }
 
-pub(super) fn prepare_comparison(value: &mut Value, scope: &str, selected: &[String]) {
+pub(super) fn prepare_comparison(
+    value: &mut Value,
+    scope: &str,
+    selected: &[String],
+    all_typed: bool,
+) {
     match value {
         Value::Object(object) => {
             if let Some(metadata) = object.get_mut(INTERNAL_KEY) {
-                prepare_remainder(metadata, scope, selected);
+                prepare_remainder(metadata, scope, selected, all_typed);
             }
             for (key, value) in object
                 .iter_mut()
                 .filter(|(key, _)| key.as_str() != INTERNAL_KEY)
             {
-                prepare_comparison(value, &format!("{scope}/{}", escape(key)), selected);
+                prepare_comparison(
+                    value,
+                    &format!("{scope}/{}", escape(key)),
+                    selected,
+                    all_typed,
+                );
             }
         }
         Value::Array(values) => {
             for (index, value) in values.iter_mut().enumerate() {
-                prepare_comparison(value, &format!("{scope}/{index}"), selected);
+                prepare_comparison(value, &format!("{scope}/{index}"), selected, all_typed);
             }
         }
         _ => {}
     }
 }
 
-fn prepare_remainder(metadata: &mut Value, scope: &str, selected: &[String]) {
+fn prepare_remainder(metadata: &mut Value, scope: &str, selected: &[String], all_typed: bool) {
     if let Some(known) = metadata.get_mut("known").and_then(Value::as_object_mut) {
         known.retain(|path, value| {
+            if all_typed {
+                return false;
+            }
             let full_path = format!("{scope}{path}");
             if selected
                 .iter()
@@ -441,7 +468,7 @@ fn prepare_remainder(metadata: &mut Value, scope: &str, selected: &[String]) {
     }
     if let Some(nested) = metadata.get_mut("nested").and_then(Value::as_object_mut) {
         for metadata in nested.values_mut() {
-            prepare_remainder(metadata, scope, selected);
+            prepare_remainder(metadata, scope, selected, all_typed);
         }
     }
 }
@@ -457,6 +484,7 @@ impl Message {
                     pointer,
                     kind,
                     value,
+                    ..
                 } => {
                     let next = logical
                         .pointer(pointer)
@@ -487,7 +515,7 @@ impl Message {
                         None
                     }
                 }
-                Content::Message(message) => {
+                Content::Message { message, .. } => {
                     let (payload, edited) = message.encode(logical)?;
                     if edited {
                         Some(length_delimited(&payload))

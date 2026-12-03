@@ -182,11 +182,13 @@ standard observed-clock facts. `traffic-time` owns exact temporal arithmetic,
 textual grammar recognition and temporal declarations shared by those
 implementations and compatibility adapters.
 `traffic-policy-identity` owns registered identity representation validation,
-format comparison and entity key projection. The comparison host retains shared equality and injectivity
-through its value-correspondence service.
-`traffic-policy-unordered` owns multiset comparison, joined-string collection
-comparison and canonicalization, and speculative child pairing through
-transactional host checkpoints. `traffic-extensions` is the
+format comparison and entity key projection. The shared value comparator stages
+position-scoped scalar observations. Codec and protocol adapters supply the
+position, and the correspondence store validates complete candidate commits.
+`traffic-policy-value` compiles string identity patterns and projects their
+named captures through the same correspondence contract. Delivery applies
+those correspondences to the original string through the shared value path.
+`traffic-extensions` is the
 application extension catalog, with feature-selected installations in one file.
 Framework crates depend on the extension contracts and receive their execution
 owners through application composition.
@@ -635,9 +637,10 @@ artifact validation and pagination consume those capabilities. Registered
 native protocols supply their own summaries and participate in the same
 Source-only preparation and live Global publication path.
 
-Run tests and Clippy across the workspace so extracted library tests remain
-part of the ordinary verification path. Workspace member source files follow
-the same responsibility and 1000-line requirements as the root `src/`.
+Include workspace tests and Clippy in the checks before opening or updating a
+pull request so each extracted library is verified. Workspace member source
+files follow the same responsibility and 1000-line requirements as the root
+`src/`.
 
 ## Current Boundaries
 
@@ -1658,6 +1661,8 @@ the same responsibility and 1000-line requirements as the root `src/`.
   API grouping coverage and catalog publication, grouped dispatch, runtime
   reports, and candidate admission. `handoff/delegation` owns specialist
   task identities, runtime handle registration, and delivery binding.
+  `handoff/coordinator_status` projects worker actions and on-demand handoff
+  details for the coordinator.
   Round persistence owns the branch API backlog, per-recording assignments,
   and reservation of fixed Target worktree slots.
 - `bin/backend-rewrite-admin/` owns explicit administrator repair CLI bootstrap

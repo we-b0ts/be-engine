@@ -27,6 +27,7 @@ fn state(api_passed: u32, api_failed: u32, sequence: u64) -> ActiveRunState {
         finished_at: Some(Utc::now()),
         case_source: PathBuf::from("/cases"),
         source_revision: "source".to_string(),
+        source_python_hash_seed: None,
         case_inventory_id: "inventory".to_string(),
         replay_session: PathBuf::from("/session"),
         replay_report: PathBuf::from("/report"),

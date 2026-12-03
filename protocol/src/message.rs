@@ -12,6 +12,34 @@ pub struct ProjectedMessage {
     pub values: BTreeMap<String, ProjectedValue>,
 }
 
+impl ProjectedMessage {
+    pub fn exactly_matches(&self, other: &Self) -> bool {
+        self.structure == other.structure
+            && self.values.len() == other.values.len()
+            && self
+                .values
+                .iter()
+                .zip(&other.values)
+                .all(|((path, value), (other_path, other))| {
+                    path == other_path
+                        && value.scalar_encoding == other.scalar_encoding
+                        && value.bytes == other.bytes
+                })
+    }
+}
+
+/// The first cache key in a request and its protocol-defined namespace.
+pub struct CacheKeySlot {
+    pub location: String,
+    pub namespace: String,
+}
+
+/// A connection-independent read of a bounded set of keys in one namespace.
+pub struct ReplayReadKeys<'a> {
+    pub namespace: u64,
+    pub keys: &'a [Bytes],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarEncoding {
     Utf8,
@@ -77,6 +105,17 @@ pub trait ProtocolMessage: Send + Sync {
         false
     }
 
+    /// Identify the sealed prior operation that can cover a local driver control.
+    fn local_control_prelude(
+        &self,
+        _next_source: &traffic_model::recording::ProtocolRef,
+    ) -> Option<(
+        traffic_model::recording::ProtocolRef,
+        crate::connection::DriverPrelude,
+    )> {
+        None
+    }
+
     /// A protocol may provide an equivalent wire representation for exact matching.
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         None
@@ -88,17 +127,94 @@ pub trait ProtocolMessage: Send + Sync {
         false
     }
 
+    /// Only the protocol can prove a request reads these keys without
+    /// changing storage or connection state.
+    fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
+        None
+    }
+
+    /// An ordinary read eligible for matching across independent Source
+    /// connections. The host still proves request, reply and ordering constraints.
+    fn replay_is_concurrent_read(&self) -> bool {
+        self.replay_read_keys().is_some()
+    }
+
+    /// Cheap bound on the size retained by keeping this native message as a
+    /// completed read witness. Missing estimates keep the exchange in order.
+    fn replay_read_witness_bytes(&self) -> Option<usize> {
+        None
+    }
+
+    /// This provider's storage effects cannot change a different protocol's
+    /// keyed read. Its command and output still run at their original slots.
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.replay_read_keys().is_some()
+    }
+
+    /// Could an exact keyed reply pass this operation on the same protocol?
+    fn replay_can_pass_with_read(&self, keys: &ReplayReadKeys<'_>) -> bool {
+        self.replay_read_keys().is_some_and(|other| {
+            other.namespace != keys.namespace
+                || !keys.keys.iter().any(|key| other.keys.contains(key))
+        })
+    }
+
+    /// This operation only mutates the key exposed by `cache_key_slot`.
+    fn replay_writes_single_cache_key(&self) -> bool {
+        false
+    }
+
     /// A metadata probe may describe a template for a complete Source request.
     fn matches_statement_template(&self, _source: &dyn ProtocolMessage) -> bool {
         false
     }
 
     fn project(&self) -> Result<ProjectedMessage>;
+
+    /// Bound positions where the host may use shared document policies.
+    /// A protocol can keep keys, metadata and other operands byte-exact.
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        Ok(None)
+    }
+
+    fn cache_key_slot(&self) -> Result<Option<CacheKeySlot>> {
+        Ok(None)
+    }
+
+    /// Stable protocol positions for reviewing whole values across recordings.
+    fn review_positions(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
+    /// Stable carrier scope for relationships between equivalent positions.
+    fn position_kind(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
+    fn position_operation(&self) -> &str {
+        ""
+    }
+
+    fn position_context(&self, _projected: &ProjectedMessage) -> Result<String> {
+        Ok(String::new())
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>>;
     fn evidence(&self, query: &Value) -> Result<Value>;
 }
 
 pub trait MessageEncoder: ProtocolMessage {
+    /// This is a successful, complete read reply with no connection control.
+    fn replay_is_concurrent_read_result(&self) -> bool {
+        false
+    }
+
+    /// Whether exchanging these complete read results preserves the native
+    /// rows or values, response termination and connection-local state.
+    fn replay_equivalent_read_result(&self, _other: &dyn MessageEncoder) -> bool {
+        false
+    }
+
     fn stored(&self) -> Option<&dyn StoredMessage> {
         None
     }
@@ -129,6 +245,15 @@ pub trait MessageEncoder: ProtocolMessage {
 /// An immutable response whose native payload is read only at delivery.
 pub trait StoredMessage: Send + Sync {
     fn load(&self) -> Result<std::sync::Arc<dyn MessageEncoder>>;
+
+    /// Decode an optional read witness with a budget on cold Source reads,
+    /// including any out-of-line payloads referenced by the recording.
+    fn load_read_witness(
+        &self,
+        _budget: usize,
+    ) -> Result<Option<std::sync::Arc<dyn MessageEncoder>>> {
+        Ok(None)
+    }
 
     fn source_structure(&self) -> Option<&serde_json::Value> {
         None

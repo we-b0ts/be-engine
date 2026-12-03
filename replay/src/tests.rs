@@ -212,6 +212,35 @@ async fn session_driver_and_dependency_receipts_share_the_contiguous_frontier() 
     assert!(runtime.complete());
 }
 
+#[tokio::test(start_paused = true)]
+async fn fast_primary_dispatch_advances_without_spacing_between_ingress_events() {
+    use tokio::time::{Duration, Instant};
+    let primary = |sequence, offset_micros| SourceEvent {
+        offset_micros,
+        ..event(sequence, 0, EventKind::PrimaryRequest)
+    };
+    let runtime = SequenceRuntime::with_session_timing(
+        SequencePlan::compile([
+            primary(1, 0),
+            event(2, 0, EventKind::PrimaryResponseEnd),
+            primary(3, 3_000),
+            primary(4, 3_600_000_000),
+            primary(5, 3_600_000_000),
+            primary(6, 3_601_000_000),
+        ])
+        .unwrap(),
+        Some(Duration::ZERO),
+        [],
+    );
+    let start = Instant::now();
+    for sequence in 1..=6 {
+        assert_eq!(runtime.driver_due(sequence), None);
+        runtime.commit_driver(sequence).unwrap();
+    }
+    assert_eq!(Instant::now(), start);
+    assert!(runtime.complete());
+}
+
 #[tokio::test]
 async fn headers_and_body_started_before_one_source_flush_keep_separate_receipts() {
     let runtime = SequenceRuntime::new(

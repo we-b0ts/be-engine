@@ -18,4 +18,4 @@ traffic-value = { workspace = true }
 
 [dev-dependencies.traffic-extensions]
 workspace = true
-features = ["policy-identity", "policy-response-rewrite", "policy-time", "policy-unordered"]
+features = ["policy-identity", "policy-response-rewrite", "policy-time"]

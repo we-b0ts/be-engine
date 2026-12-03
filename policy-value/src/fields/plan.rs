@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use traffic_contract::{
     compare::{AnchorClocks, LogicalProjection},
-    rule::{FieldContract, IdentityFormat, TimestampFormat},
+    rule::{FieldContract, IdentityFormat},
 };
 use traffic_policy::PolicyRegistry;
 use traffic_value::Value as LogicalValue;
@@ -68,7 +68,7 @@ impl Selection {
         match self {
             Self::Comparison => true,
             Self::Delivery => !Self::protocol_owned(field),
-            Self::Identity => field.is_identity(),
+            Self::Identity => field.is_identity() && field.identity_patterns().is_empty(),
         }
     }
 
@@ -76,7 +76,7 @@ impl Selection {
         matches!(
             field,
             GlobalField::Url { .. } | GlobalField::Template { .. } | GlobalField::Jwt { .. }
-        )
+        ) || !field.identity_patterns().is_empty()
     }
 }
 
@@ -86,6 +86,7 @@ pub struct FieldPlan<'a> {
     pub time: &'a TimePolicy,
     policies: &'a PolicyRegistry,
     selectors: Option<&'a FieldSelectors>,
+    text_time_only: bool,
 }
 
 pub struct PreparedJsonFields {
@@ -105,11 +106,18 @@ impl<'a> FieldPlan<'a> {
             time,
             policies,
             selectors: None,
+            text_time_only: false,
         }
     }
 
     pub fn with_selectors(mut self, selectors: Option<&'a FieldSelectors>) -> Self {
         self.selectors = selectors;
+        self
+    }
+
+    /// Preserve legacy text-time behavior inside explicitly bound protocol documents.
+    pub fn with_text_time_inference(mut self, text_time_only: bool) -> Self {
+        self.text_time_only = text_time_only;
         self
     }
 
@@ -130,10 +138,14 @@ impl<'a> FieldPlan<'a> {
     }
 
     /// Ask installed implementations whether Source has an implicit scalar contract.
-    pub fn inferred_contract(&self, source: &Value) -> Result<Option<FieldContract>> {
+    pub fn inferred_contract(
+        &self,
+        source: &Value,
+        clocks: AnchorClocks,
+    ) -> Result<Option<FieldContract>> {
         let source = source.logical()?;
         self.policies
-            .infer(&source, &self.inference_facts()?)?
+            .infer(&source, &self.inference_facts(clocks)?)?
             .map(crate::inference::contract)
             .transpose()
     }
@@ -259,8 +271,9 @@ impl<'a> FieldPlan<'a> {
             .collect();
         let protocol_owned = native.iter().map(|field| field.pointer.as_str()).collect();
         let protocol_owned: BTreeSet<&str> = protocol_owned;
-        let comparison =
-            self.merge_inference(source, authored, |pointer| protocol_owned.contains(pointer))?;
+        let comparison = self.merge_inference(source, authored, clocks, |pointer| {
+            protocol_owned.contains(pointer)
+        })?;
         Ok(PreparedJsonFields {
             comparison,
             delivery_times,
@@ -275,7 +288,10 @@ impl<'a> FieldPlan<'a> {
         matches: impl Iterator<Item = (&'matches str, &'matches str)>,
     ) -> Result<Vec<(String, FieldContract)>> {
         let mut matches = matches
-            .filter(|(pattern, _)| self.fields[*pattern].is_identity())
+            .filter(|(pattern, _)| {
+                let field = &self.fields[*pattern];
+                field.is_identity() && field.identity_patterns().is_empty()
+            })
             .collect::<Vec<_>>();
         // Comparison fields are sorted by concrete pointer. Delivery retains
         // declaration order and numeric position within each wildcard array.
@@ -314,10 +330,19 @@ impl<'a> FieldPlan<'a> {
         Ok(fields)
     }
 
-    fn inference_facts(&self) -> Result<LogicalValue> {
-        Ok(serde_json::from_value(
-            serde_json::json!({"settings":{"time":self.time}}),
-        )?)
+    fn inference_facts(&self, clocks: AnchorClocks) -> Result<LogicalValue> {
+        let source_clock = if self.text_time_only {
+            None
+        } else {
+            clocks.observation().source
+        };
+        Ok(serde_json::from_value(serde_json::json!({
+            "settings":{"time":self.time},
+            "clocks":{"observation":{
+                "source":source_clock,
+                "source_epoch_nanos":source_clock.and_then(|clock| clock.timestamp_nanos_opt())
+            }}
+        }))?)
     }
 
     fn select_value_fields(
@@ -334,28 +359,44 @@ impl<'a> FieldPlan<'a> {
                 protocol_owned.insert(pointer.to_owned());
             },
         )?;
-        self.merge_inference(source, authored, |pointer| protocol_owned.contains(pointer))
+        self.merge_inference(source, authored, clocks, |pointer| {
+            protocol_owned.contains(pointer)
+        })
     }
 
     fn merge_inference(
         &self,
         source: &LogicalValue,
         authored: Vec<SelectedGlobalField>,
+        clocks: AnchorClocks,
         protocol_owned: impl Fn(&str) -> bool,
     ) -> Result<Vec<SelectedGlobalField>> {
         let mut selected = authored
             .into_iter()
             .map(|field| (field.pointer.clone(), field))
             .collect::<BTreeMap<_, _>>();
-        for inferred in crate::inference::fields(self.policies, source, &self.inference_facts()?)? {
+        let exact_subtrees = selected
+            .iter()
+            .filter(|(_, field)| matches!(self.fields[&field.pattern], GlobalField::Exact))
+            .map(|(pointer, _)| pointer.as_str())
+            .collect::<BTreeSet<_>>();
+        let inferred_fields = crate::inference::fields_excluding(
+            self.policies,
+            source,
+            &self.inference_facts(clocks)?,
+            |pointer| protocol_owned(pointer) || exact_subtrees.contains(pointer),
+        )?;
+        for inferred in inferred_fields {
             let pointer = inferred.pointer;
             let mut contract = inferred.contract;
-            if protocol_owned(&pointer) {
+            let textual_time =
+                matches!(&contract, FieldContract::Time { format, .. } if !format.is_epoch());
+            if self.text_time_only && !textual_time {
                 continue;
             }
             if let Some(authored) = selected.get(&pointer) {
-                let numeric_only = matches!(&self.fields[&authored.pattern], GlobalField::Time { formats } if formats.iter().all(|format| matches!(format.format, TimestampFormat::UnixSeconds | TimestampFormat::UnixMilliseconds | TimestampFormat::UnixMicroseconds)));
-                if !numeric_only {
+                let numeric_only = matches!(&self.fields[&authored.pattern], GlobalField::Time { formats } if formats.iter().all(|format| format.format.is_epoch()));
+                if !textual_time || !numeric_only {
                     continue;
                 }
             }
@@ -392,7 +433,13 @@ impl<'a> FieldPlan<'a> {
                 };
                 contract
             } else if Selection::protocol_owned(field) {
-                protocol_owned(pattern, pointer);
+                let patterns = field.identity_patterns();
+                if patterns.is_empty()
+                    || super::IdentityPattern::applies(patterns, value.text())
+                        .with_context(|| format!("global JSON field {pointer:?}"))?
+                {
+                    protocol_owned(pattern, pointer);
+                }
                 return Ok(());
             } else {
                 self.select_field(pattern, field, pointer, value, source_clock, &mut facts)?
@@ -493,11 +540,16 @@ impl<'a> FieldPlan<'a> {
 }
 
 trait FieldValue: SelectorValue {
+    fn text(&self) -> Option<&str>;
     fn logical(&self) -> Result<Cow<'_, LogicalValue>>;
     fn jwt_identity(&self) -> Option<FieldContract>;
 }
 
 impl FieldValue for Value {
+    fn text(&self) -> Option<&str> {
+        self.as_str()
+    }
+
     fn logical(&self) -> Result<Cow<'_, LogicalValue>> {
         Ok(Cow::Owned(LogicalValue::deserialize(self)?))
     }
@@ -517,6 +569,10 @@ impl FieldValue for Value {
 }
 
 impl FieldValue for LogicalValue {
+    fn text(&self) -> Option<&str> {
+        self.as_str()
+    }
+
     fn logical(&self) -> Result<Cow<'_, LogicalValue>> {
         Ok(Cow::Borrowed(self))
     }
@@ -558,7 +614,12 @@ mod tests {
         use traffic_contract::rule::DurationUnit;
 
         let fields = BTreeMap::from([
-            ("/items/*/id".into(), GlobalField::Unordered),
+            (
+                "/items/*/id".into(),
+                GlobalField::Duration {
+                    formats: vec![DurationUnit::Seconds],
+                },
+            ),
             (
                 "/items/*/timestamp".into(),
                 GlobalField::Duration {
@@ -570,8 +631,7 @@ mod tests {
         let registry = PolicyRegistry::default();
         let selectors = FieldSelectors::compile(&fields).unwrap();
         let plan = FieldPlan::new(&fields, &time, &registry).with_selectors(Some(&selectors));
-        let source =
-            serde_json::json!({"items":[{"id":[],"timestamp":[]},{"id":{},"timestamp":1}]});
+        let source = serde_json::json!({"items":[{"id":1,"timestamp":[]},{"id":{},"timestamp":1}]});
         let error = plan
             .selected_delivery_fields_with_clocks(&source, AnchorClocks::default())
             .unwrap_err();

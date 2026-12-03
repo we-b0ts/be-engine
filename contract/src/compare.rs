@@ -13,14 +13,18 @@ use crate::rule::{FieldContract, TimeAnchor};
 mod composition;
 pub mod diagnosis;
 pub mod identity;
+mod inference;
 mod logical;
 mod scope;
 pub use identity::key as identity_key;
+pub use inference::InferenceTrace;
 pub use logical::{LogicalProjection, compare_logical_all, compare_projected_logical_all};
 mod native;
 mod observations;
 mod pointers;
 mod policy;
+mod positional;
+pub use positional::array_permuted;
 mod walk;
 pub use ValueCopyProof as TimeCopyProof;
 pub use capabilities::{ExplicitRules, RegisteredRules, RuleMetadata, ValueCopyProof};
@@ -105,12 +109,48 @@ pub struct Comparison {
     pub nonce_relationships: NonceRelationships,
     #[serde(skip)]
     pub identities: identity::Bijection,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub positional_identities: crate::identity::PositionalIdentities,
+    #[serde(skip)]
+    pub inferences: InferenceTrace,
+    #[serde(skip)]
+    pub deferred_http_request_headers: Vec<String>,
 }
 
 impl Comparison {
     /// Tokens stay in private runtime/control data; diagnostics serialize only differences.
     pub fn identity_pairs(&self) -> Vec<crate::identity::IdentityPair> {
-        self.identities.pairs().collect()
+        self.identities
+            .pairs()
+            .chain(self.positional_identities.pairs())
+            .collect()
+    }
+
+    /// A synthesized dependency response's equal values are not Target
+    /// observations. Keep explicit relationships and actual replacements.
+    pub fn dependency_delivery_identity_pairs(&self) -> Vec<crate::identity::IdentityPair> {
+        self.identities
+            .pairs()
+            .chain(self.positional_identities.changed_pairs())
+            .collect()
+    }
+
+    pub fn scope_identity_positions(&mut self, segments: &[&str]) {
+        self.positional_identities.scope(segments);
+    }
+
+    pub fn observe_positional_bytes(&mut self, position: &str, source: &[u8], target: &[u8]) {
+        self.positional_identities
+            .observe_bytes(position, source, target);
+    }
+
+    pub fn scope_codec_positions(&mut self, document: &crate::codec::DecodedDocument) {
+        self.positional_identities
+            .scope_paths(&[document.codec_id()], |pointer| {
+                document.position_path(pointer)
+            });
+        self.inferences.codec_positions(document);
     }
 
     pub fn passed(&self) -> bool {
@@ -122,6 +162,7 @@ impl Comparison {
     pub fn prefetch_retained_bytes(&self) -> Option<usize> {
         if !self.passed()
             || !self.pre_matches.is_empty()
+            || !self.deferred_http_request_headers.is_empty()
             || !self.observations.is_empty()
             || !self.nonce_relationships.is_empty()
         {
@@ -130,6 +171,8 @@ impl Comparison {
         let mut bytes = self
             .identities
             .prefetch_retained_bytes()
+            .saturating_add(self.positional_identities.retained_bytes())
+            .saturating_add(self.inferences.retained_bytes())
             .saturating_add(self.pre_matches.capacity() * size_of::<crate::hypothesis::Candidate>())
             .saturating_add(self.differences.capacity() * size_of::<Difference>())
             .saturating_add(btree_retained_bytes::<String, ()>(self.evaluated.len()))
@@ -149,6 +192,11 @@ impl Comparison {
     }
 
     pub fn merge_and_validate(&mut self, other: Comparison) {
+        self.deferred_http_request_headers
+            .extend(other.deferred_http_request_headers);
+        self.inferences.merge(other.inferences);
+        self.positional_identities
+            .merge(other.positional_identities);
         self.pre_matches.extend(other.pre_matches);
         if let Err(reason) = self.identities.merge(other.identities) {
             self.differences.push(difference("", reason));
@@ -210,6 +258,8 @@ struct Decisions {
     time_validations: BTreeMap<String, usize>,
     nonces: NonceRelationships,
     identities: identity::Bijection,
+    positional_identities: crate::identity::PositionalIdentities,
+    inferences: InferenceTrace,
 }
 
 struct Comparator<'a> {
@@ -327,6 +377,29 @@ pub fn compare_all(
         time_copies,
         rule_metadata,
         None,
+        None,
+    )
+}
+
+pub(crate) fn compare_delivery_times(
+    source: &Value,
+    target: &Value,
+    fields: &[Field<'_>],
+    positions: &BTreeSet<String>,
+    clocks: AnchorClocks,
+    metadata: &dyn RuleMetadata,
+) -> Comparison {
+    compare_inputs(
+        source,
+        target,
+        fields,
+        &[],
+        &[],
+        clocks,
+        &[],
+        metadata,
+        None,
+        Some(positions),
     )
 }
 
@@ -341,14 +414,20 @@ fn compare_inputs(
     time_copies: &[&dyn ValueCopyProof],
     rule_metadata: &dyn RuleMetadata,
     logical_roots: Option<(&traffic_value::Value, &traffic_value::Value)>,
+    positions: Option<&BTreeSet<String>>,
 ) -> Comparison {
+    let source_node = Node {
+        projected: source,
+        logical: logical_roots.map(|(source, _)| source),
+    };
     let mut remaining = MAX_COMPARISONS;
     if std::ptr::eq(source, target)
         && fields.is_empty()
         && native.is_empty()
         && verified.is_empty()
         && time_copies.is_empty()
-        && within_comparison_budget(source, &mut remaining, 0)
+        && !rule_metadata.infers_positional_identities()
+        && within_comparison_budget(source_node, &mut remaining, 0)
     {
         return Comparison::default();
     }
@@ -376,12 +455,11 @@ fn compare_inputs(
         logical_roots,
     };
     let mut decisions = Decisions::default();
-    let result = comparator
-        .node(
-            Node {
-                projected: source,
-                logical: logical_roots.map(|(source, _)| source),
-            },
+    let compared = if let Some(positions) = positions {
+        comparator.selected_nodes(positions, &mut decisions)
+    } else {
+        comparator.node(
+            source_node,
             Node {
                 projected: target,
                 logical: logical_roots.map(|(_, target)| target),
@@ -390,31 +468,32 @@ fn compare_inputs(
             &mut decisions,
             0,
         )
-        .and_then(|()| {
-            if let Some(missing) = fields.iter().enumerate().find(|(index, field)| {
-                !decisions.selected.contains(index) && pointer_observed(source, field.pointer)
-            }) {
-                return Err(difference(
-                    missing.1.pointer,
-                    "selected field was not observed",
-                ));
-            }
-            if let Some((_, missing)) = native
-                .iter()
-                .map(|field| field.pointer)
-                .chain(verified.iter().map(|field| field.pointer))
-                .enumerate()
-                .find(|(index, pointer)| {
-                    !decisions.selected_native.contains(index) && pointer_observed(source, pointer)
-                })
-            {
-                return Err(difference(
-                    missing,
-                    "selected native field was not observed",
-                ));
-            }
-            Ok(())
-        });
+    };
+    let result = compared.and_then(|()| {
+        if let Some(missing) = fields.iter().enumerate().find(|(index, field)| {
+            !decisions.selected.contains(index) && pointer_observed(source, field.pointer)
+        }) {
+            return Err(difference(
+                missing.1.pointer,
+                "selected field was not observed",
+            ));
+        }
+        if let Some((_, missing)) = native
+            .iter()
+            .map(|field| field.pointer)
+            .chain(verified.iter().map(|field| field.pointer))
+            .enumerate()
+            .find(|(index, pointer)| {
+                !decisions.selected_native.contains(index) && pointer_observed(source, pointer)
+            })
+        {
+            return Err(difference(
+                missing,
+                "selected native field was not observed",
+            ));
+        }
+        Ok(())
+    });
     let mut policy_counts = decisions.counts;
     for (rule, count) in policy_counts.remove("time_validations").unwrap_or_default() {
         *decisions.time_validations.entry(rule).or_default() += count;
@@ -428,21 +507,27 @@ fn compare_inputs(
         policy_counts,
         nonce_relationships: decisions.nonces,
         identities: decisions.identities,
+        positional_identities: decisions.positional_identities,
+        inferences: decisions.inferences,
+        deferred_http_request_headers: Vec::new(),
     }
 }
 
-fn within_comparison_budget(value: &Value, remaining: &mut usize, depth: usize) -> bool {
+fn within_comparison_budget(node: Node<'_>, remaining: &mut usize, depth: usize) -> bool {
     if depth > MAX_DEPTH || *remaining == 0 {
         return false;
     }
     *remaining -= 1;
-    match value {
-        Value::Array(values) => values
-            .iter()
-            .all(|value| within_comparison_budget(value, remaining, depth + 1)),
-        Value::Object(fields) => fields
-            .values()
-            .all(|value| within_comparison_budget(value, remaining, depth + 1)),
+    if matches!(node.logical, Some(traffic_value::Value::Bytes(_))) {
+        return true;
+    }
+    match node.projected {
+        Value::Array(values) => values.iter().enumerate().all(|(index, value)| {
+            within_comparison_budget(node.array_child(value, index), remaining, depth + 1)
+        }),
+        Value::Object(fields) => fields.iter().all(|(key, value)| {
+            within_comparison_budget(node.object_child(value, key), remaining, depth + 1)
+        }),
         _ => true,
     }
 }
@@ -771,29 +856,8 @@ impl Comparator<'_> {
                 }
             }
         }
-        if self.logical_roots.is_some() {
-            let (source, target) = (source_node.logical, target_node.logical);
-            let scalar = |value: Option<&traffic_value::Value>| {
-                value.is_some_and(|value| {
-                    !matches!(
-                        value,
-                        traffic_value::Value::Array(_) | traffic_value::Value::Object(_)
-                    )
-                })
-            };
-            if scalar(source) || scalar(target) {
-                if source.is_some() && source == target {
-                    return Ok(());
-                }
-                if let (
-                    Some(traffic_value::Value::String(source)),
-                    Some(traffic_value::Value::String(target)),
-                ) = (source, target)
-                {
-                    return self.unselected_text(source, target, pointer, decisions);
-                }
-                return Err(difference(pointer, "unselected value or type changed"));
-            }
+        if let Some(result) = self.unselected_scalar(source_node, target_node, paths, decisions) {
+            return result;
         }
         match (source, target) {
             (Value::Object(source), Value::Object(target)) => {
@@ -836,6 +900,11 @@ impl Comparator<'_> {
                 if source.len() != target.len() {
                     return Err(difference(pointer, "array cardinality changed"));
                 }
+                if self.rule_metadata.infers_positional_identities()
+                    && positional::array_permuted(source, target)
+                {
+                    return Err(difference(pointer, "array element order changed"));
+                }
                 let shared_node =
                     std::ptr::eq(source, target) && source_node.shares_logical_with(target_node);
                 for (index, (source, target)) in source.iter().zip(target).enumerate() {
@@ -851,29 +920,8 @@ impl Comparator<'_> {
                 }
             }
             _ if source == target && same_type(source, target) => (),
-            (Value::String(source), Value::String(target)) => {
-                return self.unselected_text(source, target, pointer, decisions);
-            }
             _ => return Err(difference(pointer, "unselected value or type changed")),
         }
-        Ok(())
-    }
-
-    fn unselected_text(
-        &self,
-        source: &str,
-        target: &str,
-        pointer: &str,
-        decisions: &mut Decisions,
-    ) -> Result<(), Difference> {
-        let Some((rule_id, observed)) =
-            self.rule_metadata
-                .compare_unselected_text(source, target, self.clocks)
-        else {
-            return Err(difference(pointer, "unselected value or type changed"));
-        };
-        native::observe(rule_id, pointer, observed, decisions)?;
-        decisions.evaluated.insert(rule_id.into());
         Ok(())
     }
 }

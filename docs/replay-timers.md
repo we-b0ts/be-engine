@@ -7,7 +7,7 @@ both environments. Add the ordinary Cargo dependency:
 
 ```toml
 [dependencies]
-brz-replay = "0.1"
+brz-replay = "0.1.3"
 ```
 
 The build environment chooses behavior. Leave `BRZ_REPLAY_TIMER_SOCKET` unset
@@ -15,8 +15,88 @@ for normal development and production builds. Those binaries always use
 `tokio::time::sleep_until` with the original deadline. Setting the variable
 during a Replay build compiles in the timer protocol, using its value as the
 default socket address. For a Replay binary, a runtime value can override that
-address. The active Case controls planned waits and directs other waits to
-their original Tokio deadlines.
+address. Managed Session Replay enables the socket even when the project
+has no timer plan. The SDK registers the remaining duration for each wait.
+
+For Target API selection, cancellation and shared deadlines, see
+[Target timers](../plugins/ai-engine/skills/be-replay/references/target-timers.md).
+
+## Session clock
+
+In a fast Session, an inferred wait uses the Source events immediately before
+and after its SDK registration. Replay adds the remaining duration to both
+event times, then extends each end of the interval by 10 ms. When Replay
+advances normally, it wakes the Target at the predicted deadline, constrained
+to the interval. Dropping the wait cancels it. The report retains recent
+`optimistic_timer_wakes` with the registration sequence, duration, wake window
+and actual wake sequence.
+For the complete registration and wake timeline, enable
+`traffic_replay_runtime::replay::timers::optimistic=debug` in `RUST_LOG`
+for a diagnostic run.
+When Replay is waiting for a Target dependency request, an inferred timer can
+wake once the lower bound is reached. The clock starts from the current Source
+event and includes elapsed wall time while that request remains pending. The
+report records the elapsed part as `stalled_request_micros`. Replay verifies
+the actual Target request at the same sequence. A reviewed `not_before` boundary
+always requires the recorded event. Older SDKs supply a Tokio deadline for
+unplanned waits and can still reuse an existing recorded wake sequence.
+
+## Reuse decisions for one recording
+
+Managed Replay writes each newly observed timer decision to the private
+`replay-report-inferred-timers.jsonl` alongside the attempt report. After
+finalization it merges decisions from the verified prefix into
+`.traffic-e2e/local/timer-plans/<recording-id>/inferred.json`. A cancelled
+wait records the surrounding Source positions. Failed and uncommitted
+boundaries stay available as diagnostic evidence. A second run looks up the
+saved interval by site, stream and occurrence. For an older cached `wake_at`, the
+current registration supplies the interval and a verified wake upgrades the
+cache. Each new occurrence uses the Source clock. The recording epoch prevents
+reusing a plan if a different recording is installed under the same name.
+
+When the analyst finds an incorrect wake position, submit the observed row,
+its corrected sequence and a short explanation in the current policy review
+via `be-replay plan --findings`. The coordinator validates the evidence and
+writes `.traffic-e2e/local/timer-plans/<recording-id>/reviewed.yaml`.
+This recording-local change qualifies the next run directly. Commit Target
+code changes when adding instrumentation for a missing wait.
+A saved correction uses the recording seq and the SDK's consumed input count:
+
+```yaml
+version: 1
+learned:
+  - {site: cache.expiry, stream: worker, occurrence: 2, consumed_through: 0, wake_at: 308}
+  - site: cache.cleanup_after_request
+    stream: "255"
+    occurrence: 1
+    consumed_through: 0
+    cancelled: {after_seq: 309, before_seq: 312}
+```
+
+Each attempt saves its effective input as `replay-timer-plan.json` beside the
+report. Its `inferred` entries retain the observed `wake_at` and `wake_window`.
+Recording-specific corrections supply an exact sequence or cancellation boundary
+under `learned` and take precedence for that wait. Reusable timing adjustments
+are configured per site as described below.
+
+When the Target analyst establishes a repeatable timing difference, commit
+the correction to `.traffic-e2e/timer-policy.yaml`. A site can adjust the
+Source deadline with a signed millisecond offset. A request-scoped timer
+using the injected primary request sequence as its stream may also set a
+lower bound just after that request completes or is cancelled:
+
+```yaml
+version: 1
+sites:
+  cache.expiry:
+    offset_ms: 20
+  cache.cleanup_after_request:
+    not_before: primary_completion
+```
+
+Each recording supplies its own request boundaries. A recording-specific
+explicit checkpoint takes precedence. At the Source stop signal, business
+matching ends and the Target uses its shutdown lifecycle.
 
 For the managed Target container, build with its fixed in-container path:
 
@@ -64,6 +144,23 @@ cancellation, with offsets from Case activation. Losing the timer socket or the
 active Case invalidates the wait. A planned request stays gated if its wait was
 cancelled before completing.
 
+## Verify a cancelled Session wait
+
+Use `cancel_before_event` with the Source sequence of the completed primary
+response when a competing input cancelled the wait. Replay holds the registered
+wait until Target drops it. It delivers other Source events in order and
+checks the cancellation when committing the verified response. A wait that
+was never polled can be absent when the competing input wins first. Closing
+the scope or timing out while the wait is still registered fails the check.
+
+An optional recording-specific checkpoint can bind a periodic wait to the
+first request of its iteration. Business timer obligations apply before
+`stop`. Shutdown checkpoints from older plans do not extend business matching.
+
+Managed Session runs add `x-traffic-e2e-source-sequence` to
+each primary HTTP request. A Target timer site can use that header value as
+its stream identity and count wait occurrences from one within the request.
+
 ## Run Replay
 
 For a locally launched Target, use a dedicated socket in a private directory.
@@ -74,23 +171,27 @@ traffic-e2e replay --no-intercept --stream-timing fast \
   --timer-plan timers.json --timer-socket /tmp/replay-run/timers.sock CASE_DIR
 ```
 
-For managed fast Replay, set `TRAFFIC_E2E_REPLAY_TIMER_PLAN` to the plan path
-before starting the attempt and build the Replay Target with the socket
-variable above. The runner resolves relative paths against the
-Target root, includes the plan bytes in the Replay identity, and freezes the
-plan at launch. It mounts only the dedicated timer socket into the Target
-container and sets `BRZ_REPLAY_TIMER_SOCKET` there. Keep the same plan bytes
-available when verifying the attempt's identity.
+For a managed Session, save the plan in
+`.traffic-e2e/local/timer-plan-<recording-id>.json` under the Target root.
+`be-replay run` selects the active recording's plan. To supply a different
+file, set `TRAFFIC_E2E_REPLAY_TIMER_PLAN` to an absolute path or a path relative
+to the Target root. The runner freezes the selected bytes, records their SHA-256
+fingerprint and mounts the dedicated timer socket into the Target container
+as `BRZ_REPLAY_TIMER_SOCKET`. When a failed sequence has a reported engine
+gap, a change to the plan allows Replay to verify the gap on the same engine
+and Target code. The coordinator can start that retry before reviewing the
+older attempt's inferred strategies. If the retry fails later, its matched
+prefix verifies the earlier gap. Outstanding Target repairs still require
+their own delivery. A passing attempt also requires the same plan at delivery.
 
-Session Replay uses fast timing with zero recorded intervals. For a managed
-Session set the same plan environment variable and run `be-replay run`. Direct Session Replay uses `traffic-e2e replay --session-events` with
-`--timer-plan` and `--timer-socket`. A Session plan uses `cases.session` for
+Direct Session Replay uses `traffic-e2e replay --session-events` with
+`--timer-socket` and an optional `--timer-plan`. A Session plan uses `cases.session` for
 the scope. See [Source session regression](session-regression.md).
 
 Target passes the active Case ID, site, stream, occurrence and consumed ordinal
 to `brz_replay::tokio::time::sleep_until`. Keep one pinned Future per logical
-wait when using `tokio::select!`. A wait without a matching plan in the active
-Case uses its ordinary Tokio deadline.
+wait when using `tokio::select!`. Standalone Case workflows retain Tokio
+deadlines for waits outside their explicit plan.
 
 Strict Replay still requires every recorded APPEND, EXPIRE and GET to match.
 Combining writes, dropping a poll round or changing the order remains visible

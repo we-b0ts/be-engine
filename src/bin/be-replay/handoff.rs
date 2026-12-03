@@ -5,9 +5,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use traffic_e2e::{
-    E2eEventSessionResult,
+    E2eEventSessionResult, build_info,
     config::api_catalog::{self, ApiCatalog},
     event_work::{ApiConfirmation, ApiGrouping},
     session::{self, RecordedApi},
@@ -17,9 +17,11 @@ use uuid::Uuid;
 mod api_backlog;
 mod api_grouping;
 mod confirmation;
+mod coordinator_status;
 mod delegation;
 mod groups;
 mod lookahead;
+mod policy_findings;
 pub(crate) mod rule_plans;
 mod sequences;
 #[cfg(test)]
@@ -27,22 +29,19 @@ mod tests;
 
 pub(super) use api_backlog::ApiBacklog;
 pub(super) use api_grouping::CatalogUpdate;
-use confirmation::Confirmation;
+use confirmation::{Confirmation, FormatConclusion};
+pub(super) use coordinator_status::AssignmentDetail;
 pub(super) use delegation::{DispatchState, Registration, Task};
 use groups::{Fix, Gap, Groups, ImplementerUpdate, WorkItem};
 pub(super) use lookahead::WindowFinding;
 use lookahead::{Claim, Window, api_scope_path};
+use policy_findings::PolicyFindings;
+pub(crate) use policy_findings::{PolicyDisposition, PolicyFinding, PolicyOwner};
 use rule_plans::RulePlans;
 pub(super) use sequences::read_receipt;
 pub(crate) use sequences::read_sequence_file;
 
 const DEFAULT_IMPLEMENTERS: usize = 16;
-
-#[derive(Clone, Copy)]
-pub(super) enum AssignmentDetail {
-    Summary,
-    Full,
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,6 +56,10 @@ pub(super) struct Workflow {
     rule_plans: RulePlans,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_registration: Option<Registration>,
+    #[serde(skip_serializing_if = "PolicyFindings::is_empty")]
+    policy_findings: PolicyFindings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) timer_review: Option<crate::event_session::timer_review::Checkpoint>,
 }
 
 impl Default for Workflow {
@@ -70,6 +73,8 @@ impl Default for Workflow {
             candidate: None,
             rule_plans: RulePlans::default(),
             task_registration: None,
+            policy_findings: PolicyFindings::default(),
+            timer_review: None,
         }
     }
 }
@@ -78,6 +83,15 @@ impl Default for Workflow {
 struct Failure {
     attempt_id: Uuid,
     seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ownership_rejection: Option<OwnershipRejection>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct OwnershipRejection {
+    previous_owner: Ownership,
+    assignment_id: Uuid,
+    evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +130,8 @@ pub(super) struct Plan {
     pub apis: Option<Vec<ApiGrouping>>,
     pub ownership: Option<Ownership>,
     pub lookahead: Option<Vec<WindowFinding>>,
+    pub timer_review: Option<crate::event_session::timer_review::Submission>,
+    pub policy_review: Option<crate::event_session::policy_review::ReviewSubmission>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,9 +156,27 @@ pub(super) enum Receipt {
         workers: Vec<ImplementerUpdate>,
     },
     Claim(Claim),
-    Confirmed(Confirmation),
+    OwnershipRejected {
+        group: String,
+        assignment_id: Uuid,
+        attempt_id: Uuid,
+        seq: u64,
+        evidence: String,
+    },
+    Confirmed {
+        group: String,
+        assignment_id: Uuid,
+        sequences: BTreeSet<u64>,
+        format: FormatConclusion,
+    },
     Fixes {
         fixes: Vec<Fix>,
+    },
+    PolicyChecks {
+        group: String,
+        assignment_id: Uuid,
+        findings: BTreeSet<String>,
+        checks: Vec<String>,
     },
     Review {
         group: String,
@@ -179,7 +213,18 @@ impl Receipt {
 
 impl Workflow {
     pub fn task_action(&self, task: &Task) -> Value {
-        task.action(self.registration(task))
+        let mut action = task.action(self.registration(task));
+        if task.is_ownership()
+            && let Some(rejection) = self
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.ownership_rejection.as_ref())
+        {
+            let details = &mut action["details"]["task"];
+            details["previous_owner"] = serde_json::json!(rejection.previous_owner);
+            details["ownership_evidence"] = serde_json::json!(rejection.evidence);
+        }
+        action
     }
 
     pub fn require_task_delivery(&self, task: &Task, binding: &Registration) -> Result<()> {
@@ -219,9 +264,10 @@ impl Workflow {
         self.failure.as_ref().is_some_and(|failure| {
             failure.seq == seq
                 && attempt_uuid(attempt).ok() == Some(failure.attempt_id)
-                && self.window.as_ref().is_some_and(|window| {
-                    window.attempt_id == Some(failure.attempt_id) && window.coverage.is_some()
-                })
+                && self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.coverage.is_some())
         })
     }
 
@@ -237,8 +283,22 @@ impl Workflow {
             return Ok(());
         }
         self.rule_plans.retire_incompatible(target, base)?;
-        let window = session::dispatch_window(target, recording, seq, 0)?;
-        self.observe_window(base, attempt_uuid(attempt)?, seq, window)
+        let attempt_id = attempt_uuid(attempt)?;
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|window| window.coverage.is_some() && seq <= window.through_seq)
+        {
+            let owner = if self.failure_owner(seq).is_some() {
+                None
+            } else {
+                session::failed_event_owner(target, recording, seq)?
+            };
+            self.reuse_window(base, attempt_id, seq, owner)
+        } else {
+            let window = session::dispatch_window(target, recording, seq, 0)?;
+            self.observe_window(base, attempt_id, seq, window)
+        }
     }
 
     pub fn set_owner(&mut self, owner: Ownership, base: &str) -> Result<()> {
@@ -304,120 +364,18 @@ impl Workflow {
         }
     }
 
-    pub fn first_run_action(&self) -> Option<Value> {
-        let queued = self.groups.queued_api_groups();
-        (queued > 0).then(|| json!({
-            "kind":"implementation_required",
-            "summary":"Follow active implementers and report a finished delivery to free a slot for the remaining API groups.",
-            "details":{"role":"api-implementer", "queued_api_groups":queued}
-        }))
-    }
-
-    pub fn with_assignments(
-        &self,
-        mut action: Value,
-        detail: AssignmentDetail,
-        first_run: bool,
-    ) -> Value {
-        let pending_dispatch = self.groups.pending_dispatch();
-        let pending_worker_status = self.groups.pending_worker_status();
-        if action["details"]["reason"] == "engine_changed" && self.groups.needs_api_dispatch() {
-            action = self
-                .first_run_action()
-                .unwrap_or_else(|| self.implementation_action());
-        }
-        let needs_workers = match action["kind"].as_str() {
-            Some("advance_required") => first_run,
-            Some("implementation_required" | "wait_required") => true,
-            _ => false,
-        };
-        if needs_workers && pending_dispatch > 0 {
-            action = json!({
-                "kind":"dispatch_required",
-                "summary":"Start the unregistered implementers in parallel. Register each handle after the runtime returns it.",
-                "details":{"role":"api-implementer"}
-            });
-        } else if needs_workers && pending_worker_status > 0 {
-            action = json!({
-                "kind":"worker_status_required",
-                "summary":"Check the registered implementers in the agent runtime. Report the observed states.",
-                "details":{"role":"api-implementer"}
-            });
-        }
-        if pending_dispatch > 0 {
-            action["details"]["pending_dispatch"] = json!(pending_dispatch);
-        }
-        if pending_worker_status > 0 {
-            action["details"]["pending_worker_status"] = json!(pending_worker_status);
-        }
-        if let Some(progress) = self.read_window_progress() {
-            action["details"]["window"] = progress;
-        }
-        let integration = action["details"]["task"]["requirement"] == "integration_required";
-        if integration {
-            action["details"]["task"]["ready_fixes"] = json!(self.groups.ready_fixes().count());
-            let plan_count = self.rule_plans.pending().count();
-            if plan_count > 0 {
-                action["details"]["task"]["ready_rule_plans"] = json!(plan_count);
-            }
-        }
-        if pending_dispatch > 0
-            || pending_worker_status > 0
-            || integration
-            || action["kind"] == "implementation_required"
-        {
-            action["query"] = json!(["status", "--with-assignments"]);
-        }
-        if matches!(detail, AssignmentDetail::Full) {
-            if self.groups.has_active_assignments() {
-                action["details"]["assignments"] = self.groups.assignments();
-            }
-            if integration {
-                action["details"]["fixes"] = json!(
-                    self.groups
-                        .ready_fixes()
-                        .map(fix_summary)
-                        .collect::<Vec<_>>()
-                );
-                let plans = self.rule_plans.summaries();
-                if !plans.is_empty() {
-                    action["details"]["rule_plans"] = json!(plans);
-                }
-            }
-        }
-        action
-    }
-
-    pub fn implementation_action(&self) -> Value {
-        let (kind, summary) = if self.groups.has_active_assignments() {
-            (
-                "implementation_required",
-                "Follow the registered implementers and submit confirmations and completed repairs.",
-            )
-        } else {
-            (
-                "wait_required",
-                "Wait for an available implementer or an updated handoff.",
-            )
-        };
-        json!({
-            "kind":kind, "summary":summary,
-            "details":{"role":"api-implementer"}
-        })
-    }
-
     pub fn failure_owner(&self, seq: u64) -> Option<&Ownership> {
         self.owners.get(&seq.to_string())
     }
 
-    pub fn repair_action(&self, owner: &Ownership) -> Value {
-        if let Some(blocker) = self.coverage_blocker() {
-            return blocker;
-        }
-        let mut action = self.implementation_action();
-        action["details"]["group"] = json!(owner.group);
-        action["details"]["scope"] = json!(owner.scope);
-        action
+    pub fn ownership_task(&self, run_key: &str, attempt_id: &str, seq: u64) -> Task {
+        let rejected_assignment = self
+            .failure
+            .as_ref()
+            .filter(|failure| failure.seq == seq)
+            .and_then(|failure| failure.ownership_rejection.as_ref())
+            .map(|rejection| rejection.assignment_id);
+        Task::ownership(run_key, attempt_id, seq, rejected_assignment)
     }
 
     pub fn pending_api_work(&self) -> bool {
@@ -426,13 +384,16 @@ impl Workflow {
 
     pub fn has_lookahead_work(&self) -> bool {
         self.window.is_some()
-            || self.groups.has_lookahead_work()
+            || self
+                .groups
+                .has_lookahead_work(&self.policy_findings.pending_sequences())
             || self.rule_plans.pending().next().is_some()
     }
 
     pub fn retire_lookahead_work(&mut self) {
         self.window = None;
-        self.groups.retire_lookahead_work();
+        self.groups
+            .retire_lookahead_work(&self.policy_findings.pending_sequences());
         self.rule_plans.retire_pending();
     }
 
@@ -451,23 +412,32 @@ impl Workflow {
     }
 
     pub fn ready_integration(&self, owner: Option<&Ownership>) -> Option<usize> {
-        if owner.is_some() && !self.window_ready() {
-            return None;
-        }
         let ready = self.groups.ready_fixes().count() + self.rule_plans.pending().count();
-        (ready > 0).then_some(ready)
+        (ready > 0
+            && (owner.is_none() || self.window_ready())
+            && !self.policy_checks_pending()
+            && self
+                .policy_findings
+                .uncovered(self.groups.ready_fixes())
+                .is_none())
+        .then_some(ready)
     }
 
     pub fn candidate_commit(&self, attempt: &E2eEventSessionResult) -> Option<&str> {
+        if self.policy_repairs_pending() || self.policy_checks_pending() {
+            return None;
+        }
+        let commit = self.previous_candidate(attempt)?;
         if self
-            .window
+            .failure
             .as_ref()
-            .is_some_and(|window| window.attempt_id == attempt_uuid(attempt).ok())
+            .is_some_and(|failure| Some(failure.attempt_id) == attempt_uuid(attempt).ok())
+            && self.window.is_some()
             && (!self.window_ready() || self.window_changes_ready())
         {
             return None;
         }
-        self.previous_candidate(attempt)
+        Some(commit)
     }
 
     pub(super) fn previous_candidate(&self, attempt: &E2eEventSessionResult) -> Option<&str> {
@@ -539,12 +509,51 @@ impl Workflow {
                 self.claim(claim)?;
                 Ok(Vec::new())
             }
-            Receipt::Confirmed(confirmation) => {
-                self.confirm(confirmation)?;
+            Receipt::OwnershipRejected {
+                group,
+                assignment_id,
+                attempt_id,
+                seq: rejected_seq,
+                evidence,
+            } => {
+                ensure!(
+                    seq == Some(rejected_seq),
+                    "reject ownership of the current failed sequence"
+                );
+                self.reject_ownership(&group, assignment_id, attempt_id, rejected_seq, evidence)?;
+                Ok(Vec::new())
+            }
+            Receipt::Confirmed {
+                group,
+                assignment_id,
+                sequences,
+                format,
+            } => {
+                self.policy_findings.require_finding_delivery(&sequences)?;
+                self.confirm(Confirmation {
+                    group,
+                    assignment_id,
+                    sequences,
+                    format,
+                })?;
                 Ok(Vec::new())
             }
             Receipt::Fixes { fixes } => {
+                for fix in &fixes {
+                    if !self.groups.accepted(fix) {
+                        self.policy_findings.validate_fix(fix)?;
+                    }
+                }
                 self.groups.accept_fixes(root, fixes)?;
+                Ok(Vec::new())
+            }
+            Receipt::PolicyChecks {
+                group,
+                assignment_id,
+                findings,
+                checks,
+            } => {
+                self.complete_policy_checks(&group, assignment_id, findings, &checks, seq)?;
                 Ok(Vec::new())
             }
             Receipt::Review {
@@ -554,6 +563,7 @@ impl Workflow {
                 checks,
                 confirms_apis,
             } => {
+                self.policy_findings.require_finding_delivery(&sequences)?;
                 ensure!(
                     seq.is_none_or(|seq| !sequences.contains(&seq)),
                     "the current failed sequence requires a repair or an engine gap"
@@ -573,11 +583,18 @@ impl Workflow {
                 sequences,
                 evidence,
             } => {
+                self.policy_findings.require_finding_delivery(&sequences)?;
                 self.groups.accept_gap(Gap {
                     group,
                     assignment_id,
                     sequences,
                     evidence,
+                    attempt: attempt.map(Into::into),
+                    engine_revision: Some(
+                        attempt
+                            .and_then(|attempt| attempt.engine_revision.clone())
+                            .unwrap_or_else(|| build_info::ENGINE_FINGERPRINT.to_owned()),
+                    ),
                 })?;
                 Ok(Vec::new())
             }
@@ -677,6 +694,15 @@ impl Workflow {
             !ready.is_empty() || !candidate.included_rule_plans.is_empty(),
             "candidate must include an accepted delivery"
         );
+        if let Some(seq) = self.policy_findings.uncovered(ready.iter().copied()) {
+            anyhow::bail!(
+                "candidate must include the reviewed Target repair for Source sequence {seq}"
+            );
+        }
+        ensure!(
+            !self.policy_checks_pending(),
+            "complete the assigned policy_checks before publishing a candidate"
+        );
         if !candidate.included_rule_plans.is_empty() {
             let policy = self
                 .rule_plans
@@ -711,22 +737,10 @@ impl Workflow {
                 coverage.mark_applied(sequences);
             }
         }
+        self.policy_findings.register_candidate(&candidate.commit);
         self.candidate = Some(candidate);
         Ok(completed)
     }
-}
-
-fn fix_summary(fix: &Fix) -> Value {
-    if fix.sequences.len() <= 32 {
-        return json!(fix);
-    }
-    json!({
-        "group": fix.group,
-        "assignment_id": fix.assignment_id.simple().to_string(),
-        "commit": fix.commit,
-        "sequence_count": fix.sequences.len(),
-        "checks": fix.checks
-    })
 }
 
 fn attempt_uuid(attempt: &E2eEventSessionResult) -> Result<Uuid> {

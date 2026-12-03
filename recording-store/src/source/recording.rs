@@ -18,6 +18,14 @@ use traffic_model::recording::{
 use traffic_model::trace::{CaptureEvent, RecordedEvent};
 use uuid::Uuid;
 
+pub use super::segment_window::check_payload_sizes;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadPurpose {
+    Replay,
+    Evidence,
+}
+
 pub fn supported_recording_schema(schema: &str) -> bool {
     schema == COMPACT_RECORDING_SCHEMA
         || schema == SESSION_RECORDING_SCHEMA
@@ -83,6 +91,19 @@ pub fn has_separated_messages(path: &Path) -> Result<bool> {
 pub fn events(
     path: &Path,
 ) -> Result<impl Iterator<Item = Result<RecordedEvent<CaptureEvent>>> + Send + use<>> {
+    events_with(path, ReadPurpose::Evidence)
+}
+
+pub fn events_for_replay(
+    path: &Path,
+) -> Result<impl Iterator<Item = Result<RecordedEvent<CaptureEvent>>> + Send + use<>> {
+    events_with(path, ReadPurpose::Replay)
+}
+
+fn events_with(
+    path: &Path,
+    purpose: ReadPurpose,
+) -> Result<impl Iterator<Item = Result<RecordedEvent<CaptureEvent>>> + Send + use<>> {
     type Events = Box<dyn Iterator<Item = Result<RecordedEvent<CaptureEvent>>> + Send>;
     let (root, manifest) = manifest(path)?;
     if manifest
@@ -90,11 +111,14 @@ pub fn events(
         .iter()
         .any(|file| file.path == crate::session::FILE)
     {
-        let stream = crate::session_timeline::read(&root)?.filter_map(|row| match row {
-            Ok(crate::session_timeline::SessionTimelineEvent::Primary(_)) => None,
-            Ok(crate::session_timeline::SessionTimelineEvent::Dependency(event)) => Some(Ok(event)),
-            Err(error) => Some(Err(error)),
-        });
+        let stream =
+            crate::session_timeline::read_with(&root, purpose)?.filter_map(|row| match row {
+                Ok(crate::session_timeline::SessionTimelineEvent::Primary(_)) => None,
+                Ok(crate::session_timeline::SessionTimelineEvent::Dependency(event)) => {
+                    Some(Ok(event))
+                }
+                Err(error) => Some(Err(error)),
+            });
         return Ok(Box::new(stream) as Events);
     }
     let compact = manifest.schema == COMPACT_RECORDING_SCHEMA;
@@ -224,12 +248,20 @@ pub fn case_inputs(path: &Path) -> Result<(PathBuf, Vec<(Uuid, PathBuf)>)> {
 
 /// Authenticate the immutable run once at preparation, never in request matching.
 pub fn authenticate(path: &Path) -> Result<()> {
+    authenticate_files(path, ReadPurpose::Evidence)
+}
+
+pub(crate) fn authenticate_files(path: &Path, purpose: ReadPurpose) -> Result<()> {
     let (root, manifest) = manifest(path)?;
     let manifest_path = root.join(MANIFEST_FILE);
     let manifest_stamp = super::FileStamp::read_native(&manifest_path)?;
     let mut stamps = std::collections::BTreeMap::new();
     stamps.insert(PathBuf::from(MANIFEST_FILE), manifest_stamp.clone());
-    for file in &manifest.files {
+    let files = manifest
+        .files
+        .iter()
+        .filter(|file| purpose == ReadPurpose::Evidence || !file.path.starts_with("payload/"));
+    for file in files.clone() {
         let relative = Path::new(&file.path);
         ensure!(
             !relative.is_absolute()
@@ -245,7 +277,10 @@ pub fn authenticate(path: &Path) -> Result<()> {
     }
     let cache = super::store::cache_directory(&root);
     super::store::private_directory(&cache)?;
-    let authentication = cache.join("authenticated-recording-v3.json");
+    let authentication = cache.join(match purpose {
+        ReadPurpose::Evidence => "authenticated-recording-v3.json",
+        ReadPurpose::Replay => "authenticated-recording-metadata-v1.json",
+    });
     if super::store::read_json::<std::collections::BTreeMap<PathBuf, super::FileStamp>>(
         &authentication,
     )
@@ -254,7 +289,7 @@ pub fn authenticate(path: &Path) -> Result<()> {
         return Ok(());
     }
     let mut seen = BTreeSet::new();
-    for identity in manifest.files {
+    for identity in files {
         let relative = Path::new(&identity.path);
         ensure!(
             !relative.is_absolute()

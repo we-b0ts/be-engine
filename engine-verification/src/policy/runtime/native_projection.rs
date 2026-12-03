@@ -57,7 +57,7 @@ pub fn project_native(rules: &[CompiledNativeRule]) -> Result<NativeRuntimeProje
             n::NativeEffect::ResponseJwt(_)
             | n::NativeEffect::ResponseHeaderDate(_)
             | n::NativeEffect::ResponseBody(_) => response::project(&mut output, rule)?,
-            n::NativeEffect::ResponseGenerated(_) => (),
+            n::NativeEffect::ResponseGenerated(_) | n::NativeEffect::ResponseIdentity(_) => (),
             n::NativeEffect::InputJwt(effect) => input(&mut output, rule, effect)?,
             // The inbound runtime consumes this typed effect directly; no
             // legacy request-rule document represents custom signatures.

@@ -4,9 +4,12 @@ use anyhow::Result;
 use clap::Subcommand;
 use traffic_e2e::session;
 
+mod evidence;
+pub(super) mod policy_review;
 mod rule;
 mod status;
 mod target;
+pub(crate) mod timer_review;
 mod workflow;
 
 #[derive(Debug, Subcommand)]
@@ -34,7 +37,7 @@ pub(super) enum SourceCommand {
         /// Read one attempt by its UUID.
         #[arg(long)]
         attempt_id: Option<uuid::Uuid>,
-        /// Include scopes, sequences and API work in the current assignments.
+        /// Expand the worktree assignments, integration inputs and reported evidence.
         #[arg(long)]
         with_assignments: bool,
     },

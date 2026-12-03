@@ -23,6 +23,28 @@ use traffic_recording_store::{
 
 use super::{EventKind, Instant, SequenceRuntime, plan};
 
+mod http_headers;
+
+#[test]
+fn engine_failure_preserves_the_first_expected_event() -> Result<()> {
+    use super::{SequencePlan, Session, SourceEvent};
+
+    let runtime = SequenceRuntime::new(SequencePlan::compile([SourceEvent {
+        sequence: 9,
+        dependency_sequence: 0,
+        offset_micros: 1,
+        kind: EventKind::PrimaryResponseHeaders,
+    }])?);
+    let mut session = Session::new(runtime, Duration::from_secs(1));
+    session.fail_engine(Some(8), "cannot prepare response");
+    session.fail(None, None, "later transport error");
+    let report = serde_json::to_value(session.report())?;
+    assert_eq!(report["failure"]["expected"]["sequence"], 9);
+    assert_eq!(report["failure"]["origin"], "engine");
+    assert_eq!(report["failure"]["reason"], "cannot prepare response");
+    Ok(())
+}
+
 #[tokio::test]
 async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
     use super::{
@@ -59,15 +81,19 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
     )
     .await?;
     let timeline = SequenceRuntime::new(SequencePlan::compile(
-        [EventKind::PrimaryResponseEnd, EventKind::PrimaryResponseEnd]
-            .into_iter()
-            .enumerate()
-            .map(|(index, kind)| SourceEvent {
-                sequence: index as u64 + 1,
-                dependency_sequence: 0,
-                offset_micros: index as u64,
-                kind,
-            }),
+        [
+            EventKind::PrimaryResponseHeaders,
+            EventKind::PrimaryResponseEnd,
+            EventKind::PrimaryResponseEnd,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| SourceEvent {
+            sequence: index as u64 + 1,
+            dependency_sequence: 0,
+            offset_micros: index as u64,
+            kind,
+        }),
     )?);
     let contracts = {
         let mut state = runtime.state.lock().await;
@@ -77,6 +103,7 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
         state.native.contracts.clone()
     };
     let pair = |source: char, target: char| IdentityPair {
+        position: None,
         source: json!(format!("vnc-{}", source.to_string().repeat(24))).to_string(),
         target: json!(format!("vnc-{}", target.to_string().repeat(24))).to_string(),
     };
@@ -90,12 +117,35 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
                 "command": "session_commit",
                 "sequence": sequence,
                 "identity_pairs": pairs,
+                "deferred_response": sequence == 1,
             }))?;
             Ok::<_, anyhow::Error>(control(&request, state).await)
         }
     };
-    let accepted = commit(1, vec![pair('A', 'B'), pair('D', 'E')]).await?;
+    let preview = || {
+        let state = runtime.state.clone();
+        let report = root.join("replay.json");
+        async move {
+            let request = serde_json::from_value(json!({
+                "command": "session_policy_inference_preview",
+            }))?;
+            let (reply, stopping) =
+                crate::replay::control::handle_control_request(request, state, Some(report), None)
+                    .await;
+            assert!(!stopping);
+            Ok::<_, anyhow::Error>(reply)
+        }
+    };
+    assert_eq!(preview().await?["ok"], false);
+    let headers = commit(1, vec![]).await?;
+    assert_eq!(headers["ok"], true);
+    assert_eq!(headers["session_events"]["first_deferred_response"], 1);
+    assert_eq!(preview().await?["ok"], true);
+    let accepted = commit(2, vec![pair('A', 'B'), pair('D', 'E')]).await?;
     assert_eq!(accepted["ok"], true);
+    assert_eq!(accepted["session_events"]["first_deferred_response"], 1);
+    assert!(accepted["session_events"]["failure"].is_null());
+    assert_eq!(preview().await?["ok"], true);
     assert!(!accepted.to_string().contains("vnc-"));
     assert!(
         contracts
@@ -103,11 +153,12 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
             .is_err()
     );
 
-    let rejected = commit(2, vec![pair('G', 'H'), pair('A', 'C')]).await?;
+    let rejected = commit(3, vec![pair('G', 'H'), pair('A', 'C')]).await?;
     assert_eq!(rejected["ok"], false);
     assert_eq!(rejected["error"], "identity equality relationship changed");
     assert!(!rejected.to_string().contains("vnc-"));
-    assert_eq!(rejected["session_events"]["last_sequence"], 1);
+    assert_eq!(rejected["session_events"]["last_sequence"], 2);
+    assert_eq!(rejected["session_events"]["first_deferred_response"], 1);
     assert!(
         contracts
             .preview_identity_pairs("session", &[pair('G', 'I')], false)
@@ -242,20 +293,46 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     ledger
         .append_event(&mut files, &recorded(12, output_end(7)))
         .await?;
-    for (sequence, event) in [
-        (13, SessionEvent::Stop),
-        (
-            14,
-            SessionEvent::SourceExit {
-                status: Some(0),
-                forced_by_recorder: false,
-            },
-        ),
-    ] {
-        ledger
-            .append_session_event(&mut files, &recorded(sequence, event))
-            .await?;
-    }
+    ledger
+        .append_session_event(&mut files, &recorded(13, SessionEvent::Stop))
+        .await?;
+    ledger
+        .append_event(
+            &mut files,
+            &recorded(
+                14,
+                CaptureEvent::MessageStarted {
+                    dependency_sequence: 14,
+                },
+            ),
+        )
+        .await?;
+    ledger
+        .append_event(&mut files, &recorded(15, output_end(14)))
+        .await?;
+    ledger
+        .append_dependency(
+            &mut files,
+            dependency(14, "redis_pub_sub_push", &wire),
+            &owner,
+            RecordKind::Message,
+            &RowLayout::default(),
+            None,
+            stamp(16),
+        )
+        .await?;
+    ledger
+        .append_session_event(
+            &mut files,
+            &recorded(
+                17,
+                SessionEvent::SourceExit {
+                    status: Some(0),
+                    forced_by_recorder: false,
+                },
+            ),
+        )
+        .await?;
     // Dependency records can be enqueued in completion order across
     // connections. The earlier admission must still win over the push.
     ledger
@@ -266,11 +343,11 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
             RecordKind::Exchange,
             &RowLayout::default(),
             None,
-            stamp(15),
+            stamp(18),
         )
         .await?;
     ledger
-        .append_event(&mut files, &recorded(16, CaptureEvent::Sealed))
+        .append_event(&mut files, &recorded(19, CaptureEvent::Sealed))
         .await?;
     let mut identities = ledger.seal(&mut files).await?;
     identities.extend(traffic_recording_store::session_schedule::seal(root, Vec::new()).await?);
@@ -280,21 +357,22 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
         run_epoch: epoch,
         process_epochs: vec![epoch],
         capture_policy_identity: String::new(),
+        source_python_hash_seed: None,
         source_artifact: SourceArtifactIdentity::Unavailable {
             reason: "fixture".into(),
         },
         sealed: true,
         capture_complete: true,
         coverage: CaptureCoverage {
-            admitted: 2,
-            terminal: 2,
+            admitted: 3,
+            terminal: 3,
             ..Default::default()
         },
-        records: 2,
+        records: 3,
         unattributed_records: 0,
         semantic_inventory: SemanticInventory {
-            total_mandatory: 2,
-            by_owner_kind: [("startup".into(), 2)].into(),
+            total_mandatory: 3,
+            by_owner_kind: [("startup".into(), 3)].into(),
             ..Default::default()
         },
         inputs: Vec::new(),
@@ -309,7 +387,7 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     assert!(!root.join("dependency-locations.bin").exists());
     assert!(recording::event_index_for_replay(root)?.is_none());
 
-    let plan = plan(root, [2, 7].into(), Default::default())?;
+    let plan = plan(root, [2, 7, 14].into(), Default::default())?;
     assert_eq!(
         plan.events()
             .map(|row| (row.sequence, row.kind))
@@ -325,7 +403,7 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
             (11, EventKind::PrimaryCancel),
             (12, EventKind::ResponseEnd),
             (13, EventKind::SessionStop),
-            (14, EventKind::SessionSourceExit),
+            (17, EventKind::SessionSourceExit),
         ]
     );
     let path = recording::dependency_path(root);
@@ -351,7 +429,7 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
     let summary = traffic_recording_store::session_summary::read(root)?;
     let (mut rolling, first) =
-        super::streaming::Source::open(root, summary, 2, Default::default(), reader)?;
+        super::streaming::Source::open(root, summary, 3, Default::default(), reader)?;
     runtime.push_stream(vec![first], false)?;
     assert_eq!(runtime.buffered(), 1);
     assert_eq!(runtime.progress().total, None);
@@ -375,7 +453,9 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     runtime.commit_driver(11)?;
     assert_eq!(runtime.progress().last_sequence, Some(12));
     runtime.commit_driver(13)?;
-    runtime.commit_driver(14)?;
+    assert!(runtime.session_stopped());
+    assert!(!runtime.contains(14));
+    runtime.commit_driver(17)?;
     assert!(runtime.complete());
     Ok(())
 }

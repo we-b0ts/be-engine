@@ -16,9 +16,14 @@ use crate::{
 
 mod evidence;
 pub(crate) mod notification;
+mod publish_echo;
 mod recording;
+mod rpc_replay;
 mod server;
 mod subscription;
+
+pub use publish_echo::PublicationEchoes;
+pub use rpc_replay::RpcBindings;
 
 #[cfg(test)]
 mod tests;
@@ -126,6 +131,10 @@ impl NativeProtocol for Native {
             !crate::builtins::redis_is_unsupported(&command),
             "unsupported recorded Redis command mode"
         );
+        let mut response = ResponseMessage::decode(decoded.response.into())?;
+        if record.command == "PUBLISH" && response.published_to_subscribers() {
+            response.published_until = record.timestamp;
+        }
         Ok(Some(RecordedExchange {
             reference: ProtocolRef::connection("redis", record.connection_id, record.sequence),
             endpoint: Endpoint {
@@ -141,7 +150,7 @@ impl NativeProtocol for Native {
                 database: record.database,
                 username: record.username,
             })),
-            response: Arc::new(ResponseMessage::decode(decoded.response.into())?),
+            response: Arc::new(response),
         }))
     }
 

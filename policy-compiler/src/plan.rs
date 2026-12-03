@@ -12,6 +12,7 @@ pub enum RuleKind {
     Value,
     Identity,
     RedisSequence,
+    ResponseIdentity,
     ResponseJwt,
     ResponseHeaderDate,
     ResponseGenerated,

@@ -27,11 +27,17 @@ impl ScheduledEvent {
     }
 }
 
+pub(crate) struct RequestWindow {
+    pub(crate) end: usize,
+    pub(crate) refilling: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct StreamWindow {
     events: VecDeque<StreamEvent>,
     previous: Option<SourceEvent>,
     appended: Option<SourceEvent>,
+    stop_sequence: Option<u64>,
     total: Option<usize>,
     slots: HashMap<u64, StreamSlot>,
     output_starts: HashMap<u64, SourceEvent>,
@@ -41,7 +47,7 @@ pub(crate) struct StreamWindow {
 #[derive(Debug)]
 struct StreamSlot {
     status: SlotState,
-    recorded_terminal: bool,
+    terminal: Option<u64>,
     open_outputs: usize,
 }
 
@@ -83,7 +89,7 @@ impl StreamWindow {
                 dependency,
                 StreamSlot {
                     status: SlotState::Available,
-                    recorded_terminal: false,
+                    terminal: None,
                     open_outputs: 0,
                 },
             );
@@ -92,7 +98,7 @@ impl StreamWindow {
             let slot = self
                 .slots
                 .get_mut(&dependency)
-                .filter(|slot| !slot.recorded_terminal)
+                .filter(|slot| slot.terminal.is_none())
                 .ok_or_else(|| {
                     anyhow::anyhow!(
                         "Source response has no open request at sequence {}",
@@ -109,7 +115,7 @@ impl StreamWindow {
                     "Source dependency terminated with outstanding outputs"
                 );
                 self.open -= 1;
-                slot.recorded_terminal = true;
+                slot.terminal = Some(source.sequence);
             }
             slot.open_outputs = open_outputs;
             if source.kind.is_started() {
@@ -119,7 +125,16 @@ impl StreamWindow {
             }
         }
         self.appended = Some(source);
-        self.events.push_back(entry);
+        if self.stop_sequence.is_none() || source.kind == crate::EventKind::SessionSourceExit {
+            self.events.push_back(entry);
+        } else if source.kind.is_terminal()
+            && self.stop_sequence.is_some_and(|stop| dependency > stop)
+        {
+            self.slots.remove(&dependency);
+        }
+        if source.kind == crate::EventKind::SessionStop {
+            self.stop_sequence.get_or_insert(source.sequence);
+        }
         Ok(())
     }
 }
@@ -154,6 +169,39 @@ impl SequenceScheduler {
         result
     }
 
+    pub(crate) fn request_window_end(&self, head: u64, last_offset: u64) -> Option<RequestWindow> {
+        let events = &self.stream.as_ref()?.events;
+        let first = events.front()?.source;
+        if first.sequence != head || first.kind != crate::EventKind::Request {
+            return None;
+        }
+        let end = events.partition_point(|event| event.source.offset_micros <= last_offset);
+        Some(RequestWindow {
+            end: events[end - 1].source.sequence.try_into().ok()?,
+            refilling: end == events.len()
+                && self.total().is_none()
+                && end < crate::early_reply::MAX_EVENTS,
+        })
+    }
+
+    /// Another connection can overlap this request only until its recorded terminal.
+    pub(crate) fn concurrent_read_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+        let stream = self.stream.as_ref()?;
+        let time_limit = head
+            .offset_micros
+            .saturating_add(crate::early_reply::MAX_SOURCE_GAP_MICROS);
+        let mut window = self.request_window_end(head.sequence, time_limit)?;
+        if let Some(limit) = stream.events.get(crate::early_reply::MAX_EVENTS - 1) {
+            window.end = window.end.min(usize::try_from(limit.source.sequence).ok()?);
+            window.refilling = false;
+        }
+        if let Some(terminal) = stream.slots.get(&head.dependency_sequence)?.terminal {
+            window.end = window.end.min(usize::try_from(terminal).ok()?);
+            window.refilling = false;
+        }
+        Some(window)
+    }
+
     pub(crate) fn event_at(&self, cursor: usize) -> Option<ScheduledEvent> {
         if let Some(stream) = &self.stream {
             let event = stream.events.get(cursor.checked_sub(self.cursor)?)?;
@@ -167,16 +215,26 @@ impl SequenceScheduler {
         Some(ScheduledEvent {
             source: event.source,
             receipt_start: event.receipt_start,
-            receipt: event
-                .source
-                .kind
-                .is_started()
-                .then(|| self.plan.events[event.receipt_cursor].source),
+            receipt: if event.source.kind.is_started() {
+                // A matching receipt beyond Stop is absent from a Session plan.
+                self.plan
+                    .events
+                    .get(event.receipt_cursor)
+                    .map(|entry| entry.source)
+                    .filter(|receipt| {
+                        receipt.dependency_sequence == event.source.dependency_sequence
+                    })
+            } else {
+                None
+            },
         })
     }
 
     pub(crate) fn slot_status(&self, dependency: u64) -> Option<SlotState> {
         if let Some(stream) = &self.stream {
+            if stream.stop_sequence.is_some_and(|stop| dependency > stop) {
+                return None;
+            }
             return stream.slots.get(&dependency).map(|slot| slot.status);
         }
         self.plan
@@ -276,6 +334,50 @@ mod tests {
         assert!(runtime.complete());
         assert!(claim.complete());
         assert!(!runtime.contains(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_ends_business_acceptance_even_for_an_admitted_dependency() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), [5, 6]);
+        runtime.push_stream(
+            vec![
+                event(1, 1, EventKind::Request),
+                event(2, 0, EventKind::SessionStop),
+            ],
+            false,
+        )?;
+        let claim = runtime.admit(1)?;
+        runtime.commit_driver(2)?;
+        assert!(runtime.session_stopped());
+        assert!(claim.wait_ordered_delivery().await.is_err());
+        drop(claim);
+        assert!(!runtime.failed());
+        runtime.push_stream(
+            vec![
+                event(3, 3, EventKind::Message),
+                event(4, 1, EventKind::ResponseEnd),
+                event(5, 3, EventKind::ResponseEnd),
+                event(6, 0, EventKind::SessionSourceExit),
+            ],
+            true,
+        )?;
+        assert_eq!(runtime.progress().total, Some(3));
+        assert!(!runtime.event_is_gated(6));
+        runtime.commit_driver(6)?;
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_shutdown_tail_still_fails_schedule_validation() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(vec![event(1, 0, EventKind::SessionStop)], false)?;
+        runtime.commit_driver(1)?;
+        let error = runtime
+            .push_stream(vec![event(2, 2, EventKind::Request)], true)
+            .unwrap_err();
+        assert!(error.to_string().contains("missing a dependency terminal"));
         Ok(())
     }
 

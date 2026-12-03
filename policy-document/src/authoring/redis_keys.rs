@@ -100,10 +100,13 @@ impl<'de> Deserialize<'de> for Entry {
                 let identity = key_format
                     .map(serde_yaml::from_value::<GlobalField>)
                     .transpose()
-                    .context("standalone Redis key_format requires an identity format")?;
+                    .context("standalone Redis key_format requires identity or exact comparison")?;
                 ensure!(
-                    matches!(identity, None | Some(GlobalField::Identity { .. })),
-                    "standalone Redis key_format requires an identity format"
+                    matches!(
+                        identity,
+                        None | Some(GlobalField::Identity { .. } | GlobalField::Exact)
+                    ),
+                    "standalone Redis key_format requires identity or exact comparison"
                 );
                 (None, identity)
             };

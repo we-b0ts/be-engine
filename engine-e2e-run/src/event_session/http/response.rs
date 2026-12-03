@@ -11,12 +11,9 @@ use hyper::{HeaderMap, body::Incoming, header};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{
-    primary_protocol::assertion::{ResponseAssertionOptions, ResponseAssertionRuntime},
-    value_contract::identities::IdentityPair,
-};
+use crate::primary_protocol::assertion::{ResponseAssertionOptions, ResponseAssertionRuntime};
 
-use super::{Connection, Opened};
+use super::{Connection, Opened, ResponseValues};
 
 pub(super) type Headers = BTreeMap<String, Vec<String>>;
 
@@ -196,12 +193,11 @@ impl Response {
         Ok(())
     }
 
-    pub(super) fn verify_headers(&self, verification: Verification<'_>) -> Result<()> {
-        self.assert(verification, true)?;
-        Ok(())
+    pub(super) fn verify_headers(&self, verification: Verification<'_>) -> Result<Vec<String>> {
+        Ok(self.assert(verification, true)?.deferred_header_differences)
     }
 
-    pub(super) fn verify(mut self, verification: Verification<'_>) -> Result<Vec<IdentityPair>> {
+    pub(super) fn verify(mut self, verification: Verification<'_>) -> Result<ResponseValues> {
         if !self.streaming {
             let source_headers: Headers = serde_json::from_value(self.expected["headers"].clone())?;
             self.source_body = decoded_body(&self.source_body, &source_headers, self.limit)?;
@@ -213,11 +209,7 @@ impl Response {
         self.assert(verification, false)
     }
 
-    fn assert(
-        &self,
-        verification: Verification<'_>,
-        headers_only: bool,
-    ) -> Result<Vec<IdentityPair>> {
+    fn assert(&self, verification: Verification<'_>, headers_only: bool) -> Result<ResponseValues> {
         let Verification {
             id,
             request,
@@ -265,7 +257,12 @@ impl Response {
             proof.passed,
             "Target primary HTTP response differs ({differences} differences)"
         );
-        Ok(proof.identity_pairs)
+        Ok(ResponseValues {
+            identities: proof.identity_pairs,
+            inferences: proof.inferences,
+            deferred_optional_differences: proof.deferred_optional_differences,
+            deferred_header_differences: proof.deferred_header_differences,
+        })
     }
 }
 

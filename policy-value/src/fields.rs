@@ -8,9 +8,11 @@ use traffic_contract::rule::{
     TimestampFormat,
 };
 use traffic_policy::PolicyRegistry;
+mod identity_pattern;
 mod plan;
 mod prepared;
 mod selectors;
+pub use identity_pattern::IdentityPattern;
 pub use plan::{FieldPlan, FieldSelectors, PreparedJsonFields, pointer_pattern};
 mod template;
 pub use template::GlobalTemplateFormat;
@@ -71,12 +73,23 @@ impl ScalarFormat for GlobalField {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GlobalField {
+    Exact,
     Policy(traffic_policy::PolicyDefinition),
     Time {
         formats: Vec<GlobalTimeFormat>,
     },
     Identity {
+        #[serde(
+            default = "default_identity_formats",
+            skip_serializing_if = "is_default_identity_formats"
+        )]
         formats: Vec<GlobalIdentityFormat>,
+        #[serde(
+            default,
+            deserialize_with = "identity_pattern::deserialize_patterns",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        patterns: Vec<IdentityPattern>,
     },
     Duration {
         formats: Vec<traffic_contract::rule::DurationUnit>,
@@ -102,6 +115,26 @@ fn default_signature() -> String {
 }
 fn is_default_signature(name: &str) -> bool {
     name == "default"
+}
+
+fn default_identity_formats() -> Vec<GlobalIdentityFormat> {
+    [IdentityFormat::String, IdentityFormat::Decimal]
+        .into_iter()
+        .map(|format| GlobalIdentityFormat {
+            prefix: String::new(),
+            format,
+        })
+        .collect()
+}
+
+fn is_default_identity_formats(formats: &[GlobalIdentityFormat]) -> bool {
+    matches!(
+        formats,
+        [
+            GlobalIdentityFormat { prefix: a, format: IdentityFormat::String },
+            GlobalIdentityFormat { prefix: b, format: IdentityFormat::Decimal }
+        ] if a.is_empty() && b.is_empty()
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,8 +269,17 @@ impl GlobalField {
     pub fn is_identity(&self) -> bool {
         matches!(self, Self::Identity { .. } | Self::Jwt { .. })
     }
+
+    pub fn identity_patterns(&self) -> &[IdentityPattern] {
+        match self {
+            Self::Identity { patterns, .. } => patterns,
+            _ => &[],
+        }
+    }
+
     pub fn validate_with_registry(&self, policies: &PolicyRegistry) -> Result<()> {
         match self {
+            Self::Exact => {}
             Self::Policy(definition) => {
                 policies.prepare_definition(definition)?;
             }
@@ -271,7 +313,15 @@ impl GlobalField {
                     policies.prepare_definition(&definition)?;
                 }
             }
-            Self::Identity { formats } => {
+            Self::Identity { formats, patterns } => {
+                ensure!(patterns.len() <= 16, "identity accepts at most 16 patterns");
+                if !patterns.is_empty() {
+                    ensure!(
+                        is_default_identity_formats(formats),
+                        "identity patterns cannot be combined with legacy formats"
+                    );
+                    return Ok(());
+                }
                 ensure!(
                     !formats.is_empty() && formats.len() <= 16,
                     "identity requires 1..16 formats"
@@ -338,7 +388,9 @@ impl GlobalField {
                 policies.prepare_definition(&definition)?;
             }
             Self::Unordered => {
-                policies.prepare("unordered", &traffic_value::Value::Null)?;
+                anyhow::bail!(
+                    "unordered value policies were retired; preserve Source order in Target with brz-collections"
+                );
             }
         }
         Ok(())

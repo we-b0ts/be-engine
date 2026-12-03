@@ -120,7 +120,7 @@ pub fn decode_inferred(
     if !scalar.is_literal_text()
         || plan
             .field_plan()
-            .inferred_contract(&scalar.logical)?
+            .inferred_contract(&scalar.logical, clocks)?
             .is_none()
         || plan
             .field_plan()

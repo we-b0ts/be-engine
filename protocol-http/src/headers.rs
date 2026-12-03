@@ -55,6 +55,38 @@ pub fn normalized(headers: &HeaderSnapshot) -> HeaderSnapshot {
     normalized
 }
 
+fn deferred_request_header(name: &str) -> bool {
+    !TRANSPORT_HEADERS.contains(&name)
+        && !crate::message::is_request_integrity_header(name)
+        && name != "expect"
+        && !name.starts_with("sec-websocket-")
+}
+
+/// Keep the complete request structure except ordinary header occurrences.
+pub fn request_structure_without_deferred_headers(
+    structure: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    structure.get("method")?.as_str()?;
+    structure.get("uri")?.as_object()?;
+    let headers = structure.get("headers")?.as_object()?;
+    let mut structure = structure.clone();
+    let protected = headers
+        .iter()
+        .filter(|(name, _)| !deferred_request_header(name))
+        .map(|(name, count)| (name.clone(), count.clone()))
+        .collect();
+    structure["headers"] = serde_json::Value::Object(protected);
+    Some(structure)
+}
+
+/// Map a physical header occurrence to its normalized finding name.
+pub fn deferred_request_header_name(location: &str) -> Option<String> {
+    let (name, occurrence) = location.strip_prefix("/headers/")?.split_once('/')?;
+    occurrence.parse::<usize>().ok()?;
+    let name = name.replace("~0", "~");
+    deferred_request_header(&name).then_some(name)
+}
+
 pub fn exact_contract_match(expected: &HeaderSnapshot, actual: &HeaderSnapshot) -> bool {
     let filter = |headers: &HeaderSnapshot| {
         normalized(headers)

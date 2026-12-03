@@ -249,6 +249,7 @@ fn an_unrecognized_identity_delivery_never_rewrites_a_previously_renamed_value()
                 .preview_identity_pairs(
                     "case",
                     &[crate::value_contract::identities::IdentityPair {
+                        position: None,
                         source: serde_json::json!("external-id").to_string(),
                         target: serde_json::json!("changed-id").to_string(),
                     }],

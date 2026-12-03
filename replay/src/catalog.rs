@@ -74,7 +74,24 @@ impl SequencePlan {
                 .all(|pair| pair[0].offset_micros <= pair[1].offset_micros),
             "session Source event offsets are not monotonic"
         );
-        Self::compile(events)
+        let mut plan = Self::compile(events)?;
+        let plan_mut = Arc::get_mut(&mut plan).expect("new Session plan is exclusively owned");
+        if let Some(stop) = plan_mut
+            .events
+            .iter()
+            .position(|e| e.source.kind == EventKind::SessionStop)
+        {
+            let stop_seq = plan_mut.events[stop].source.sequence;
+            let mut events = std::mem::take(&mut plan_mut.events).into_vec();
+            // Validate the whole sealed trace above. Keep the observed process exit
+            // for cleanup; the business acceptance interval ends at the stop signal.
+            events.retain(|e| {
+                e.source.sequence <= stop_seq || e.source.kind == EventKind::SessionSourceExit
+            });
+            plan_mut.events = events.into_boxed_slice();
+            plan_mut.slots.retain(|sequence, _| *sequence < stop_seq);
+        }
+        Ok(plan)
     }
 }
 

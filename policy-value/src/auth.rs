@@ -5,59 +5,21 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use traffic_contract::compare::{AnchorClocks, LeafObservations, RuleMetadata};
+use traffic_contract::compare::{AnchorClocks, LeafObservations};
 use traffic_jwt::{
     contract,
+    nonce::DynamicClaim,
     verification::{PreparedKey, Token},
 };
 
 mod paths;
 mod url;
+pub use crate::metadata::Metadata;
+pub use url::decode_uri_component;
+pub use url::presigned_url_candidate;
 
 pub const RULE_ID: &str = "builtin.auth";
-
-pub struct Metadata<'a> {
-    base: &'a dyn RuleMetadata,
-    matcher: Option<Matcher>,
-}
-
-impl<'a> Metadata<'a> {
-    pub fn new(base: &'a dyn RuleMetadata, matcher: Option<Matcher>) -> Self {
-        Self { base, matcher }
-    }
-
-    pub fn rules(&self) -> &dyn RuleMetadata {
-        if self.matcher.is_some() {
-            self
-        } else {
-            self.base
-        }
-    }
-}
-
-impl RuleMetadata for Metadata<'_> {
-    fn policies(&self) -> &traffic_policy::PolicyRegistry {
-        self.base.policies()
-    }
-    fn permits_scalar_composition(&self, rule: &str) -> bool {
-        self.base.permits_scalar_composition(rule)
-    }
-    fn accepts_exact_time(&self, rule: &str) -> bool {
-        self.base.accepts_exact_time(rule)
-    }
-
-    fn compare_unselected_text(
-        &self,
-        source: &str,
-        target: &str,
-        clocks: AnchorClocks,
-    ) -> Option<(&'static str, LeafObservations)> {
-        self.matcher
-            .as_ref()?
-            .compare(source, target, Carrier::Value, clocks)
-            .map(|observed| (RULE_ID, observed))
-    }
-}
+pub const SIGV4_RULE_ID: &str = "http.sigv4";
 
 #[derive(Clone, Copy)]
 pub enum Carrier {
@@ -92,6 +54,7 @@ struct VerifiedToken {
     header: serde_json::Value,
     stable_claims: serde_json::Value,
     time_claims: serde_json::Value,
+    token_id: Option<serde_json::Value>,
 }
 
 impl Matcher {
@@ -114,13 +77,11 @@ impl Matcher {
 
     pub fn may_recognize_value(&self, source: &str) -> bool {
         self.jwt.is_some() && jwt_candidate(authorization(source).1)
-            || source.len() <= 16_384
-                && (source.starts_with('/') || source.starts_with("http"))
-                && if self.jwt.is_some() {
-                    source.contains('?')
-                } else {
-                    source.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256")
-                }
+            || url::signed_query_candidate(source, self.jwt.is_some())
+    }
+
+    pub fn requires_authentication(&self, value: &str) -> bool {
+        authentication_candidate(value, Some(self))
     }
 
     pub fn compare(
@@ -130,12 +91,24 @@ impl Matcher {
         carrier: Carrier,
         clocks: AnchorClocks,
     ) -> Option<LeafObservations> {
+        self.compare_with_rule(source, target, carrier, clocks)
+            .map(|(_, observations)| observations)
+    }
+
+    pub fn compare_with_rule(
+        &self,
+        source: &str,
+        target: &str,
+        carrier: Carrier,
+        clocks: AnchorClocks,
+    ) -> Option<(&'static str, LeafObservations)> {
         match carrier {
             Carrier::Authorization => {
                 let (a, source) = authorization(source);
                 let (b, target) = authorization(target);
                 (a.eq_ignore_ascii_case(b)).then_some(())?;
                 self.jwt(source, target, clocks)
+                    .map(|result| (RULE_ID, result))
             }
             Carrier::QueryParameter => {
                 const ENCODED_LIMIT: usize = 3 * 64 * 1024;
@@ -144,7 +117,7 @@ impl Matcher {
                 }
                 let source = url::decoded_parameter(source)?;
                 let target = url::decoded_parameter(target)?;
-                self.compare(&source, &target, Carrier::Value, clocks)
+                self.compare_with_rule(&source, &target, Carrier::Value, clocks)
             }
             Carrier::Value => {
                 if self.jwt.is_some() {
@@ -152,14 +125,12 @@ impl Matcher {
                     if jwt_candidate(token) {
                         let (target_scheme, target) = authorization(target);
                         (scheme.eq_ignore_ascii_case(target_scheme)).then_some(())?;
-                        return self.jwt(token, target, clocks);
+                        return self
+                            .jwt(token, target, clocks)
+                            .map(|result| (RULE_ID, result));
                     }
                 }
-                if source.len() > 16_384 || !(source.starts_with('/') || source.starts_with("http"))
-                {
-                    return None;
-                }
-                if self.jwt.is_none() && !source.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256") {
+                if !url::signed_query_candidate(source, self.jwt.is_some()) {
                     return None;
                 }
                 url::compare(self, source, target, clocks)
@@ -191,15 +162,41 @@ impl Matcher {
             contract::NumericDateMode::Format,
         )
         .ok()?;
-        Some(LeafObservations {
+        let mut observations = LeafObservations {
             time_validations: dates.time_validations,
             identities: vec![traffic_contract::identity::IdentityPair {
+                position: None,
                 source: serde_json::to_string(source).expect("string serialization"),
                 target: serde_json::to_string(target).expect("string serialization"),
             }],
             ..Default::default()
-        })
+        };
+        match (&a.token_id, &b.token_id) {
+            (Some(source), Some(target)) => {
+                observations
+                    .identities
+                    .push(traffic_contract::identity::IdentityPair {
+                        position: None,
+                        source: source.to_string(),
+                        target: target.to_string(),
+                    });
+            }
+            (None, None) => {}
+            _ => return None,
+        }
+        Some(observations)
     }
+}
+
+pub(crate) fn authentication_candidate(value: &str, matcher: Option<&Matcher>) -> bool {
+    let (scheme, token) = authorization(value);
+    !scheme.is_empty()
+        || value.starts_with("AWS4-HMAC-SHA256 ")
+        || token.starts_with("eyJ") && token.splitn(3, '.').count() == 3
+        || matcher.map_or_else(
+            || url::signed_query_candidate(value, false),
+            |matcher| matcher.may_recognize_value(value),
+        )
 }
 
 impl Keyring {
@@ -239,11 +236,23 @@ impl Keyring {
             .into_iter()
             .filter_map(|name| claims.remove(name).map(|value| (name.to_owned(), value)))
             .collect();
+        // JWT ID has protocol-defined identity semantics. Keep application
+        // claims and unrecognized ID formats in the strict claim comparison.
+        let token_id = if claims
+            .get("jti")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| DynamicClaim::Legacy("/jti".into()).accepts(id))
+        {
+            claims.remove("jti")
+        } else {
+            None
+        };
         Some(Arc::new(VerifiedToken {
             profile,
             header: token.header,
             stable_claims: token.claims,
             time_claims: serde_json::Value::Object(time_claims),
+            token_id,
         }))
     }
 }

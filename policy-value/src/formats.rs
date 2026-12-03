@@ -2,6 +2,7 @@
 use crate::fields::{GLOBAL_JSON_ID, GlobalField, GlobalUrlFormat, MatchedFormatField};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use traffic_contract::compare::{LeafContext, LeafObservations, VerifiedField};
+pub mod identity_pattern;
 pub mod jwt;
 pub mod template;
 pub mod url;
@@ -61,7 +62,8 @@ where
         if matches!(declaration, GlobalField::Url { .. }) {
             require_url_scalar(source, &field.pointer)?;
         }
-        clock_independent &= matches!(declaration, GlobalField::Template { .. });
+        clock_independent &= matches!(declaration, GlobalField::Template { .. })
+            || !declaration.identity_patterns().is_empty();
         let pattern = field.pattern.clone();
         captured_bytes += pattern.capacity() + std::mem::size_of::<Owner>();
         let owner = owner.clone();
@@ -70,6 +72,9 @@ where
             match &plan.fields()[&pattern] {
                 GlobalField::Template { formats } => {
                     template::compare(context, formats, plan.policies())
+                }
+                GlobalField::Identity { patterns, .. } => {
+                    identity_pattern::compare(context, patterns)
                 }
                 GlobalField::Jwt { signature } => jwt::compare(context, plan, signature),
                 GlobalField::Url { formats } => compare_url(context, plan, formats),
@@ -92,6 +97,24 @@ pub fn checks<'a>(
     let mut checks: Vec<(String, Check<'a>)> = Vec::new();
     let mut clock_independent = true;
     for (pattern, field) in plan.fields() {
+        if !field.identity_patterns().is_empty() {
+            for pointer in plan.select_paths(pattern, source)? {
+                let applies = crate::fields::IdentityPattern::applies(
+                    field.identity_patterns(),
+                    source.pointer(&pointer).and_then(serde_json::Value::as_str),
+                )?;
+                if !applies {
+                    continue;
+                }
+                checks.push((
+                    pointer,
+                    Box::new(move |context| {
+                        identity_pattern::compare(context, field.identity_patterns())
+                    }),
+                ));
+            }
+            continue;
+        }
         if let GlobalField::Template { formats } = field {
             for pointer in plan.select_paths(pattern, source)? {
                 checks.push((
@@ -255,6 +278,12 @@ pub trait FormatHost: Send + Sync {
     fn signing_key(&self, signature: &str) -> Result<(traffic_jwt::Algorithm, &[u8])>;
     fn auth_matcher(&self) -> Option<crate::auth::Matcher> {
         None
+    }
+    fn uses_opaque_response_values(&self) -> bool {
+        false
+    }
+    fn infers_positional_identities(&self) -> bool {
+        false
     }
     fn compare_document(
         &self,

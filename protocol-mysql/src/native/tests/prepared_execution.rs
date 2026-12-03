@@ -27,6 +27,7 @@ impl RequestHost for Host {
         &'a self,
         template: &'a dyn ProtocolMessage,
         session: &'a RequestSession,
+        _wire_bytes: usize,
     ) -> NativeFuture<'a, Option<Arc<dyn MessageEncoder>>> {
         Box::pin(async move {
             Ok(self.inventory.statement_metadata(
@@ -40,6 +41,7 @@ impl RequestHost for Host {
                     kind: traffic_replay::EventKind::Request,
                     offset_micros: 0,
                 },
+                &mut None,
             ))
         })
     }

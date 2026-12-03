@@ -5,6 +5,7 @@ use redis_protocol::resp2::types::BytesFrame as Frame;
 pub struct ResponseMessage {
     frame: Frame,
     original: Bytes,
+    pub(crate) published_until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl ResponseMessage {
@@ -18,11 +19,35 @@ impl ResponseMessage {
         Ok(Self {
             frame,
             original: bytes,
+            published_until: None,
         })
+    }
+
+    pub(crate) fn published_to_subscribers(&self) -> bool {
+        matches!(self.frame, Frame::Integer(count) if count > 0)
     }
 }
 
 impl ProtocolMessage for ResponseMessage {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn replay_read_witness_bytes(&self) -> Option<usize> {
+        // Array frame storage also fits a linear bound on the RESP wire bytes.
+        Some(
+            std::mem::size_of::<Self>()
+                + self
+                    .original
+                    .len()
+                    .saturating_mul(std::mem::size_of::<Frame>()),
+        )
+    }
+
+    fn position_kind(&self) -> &'static str {
+        "redis.response"
+    }
+
     fn project(&self) -> Result<ProjectedMessage> {
         let mut values = BTreeMap::new();
         let structure = project(&self.frame, "", &mut values);
@@ -48,6 +73,28 @@ impl ProtocolMessage for ResponseMessage {
 }
 
 impl MessageEncoder for ResponseMessage {
+    fn replay_is_concurrent_read_result(&self) -> bool {
+        fn successful(frame: &Frame) -> bool {
+            match frame {
+                Frame::Error(_) => false,
+                Frame::Array(parts) => parts.iter().all(successful),
+                _ => true,
+            }
+        }
+        self.published_until.is_none() && successful(&self.frame)
+    }
+
+    fn replay_equivalent_read_result(&self, other: &dyn MessageEncoder) -> bool {
+        other
+            .as_any()
+            .and_then(|other| other.downcast_ref::<Self>())
+            .is_some_and(|other| {
+                self.replay_is_concurrent_read_result()
+                    && other.replay_is_concurrent_read_result()
+                    && self.original == other.original
+            })
+    }
+
     fn encode(&self, values: &BTreeMap<String, Bytes>) -> Result<Bytes> {
         let source = self.project()?;
         ensure!(
@@ -130,4 +177,23 @@ fn encode(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_successful_identical_resp_results_are_interchangeable() {
+        let decode =
+            |bytes: &'static [u8]| ResponseMessage::decode(Bytes::from_static(bytes)).unwrap();
+        let value = decode(b"$1\r\na\r\n");
+        assert!(value.replay_equivalent_read_result(&decode(b"$1\r\na\r\n")));
+        assert!(!value.replay_equivalent_read_result(&decode(b"+a\r\n")));
+        assert!(!value.replay_equivalent_read_result(&decode(b"$1\r\nb\r\n")));
+        for bytes in [b"-ERR failed\r\n".as_slice(), b"*1\r\n-ERR failed\r\n"] {
+            let failed = decode(bytes);
+            assert!(!failed.replay_equivalent_read_result(&failed));
+        }
+    }
 }

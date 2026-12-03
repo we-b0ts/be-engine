@@ -37,11 +37,47 @@ fn an_unconfirmed_or_expired_worker_requires_a_runtime_check() {
 }
 
 #[test]
+fn a_gap_only_group_becomes_actionable_again_for_policy_api_or_other_sequence_work() {
+    let mut groups = Groups::default();
+    let no_findings = BTreeSet::new();
+    groups.enqueue("tasks", item("job:refresh", &[7]), "base");
+    groups.reserve(1, None, || Ok(0)).unwrap();
+    let lease = groups.work["tasks"].assignment.as_ref().unwrap().id;
+    start_worker(&mut groups, "tasks", lease);
+    groups
+        .accept_gap(Gap {
+            group: "tasks".into(),
+            assignment_id: lease,
+            sequences: [7].into(),
+            evidence: "Missing protocol reply".into(),
+            engine_revision: None,
+            attempt: None,
+        })
+        .unwrap();
+    assert_eq!(groups.worker_action_counts(&no_findings), (0, 0));
+    assert_eq!(groups.worker_action_counts(&[7].into()), (0, 1));
+    groups.clear_worker_handles();
+    assert_eq!(groups.worker_action_counts(&no_findings), (0, 0));
+    groups.enqueue("tasks", item("job:refresh", &[8]), "base");
+    assert_eq!(groups.worker_action_counts(&no_findings), (1, 0));
+    groups.consume_lookahead("tasks", &[8].into());
+    let mut api = item("api:/tasks", &[7]);
+    api.apis.push(ApiConfirmation {
+        api: "GET /tasks".into(),
+        implemented: false,
+        case_pattern: Some("/tasks".into()),
+        group: Some("tasks".into()),
+    });
+    groups.enqueue("tasks", api, "base");
+    assert_eq!(groups.worker_action_counts(&no_findings), (1, 0));
+}
+
+#[test]
 fn a_new_api_refreshes_the_base_of_an_unstarted_group() {
     let mut groups = Groups::default();
     groups.enqueue("things", item("job:refresh", &[5]), "before-catalog");
     groups.reserve(1, None, || Ok(4)).unwrap();
-    let prior = groups.assignments();
+    let prior = groups.assignments(&BTreeSet::new());
     let api = RecordedApi {
         api: "POST /things".into(),
         method: "POST".into(),
@@ -59,7 +95,7 @@ fn a_new_api_refreshes_the_base_of_an_unstarted_group() {
     }]);
     groups.refresh_api_work(&[api], &backlog, "after-catalog");
 
-    let current = groups.assignments();
+    let current = groups.assignments(&BTreeSet::new());
     assert_eq!(current[0]["name"], prior[0]["name"]);
     assert_eq!(current[0]["base_commit"], "after-catalog");
     assert_ne!(current[0]["assignment_id"], prior[0]["assignment_id"]);
@@ -79,7 +115,7 @@ fn overlapping_windows_keep_one_assignment_and_can_reopen_a_failed_sequence() {
         .reserve(1, None, || panic!("only one slot is available"))
         .unwrap();
 
-    let assigned = groups.assignments();
+    let assigned = groups.assignments(&BTreeSet::new());
     assert_eq!(assigned[0]["name"], "api-implementer-4");
     assert_eq!(assigned[0]["base_commit"], "base");
     assert_eq!(assigned[0]["assignment_id"], lease.simple().to_string());
@@ -110,7 +146,7 @@ fn overlapping_windows_keep_one_assignment_and_can_reopen_a_failed_sequence() {
         )
         .unwrap();
     groups.reserve(1, None, || Ok(5)).unwrap();
-    assert_eq!(groups.assignments()[0]["group"], "workers");
+    assert_eq!(groups.assignments(&BTreeSet::new())[0]["group"], "workers");
 }
 
 #[test]
@@ -138,7 +174,7 @@ fn unchanged_lookahead_cannot_discharge_api_implementation() {
             None,
         )
         .unwrap();
-    let assigned = groups.assignments();
+    let assigned = groups.assignments(&BTreeSet::new());
     assert_eq!(assigned[0]["items"][0]["sequences"], json!([11]));
     assert_eq!(assigned[0]["items"].as_array().unwrap().len(), 1);
     assert!(groups.has_pending_api_work());
@@ -174,6 +210,8 @@ fn released_assignment_ids_cannot_claim_new_group_work() {
                 assignment_id: lease,
                 sequences: [13].into(),
                 evidence: "stale".to_owned(),
+                engine_revision: None,
+                attempt: None,
             })
             .is_err()
     );
@@ -199,9 +237,10 @@ fn passing_replay_retires_window_work_but_keeps_required_apis() {
         .unwrap();
     let lease = groups.work["things"].assignment.as_ref().unwrap().id;
 
-    assert!(groups.has_lookahead_work());
-    groups.retire_lookahead_work();
-    assert!(!groups.has_lookahead_work());
+    let retained = BTreeSet::new();
+    assert!(groups.has_lookahead_work(&retained));
+    groups.retire_lookahead_work(&retained);
+    assert!(!groups.has_lookahead_work(&retained));
     assert!(groups.has_pending_api_work());
     assert!(groups.pending("things", 11));
     assert!(!groups.pending("things", 13));

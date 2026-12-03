@@ -87,7 +87,11 @@ impl RequestContracts {
             if changed.contains(&source) {
                 let target = crate::value_contract::json::identity_key(&target, "")
                     .map_err(|difference| anyhow::anyhow!(difference.reason))?;
-                pairs.push(IdentityPair { source, target });
+                pairs.push(IdentityPair {
+                    position: None,
+                    source,
+                    target,
+                });
             }
         }
         // This catches an untransformed duplicate of a re-signed token before

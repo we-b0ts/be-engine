@@ -7,8 +7,22 @@ pub fn merge(existing: &mut GlobalField, proposed: &GlobalField) -> Result<()> {
         (GlobalField::Time { formats: before }, GlobalField::Time { formats: after }) => {
             append(before, after)
         }
-        (GlobalField::Identity { formats: before }, GlobalField::Identity { formats: after }) => {
-            append(before, after)
+        (
+            GlobalField::Identity {
+                formats: before,
+                patterns: old_patterns,
+            },
+            GlobalField::Identity {
+                formats: after,
+                patterns: new_patterns,
+            },
+        ) => {
+            ensure!(
+                old_patterns.is_empty() == new_patterns.is_empty(),
+                "an additive proposal cannot switch an existing identity to or from regex matching"
+            );
+            append(before, after);
+            append(old_patterns, new_patterns);
         }
         (GlobalField::Duration { formats: before }, GlobalField::Duration { formats: after }) => {
             append(before, after)

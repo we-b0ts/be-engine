@@ -253,6 +253,7 @@ async fn run_target_runtime(
         run_id: run_id.to_string(),
         replay_ca_cert: Some(ca_cert.to_path_buf()),
         replay_timer_socket: None,
+        python_hash_seed: None,
         runtime_outputs: &project.target_runtime_outputs,
         runtime_output_root: runtime_dir.join("target-runtime-outputs"),
     })
@@ -262,7 +263,7 @@ async fn run_target_runtime(
         .await
         .context("target did not satisfy the configured readiness contract")?;
     crate::target_container::verify_target_identity(container).await?;
-    crate::target_container::verify_startup_environment(container, target_root).await?;
+    crate::target_container::verify_startup_environment(container, target_root, None).await?;
     let snapshot = crate::startup::load_startup_snapshot(target_root, &target.startup)?;
     crate::target_container::verify_runtime_mounts(
         container,

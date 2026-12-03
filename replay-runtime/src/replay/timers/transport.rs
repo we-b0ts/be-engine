@@ -10,16 +10,17 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::super::{FAST_CASE_TIMEOUT, ReplayProtocolSet, RuntimeState};
 use super::{Lease, TimerEventKind, plan::valid_name};
 
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FRAME_BYTES: usize = 4096;
-const MAX_CLIENTS: usize = 64;
+const MAX_HANDSHAKES: usize = 64;
+const MAX_PENDING_WAITS: usize = 1024;
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
@@ -31,6 +32,8 @@ pub(super) struct Registration {
     pub(super) stream: String,
     pub(super) occurrence: u64,
     pub(super) consumed_through: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) delay_micros: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,11 +77,17 @@ impl Listener {
         state: Arc<Mutex<RuntimeState<P>>>,
     ) -> Result<()> {
         let mut clients = JoinSet::new();
+        let handshakes = Arc::new(Semaphore::new(MAX_HANDSHAKES));
+        let pending = Arc::new(Semaphore::new(MAX_PENDING_WAITS));
         loop {
             tokio::select! {
-                accepted = self.listener.accept(), if clients.len() < MAX_CLIENTS => {
-                    let (stream, _) = accepted.context("accept Replay timer client")?;
-                    clients.spawn(serve(stream, state.clone()));
+                accepted = async {
+                    let handshake = handshakes.clone().acquire_owned().await?;
+                    let (stream, _) = self.listener.accept().await.context("accept Replay timer client")?;
+                    anyhow::Ok((stream, handshake))
+                } => {
+                    let (stream, handshake) = accepted?;
+                    clients.spawn(serve(stream, state.clone(), handshake, pending.clone()));
                 }
                 result = clients.join_next(), if !clients.is_empty() => {
                     if let Some(Err(error)) = result {
@@ -100,10 +109,15 @@ impl Drop for Listener {
     }
 }
 
-async fn serve<P: ReplayProtocolSet>(stream: UnixStream, state: Arc<Mutex<RuntimeState<P>>>) {
+async fn serve<P: ReplayProtocolSet>(
+    stream: UnixStream,
+    state: Arc<Mutex<RuntimeState<P>>>,
+    handshake: OwnedSemaphorePermit,
+    pending: Arc<Semaphore>,
+) {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
-    let result = serve_wait(&mut read, &mut write, &state).await;
+    let result = serve_wait(&mut read, &mut write, &state, handshake, pending).await;
     if let Err(error) = result {
         tracing::debug!(%error, "Replay timer wait ended early");
         let outcome = Outcome::Error {
@@ -117,6 +131,8 @@ async fn serve_wait<P: ReplayProtocolSet>(
     read: &mut (impl AsyncBufRead + Unpin),
     write: &mut (impl AsyncWrite + Unpin),
     state: &Arc<Mutex<RuntimeState<P>>>,
+    handshake: OwnedSemaphorePermit,
+    pending: Arc<Semaphore>,
 ) -> Result<()> {
     let request: Registration = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
     ensure!(
@@ -130,21 +146,85 @@ async fn serve_wait<P: ReplayProtocolSet>(
             && request.occurrence != 0,
         "invalid Replay timer registration"
     );
-    let lease = {
+    let (lease, learned, optimistic, _pending_wait) = {
         let mut state = state.lock().await;
+        let sequence = timer_sequence(&state, &request.case_id);
+        if sequence.as_ref().is_some_and(|seq| seq.session_stopped()) {
+            drop(state);
+            return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+        }
         ensure!(
-            timer_sequence(&state, &request.case_id).is_some()
+            sequence.is_some()
                 && state.finalized_at.is_none()
                 && !state.target_session_stopped
                 && !state.async_case_quiescing(),
             "Replay timer requires a live active Case"
         );
         let epoch = state.admission_epoch;
-        let sequence = timer_sequence(&state, &request.case_id);
-        state.timers.register(&request, epoch, sequence)?
+        let lease = state.timers.register(&request, epoch, sequence.clone())?;
+        let action = if lease.is_none() && state.session_events.is_some() {
+            state.timers.plan.session_action(&request)?
+        } else {
+            None
+        };
+        let (learned, cached_window) = match action {
+            Some(super::learned::Action::InferredWake { window, .. })
+                if request.delay_micros.is_some() =>
+            {
+                (None, window)
+            }
+            Some(action) => (
+                Some(super::learned::Wait::new(
+                    sequence.clone().expect("live timer sequence"),
+                    state.timers.changed.subscribe(),
+                    action,
+                )),
+                None,
+            ),
+            None => (None, None),
+        };
+        let optimistic = if lease.is_none()
+            && learned.is_none()
+            && let (Some(delay), Some(seq)) = (request.delay_micros, sequence)
+        {
+            seq.register_source_timer(
+                state.timers.allows_stall_wake(&request.site),
+                cached_window,
+                |offset| state.timers.reviewed_delay(&request, delay, offset),
+            )?
+            .map(|timer| super::optimistic::Wait {
+                timer,
+                scope: state.timers.changed.subscribe(),
+                sequence: seq,
+                delay_micros: delay,
+                reused_window: cached_window.is_some(),
+            })
+        } else {
+            None
+        };
+        if lease.is_none() && learned.is_none() && optimistic.is_none() {
+            drop(state);
+            return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+        }
+        // Long Source waits cannot occupy handshake capacity: a later short
+        // wait may be the operation that lets the Source timeline advance.
+        let Ok(permit) = pending.try_acquire_owned() else {
+            let reason =
+                format!("Replay timer exceeds the limit of {MAX_PENDING_WAITS} pending waits");
+            if let Some(session) = &mut state.session_events {
+                session.fail_engine(None, &reason);
+            }
+            bail!(reason);
+        };
+        (lease, learned, optimistic, permit)
     };
+    drop(handshake);
+    if let Some(wait) = learned {
+        return wait.drive(&request, read, write).await;
+    }
     let Some(mut lease) = lease else {
-        return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+        let wait = optimistic.expect("wait was scheduled on the Source clock");
+        return super::optimistic::drive(wait, &request, read, write, state).await;
     };
 
     let result = match timeout(FAST_CASE_TIMEOUT, drive(&mut lease, read, write, state)).await {
@@ -166,9 +246,30 @@ async fn drive<P: ReplayProtocolSet>(
     write: &mut (impl AsyncWrite + Unpin),
     state: &Arc<Mutex<RuntimeState<P>>>,
 ) -> Result<()> {
+    if matches!(lease.step.anchor, super::Anchor::CancelBeforeEvent(_)) {
+        tokio::select! {
+            result = read.fill_buf() => {
+                ensure!(result?.is_empty(), "unexpected frame for a Replay timer awaiting cancellation");
+            }
+            result = lease.scope_changed.changed() => {
+                result?;
+                if lease.sequence.session_stopped() {
+                    return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+                }
+                bail!("Replay timer scope ended before Target cancellation");
+            }
+        }
+        let mut state = state.lock().await;
+        ensure_live(&state, lease)?;
+        return state.timers.record(lease, TimerEventKind::TargetCancelled);
+    }
     loop {
         let frontier = {
             let mut state = state.lock().await;
+            if lease.sequence.session_stopped() {
+                drop(state);
+                return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+            }
             ensure_live(&state, lease)?;
             let Some(frontier) = lease
                 .sequence

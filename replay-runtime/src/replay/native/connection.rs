@@ -9,8 +9,12 @@ use traffic_protocol::{
     message::ProtocolMessage,
 };
 
+use traffic_replay::fifo::{FifoConnection, FifoRequest};
+
 mod autocommit;
+mod early_reply;
 mod message_batch;
+mod statement_metadata;
 
 pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
     stream: TcpStream,
@@ -23,7 +27,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         host: target.host,
         port: target.port,
     };
-    let (protocol, session, event_session, request_projection) = {
+    let (protocol, session, event_session, fifo, request_projection) = {
         let state = state.lock().await;
         let entry = state.providers.connection_provider(connection_protocol)?;
         let session = entry
@@ -40,6 +44,11 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
             entry.kind.id(),
             session,
             state.session_events.is_some(),
+            state
+                .session_events
+                .as_ref()
+                .filter(|s| s.runtime.is_streaming())
+                .map(|s| FifoConnection::new(s.runtime.clone())),
             state.native.event_session_request_projection(),
         )
     };
@@ -49,6 +58,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         protocol,
         endpoint,
         event_session,
+        fifo,
         request_projection,
         reported: Arc::new(AtomicBool::new(false)),
         delivered: Default::default(),
@@ -60,7 +70,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         && !host.reported.swap(true, Ordering::AcqRel)
     {
         let mut state = host.state.lock().await;
-        if state.finalized_at.is_none() {
+        if state.finalized_at.is_none() && !state.managed_acceptance_ended() {
             if let Some(session) = &mut state.session_events {
                 session.fail(None, None, &error.to_string());
             }
@@ -92,6 +102,7 @@ pub(super) struct Host<P: ReplayProtocolSet> {
     protocol: ProtocolId,
     endpoint: Endpoint,
     event_session: bool,
+    fifo: Option<Arc<FifoConnection>>,
     request_projection: Option<Arc<dyn crate::replay::policy::ValueRuleHost>>,
     reported: Arc<AtomicBool>,
     delivered: Arc<
@@ -131,7 +142,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         Box::pin(async move {
             let observed = Utc::now();
             let mut state = self.state.lock().await;
-            if state.finalized_at.is_some() {
+            if state.finalized_at.is_some() || state.managed_acceptance_ended() {
                 return Ok(command.reason(None));
             }
             let case = state.active_case_id.clone();
@@ -197,14 +208,14 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         message: Arc<dyn ProtocolMessage>,
         after: Option<traffic_model::recording::ProtocolRef>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
-        self.execute_required(message, Some(after), None)
+        self.execute_required(message, Some(after), None, None)
     }
     fn execute_in_session(
         &self,
         message: Arc<dyn ProtocolMessage>,
         session: RequestSession,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
-        self.execute_required(message, None, Some(session))
+        self.execute_required(message, None, Some(session), None)
     }
     fn try_execute_session_control(
         &self,
@@ -218,7 +229,21 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         } else {
             request::RequestAdmission::LegacyControl
         };
-        Box::pin(self.execute_request(message, None, Some(session), admission))
+        Box::pin(self.execute_request(message, None, Some(session), admission, None))
+    }
+
+    fn try_execute_proven_session_control(
+        &self,
+        message: Arc<dyn ProtocolMessage>,
+        session: RequestSession,
+    ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
+        Box::pin(self.execute_request(
+            message,
+            None,
+            Some(session),
+            request::RequestAdmission::ProvenSessionControl,
+            None,
+        ))
     }
 
     fn complete_autocommit(
@@ -259,48 +284,9 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &'a self,
         template: &'a dyn ProtocolMessage,
         session: &'a RequestSession,
+        wire_bytes: usize,
     ) -> NativeFuture<'a, Option<Arc<dyn traffic_protocol::message::MessageEncoder>>> {
-        Box::pin(async move {
-            let owner = self.session_owner(Some(session))?;
-            self.wait_for_prepared_frontier().await?;
-            let state = self.state.lock().await;
-            let head = state
-                .session_events
-                .as_ref()
-                .and_then(|session| session.runtime.expected());
-            if owner
-                .as_ref()
-                .is_some_and(|owner| !owner.scope.is_run_owned())
-            {
-                return Ok(None);
-            }
-            let response = head.and_then(|head| {
-                state.native.core.statement_metadata(
-                    self.protocol,
-                    &self.endpoint,
-                    template,
-                    session,
-                    head,
-                )
-            });
-            drop(state);
-            if response
-                .as_ref()
-                .is_some_and(|response| response.stored().is_some())
-            {
-                let stored = response.expect("stored Source statement");
-                return tokio::task::spawn_blocking(move || {
-                    stored
-                        .stored()
-                        .expect("stored Source statement")
-                        .load()
-                        .map(Some)
-                })
-                .await
-                .context("read Source statement metadata")?;
-            }
-            Ok(response)
-        })
+        Box::pin(self.wait_statement_metadata(template, session, wire_bytes))
     }
 
     fn try_execute_driver_observation(
@@ -313,6 +299,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
             None,
             Some(session),
             request::RequestAdmission::DriverObservation,
+            None,
         ))
     }
     fn forget_anchor(&self, reference: &traffic_model::recording::ProtocolRef) {
@@ -373,8 +360,11 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                         ensure!(!runtime.failed(), "Replay sequence was aborted");
                     }
                     if let Some(index) = selected {
-                        let traffic_protocol::connection::RecordedInput::Emission { after, offset } =
-                            &state.native.core.exchanges[index].native.input
+                        let traffic_protocol::connection::RecordedInput::Emission {
+                            after,
+                            offset,
+                            ..
+                        } = &state.native.core.exchanges[index].native.input
                         else {
                             unreachable!("native emission")
                         };
@@ -398,6 +388,8 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                             epoch: state.admission_epoch,
                             run_owned,
                             storage: Default::default(),
+                            early_read: false,
+                            fifo: None,
                         };
                         return Ok(Box::new(Delivery {
                             ready_to_write: false,
@@ -442,7 +434,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         Box::pin(async move {
             let state = self.state.lock().await;
             ensure!(
-                state.finalized_at.is_none(),
+                state.finalized_at.is_none() && !state.managed_acceptance_ended(),
                 "Replay session is already finalized"
             );
             Ok(
@@ -472,8 +464,44 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &self,
         message: Arc<dyn ProtocolMessage>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
-        self.execute_required(message, None, None)
+        self.execute_required(message, None, None, None)
     }
+
+    fn execute_fifo(
+        &self,
+        message: Arc<dyn ProtocolMessage>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        let observed = Utc::now();
+        let arrival = Arrival {
+            observed,
+            fifo: self
+                .fifo
+                .as_ref()
+                .map(|wire| wire.decoded_request(message.clone(), observed.into())),
+        };
+        self.execute_required(message, None, None, Some(arrival))
+    }
+
+    fn execute_observed(
+        &self,
+        message: Arc<dyn ProtocolMessage>,
+        observed: chrono::DateTime<Utc>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        self.execute_required(
+            message,
+            None,
+            None,
+            Some(Arrival {
+                observed,
+                fifo: None,
+            }),
+        )
+    }
+}
+
+struct Arrival {
+    observed: chrono::DateTime<Utc>,
+    fifo: Option<FifoRequest>,
 }
 
 impl<P: ReplayProtocolSet> Host<P> {
@@ -529,6 +557,7 @@ impl<P: ReplayProtocolSet> Host<P> {
         message: Arc<dyn ProtocolMessage>,
         binding: Option<Option<traffic_model::recording::ProtocolRef>>,
         request_session: Option<RequestSession>,
+        arrival: Option<Arrival>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
         Box::pin(async move {
             self.execute_request(
@@ -536,6 +565,7 @@ impl<P: ReplayProtocolSet> Host<P> {
                 binding,
                 request_session,
                 request::RequestAdmission::Required,
+                arrival,
             )
             .await?
             .context("required native delivery missing")
@@ -548,9 +578,13 @@ impl<P: ReplayProtocolSet> Host<P> {
         binding: Option<Option<traffic_model::recording::ProtocolRef>>,
         request_session: Option<RequestSession>,
         admission: request::RequestAdmission,
+        arrival: Option<Arrival>,
     ) -> Result<Option<Box<dyn ResponseDelivery>>> {
         let started = tokio::time::Instant::now();
-        let observed = Utc::now();
+        let Arrival { observed, fifo } = arrival.unwrap_or_else(|| Arrival {
+            observed: Utc::now(),
+            fifo: None,
+        });
         let message = if let Some(policy) = &self.request_projection {
             policy.native_request_projection(self.protocol, &self.endpoint, message, None)?
         } else {
@@ -595,6 +629,7 @@ impl<P: ReplayProtocolSet> Host<P> {
             observed,
             bytes,
             diagnostics: Default::default(),
+            fifo,
         };
         let matched = admission::request::execute(
             &self.state,
@@ -605,8 +640,9 @@ impl<P: ReplayProtocolSet> Host<P> {
         let matched = match matched {
             Ok(matched) => matched,
             Err(error)
-                if admission.allows_local_response()
-                    && error.kind == request::RejectionKind::NoMatch =>
+                if error.kind == request::RejectionKind::LocalControl
+                    || admission.allows_local_response()
+                        && error.kind == request::RejectionKind::NoMatch =>
             {
                 return Ok(None);
             }
@@ -680,7 +716,7 @@ impl<P: ReplayProtocolSet> Delivery<P> {
     }
 
     async fn wait_ready(&self) -> Result<()> {
-        self.matched.ticket.wait_sequence_delivery().await?;
+        self.wait_sequence_reply().await?;
         loop {
             let (changed, due) = {
                 let state = self.state.lock().await;
@@ -723,18 +759,18 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
     }
 
     fn write<'a>(
-        self: Box<Self>,
+        mut self: Box<Self>,
         io: &'a mut dyn traffic_protocol::connection::OutputIo,
         framer: &'a mut dyn ResponseFramer,
     ) -> NativeFuture<'a, ()> {
         Box::pin(async move {
-            let matched = &self.matched;
+            let mut response_preparation_failed = false;
             let result = async {
                 if self.ready_to_write {
                     // The writer already reserved the first boundary. Check
                     // for abort before reading or applying response rules.
                     ensure!(
-                        matched
+                        self.matched
                             .ticket
                             .sequence()
                             .is_none_or(|sequence| !sequence.sequence_failed()),
@@ -743,6 +779,8 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 } else {
                     self.wait_ready().await?;
                 }
+                let storage = std::mem::take(&mut self.matched.storage);
+                let matched = &self.matched;
                 let (response, prefetch) = {
                     let state = self.state.lock().await;
                     self.ensure_owner_active(&state)?;
@@ -775,7 +813,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                 let (response, used_prefetched_packet) = loop {
                     let state = self.state.lock().await;
                     self.ensure_owner_active(&state)?;
-                    if let Some(wait) = state.native.wait_for_storage_delivery(&matched.storage)? {
+                    if let Some(wait) = state.native.wait_for_storage_delivery(&storage)? {
                         drop(state);
                         let deadline = *deadline.get_or_insert_with(|| {
                             tokio::time::Instant::now() + std::time::Duration::from_secs(30)
@@ -791,7 +829,7 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                             matched.index,
                             matched.observed,
                             prefetched,
-                            &matched.storage,
+                            &storage,
                         ),
                         None => state
                             .native
@@ -799,29 +837,41 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                                 matched.index,
                                 matched.observed,
                                 loaded.as_deref(),
-                                &matched.storage,
+                                &storage,
                             )
                             .map(|plan| (plan, false)),
                     };
-                    break rendered?;
+                    break rendered.inspect_err(|_| response_preparation_failed = true)?;
                 };
                 if used_prefetched_packet && let Some(prefetch) = &prefetch {
                     prefetch.record_prefetched_packet_use();
                 }
                 let request::ResponsePlan {
                     output: response,
-                    comparison,
+                    mut comparison,
                     identity,
+                    storage_receipt,
                 } = response;
-                let response = framer.prepare_output(response)?;
+                let response = framer
+                    .prepare_output(response)
+                    .inspect_err(|_| response_preparation_failed = true)?;
                 let mut output = traffic_protocol::output::FramedOutput::new(response, framer);
                 traffic_replay::output::deliver(io, &mut output, matched.ticket.sequence()).await?;
                 let completed_at = tokio::time::Instant::now();
                 let mut state = self.state.lock().await;
+                ensure!(
+                    !state.managed_acceptance_ended(),
+                    "Source session stopped during delivery"
+                );
                 // Keep terminal sequence progress and its admission-visible receipt
                 // under the same lock a waiting request uses to select its event.
                 matched.ticket.try_publish_wire()?;
                 let contracts = state.native.contracts.clone();
+                comparison.inferences.scope(
+                    None,
+                    Some(self.protocol.as_str()),
+                    state.native.recorded_sequence(matched.index),
+                );
                 match state
                     .native
                     .core
@@ -831,7 +881,8 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     admission::Finish::Committed(()) => {
                         state.native.publish_storage_delivery(
                             matched.index,
-                            &matched.storage,
+                            storage,
+                            storage_receipt,
                             completed_at,
                         );
                         state.native.publish_delivery(matched.index, self.protocol);
@@ -872,13 +923,18 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
             }
             .await;
             if let Err(error) = &result {
+                let matched = &self.matched;
                 self.reported.store(true, Ordering::Release);
                 let reason = error.to_string();
                 let mut state = self.state.lock().await;
-                if state.finalized_at.is_none() {
+                if state.finalized_at.is_none() && !state.managed_acceptance_ended() {
                     let source_sequence = state.native.recorded_sequence(matched.index);
                     if let Some(session) = &mut state.session_events {
-                        session.fail(source_sequence, None, &reason);
+                        if response_preparation_failed {
+                            session.fail_engine(source_sequence, &reason);
+                        } else {
+                            session.fail(source_sequence, None, &reason);
+                        }
                     }
                     state.native.core.fail(matched.index, &matched.ticket);
                     state.native.record_failure(

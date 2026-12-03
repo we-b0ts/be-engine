@@ -11,12 +11,28 @@ use tokio::{
 
 use super::E2eEventSessionProgress;
 use crate::{
+    primary_protocol::assertion::OptionalDifference,
     replay::control::MAX_CONTROL_BYTES,
-    value_contract::{identities::IdentityPair, response_constraints::MAX_PAIRS},
+    value_contract::{identities::IdentityPair, response_constraints::validate_pair_count},
 };
 
 const REPLY_LIMIT: usize = 16 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(super) struct ResponseValues {
+    pub(super) identities: Vec<IdentityPair>,
+    pub(super) inferences: traffic_contract::compare::InferenceTrace,
+    pub(super) deferred_optional_differences: Vec<OptionalDifference>,
+    pub(super) deferred_header_differences: Vec<String>,
+}
+
+impl ResponseValues {
+    pub(super) fn has_deferred_findings(&self) -> bool {
+        !self.deferred_optional_differences.is_empty()
+            || !self.deferred_header_differences.is_empty()
+    }
+}
 
 pub(super) struct SessionControl {
     socket: std::path::PathBuf,
@@ -47,21 +63,25 @@ impl SessionControl {
     }
 
     pub(super) async fn commit(&self, sequence: u64) -> Result<()> {
-        self.commit_with_response_identities(sequence, &[]).await
+        self.commit_response(sequence, &ResponseValues::default())
+            .await
     }
 
-    pub(super) async fn commit_with_response_identities(
+    pub(super) async fn commit_response(
         &self,
         sequence: u64,
-        pairs: &[IdentityPair],
+        response: &ResponseValues,
     ) -> Result<()> {
         let mut request = json!({"command":"session_commit","sequence":sequence});
-        if !pairs.is_empty() {
-            ensure!(
-                pairs.len() <= MAX_PAIRS,
-                "response identity constraint bound exceeded"
-            );
-            request["identity_pairs"] = serde_json::to_value(pairs)?;
+        if !response.identities.is_empty() {
+            validate_pair_count(&response.identities)?;
+            request["identity_pairs"] = serde_json::to_value(&response.identities)?;
+        }
+        if !response.inferences.is_empty() {
+            request["policy_inferences"] = serde_json::to_value(&response.inferences)?;
+        }
+        if response.has_deferred_findings() {
+            request["deferred_response"] = true.into();
         }
         self.request(request, Some(COMMAND_TIMEOUT)).await?;
         Ok(())
@@ -88,6 +108,15 @@ impl SessionControl {
             .exchange(json!({"command":"session_status"}), Some(COMMAND_TIMEOUT))
             .await?;
         Ok(serde_json::from_value(reply["session_events"].clone())?)
+    }
+
+    pub(super) async fn publish_policy_inference_preview(&self) -> Result<()> {
+        self.request(
+            json!({"command":"session_policy_inference_preview"}),
+            Some(COMMAND_TIMEOUT),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn request(&self, request: Value, timeout: Option<Duration>) -> Result<Value> {

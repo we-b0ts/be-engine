@@ -1,8 +1,10 @@
 //! Observe, select, wait and commit requests through a shared execution flow.
-use crate::request_wait::RequestWait;
+use crate::request_wait::{RequestWait, RequestWakeup};
 use crate::{Barrier, Lifecycle, WaitOutcome, WaitRegistration};
 use std::sync::Arc;
 use tokio::{sync::Mutex, time::Instant};
+
+pub const MISSING_REQUEST_TIMEOUT: &str = "next recorded dependency request timed out";
 
 /// The application supplies lifecycle observations without exposing its state
 /// representation to protocol implementations.
@@ -58,7 +60,13 @@ pub trait RequestAdapter<S: ExecutionState> {
     fn sequence_wait_allowed(&self, _state: &S, _error: &Self::Error) -> bool {
         true
     }
+    /// A provisional match may be reconsidered before the missing-request deadline.
+    fn sequence_retry_at(&self, _error: &Self::Error) -> Option<Instant> {
+        None
+    }
     fn on_sequence_wait(&mut self, _state: &mut S) {}
+    /// Attach evidence to the original observation once its request holds a pending slot.
+    fn observe_pending(&self, _state: &S, _observation: &mut S::Observation) {}
     fn observe_once(&mut self, state: &mut S) -> S::Observation;
     fn try_select(
         &mut self,
@@ -97,7 +105,7 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
         // report this terminal rejection through native mutation hooks.
         return Err(adapter.interrupted("Replay session is finalized"));
     }
-    let observation = adapter.observe_once(&mut state);
+    let mut observation = adapter.observe_once(&mut state);
     let mut sequence_wait = adapter
         .sequence_request_bytes()
         .and_then(|bytes| state.sequence_wait(bytes));
@@ -111,21 +119,36 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
             && let Some(waiter) = &mut sequence_wait
             && let Some(until) = waiter.deadline(deadline)
         {
-            if waiter.reserve().is_err() {
+            if waiter
+                .reserve_with(|| adapter.observe_pending(&state, &mut observation))
+                .is_err()
+            {
                 result = Err(adapter.interrupted("early dependency request queue budget exceeded"));
                 break;
             }
             adapter.on_sequence_wait(&mut state);
+            let until = adapter
+                .sequence_retry_at(error)
+                .map_or(until, |at| until.limit(at));
             drop(state);
             let changed = waiter.wait(until).await;
             state = shared.lock().await;
+            if state.is_finalized() {
+                return Err(adapter.interrupted("Replay session is finalized"));
+            }
             if let Some(reason) = state.cancel_reason(&observation) {
                 result = Err(adapter.interrupted(reason));
                 break;
             }
-            if !changed {
+            // The frontier can enter response delivery without waking request
+            // waiters. A grace deadline for the previous request is then stale.
+            if !changed
+                && waiter
+                    .deadline(deadline)
+                    .is_some_and(RequestWakeup::expired)
+            {
                 state.record_missing(&observation, waiter);
-                result = Err(adapter.interrupted("next recorded dependency request timed out"));
+                result = Err(adapter.interrupted(MISSING_REQUEST_TIMEOUT));
                 break;
             }
             result = adapter.try_select(&mut state, &observation);

@@ -46,6 +46,10 @@ impl RedisPolicy {
             );
             field.validate()?;
             ensure!(
+                field.identity_patterns().is_empty(),
+                "identity patterns require a decoded document field"
+            );
+            ensure!(
                 matches!(
                     field,
                     GlobalField::Policy(_)
@@ -69,10 +73,14 @@ impl RedisPolicy {
         for (index, (pattern, field)) in identities.iter().enumerate() {
             traffic_policy_document::authoring::redis_keys::key_format::affixes(pattern)?;
             ensure!(
-                matches!(field, GlobalField::Identity { .. }),
-                "standalone Redis key_format requires an identity format"
+                matches!(field, GlobalField::Identity { .. } | GlobalField::Exact),
+                "standalone Redis key_format requires identity or exact comparison"
             );
             field.validate()?;
+            ensure!(
+                field.identity_patterns().is_empty(),
+                "identity patterns require a decoded document field"
+            );
             for (other, _) in &identities[index + 1..] {
                 ensure!(
                     !overlap(pattern, other),

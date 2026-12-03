@@ -1,5 +1,8 @@
 //! Keep only the evidence used to prove native MySQL session dispositions.
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -56,7 +59,22 @@ fn without(
 }
 
 #[derive(Default)]
-pub(crate) struct ScopeFacts(BTreeMap<usize, ScopeRecord>);
+pub(crate) struct ScopeFacts {
+    records: BTreeMap<usize, ScopeRecord>,
+    metadata_rollback: Option<(u64, Arc<BTreeSet<u64>>)>,
+}
+
+impl ScopeFacts {
+    pub(crate) fn after_metadata_rollback(
+        sequence: u64,
+        retained_requests: Arc<BTreeSet<u64>>,
+    ) -> Self {
+        Self {
+            metadata_rollback: Some((sequence, retained_requests)),
+            ..Self::default()
+        }
+    }
+}
 
 impl SessionScopeFacts for ScopeFacts {
     fn observe(&mut self, event: &Value) -> Result<()> {
@@ -66,7 +84,7 @@ impl SessionScopeFacts for ScopeFacts {
                 .filter(|&seq| seq > 0)
                 .context("MySQL Session exchange has no admission sequence")?;
             ensure!(
-                self.0
+                self.records
                     .insert(usize::try_from(sequence)?, ScopeRecord::capture(event)?)
                     .is_none(),
                 "multiple MySQL Session exchanges at sequence {sequence}"
@@ -76,10 +94,21 @@ impl SessionScopeFacts for ScopeFacts {
     }
 
     fn finish(self: Box<Self>) -> Result<Vec<SessionDecision>> {
-        let plan = super::prepare_session_facts(&self.0)?;
+        let plan = if let Some((anchor, retained_requests)) = self.metadata_rollback {
+            traffic_protocol::connection::EventSessionPreparation {
+                driver_prelude: super::driver_prelude::continue_after_metadata_rollback(
+                    &self.records,
+                    usize::try_from(anchor)?,
+                    &retained_requests,
+                ),
+                ..Default::default()
+            }
+        } else {
+            super::prepare_session_facts(&self.records)?
+        };
         let mut decisions = Vec::with_capacity(plan.steps.len() + plan.driver_prelude.len());
         for (position, step) in plan.steps {
-            if !self.0[&position]
+            if !self.records[&position]
                 .exchange
                 .capture
                 .as_ref()

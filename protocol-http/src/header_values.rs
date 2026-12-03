@@ -1,12 +1,30 @@
 //! Selected HTTP header occurrences reuse the global scalar comparison kernel.
 use traffic_contract::compare::{AnchorClocks, Comparison, Field, RuleMetadata};
-use traffic_contract::rule::TimestampFormat;
 use traffic_policy_value::fields::{FieldPlan, GLOBAL_JSON_ID, GlobalField, TimePolicy};
 pub const GLOBAL_HTTP_ID: &str = "global.http";
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
 pub type HeaderSnapshot = BTreeMap<String, Vec<String>>;
+
+pub fn is_framing_or_integrity(header: &hyper::header::HeaderName) -> bool {
+    matches!(
+        header.as_str(),
+        "content-length" | "transfer-encoding" | "connection" | "trailer" | "content-encoding"
+    ) || is_integrity_header(header.as_str())
+}
+
+pub(crate) fn is_integrity_header(name: &str) -> bool {
+    matches!(
+        name,
+        "content-md5"
+            | "digest"
+            | "content-digest"
+            | "repr-digest"
+            | "signature"
+            | "signature-input"
+    )
+}
 
 pub fn canonical(headers: &HeaderSnapshot) -> Result<HeaderSnapshot> {
     let mut result = BTreeMap::new();
@@ -122,14 +140,7 @@ pub fn compare(
 }
 fn numeric_source(value: &str, field: &GlobalField) -> bool {
     let numeric = match field {
-        GlobalField::Time { formats } => formats.iter().any(|format| {
-            matches!(
-                format.format,
-                TimestampFormat::UnixSeconds
-                    | TimestampFormat::UnixMilliseconds
-                    | TimestampFormat::UnixMicroseconds
-            )
-        }),
+        GlobalField::Time { formats } => formats.iter().any(|format| format.format.is_epoch()),
         GlobalField::Duration { .. } => true,
         _ => false,
     };

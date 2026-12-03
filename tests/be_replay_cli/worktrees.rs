@@ -10,7 +10,7 @@ pub(super) fn register_implementers(root: &Path) -> Value {
 }
 
 fn launch_implementers(root: &Path) -> Value {
-    let updates: Vec<_> = assignments(root)["action"]["details"]["assignments"]
+    let updates: Vec<_> = assignments(root)["handoff"]["assignments"]
         .as_array()
         .into_iter()
         .flatten()
@@ -27,7 +27,7 @@ fn launch_implementers(root: &Path) -> Value {
 }
 
 fn confirm_running(root: &Path) -> Value {
-    let updates: Vec<_> = assignments(root)["action"]["details"]["assignments"]
+    let updates: Vec<_> = assignments(root)["handoff"]["assignments"]
         .as_array()
         .into_iter()
         .flatten()
@@ -84,7 +84,7 @@ async fn implementer_can_confirm_an_existing_api_without_a_code_commit() {
     confirmation["confirms_apis"] = true.into();
     let reviewed = successful(report(root, confirmation));
     assert_eq!(reviewed["action"]["kind"], "advance_required");
-    assert!(reviewed["action"]["details"]["assignments"].is_null());
+    assert!(reviewed["handoff"]["assignments"].is_null());
     let switched = successful(command(root, &["switch-recording-id", OTHER_RECORDING_ID]));
     assert_eq!(switched["action"]["kind"], "advance_required");
 }
@@ -187,9 +187,7 @@ async fn status_waits_for_every_dispatched_worker_before_first_replay() {
     assert_eq!(planned["action"]["kind"], "configuration_commit_required");
     commit_catalog(root);
     let status = assignments(root);
-    let workers = status["action"]["details"]["assignments"]
-        .as_array()
-        .unwrap();
+    let workers = status["handoff"]["assignments"].as_array().unwrap();
     assert_eq!(workers.len(), 16);
     let compact = successful(command(root, &["status"]));
     assert_eq!(compact["action"]["kind"], "dispatch_required");
@@ -198,24 +196,29 @@ async fn status_waits_for_every_dispatched_worker_before_first_replay() {
         compact["action"]["query"],
         json!(["status", "--with-assignments"])
     );
-    assert!(compact["action"]["details"]["assignments"].is_null());
+    assert!(compact["handoff"]["assignments"].is_null());
     let blocked = successful(command(root, &["run"]));
     assert_eq!(blocked["action"]["kind"], "dispatch_required");
-    assert_eq!(blocked["action"]["details"]["pending_dispatch"], 16);
-    assert!(blocked["action"]["details"]["assignments"].is_null());
+    assert_eq!(blocked["action"]["details"]["count"], 16);
+    assert!(blocked["handoff"]["assignments"].is_null());
     assert!(blocked["session"].is_null());
     let worker = worker_started(&workers[0]);
     let first = successful(report(
         root,
         json!({"kind":"implementers", "workers":[worker]}),
     ));
-    assert_eq!(first["action"]["details"]["pending_dispatch"], 15);
-    assert_eq!(first["action"]["details"]["pending_worker_status"], 1);
+    assert_eq!(first["action"]["details"]["count"], 15);
+    assert_eq!(
+        first["parallel_actions"][0]["kind"],
+        "worker_status_required"
+    );
+    assert_eq!(first["parallel_actions"][0]["details"]["count"], 1);
     let check = launch_implementers(root);
     assert_eq!(check["action"]["kind"], "worker_status_required");
     assert!(check["action"].get("command").is_none());
-    assert_eq!(check["action"]["details"]["pending_worker_status"], 16);
-    assert!(check["action"]["details"]["assignments"].is_null());
+    assert_eq!(check["action"]["details"]["count"], 16);
+    assert!(check.get("parallel_actions").is_none());
+    assert!(check["handoff"]["assignments"].is_null());
     let blocked = successful(command(root, &["run"]));
     assert_eq!(blocked["action"]["kind"], "worker_status_required");
     assert!(blocked["session"].is_null());
@@ -233,7 +236,7 @@ async fn status_waits_for_every_dispatched_worker_before_first_replay() {
         root,
         json!({"kind":"implementers", "workers":[exited]}),
     ));
-    assert_eq!(redispatch["action"]["details"]["pending_dispatch"], 1);
+    assert_eq!(redispatch["action"]["details"]["count"], 1);
     let current = assignments(root);
     let same_group = group(&current, workers[0]["group"].as_str().unwrap());
     assert_eq!(same_group["assignment_id"], workers[0]["assignment_id"]);
@@ -254,7 +257,7 @@ async fn status_waits_for_every_dispatched_worker_before_first_replay() {
     let sequence = workers[0]["items"][0]["sequences"][0].as_u64().unwrap();
     let refill = successful(report(root, delivery(&workers[0], &fixed, sequence)));
     assert_eq!(refill["action"]["kind"], "dispatch_required");
-    assert_eq!(refill["action"]["details"]["pending_dispatch"], 1);
+    assert_eq!(refill["action"]["details"]["count"], 1);
     assert_eq!(
         group(&assignments(root), "api-16")["name"],
         workers[0]["name"]

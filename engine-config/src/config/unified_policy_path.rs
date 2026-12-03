@@ -12,6 +12,8 @@ struct Reference {
     policy: PathBuf,
 }
 
+pub const REVIEWED_POLICY_PATH: &str = ".traffic-e2e/policy-reviewed.yaml";
+
 pub fn resolve_unified_policy_path(project_path: &Path) -> Result<PathBuf> {
     let document: Document =
         serde_yaml::from_slice(&std::fs::read(project_path).with_context(|| {
@@ -57,6 +59,10 @@ pub fn resolve_unified_policy_path(project_path: &Path) -> Result<PathBuf> {
     ensure!(
         !normalized.as_os_str().is_empty(),
         "project.policy must name a file"
+    );
+    ensure!(
+        normalized != Path::new(REVIEWED_POLICY_PATH),
+        "project.policy cannot name the automatic strategy review file"
     );
     let policy = root.join(normalized);
     validate_ownership(&root, &policy)?;
@@ -157,6 +163,7 @@ mod tests {
         for raw in [
             "project:\n  policy: ../outside.yaml\n",
             "project:\n  policy: /tmp/outside.yaml\n",
+            "project:\n  policy: .traffic-e2e/./policy-reviewed.yaml\n",
             "project:\n  recording: {source_traffic_policy: old.yaml}\n",
         ] {
             std::fs::write(&project, raw).unwrap();

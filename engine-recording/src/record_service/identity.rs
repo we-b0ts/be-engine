@@ -13,6 +13,7 @@ pub(super) async fn register(
     state: &crate::AppState,
     program: &Path,
     directory: &Path,
+    python_hash_seed: Option<u32>,
 ) -> Result<()> {
     let program = program.to_owned();
     let directory = directory.to_owned();
@@ -21,7 +22,7 @@ pub(super) async fn register(
         .context("Source entrypoint fingerprint task failed")?;
     state
         .recorder()
-        .set_source_artifact_identity(identity)
+        .set_source_launch(identity, python_hash_seed)
         .await
 }
 

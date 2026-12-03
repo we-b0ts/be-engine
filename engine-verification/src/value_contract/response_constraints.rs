@@ -9,7 +9,17 @@ use tokio::{
     net::UnixStream,
 };
 
-pub const MAX_PAIRS: usize = 4096;
+const MAX_PAIRS: usize = 4096;
+const MAX_POSITIONS: usize = 16_384;
+
+pub fn validate_pair_count(pairs: &[IdentityPair]) -> Result<()> {
+    let positions = pairs.iter().filter(|pair| pair.position.is_some()).count();
+    ensure!(
+        positions <= MAX_POSITIONS && pairs.len() - positions <= MAX_PAIRS,
+        "response identity constraint bound exceeded"
+    );
+    Ok(())
+}
 
 pub async fn check_response_identities(
     session_path: &Path,
@@ -19,10 +29,7 @@ pub async fn check_response_identities(
     if pairs.is_empty() {
         return Ok(());
     }
-    ensure!(
-        pairs.len() <= MAX_PAIRS,
-        "response identity constraint bound exceeded"
-    );
+    validate_pair_count(pairs)?;
     let session: Value = serde_json::from_slice(&tokio::fs::read(session_path).await?)?;
     let socket = session["control_socket"]
         .as_str()
@@ -59,6 +66,7 @@ mod tests {
     fn maximum_identity_batch_fits_private_transport_budget() {
         let pairs = (0..MAX_PAIRS)
             .map(|index| IdentityPair {
+                position: None,
                 source: serde_json::to_string(&format!("{index:0512x}")).unwrap(),
                 target: serde_json::to_string(&format!("{:0512x}", index + MAX_PAIRS)).unwrap(),
             })

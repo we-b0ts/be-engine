@@ -15,6 +15,7 @@ fn with_emission() -> ExchangeInventory {
                 input: RecordedInput::Emission {
                     after: inventory.exchanges[0].native.reference.clone(),
                     offset: Default::default(),
+                    allows_independent_reads: false,
                 },
                 response: Arc::new(Message("notification")),
             },
@@ -218,6 +219,7 @@ fn session_emissions_select_the_global_head_without_a_case_candidate_scan() {
                 input: RecordedInput::Emission {
                     after: anchor.clone(),
                     offset: Default::default(),
+                    allows_independent_reads: false,
                 },
                 response: Arc::new(Message("session notification")),
             },

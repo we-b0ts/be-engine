@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn only_observed_mechanisms_become_drafts() {
+    fn collection_order_difference_does_not_create_a_draft() {
         let mut drafts = installed_drafts();
         drafts
             .collect(
@@ -294,15 +294,6 @@ mod tests {
                 0,
             )
             .unwrap();
-        assert_eq!(drafts.values.len(), 1);
-        assert_eq!(
-            drafts.values[0]["draft_policy"]["json"]["fields"]["/members"]["kind"],
-            "unordered"
-        );
-        assert_eq!(drafts.values[0]["plan_ready"], false);
-        assert_eq!(
-            drafts.values[0]["draft_policy"]["format"],
-            "traffic-policy/v3"
-        );
+        assert!(drafts.values.is_empty());
     }
 }

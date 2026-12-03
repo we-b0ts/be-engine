@@ -53,7 +53,12 @@ impl RecordStream {
         } else if compact::is_session(&source.path) {
             let (root, manifest) = super::recording::manifest(&source.path)?;
             let input: Box<dyn Read + Send> = if source.path.ends_with(crate::session::FILE) {
-                crate::session_integrity::events(&root, &manifest)?
+                let purpose = if verify {
+                    super::recording::ReadPurpose::Evidence
+                } else {
+                    super::recording::ReadPurpose::Replay
+                };
+                crate::session_integrity::events_with(&root, &manifest, purpose)?
             } else {
                 Box::new(File::open(&source.path)?)
             };
@@ -152,6 +157,27 @@ impl RecordStream {
         };
         let sequence = crate::session_records::compact_admission(&self.buffer)?;
         Ok(Some((sequence, location)))
+    }
+
+    pub(crate) fn next_filtered_session_value(
+        &mut self,
+        mut include: impl FnMut(&[u8]) -> Result<bool>,
+    ) -> Result<Option<Value>> {
+        ensure!(
+            matches!(&self.reader, Input::Session(_)),
+            "expected Session dependency stream"
+        );
+        while self.next_row(false)?.is_some() {
+            if include(&self.buffer)? {
+                return self
+                    .compact
+                    .as_ref()
+                    .context("Session compact reader is missing")?
+                    .read(&self.buffer)
+                    .map(Some);
+            }
+        }
+        Ok(None)
     }
 
     fn next_row(&mut self, record_digest: bool) -> Result<Option<RecordLocation>> {

@@ -1,8 +1,13 @@
 //! Typed identity formats and shared candidate-local correspondence state.
 use crate::comparison::Difference;
 use serde_json::Value;
+mod position;
+#[doc(hidden)]
+pub use position::PositionalIdentities;
 mod store;
 pub use store::*;
+
+pub const MAX_STRING_BYTES: usize = 64 * 1024;
 
 fn difference(pointer: &str, reason: &str) -> Difference {
     Difference {
@@ -15,7 +20,7 @@ fn difference(pointer: &str, reason: &str) -> Difference {
 /// Format validation never removes literal prefixes or scalar types from this key.
 pub fn key(value: &Value, pointer: &str) -> Result<String, Difference> {
     let valid = match value {
-        Value::String(text) => text.len() <= 64 * 1024,
+        Value::String(text) => text.len() <= MAX_STRING_BYTES,
         Value::Number(_) | Value::Bool(_) => true,
         _ => false,
     };

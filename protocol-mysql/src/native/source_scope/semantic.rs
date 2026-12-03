@@ -99,7 +99,7 @@ impl<'a> Scope<'a> {
         }
 
         if let Some(first_write) = segment.first_write {
-            self.project_write_span(segment, first_write, begin, result);
+            self.project_write_span(segment, first_write, result);
         } else if controls.get(&end) == Some(&SourceControl::ReadOnlyEnd) {
             for index in &segment.members {
                 result.steps.remove(index);
@@ -122,7 +122,6 @@ impl<'a> Scope<'a> {
         &self,
         segment: &Segment,
         first_write: usize,
-        begin: Option<usize>,
         result: &mut EventSessionPreparation,
     ) {
         for index in &segment.members[..first_write] {
@@ -130,11 +129,8 @@ impl<'a> Scope<'a> {
         }
         let members = &segment.members[first_write..];
         let first = members[0];
-        // Only BEGIN and the single write may precede COMMIT. In particular,
-        // a mixed read/write span keeps its writable transaction tail.
-        let autocommit = if let [write, commit] = members
-            && first_write == usize::from(begin.is_some())
-        {
+        // The preceding nonlocking reads already compare independently.
+        let autocommit = if let [write, commit] = members {
             self.autocommit_equivalent(*write, *commit)
         } else {
             false
@@ -177,25 +173,13 @@ impl<'a> Scope<'a> {
     fn autocommit_equivalent(&self, write: usize, commit: usize) -> bool {
         let write = &self.records[&write].exchange;
         let commit = &self.records[&commit].exchange;
-        matches!(
-            update_outcome(write),
-            Some("positive_affected_rows" | "zero_affected_rows")
-        ) && !write.lifecycle_cleanup
-            && write.response.wire_prefix.is_empty()
-            && successful_end(commit, &["commit"])
-            && commit.params.is_none()
-            && write.query_sequence.and_then(|seq| seq.checked_add(1)) == commit.query_sequence
+        proves_autocommit_pair(write, commit)
             && write
                 .capture
                 .as_ref()
                 .zip(commit.capture.as_ref())
                 .is_some_and(|(write_capture, commit_capture)| {
-                    write_capture.semantic_required
-                        && write_capture.transformations.is_empty()
-                        && write_capture.effect_index == 0
-                        && write_capture.protocol_ref == reference(write)
-                        && write_capture.process_epoch == commit_capture.process_epoch
-                        && self.admissions.get(&write_capture.sequence) == Some(&true)
+                    self.admissions.get(&write_capture.sequence) == Some(&true)
                         && self
                             .admissions
                             .range((Excluded(write_capture.sequence), Unbounded))
@@ -203,6 +187,68 @@ impl<'a> Scope<'a> {
                             .is_some_and(|(&next, _)| next == commit_capture.sequence)
                 })
     }
+}
+
+pub(super) fn proves_autocommit_pair(
+    write: &RecordedMysqlExchange,
+    commit: &RecordedMysqlExchange,
+) -> bool {
+    matches!(
+        update_outcome(write),
+        Some("positive_affected_rows" | "zero_affected_rows")
+    ) && !write.lifecycle_cleanup
+        && write.response.wire_prefix.is_empty()
+        && successful_end(commit, &["commit"])
+        && commit.params.is_none()
+        && write.query_sequence.and_then(|seq| seq.checked_add(1)) == commit.query_sequence
+        && write
+            .capture
+            .as_ref()
+            .zip(commit.capture.as_ref())
+            .is_some_and(|(write_capture, commit_capture)| {
+                write_capture.semantic_required
+                    && write_capture.transformations.is_empty()
+                    && write_capture.effect_index == 0
+                    && write_capture.protocol_ref == reference(write)
+                    && write_capture.process_epoch == commit_capture.process_epoch
+                    && commit_capture.semantic_required
+                    && commit_capture.transformations.is_empty()
+                    && commit_capture.effect_index == 0
+                    && commit_capture.protocol_ref == reference(commit)
+            })
+}
+
+pub(crate) fn proves_legacy_autocommit_pair(
+    write: &serde_json::Value,
+    commit: &serde_json::Value,
+) -> bool {
+    let (Ok(write), Ok(commit)) = (ScopeRecord::capture(write), ScopeRecord::capture(commit))
+    else {
+        return false;
+    };
+    let write_exchange = &write.exchange;
+    let commit_exchange = &commit.exchange;
+    // With an active Source transaction, a sealed Start on this UPDATE
+    // certifies that the preceding reads were already projected separately.
+    write.complete
+        && commit.complete
+        && write_exchange
+            .server_status_before
+            .is_some_and(|status| status & 1 != 0)
+        && write_exchange.connection_id.is_some()
+        && write_exchange.connection_id == commit_exchange.connection_id
+        && write_exchange.query_sequence.is_some()
+        && commit_exchange.query_sequence.is_some()
+        && target_from_exchange(write_exchange) == target_from_exchange(commit_exchange)
+        && write_exchange.database == commit_exchange.database
+        && write_exchange.username == commit_exchange.username
+        && [write_exchange, commit_exchange].iter().all(|record| {
+            record
+                .server_status_before
+                .zip(record.response.server_status)
+                .is_some_and(|(before, after)| (before | after) & !ORDINARY_STATUS_BITS == 0)
+        })
+        && proves_autocommit_pair(write_exchange, commit_exchange)
 }
 
 fn reference(record: &RecordedMysqlExchange) -> ProtocolRef {

@@ -1,6 +1,7 @@
 //! Evaluate one primary response using native envelopes and content contracts.
 use super::*;
 mod auth;
+mod optional;
 
 pub(super) fn evaluate_response(
     inputs: AssertionInputs,
@@ -24,7 +25,7 @@ pub(super) fn evaluate_response(
         actual_status,
         actual_headers,
         actual_sse_observation,
-        actual_body,
+        mut actual_body,
         actual_path,
         actual_fingerprint,
     } = inputs;
@@ -34,6 +35,8 @@ pub(super) fn evaluate_response(
         .as_ref()
         .and_then(|policy| policy.global_json.as_ref());
     let auth_matcher = global_json.and_then(crate::policy::CompiledJsonPolicy::auth_matcher);
+    let opaque_response_values =
+        global_json.is_some_and(crate::policy::CompiledJsonPolicy::opaque_response_values);
     ensure!(
         loaded.document.version >= 3,
         "runner-owned response assertions require replay policy version 3"
@@ -143,7 +146,54 @@ pub(super) fn evaluate_response(
             .differences
             .push(ResponseDifference::status(expected_status, actual_status));
     }
+    let has_header_identity = |name: &str| {
+        native_selected.iter().any(|rule| {
+            matches!(
+                &rule.rule.effect,
+                crate::policy::NativeEffect::ResponseIdentity(
+                    crate::policy::native::ResponseIdentityEffect::Header { header }
+                ) if header.eq_ignore_ascii_case(name)
+            )
+        })
+    };
+    let global_http = loaded
+        .compiled
+        .as_ref()
+        .and_then(|compiled| compiled.http.as_ref());
+    let has_other_header_rule = |name: &str, path: &str| {
+        global_http.is_some_and(|http| http.headers.contains_key(name))
+            || response_rules.headers.iter().any(|(api, rules)| {
+                crate::policy::runtime::response_headers::matches(api, path)
+                    && rules
+                        .iter()
+                        .any(|rule| rule.header.eq_ignore_ascii_case(name))
+            })
+            || native_selected.iter().any(|rule| {
+                matches!(
+                    &rule.rule.effect,
+                    crate::policy::NativeEffect::ResponseJwt(effect)
+                    if effect.location.as_ref().is_some_and(|location| {
+                        location.header.eq_ignore_ascii_case(name)
+                    })
+                )
+            })
+    };
+    let location = native::response_identity::LOCATION;
+    let default_location = global_json.filter(|_| {
+        opaque_response_values
+            && !has_header_identity(location)
+            && !has_other_header_rule(location, &report.path)
+    });
+    let is_opaque_header =
+        |name: &str| has_header_identity(name) || default_location.is_some() && name == location;
     if gateway_protocol == ResponseGatewayProtocol::Http {
+        let unowned_headers = global_http
+            .filter(|http| http.headers.keys().any(|name| has_header_identity(name)))
+            .map(|http| {
+                let mut http = http.clone();
+                http.headers.retain(|name, _| !has_header_identity(name));
+                http
+            });
         sse::compare(
             expected_sse_observation,
             actual_sse_observation,
@@ -159,11 +209,9 @@ pub(super) fn evaluate_response(
                 .map_or(&loaded.document.response_rules.headers, |projection| {
                     &projection.document.response_rules.headers
                 }),
-            loaded
-                .compiled
-                .as_ref()
-                .and_then(|compiled| compiled.http.as_ref()),
+            unowned_headers.as_ref().or(global_http),
             clocks,
+            |name| opaque_response_values || is_opaque_header(name),
             &mut report,
         )?;
     }
@@ -179,6 +227,14 @@ pub(super) fn evaluate_response(
         }
     }
     if let Some(context) = &native_context {
+        if gateway_protocol == ResponseGatewayProtocol::Http {
+            context.compare_identity_headers(
+                expected_headers.as_ref(),
+                actual_headers.as_ref(),
+                default_location.map(|policy| (policy, clocks)),
+                &mut report,
+            )?;
+        }
         for (id, header, result) in context.header_results(
             expected_headers.as_ref(),
             actual_headers.as_ref(),
@@ -204,55 +260,95 @@ pub(super) fn evaluate_response(
     if gateway_protocol == ResponseGatewayProtocol::Http
         && let Some(matcher) = &auth_matcher
     {
-        let global_http = loaded
-            .compiled
-            .as_ref()
-            .and_then(|policy| policy.http.as_ref());
         let auth_clocks =
             crate::value_contract::json::AnchorClocks::for_response(request_times, request_times);
         auth::compare_headers(
             expected_headers.as_ref(),
             actual_headers.as_ref(),
             &mut report,
-            |name, path| {
-                global_http.is_some_and(|http| http.headers.contains_key(name))
-                    || response_rules.headers.iter().any(|(api, rules)| {
-                        crate::policy::runtime::response_headers::matches(api, path)
-                            && rules
-                                .iter()
-                                .any(|rule| rule.header.eq_ignore_ascii_case(name))
-                    })
-                    || native_selected.iter().any(|rule| {
-                        matches!(
-                            &rule.rule.effect,
-                            crate::policy::NativeEffect::ResponseJwt(effect)
-                            if effect.location.as_ref().is_some_and(|location| {
-                                location.header.eq_ignore_ascii_case(name)
-                            })
-                        )
-                    })
-            },
+            |name, path| is_opaque_header(name) || has_other_header_rule(name, path),
             |source| matcher.recognizes_authorization(source),
-            |source, target, carrier| matcher.compare(source, target, carrier, auth_clocks),
+            |source, target, carrier| {
+                matcher.compare_with_rule(source, target, carrier, auth_clocks)
+            },
+        );
+    }
+    if opaque_response_values && gateway_protocol == ResponseGatewayProtocol::Http {
+        headers::defer_ordinary(
+            expected_headers.as_ref(),
+            actual_headers.as_ref(),
+            |name, path| has_header_identity(name) || has_other_header_rule(name, path),
+            &mut report,
         );
     }
     if !body_available {
         report.finish(&[], &[]);
         return Ok(report);
     }
+    if opaque_response_values
+        && gateway_protocol == ResponseGatewayProtocol::Http
+        && body_rules.is_empty()
+        && response_fields.is_empty()
+        && !native_selected
+            .iter()
+            .any(|rule| rule.rule.effect.is_response_body())
+        && let Some((passes, diagnosis, inferences)) = traffic_policy_content::docx::infer_docx(
+            expected_body.body(),
+            actual_body.body(),
+            clocks,
+        )?
+    {
+        report.body_codec = diagnosis.codec;
+        report.body_diagnosis = Some(diagnosis);
+        report.inferences.merge(inferences);
+        if !passes {
+            report
+                .differences
+                .push(ResponseDifference::body_value_mismatch());
+        }
+        if let Some(difference) = expected_body.type_difference(&actual_body) {
+            report.differences.push(difference);
+        }
+        if !expected_body.gateway_metadata_matches(&actual_body) {
+            report
+                .differences
+                .push(ResponseDifference::gateway_metadata_mismatch());
+        }
+        report.finish(&[], &[]);
+        return Ok(report);
+    }
+    if opaque_response_values
+        && gateway_protocol == ResponseGatewayProtocol::Http
+        && body_rules.is_empty()
+        && native_context
+            .as_ref()
+            .filter(|context| !context.is_empty())
+            .map(|context| context.payload_codec(&[]))
+            .transpose()?
+            .is_none_or(|codec| codec == crate::policy::Codec::Json)
+    {
+        let authored = global_json
+            .into_iter()
+            .flat_map(|plan| plan.fields.keys().map(String::as_str))
+            .chain(
+                native_context
+                    .iter()
+                    .flat_map(native::NativeResponseContext::body_patterns),
+            )
+            .chain(response_fields.iter().map(|field| field.pointer.as_str()));
+        report.deferred_optional_differences =
+            optional::normalize(&expected_body, &mut actual_body, authored)?;
+    }
     let global_body_selected = global_json
         .map(|plan| {
             if !plan.fields.is_empty() {
                 return Ok(true);
             }
-            // The implicit plan recognizes textual times in actual JSON
-            // payloads. It does not replace native codecs or exact-body
-            // diagnostics for unrelated bytes.
-            if expected_body.body() == actual_body.body() {
-                return Ok(false);
-            }
             crate::json_value::parse(expected_body.body())
                 .map(|source| -> Result<bool> {
+                    if plan.infers_positional_identities() {
+                        return Ok(true);
+                    }
                     if !plan
                         .selected_fields_with_clocks(&source, clocks)?
                         .is_empty()
@@ -288,7 +384,7 @@ pub(super) fn evaluate_response(
                             .all(|rule| rule.codec == ResponseBodyCodec::Protobuf),
                 "native value contracts cannot consume another opaque body codec"
             );
-            let comparison = context.compare_encoded_global(
+            let mut comparison = context.compare_encoded_global(
                 expected_body.body(),
                 actual_body.body(),
                 &[],
@@ -313,7 +409,10 @@ pub(super) fn evaluate_response(
                 diagnosis.used_for_verdict = false;
                 report.body_diagnosis = Some(diagnosis);
             }
+            comparison.scope_identity_positions(&["primary-response"]);
             report.identity_pairs.extend(comparison.identity_pairs());
+            comparison.inferences.scope(Some(codec.id()), None, None);
+            report.inferences.merge(comparison.inferences);
             report.applied_body_rule_ids.extend(comparison.evaluated);
             for diff in comparison.differences {
                 report.differences.push(unified::contract_difference(diff));

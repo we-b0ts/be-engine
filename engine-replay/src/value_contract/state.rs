@@ -9,7 +9,10 @@ use std::{
 };
 use traffic_contract::{
     compare::{AnchorClocks, Comparison},
-    identity::{IdentityDecision, IdentityPair, IdentityPreview, IdentityScope, IdentityStore},
+    identity::{
+        IdentityDecision, IdentityPair, IdentityPreview, IdentityScope, IdentityStore,
+        PreparedIdentityLookup,
+    },
     time::ClockPair,
 };
 use traffic_policy_value::identity::IdentityDelivery;
@@ -61,6 +64,29 @@ impl ValueState {
         Ok(decision)
     }
 
+    pub fn preview_inferred_request(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        Ok(self.ranked_request_identities(scope, pairs)?.0)
+    }
+
+    pub fn ranked_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<(IdentityDecision, usize)> {
+        let decision =
+            IdentityDecision::prepare_in_scope(self.identity_scope(scope), pairs.to_vec())?;
+        let cost = self
+            .identities
+            .lock()
+            .expect("identity contracts")
+            .inferred_request_mapping_cost(&decision, self.identity_preview.as_deref())?;
+        Ok((decision, cost))
+    }
+
     pub fn validate_identity(&self, decision: &IdentityDecision) -> Result<()> {
         self.identities
             .lock()
@@ -109,6 +135,32 @@ impl ValueState {
                 pair,
                 self.identity_preview.as_deref(),
             )
+    }
+
+    pub fn observed_strings<'a>(
+        &self,
+        scope: &str,
+        values: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<Option<String>>> {
+        let keys = values
+            .into_iter()
+            .map(PreparedIdentityLookup::string)
+            .collect::<Result<Vec<_>>>()?;
+        let scope = self.identity_scope(scope);
+        let encoded = {
+            let identities = self.identities.lock().expect("identity contracts");
+            keys.iter()
+                .map(|key| {
+                    identities
+                        .observed_target(&scope, key, self.identity_preview.as_deref())
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>()
+        };
+        encoded
+            .into_iter()
+            .map(|value| Ok(value.as_deref().map(serde_json::from_str).transpose()?))
+            .collect()
     }
 
     pub fn commit(&self, decision: IdentityDecision) -> Result<()> {
@@ -280,6 +332,16 @@ impl ValueRuleHost for ValueState {
         _: bool,
     ) -> Result<IdentityDecision> {
         self.preview(scope, pairs)
+    }
+    fn preview_inferred_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        self.preview_inferred_request(scope, pairs)
+    }
+    fn inferred_request_mapping_cost(&self, scope: &str, pairs: &[IdentityPair]) -> Result<usize> {
+        Ok(self.ranked_request_identities(scope, pairs)?.1)
     }
     fn identity_deliveries(
         &self,

@@ -83,8 +83,9 @@ enum WriterCommand {
         process_dependency_tasks: std::collections::BTreeMap<String, String>,
         ack: WriterAck,
     },
-    SourceArtifactIdentity {
+    SourceLaunch {
         identity: SourceArtifactIdentity,
+        python_hash_seed: Option<u32>,
         ack: WriterAck,
     },
     Lifecycle(RecordedEvent<super::ledger::LifecycleRecord>),
@@ -224,8 +225,20 @@ impl RecorderWriter {
         &self,
         identity: SourceArtifactIdentity,
     ) -> Result<()> {
-        self.request(|ack| WriterCommand::SourceArtifactIdentity { identity, ack })
-            .await
+        self.set_source_launch(identity, None).await
+    }
+
+    pub async fn set_source_launch(
+        &self,
+        identity: SourceArtifactIdentity,
+        python_hash_seed: Option<u32>,
+    ) -> Result<()> {
+        self.request(|ack| WriterCommand::SourceLaunch {
+            identity,
+            python_hash_seed,
+            ack,
+        })
+        .await
     }
 
     pub fn try_record(&self, envelope: RecordEnvelope) -> Result<()> {
@@ -526,8 +539,12 @@ async fn process_command(
                 .set_capture_policy_identity(identity, process_dependency_tasks);
             acknowledge(ack, Ok(()), failure);
         }
-        WriterCommand::SourceArtifactIdentity { identity, ack } => {
-            state.ledger.set_source_artifact_identity(identity);
+        WriterCommand::SourceLaunch {
+            identity,
+            python_hash_seed,
+            ack,
+        } => {
+            state.ledger.set_source_launch(identity, python_hash_seed);
             acknowledge(ack, Ok(()), failure);
         }
         WriterCommand::RegisterInput {

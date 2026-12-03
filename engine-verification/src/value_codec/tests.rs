@@ -8,7 +8,6 @@ use crate::value_contract::{
     time::ClockPair,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use traffic_contract::codec::pointer_matches;
 
 fn codec(fields: &[(&str, &[u32], Type, bool)]) -> Codec {
@@ -63,66 +62,6 @@ fn item(id: u64, time: u64, unknown: &str) -> Vec<u8> {
         &[number(2, id), number(3, time), bytes(9, unknown.as_bytes())].concat(),
     )
 }
-fn fields() -> BTreeMap<String, FieldContract> {
-    BTreeMap::from([
-        ("/items".into(), FieldContract::Unordered),
-        (
-            "/items/*/created_at".into(),
-            FieldContract::Time {
-                format: TimestampFormat::UnixSeconds,
-                relation: TimeRelation::PreserveOffset,
-                anchor: TimeAnchor::DependencyRequestStart,
-                utc_offset: None,
-                clock_group: None,
-                clock_scope: Default::default(),
-            },
-        ),
-    ])
-}
-fn compare(source: &[u8], target: &[u8]) -> bool {
-    let codec = fixture();
-    let source = CodecView::decode(&codec, source).unwrap();
-    let target = CodecView::decode(&codec, target).unwrap();
-    let fields = fields();
-    let paths = fields.keys().cloned().collect::<Vec<_>>();
-    let field_views = fields
-        .iter()
-        .map(|(pointer, contract)| Field {
-            rule_id: "example",
-            pointer,
-            contract,
-        })
-        .collect::<Vec<_>>();
-    json::compare(
-        &source.comparison_value(&paths),
-        &target.comparison_value(&paths),
-        &field_views,
-        AnchorClocks {
-            dependency: ClockPair {
-                source: chrono::DateTime::from_timestamp(1000, 0),
-                target: chrono::DateTime::from_timestamp(2000, 0),
-            },
-            ..Default::default()
-        },
-    )
-    .passed()
-}
-
-#[test]
-fn unordered_message_composition_preserves_stable_fields_and_per_element_unknowns() {
-    let source = [item(11, 1000, "a"), item(22, 1001, "b"), number(10, 5)].concat();
-    let target = [item(22, 2001, "b"), item(11, 2000, "a"), number(10, 5)].concat();
-    assert!(compare(&source, &target));
-    for target in [
-        [item(22, 2001, "b"), item(11, 2000, "wrong"), number(10, 5)].concat(),
-        [item(22, 2001, "b"), item(11, 2000, "a"), number(10, 6)].concat(),
-        [item(11, 2000, "a"), item(11, 2000, "a"), number(10, 5)].concat(),
-        [item(22, 2001, "b"), item(11, 2002, "a"), number(10, 5)].concat(),
-    ] {
-        assert!(!compare(&source, &target));
-    }
-}
-
 #[test]
 fn codec_declarations_do_not_authorize_raw_normalization() {
     let codec = codec(&[("/value", &[1], Type::Uint64, false)]);
@@ -529,19 +468,16 @@ fn json_and_pb_apply_one_time_relation_while_preserving_their_unselected_remaind
 }
 
 #[test]
-fn pb_identity_remains_an_explicit_unsupported_capability() {
+fn pb_identity_accepts_compatible_declared_scalar_types() {
     let identity = FieldContract::Identity {
         prefix: String::new(),
         format: crate::policy::IdentityFormat::Uuid,
     };
     crate::policy::validate_contract_binding(&Codec::Json, "/id", &identity).unwrap();
     let pb = codec(&[("/id", &[1], Type::String, false)]);
-    let error = crate::policy::validate_contract_binding(&pb, "/id", &identity).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("identity contracts require JSON or a physical SQL scalar")
-    );
+    crate::policy::validate_contract_binding(&pb, "/id", &identity).unwrap();
+    let numeric = codec(&[("/id", &[1], Type::Uint64, false)]);
+    assert!(crate::policy::validate_contract_binding(&numeric, "/id", &identity).is_err());
     let plan = crate::value_codec::compile(&pb).unwrap();
     let source = bytes(1, b"captured-identity");
     let document = plan.decode(&source).unwrap();

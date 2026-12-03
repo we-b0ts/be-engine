@@ -2,7 +2,9 @@
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+
+use super::REVIEWED_POLICY_PATH;
 
 #[derive(Debug)]
 pub struct ConfigurationChange {
@@ -65,18 +67,42 @@ pub fn configuration_only_between(target_root: &Path, from: &str, to: &str) -> R
         return Ok(true);
     }
     let target_root = std::fs::canonicalize(target_root)?;
-    let target_prefix = git_target_prefix(&target_root)?;
     let paths = configuration_paths(&target_root)?;
+    revisions_match_outside(&target_root, from, to, paths.iter().map(String::as_str))
+}
+
+/// Compare the whole checkout across revisions, excluding the Target audit file.
+pub fn reviewed_policy_only_between(target_root: &Path, from: &str, to: &str) -> Result<bool> {
+    if from == to {
+        return Ok(true);
+    }
+    let target_root = std::fs::canonicalize(target_root)?;
+    revisions_match_outside(&target_root, from, to, [REVIEWED_POLICY_PATH])
+}
+
+fn revisions_match_outside<'a>(
+    target_root: &Path,
+    from: &str,
+    to: &str,
+    excluded_paths: impl IntoIterator<Item = &'a str>,
+) -> Result<bool> {
+    let target_prefix = git_target_prefix(target_root)?;
+    let excluded_paths: Vec<_> = excluded_paths
+        .into_iter()
+        .map(|path| format!("{target_prefix}{path}"))
+        .collect();
     let output = Command::new("git")
         .arg("--no-optional-locks")
         .arg("-C")
-        .arg(&target_root)
+        .arg(target_root)
         .args([
             "diff",
-            "--quiet",
+            "--name-only",
+            "-z",
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
+            "--no-relative",
             "--ignore-submodules=none",
             "--end-of-options",
             from,
@@ -84,27 +110,30 @@ pub fn configuration_only_between(target_root: &Path, from: &str, to: &str) -> R
             "--",
             ":/",
         ])
-        .args(
-            paths
-                .iter()
-                .map(|path| format!(":(top,literal,exclude){target_prefix}{path}")),
-        )
         .output()
         .context("failed to compare revisions outside managed configuration")?;
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => bail!(
-            "cannot compare revisions outside managed configuration: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-    }
+    ensure!(
+        output.status.success(),
+        "cannot compare revisions outside managed configuration: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .all(|path| {
+            excluded_paths
+                .iter()
+                .any(|excluded| excluded.as_bytes() == path)
+        }))
 }
 
 fn configuration_paths(target_root: &Path) -> Result<Vec<String>> {
     let mut paths = vec![
+        crate::replay_timer::POLICY_PATH.to_owned(),
         ".traffic-e2e/project.yaml".to_owned(),
         crate::config::api_catalog::PATH.to_owned(),
+        REVIEWED_POLICY_PATH.to_owned(),
     ];
     // A malformed or deleted project still needs the configuration commit gate.
     // Validation reports the parse failure after that review boundary.
@@ -184,12 +213,42 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].path, ".traffic-e2e/policy.yaml");
         assert_eq!(changes[0].status, " M");
-        git(&["commit", "-qam", "reviewed policy"])?;
+        git(&["commit", "-qam", "authored policy"])?;
         assert!(configuration_only_between(&target, "HEAD^", "HEAD")?);
+        assert!(!reviewed_policy_only_between(&target, "HEAD^", "HEAD")?);
+
+        let reviewed = target.join(REVIEWED_POLICY_PATH);
+        fs::write(&reviewed, "version: 1\nstrategies: []\n")?;
+        let changes = configuration_changes(&target)?;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, REVIEWED_POLICY_PATH);
+        assert_eq!(changes[0].status, "??");
+        git(&["add", "."])?;
+        assert_eq!(configuration_changes(&target)?[0].status, "A ");
+        git(&["commit", "-qm", "reviewed automatic strategies"])?;
+        assert!(configuration_changes(&target)?.is_empty());
+        assert!(configuration_only_between(&target, "HEAD^", "HEAD")?);
+        assert!(reviewed_policy_only_between(&target, "HEAD^", "HEAD")?);
+
+        fs::write(
+            root.join(REVIEWED_POLICY_PATH),
+            "version: 1\nstrategies: []\n",
+        )?;
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "unrelated review audit"])?;
+        assert!(!configuration_only_between(&target, "HEAD^", "HEAD")?);
+        assert!(!reviewed_policy_only_between(&target, "HEAD^", "HEAD")?);
 
         fs::write(&other_policy, "# changed outside Target\n")?;
         git(&["commit", "-qam", "change in the rest of the checkout"])?;
         assert!(!configuration_only_between(&target, "HEAD^", "HEAD")?);
+
+        fs::remove_file(&reviewed)?;
+        fs::create_dir(&reviewed)?;
+        fs::write(reviewed.join("source.rs"), "pub fn new_code() {}\n")?;
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "replace the audit file with code"])?;
+        assert!(!reviewed_policy_only_between(&target, "HEAD^", "HEAD")?);
         Ok(())
     }
 }

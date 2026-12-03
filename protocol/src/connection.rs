@@ -75,6 +75,8 @@ pub enum RecordedInput {
     Emission {
         after: ProtocolRef,
         offset: std::time::Duration,
+        /// A push that leaves the dependency's storage and command state unchanged.
+        allows_independent_reads: bool,
     },
 }
 impl RecordedExchange {
@@ -140,6 +142,14 @@ pub trait RequestHost: Send + Sync {
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(async { Ok(None) })
     }
+    /// A local response is available only after an equivalent sealed prelude.
+    fn try_execute_proven_session_control(
+        &self,
+        request: Arc<dyn ProtocolMessage>,
+        session: RequestSession,
+    ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
+        Box::pin(async move { self.execute_in_session(request, session).await.map(Some) })
+    }
     /// Authorize a provisional native start without consuming a Source event.
     fn can_defer_transaction_start<'a>(
         &'a self,
@@ -153,6 +163,7 @@ pub trait RequestHost: Send + Sync {
         &'a self,
         _template: &'a dyn ProtocolMessage,
         _session: &'a RequestSession,
+        _wire_bytes: usize,
     ) -> NativeFuture<'a, Option<Arc<dyn MessageEncoder>>> {
         Box::pin(async { Ok(None) })
     }
@@ -211,6 +222,25 @@ pub trait RequestHost: Send + Sync {
         &self,
         request: Arc<dyn ProtocolMessage>,
     ) -> NativeFuture<'_, Box<dyn ResponseDelivery>>;
+
+    /// Submit an ordinary request in physical wire order. The provider may
+    /// poll several admissions concurrently and writes their replies in FIFO order.
+    fn execute_fifo(
+        &self,
+        request: Arc<dyn ProtocolMessage>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        self.execute(request)
+    }
+
+    /// Match using the request arrival observed by the protocol driver, before
+    /// reading its payload or waiting for host admission.
+    fn execute_observed(
+        &self,
+        request: Arc<dyn ProtocolMessage>,
+        _observed: chrono::DateTime<chrono::Utc>,
+    ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+        self.execute(request)
+    }
 }
 
 /// Applies each server message's connection-local protocol framing using the
@@ -340,7 +370,7 @@ pub struct EventSessionPreparation {
 }
 
 /// A Target request's admissible start and actual preceding delivery.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RequestSession {
     pub can_start: bool,
     pub after: Option<ProtocolRef>,
@@ -528,6 +558,11 @@ pub trait NativeProtocol: Send + Sync {
         })
     }
     fn has_replay_scope(&self) -> bool {
+        false
+    }
+    /// Refine a sealed start and terminal continuation with no competing
+    /// requests across the write and its completion.
+    fn proves_legacy_autocommit_pair(&self, _write: &Value, _commit: &Value) -> bool {
         false
     }
     fn decode_evidence(

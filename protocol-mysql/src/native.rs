@@ -12,6 +12,7 @@ use crate::{message::RequestMessage, recorded::RecordedMysqlExchange};
 
 mod evidence;
 mod prepared;
+pub mod readback;
 mod recording;
 mod response;
 mod server;
@@ -24,6 +25,10 @@ pub struct Native;
 impl NativeProtocol for Native {
     fn has_replay_scope(&self) -> bool {
         true
+    }
+
+    fn proves_legacy_autocommit_pair(&self, write: &Value, commit: &Value) -> bool {
+        source_scope::proves_legacy_autocommit_pair(write, commit)
     }
 
     fn prepare_replay_scope(

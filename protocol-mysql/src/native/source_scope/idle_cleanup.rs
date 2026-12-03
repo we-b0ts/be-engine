@@ -6,12 +6,12 @@ use traffic_protocol::connection::{DriverPrelude, ReplaySessionStep};
 use uuid::Uuid;
 
 use super::ScopeRecord;
-use crate::{recorded::RecordedMysqlExchange, session_control, session_identity};
+use crate::{
+    recorded::RecordedMysqlExchange, session_control, session_identity,
+    types::SERVER_QUERY_INDEX_FLAGS,
+};
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
-const SERVER_QUERY_NO_GOOD_INDEX_USED: u16 = 16;
-const SERVER_QUERY_NO_INDEX_USED: u16 = 32;
-const QUERY_INDEX_FLAGS: u16 = SERVER_QUERY_NO_GOOD_INDEX_USED | SERVER_QUERY_NO_INDEX_USED;
 
 pub(super) fn prove(
     records: &BTreeMap<usize, &ScopeRecord>,
@@ -79,7 +79,7 @@ fn idle_rollback_after(end: &RecordedMysqlExchange, cleanup: &RecordedMysqlExcha
     // The prior query's index diagnostics can still be set on entry to
     // COMMIT or ROLLBACK. They do not change the transaction state.
     end.server_status_before
-        .is_some_and(|flags| flags & !QUERY_INDEX_FLAGS == SERVER_STATUS_IN_TRANS)
+        .is_some_and(|flags| flags & !SERVER_QUERY_INDEX_FLAGS == SERVER_STATUS_IN_TRANS)
         && end.response.server_status == Some(0)
         && cleanup.server_status_before == Some(0)
         && cleanup.response.server_status == Some(0)

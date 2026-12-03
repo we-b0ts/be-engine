@@ -1,10 +1,16 @@
-//! URL query values are one JSON view; static URL bytes stay Source-owned.
+//! A bounded view of a URL's query values and original static components.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value};
 
 use super::{FilteredHost, FormatHost};
 use crate::fields::{GlobalField, GlobalUrlFormat};
 use traffic_contract::compare::{LeafContext, LeafObservations};
+
+mod inferred;
+pub(crate) use inferred::compare_unselected;
+
+pub(crate) const MAX_URL_BYTES: usize = 16_384;
+pub(crate) const MAX_QUERY_MEMBERS: usize = 64;
 
 pub struct Document {
     prefix: String,
@@ -45,9 +51,12 @@ fn decode(raw: &str) -> Result<String> {
 
 impl Document {
     pub fn parse(value: &Value) -> Result<Self> {
-        let value = value.as_str().context("URL requires a string")?;
+        Self::parse_text(value.as_str().context("URL requires a string")?)
+    }
+
+    fn parse_text(value: &str) -> Result<Self> {
         ensure!(
-            value.len() <= 16_384
+            value.len() <= MAX_URL_BYTES
                 && !value
                     .chars()
                     .any(|character| character.is_control() || character == ' '),
@@ -74,7 +83,7 @@ impl Document {
             .flat_map(|query| query.split('&'))
         {
             ensure!(
-                parts.len() < 64 && !raw.is_empty(),
+                parts.len() < MAX_QUERY_MEMBERS && !raw.is_empty(),
                 "URL query exceeds bounds or has an empty member"
             );
             let (raw_name, raw_value, equals) = raw
@@ -151,6 +160,16 @@ impl Document {
                         && source.equals == target.equals
                 })
     }
+}
+
+pub(crate) fn has_http_prefix(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
+        || bytes
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
 }
 
 pub fn query_fields(plan: &dyn FormatHost) -> std::collections::BTreeMap<String, GlobalField> {

@@ -30,6 +30,7 @@ impl PolicyProvider for IdentityPolicy {
             actions: &[PolicyAction::Compare],
         }
     }
+
     fn prepare(&self, options: &Value) -> Result<Arc<dyn ComparisonPolicy>> {
         let config: Configuration = serde_json::from_value(serde_json::to_value(options)?)?;
         ensure!(
@@ -58,8 +59,16 @@ impl ComparisonPolicy for Configuration {
                 schema,
                 traffic_value::schema::FieldSchema::Dynamic
                     | traffic_value::schema::FieldSchema::Scalar
-            ),
-            "identity contracts require JSON or a physical SQL scalar"
+                    | traffic_value::schema::FieldSchema::Typed(
+                        traffic_value::schema::ValueType::String
+                    )
+            ) || self.format == IdentityFormat::Decimal
+                && self.prefix.is_empty()
+                && *schema
+                    == traffic_value::schema::FieldSchema::Typed(
+                        traffic_value::schema::ValueType::Number
+                    ),
+            "identity contracts require a compatible scalar field"
         );
         Ok(())
     }

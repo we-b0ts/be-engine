@@ -40,7 +40,7 @@ fn native_response_and_global_formats_share_the_public_strict_payload_transactio
         let source =
             json!({"id":"11111111-1111-4111-8111-111111111111","members":[1,2],"business":"exact"});
         let mut target =
-            json!({"id":"22222222-2222-4222-8222-222222222222","members":[2,1],"business":"exact"});
+            json!({"id":"22222222-2222-4222-8222-222222222222","members":[1,2],"business":"exact"});
         if changed_business {
             target["business"] = json!("different");
         }

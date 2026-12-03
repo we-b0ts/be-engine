@@ -204,7 +204,12 @@ impl RequestContracts {
         case: &str,
         pairs: &[crate::value_contract::identities::IdentityPair],
     ) -> Result<()> {
-        if pairs.iter().all(|pair| pair.source == pair.target) {
+        let changed = || {
+            pairs
+                .iter()
+                .filter(|pair| pair.position.is_none() && pair.source != pair.target)
+        };
+        if changed().next().is_none() {
             return Ok(());
         }
         let index = self.identity_input_index(case);
@@ -213,7 +218,7 @@ impl RequestContracts {
             "fixed identity input index unavailable: {}",
             index.failure.as_deref().unwrap_or_default()
         );
-        for pair in pairs.iter().filter(|pair| pair.source != pair.target) {
+        for pair in changed() {
             let fixed = index.contains(&pair.source);
             ensure!(
                 !fixed || self.derived_input_pair_is_authorized(case, pair),

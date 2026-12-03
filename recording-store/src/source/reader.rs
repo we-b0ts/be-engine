@@ -155,6 +155,23 @@ impl RecordReader {
             .read_request(&bytes)
     }
 
+    pub(super) fn read_bounded_session_value(
+        &mut self,
+        path: &Path,
+        stamp: &FileStamp,
+        location: &RecordLocation,
+        budget: usize,
+    ) -> Result<Option<serde_json::Value>> {
+        if location.length > budget as u64 || !compact::is_session(path) {
+            return Ok(None);
+        }
+        let mut row = Vec::new();
+        let id = self.read_session_cells(path, stamp, location, &mut row)?;
+        self.source_bytes += row.len() as u64;
+        self.compact_reader(path, stamp, id)?
+            .read_bounded(&row, budget)
+    }
+
     fn read_response_cell(
         &mut self,
         path: &Path,

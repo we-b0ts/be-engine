@@ -406,6 +406,7 @@ fn identity_and_time_delivery_share_one_strict_frame_and_keep_native_remainders(
             IdentityDecision::prepare(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: "42".into(),
                     target: "1042".into(),
                 }],

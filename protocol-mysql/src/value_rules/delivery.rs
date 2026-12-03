@@ -89,7 +89,8 @@ pub fn translate_selection(
             .into();
     }
     let authored;
-    let fields = if selected.id == GLOBAL_JSON_ID {
+    let document = selected.id == GLOBAL_JSON_ID || selected.id.starts_with("builtin.");
+    let fields = if document {
         authored = owner
             .format_host()
             .map(|plan| {
@@ -138,7 +139,7 @@ pub fn translate_selection(
                 .context("SQL delivery time disappeared")? = changed;
         }
     }
-    if selected.id == GLOBAL_JSON_ID {
+    if document {
         let decision = owner.translate_document_identity(case, &selected.source, &mut logical)?;
         pending = Some(decision);
         return Ok((logical, pending));
@@ -172,6 +173,7 @@ pub fn translate_selection(
             let decision = owner.preview_identity_pairs(
                 case,
                 &[traffic_contract::identity::IdentityPair {
+                    position: None,
                     source: encoded.clone(),
                     target: encoded,
                 }],

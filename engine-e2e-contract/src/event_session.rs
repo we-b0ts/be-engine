@@ -21,6 +21,37 @@ pub struct E2eEventSessionProgress {
     pub expected: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_findings: Option<E2eEventSessionDeferredFindings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_http_header_findings: Option<E2eEventSessionDeferredFindings>,
+}
+
+impl E2eEventSessionProgress {
+    pub fn first_deferred_sequence(&self) -> Option<u64> {
+        self.deferred_repairs()
+            .map(|finding| finding.first_sequence)
+            .min()
+    }
+
+    pub fn deferred_finding_count(&self) -> usize {
+        self.deferred_repairs().map(|finding| finding.count).sum()
+    }
+
+    fn deferred_repairs(&self) -> impl Iterator<Item = &E2eEventSessionDeferredFindings> {
+        self.deferred_findings
+            .iter()
+            .chain(self.deferred_http_header_findings.iter())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eEventSessionDeferredFindings {
+    pub first_sequence: u64,
+    pub count: usize,
+    /// Number of complete JSONL records published in `evidence`.
+    pub retained: usize,
+    pub evidence: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +109,8 @@ pub struct E2eEventSessionResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_inputs: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_plan_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_image_id: Option<String>,
@@ -93,6 +126,25 @@ pub struct E2eEventSessionResult {
     pub error: Option<String>,
     pub progress: PathBuf,
     pub report: PathBuf,
+}
+
+impl E2eEventSessionResult {
+    pub fn identity(&self) -> E2eEventSessionIdentity {
+        E2eEventSessionIdentity {
+            attempt_id: self.attempt_id.clone(),
+            target_commit: self.target_commit.clone(),
+            engine_revision: self.engine_revision.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eEventSessionIdentity {
+    pub attempt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,4 +164,6 @@ pub struct E2eEventSessionStatus {
     pub attempt: Option<E2eEventSessionResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_events: Option<E2eEventSessionSequenceProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_attempt: Option<E2eEventSessionIdentity>,
 }

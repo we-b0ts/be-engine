@@ -40,6 +40,49 @@ Return `ownership` with `seq`, `scope`, and `group`. Use `api:/case/pattern`
 and its catalog group for API work, or `job:NAME`, `startup`, or `shutdown`
 with the group that owns the subsystem. [Ownership format](session-regression.md#plan-implement-and-verify)
 
+## Review automatically inferred strategies
+
+When `policy_review_required` includes `inference_file`, read it and review the zero-based
+`pending_indices` in its `entries` array. Use each sample sequence to locate
+the Source value and available Target observations. Check whether the
+inferred time, signature, or ID comparison preserves the Source behavior.
+Check fixed business values especially when Replay inferred an ID mapping.
+If the list is marked `truncated`, describe the evidence limit in your
+findings. The task requests only the supplied indices.
+
+Return `policy_review` with the exact `evidence` value supplied in the task
+and one decision for every pending index. Put legitimate dynamic values in
+`approved`. For every other difference, add a `findings` entry with the
+index, the Source and Target evidence that establishes the cause, and a
+disposition. Use `target_defect` with `scope` and `group` when the Target
+must change. Use `engine_gap` when evidence shows incorrect Replay behavior.
+Each approval and engine gap can include an `owner` object with the scope
+and group. Supply it when the Source evidence requires API or job ownership
+beyond the engine's existing assignment.
+For parallel requests, compare complete requests and related values as a
+group before attributing a positional mismatch. An approved ID can
+include `patterns` to record its reviewed format in
+`.traffic-e2e/policy-reviewed.yaml`. Fill `example.source` and `example.target`
+with values from the same Source event and its corresponding authenticated
+Target observation when the pair is suitable for Git. Keep credentials and
+other protected values in local evidence and refer to observation IDs or
+sequences in the finding. When the task also
+requests ownership, include an `ownership` finding for its failed sequence.
+The coordinator submits the findings after Replay finalizes.
+[Strategy review receipt](session-regression.md#review-automatic-strategies)
+
+For `timer_review`, check coverage and wake or cancellation positions using
+the [Target timers review guide](target-timers.md#review-a-managed-recording).
+Return the timer assessment in the same receipt as any value decisions.
+Use `engine_gap` when the engine mishandled a registered wait despite the
+correct boundary.
+
+When the task includes `response_repairs` or `http_header_repairs`, use the
+evidence files to locate optional-value and HTTP header differences. Find the
+owning API for the first sequence and group the remaining findings by API where possible. Treat
+these findings as Target defects and report their ownership separately from
+ID and time approval decisions.
+
 ## Lookahead ownership
 
 For `lookahead_ownership_required`, read the outstanding sequences for `task_id`

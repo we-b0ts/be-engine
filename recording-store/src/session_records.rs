@@ -1,6 +1,7 @@
 //! Sequential access to complete dependency cells embedded in Session rows.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -17,6 +18,81 @@ use crate::{
 
 pub fn observation_path(root: &Path) -> PathBuf {
     root.join(partitions::FILES[partitions::OBSERVATIONS])
+}
+
+/// Visit sealed dependency records on the native connections identified by
+/// the supplied admission anchors. Other connection payloads stay unloaded.
+pub fn visit_connection_tails(
+    root: &Path,
+    anchors: BTreeSet<u64>,
+    observe: impl FnMut(u64, &Value) -> Result<()>,
+) -> Result<()> {
+    visit_tails(root, anchors, recording::ReadPurpose::Evidence, observe)
+}
+
+pub fn visit_connection_tails_for_replay(
+    root: &Path,
+    anchors: BTreeSet<u64>,
+    observe: impl FnMut(u64, &Value) -> Result<()>,
+) -> Result<()> {
+    visit_tails(root, anchors, recording::ReadPurpose::Replay, observe)
+}
+
+fn visit_tails(
+    root: &Path,
+    mut anchors: BTreeSet<u64>,
+    purpose: recording::ReadPurpose,
+    mut observe: impl FnMut(u64, &Value) -> Result<()>,
+) -> Result<()> {
+    if anchors.is_empty() {
+        return Ok(());
+    }
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(
+        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
+        "expected a sealed Source Session"
+    );
+    recording::authenticate_files(&root, purpose)?;
+    let mut lanes = BTreeMap::<Vec<u8>, BTreeMap<Vec<u8>, u64>>::new();
+    for path in [root.join(session::FILE), observation_path(&root)] {
+        let mut records = RecordStream::open_for_replay(&path)?;
+        loop {
+            let mut anchor = None;
+            let row = records.next_filtered_session_value(|cells| {
+                let seq = compact_admission(cells)?;
+                let mut columns = cells.split(|byte| *byte == b'\t').skip(1);
+                let protocol = columns.next().context("missing dependency protocol")?;
+                let connection = columns.nth(4).context("missing dependency connection")?;
+                if anchors.remove(&seq) {
+                    ensure!(
+                        !matches!(connection, b"-" | b"~"),
+                        "Session anchor {seq} has no native connection"
+                    );
+                    let prior = lanes
+                        .entry(protocol.to_vec())
+                        .or_default()
+                        .insert(connection.to_vec(), seq);
+                    ensure!(
+                        prior.is_none(),
+                        "multiple Session anchors on one native connection"
+                    );
+                }
+                anchor = lanes
+                    .get(protocol)
+                    .and_then(|connections| connections.get(connection))
+                    .copied()
+                    .filter(|&start| start <= seq);
+                Ok(anchor.is_some())
+            })?;
+            let Some(row) = row else { break };
+            observe(anchor.expect("selected Session connection"), &row)?;
+        }
+    }
+    ensure!(
+        anchors.is_empty(),
+        "Session schedule references missing connection anchors"
+    );
+    Ok(())
 }
 
 pub fn records(root: &Path) -> Result<impl Iterator<Item = Result<Value>> + use<>> {

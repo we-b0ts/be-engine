@@ -139,6 +139,8 @@ pub(super) struct ActiveRunState {
     pub finished_at: Option<DateTime<Utc>>,
     pub case_source: PathBuf,
     pub source_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_python_hash_seed: Option<u32>,
     pub case_inventory_id: String,
     pub replay_session: PathBuf,
     pub replay_report: PathBuf,
@@ -227,6 +229,7 @@ impl ActiveRunState {
             finished_at: None,
             case_source,
             source_revision: String::new(),
+            source_python_hash_seed: None,
             case_inventory_id: String::new(),
             replay_session: active_dir.join("tmp/session.json"),
             replay_report: reports.join("replay-report.json"),

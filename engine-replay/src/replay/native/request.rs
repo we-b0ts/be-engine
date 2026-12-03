@@ -15,6 +15,7 @@ pub struct Request {
     pub observed: DateTime<Utc>,
     pub bytes: usize,
     pub diagnostics: diagnosis::CandidateDiagnostics,
+    pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub enum RequestAdmission {
     LegacyControl,
     DriverObservation,
     SessionControl,
+    ProvenSessionControl,
     AutocommitCompletion,
 }
 
@@ -51,6 +53,8 @@ pub struct Matched {
     pub epoch: u64,
     pub run_owned: bool,
     pub storage: super::StorageDelivery,
+    pub early_read: bool,
+    pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
 
 pub struct Rejected {
@@ -62,6 +66,8 @@ pub struct Rejected {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RejectionKind {
     NoMatch,
+    PreferRequest(Option<tokio::time::Instant>),
+    LocalControl,
     UnverifiedSession,
     Other,
 }
@@ -101,10 +107,39 @@ pub fn identity(
     )
 }
 
+pub fn preview_request_identity(
+    inventory: &Inventory,
+    index: usize,
+    comparison: &Comparison,
+) -> Result<IdentityDecision> {
+    let owner = inventory.contracts.as_ref();
+    if inventory.event_session && comparison.inferences.inferred_identity_count() != 0 {
+        return owner.preview_inferred_request_identities(
+            &inventory.scope(index),
+            &comparison.identity_pairs(),
+        );
+    }
+    identity(owner, inventory, index, comparison)
+}
+
+pub fn request_mapping_cost(
+    inventory: &Inventory,
+    index: usize,
+    comparison: &Comparison,
+) -> Result<usize> {
+    if inventory.event_session && inventory.core.exchanges[index].source.source.is_run_owned() {
+        return inventory
+            .contracts
+            .inferred_request_mapping_cost(&inventory.scope(index), &comparison.identity_pairs());
+    }
+    identity(inventory.contracts.as_ref(), inventory, index, comparison).map(|_| 0)
+}
+
 pub struct ResponsePlan {
     pub output: Box<dyn traffic_protocol::output::OutputStream>,
     pub comparison: Comparison,
     pub identity: IdentityDecision,
+    pub storage_receipt: super::StorageReceipt,
 }
 
 impl ResponsePlan {
@@ -113,6 +148,7 @@ impl ResponsePlan {
             output: Box::new(traffic_protocol::output::SingleOutput::new(packet.bytes)),
             comparison: packet.comparison,
             identity: packet.identity,
+            storage_receipt: Default::default(),
         }
     }
 }
@@ -155,6 +191,7 @@ impl Inventory {
                 if let Some(source) = source {
                     self.observe_prepared_rules(std::mem::take(&mut source.observed_rules));
                     if let Some(packet) = source.packet.take()
+                        && !self.may_deliver_redis_echo(index)
                         && self.event_session
                         && storage.is_empty()
                         && packet
@@ -186,7 +223,7 @@ impl Inventory {
         let exchange = &self.core.exchanges[index];
         let prepared;
         let (response, encoder) = if let (Some(source), Some(encoder)) = (source, loaded) {
-            (&source.message, encoder)
+            (source.message.as_ref(), encoder)
         } else if let Some(encoder) = loaded {
             let (clocks, delivered) = stored::recorded_clocks(
                 self.contracts.as_ref(),
@@ -213,8 +250,9 @@ impl Inventory {
         };
         let scope = self.scope(index);
         let clocks = self.clocks(index, observed, true);
-        let storage_values = self.storage_values(index, storage, response)?;
-        let rendered = response.render_delivery_with_prepared_documents(
+        let storage_values = self.storage_values(index, storage, response, encoder)?;
+        let storage_receipt = storage.receipt(encoder);
+        let mut rendered = response.render_delivery_with_prepared_documents(
             clocks,
             self.contracts.metadata(),
             &exchange.delivery,
@@ -234,12 +272,43 @@ impl Inventory {
                     .translate_delivery_document(&scope, source, delivered, clocks)
             },
         )?;
-        let proposed = identity(self.contracts.as_ref(), self, index, &rendered.comparison)?;
+        let proposed = if self.event_session {
+            self.contracts.preview_identity_pairs(
+                &scope,
+                &rendered.comparison.dependency_delivery_identity_pairs(),
+                exchange.source.source == ReplaySource::Case,
+            )?
+        } else {
+            identity(self.contracts.as_ref(), self, index, &rendered.comparison)?
+        };
+        if self.event_session
+            && exchange.protocol.as_str() == "redis"
+            && exchange.native.request().is_none()
+        {
+            let echo = exchange.source.capture.as_ref().and_then(|capture| {
+                self.redis_publications.delivery(
+                    &exchange.native.endpoint,
+                    capture,
+                    encoder,
+                    exchange.previous_stream_input,
+                )
+            });
+            if let Some(payload) = echo {
+                rendered.values.insert("/payload".into(), payload);
+            } else {
+                self.redis_rpc_bindings.translate_callback(
+                    &exchange.native.endpoint,
+                    encoder,
+                    &mut rendered.values,
+                )?;
+            }
+        }
         let response = encoder.output(&rendered.values)?;
         Ok(ResponsePlan {
             output: response,
             comparison: rendered.comparison,
             identity: proposed,
+            storage_receipt,
         })
     }
 }

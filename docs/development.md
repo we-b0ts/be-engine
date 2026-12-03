@@ -37,7 +37,7 @@ consumption contracts; see [process-owned Redis](process-owned-redis.md).
 Cross-case HTTP initialization dependencies use explicit Replay scope rules; see
 [HTTP cross-case replay](http-cross-case-replay.md) for discovery, plan/apply,
 strict matching and fresh verification.
-Source-proven arrays in outbound JSON requests use [HTTP unordered rules](http-unordered-rules.md).
+Outbound JSON requests preserve [Source collection order](http-unordered-rules.md).
 SDK request headers retain ordinary strict presence and value comparison. Global HTTP formats validate generated values without allowing missing headers.
 Failed outbound requests expose [HTTP request body evidence](http-request-evidence.md),
 including exact protected body pages, raw differences and recorded rule results.
@@ -98,15 +98,17 @@ fixed-revision comparison and reproducible synthetic HTTP-to-Redis/MySQL benchma
 differences without certifying them; managed streaming Replay can also skip
 recorded idle gaps while preserving framing and termination.
 
-Use the standard Cargo workflow:
+During implementation, format the code and run the relevant tests:
 
 ```bash
 cargo fmt --check
 cargo test
-cargo clippy --all-targets -- -D warnings
 plugins/ai-engine/skills/be-replay/scripts/check-code-organization
 cargo build --bins
 ```
+
+Run the workspace checks in [AGENTS.md](../AGENTS.md), including Clippy,
+before opening or updating a pull request.
 
 The repository includes `.cargo/config.toml` for the configured crates.io
 mirror. Do not replace that registry configuration unless explicitly asked.
@@ -805,9 +807,9 @@ traffic-e2e replay path/to/case-dir
 traffic-e2e replay --no-intercept path/to/case-dir
 ```
 
-Target-specific dynamic UUID, timestamp, and signed-query matching belongs in
-a source-controlled `.traffic-e2e/policy.yaml`, not product code or recorded fixture
-overrides. Initialize it once and load it explicitly:
+Replay infers timestamp and positional ID comparisons. Put explicit
+overrides and signature key references in the source-controlled
+`.traffic-e2e/policy.yaml`. Initialize it once and load it explicitly:
 
 ```bash
 traffic-e2e config init --target-root ../target \
@@ -817,7 +819,7 @@ traffic-e2e replay --policy ../target/.traffic-e2e/policy.yaml path/to/case-dir
 
 See [unified-rule-contracts.md](unified-rule-contracts.md) for the policy schemas,
 assertion-only `expected-response.json` contract, dependency rule scoping,
-runner-owned generated-scalar and unordered response fields, and dirty-evidence
+runner-owned generated-scalar response fields, and dirty-evidence
 behavior.
 
 Process-owned asynchronous HTTP work uses
@@ -1924,9 +1926,7 @@ offers syntactically valid protobuf and DOCX codec candidates. The observed
 body framing is reported separately as `envelope`,
 and `body_diagnosis.used_for_verdict` says whether structured comparison
 determined the verdict. Once one codec is configured, the response rule hint
-instead directs the AI to the reported field/value differences and
-unordered-path candidates. These candidates identify mechanically explainable
-paths but do not prove that order is semantically irrelevant. Every selected
+instead directs the AI to the reported field and value differences. Every selected
 protobuf path and every DOCX timestamp selector must include one-line
 source evidence. Codec-only selection is evidence-light because it ignores only
 DOCX/ZIP packaging metadata or changes decoding without relaxing body values.

@@ -29,6 +29,13 @@ impl GlobalField {
         policies: &PolicyRegistry,
         prepared: Option<&PreparedFieldFormat>,
     ) -> Result<FieldContract> {
+        if matches!(self, Self::Exact) {
+            return Ok(FieldContract::Exact);
+        }
+        ensure!(
+            self.identity_patterns().is_empty(),
+            "identity patterns require a decoded document field"
+        );
         if let Self::Policy(definition) = self {
             let applies = match prepared {
                 Some(PreparedFieldFormat::Policy(policy)) => policy.applies(source, facts)?,
@@ -44,7 +51,7 @@ impl GlobalField {
         }
         let is_null = matches!(source, Value::Null);
         let is_composite = matches!(source, Value::Array(_) | Value::Bytes(_) | Value::Object(_));
-        if is_null && !matches!(self, Self::Unordered) {
+        if is_null {
             return Ok(FieldContract::Exact);
         }
         match self.select_format(source, facts, policies, prepared) {
@@ -65,7 +72,7 @@ impl GlobalField {
         prepared: Option<&PreparedFieldFormat>,
     ) -> Result<FieldContract> {
         match self {
-            Self::Policy(_) => unreachable!("registered policies select their own applicability"),
+            Self::Exact | Self::Policy(_) => unreachable!("handled before format selection"),
             Self::Time { .. } | Self::Identity { .. } => {
                 // Built-in declarations historically passed JSON-compatible
                 // values to their registered policies, including byte arrays.
@@ -114,11 +121,7 @@ impl GlobalField {
                 })
             }
             Self::Unordered => {
-                ensure!(
-                    matches!(source, Value::Array(_) | Value::Bytes(_)),
-                    "unordered requires an array"
-                );
-                Ok(FieldContract::Unordered)
+                anyhow::bail!("unordered value policies were retired");
             }
         }
     }
@@ -193,7 +196,7 @@ fn format_contracts(field: &GlobalField) -> Option<Vec<FieldContract>> {
         GlobalField::Time { formats } => {
             Some(formats.iter().map(GlobalTimeFormat::contract).collect())
         }
-        GlobalField::Identity { formats } => Some(
+        GlobalField::Identity { formats, patterns } if patterns.is_empty() => Some(
             formats
                 .iter()
                 .map(|format| FieldContract::Identity {

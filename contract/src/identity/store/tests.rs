@@ -6,6 +6,7 @@ mod custom_policy;
 
 fn pair(source: &str, target: &str) -> IdentityPair {
     IdentityPair {
+        position: None,
         source: serde_json::to_string(source).unwrap(),
         target: serde_json::to_string(target).unwrap(),
     }
@@ -172,6 +173,30 @@ fn failed_candidates_and_stale_commits_do_not_publish_partial_bindings() {
 }
 
 #[test]
+fn inferred_requests_cannot_consume_a_previously_exact_value_at_the_same_position() {
+    let mut store = IdentityStore::default();
+    store.configure_session(4).unwrap();
+    let at = |position: &str, source: &[u8], target: &[u8]| {
+        let mut comparison = crate::compare::Comparison::default();
+        comparison.observe_positional_bytes(position, source, target);
+        session_decision(comparison.identity_pairs())
+    };
+    let known = at("/literals/0", b"10", b"10");
+    let wrong = at("/literals/0", b"4665", b"10");
+    store.commit(known).unwrap();
+    assert!(store.validate_inferred_request(&wrong, None).is_err());
+    assert!(store.validate(&wrong).is_ok());
+
+    for allowed in [
+        at("/literals/0", b"4665", b"4665"),
+        at("/literals/0", b"4665", b"9020"),
+        at("/literals/1", b"4665", b"10"),
+    ] {
+        assert!(store.validate_inferred_request(&allowed, None).is_ok());
+    }
+}
+
+#[test]
 fn proposal_overlay_rejects_equal_source_splits_and_distinct_source_collapses() {
     let store = IdentityStore::default();
     for pairs in [
@@ -212,6 +237,7 @@ fn read_delivery_uses_known_renaming_and_fixes_unknown_historical_entities() {
             .validate(&decision(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: "12".into(),
                     target: "1012".into()
                 }]
@@ -224,6 +250,7 @@ fn read_delivery_uses_known_renaming_and_fixes_unknown_historical_entities() {
             .validate(&decision(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: "12".into(),
                     target: "1012".into()
                 }]
@@ -433,6 +460,7 @@ fn malformed_or_untyped_private_pairs_are_rejected() {
             IdentityDecision::prepare(
                 "case",
                 vec![IdentityPair {
+                    position: None,
                     source: source.into(),
                     target: target.into()
                 }]
@@ -498,4 +526,24 @@ fn prepare_delivery(selected: IdentityDelivery<'_>) -> Result<PreparedIdentityDe
         selected.value,
         traffic_extensions::policies().prepare_definition(&definition)?,
     )
+}
+
+#[test]
+fn ranking_counts_only_distinct_unproven_unequal_bindings() -> Result<()> {
+    let mut store = IdentityStore::default();
+    let host = pair("source-host", "target-host");
+    store.commit(decision("case", vec![host.clone()]))?;
+    let staged = pair("source-token", "target-token");
+    let preview = store.preview(decision("case", vec![staged.clone()]), None)?;
+    let fresh = pair("source-room", "target-room");
+    let candidate = decision(
+        "case",
+        vec![host, staged, pair("same", "same"), fresh.clone(), fresh],
+    );
+    assert_eq!(
+        store.inferred_request_mapping_cost(&candidate, Some(&preview))?,
+        1
+    );
+    assert_eq!(store.inferred_request_mapping_cost(&candidate, None)?, 2);
+    Ok(())
 }

@@ -35,7 +35,8 @@ pub fn validate_proposal(policy: &crate::policy::TrafficPolicy) -> Result<()> {
                     && rule.when.is_none()
                     && !matches!(
                         rule.effect,
-                        crate::policy::NativeEffect::ResponseJwt(_)
+                        crate::policy::NativeEffect::ResponseIdentity(_)
+                            | crate::policy::NativeEffect::ResponseJwt(_)
                             | crate::policy::NativeEffect::ResponseHeaderDate(_)
                             | crate::policy::NativeEffect::ResponseGenerated(_)
                             | crate::policy::NativeEffect::ResponseBody(_)

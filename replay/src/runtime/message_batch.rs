@@ -81,7 +81,7 @@ impl SequenceScheduler {
                 && !self.pending_delivery.contains_key(&receipt)
                 && ![message, start, end]
                     .iter()
-                    .any(|event| self.event_is_gated(event.source.sequence)))
+                    .any(|event| self.event_is_gated(event.source)))
             .then_some(dependency)
         })
     }

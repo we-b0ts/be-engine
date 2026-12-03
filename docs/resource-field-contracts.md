@@ -6,10 +6,10 @@ column or cache key that carries the payload. Protocol adapters still pair the
 same requests, resources, rows and response positions before comparing values.
 The global JSON policy controls decoded content; it does not relax that pairing.
 
-Known standard textual dates use [built-in time semantics](time-policy.md)
-without per-field rules. Numeric epochs still require declared units or a
-provisional hypothesis. Dependency matching uses dependency request initiation;
-API response comparison uses response completion or individual stream events.
+Replay recognizes standard textual dates and Source-relative numeric epochs.
+Dependency matching uses dependency request initiation. API response
+comparison uses response completion or individual stream events.
+[Built-in time semantics](time-policy.md)
 
 Primary SSE responses retain the typed timestamp pairs actually delivered by
 matched HTTP, MySQL and Redis dependencies. A copied field must match that exact
@@ -33,7 +33,6 @@ json:
     /item_id: {kind: identity, formats: [uuid]}
     /item/id: {kind: identity, formats: [uuid]}
     /blocks/*/id: {kind: identity, formats: [{prefix: msg_, hex: 12}]}
-    /members: {kind: unordered}
     /items/*/waitingDurationSeconds: {kind: duration, formats: [seconds]}
 mysql:
   tables:
@@ -209,11 +208,10 @@ deletions, container changes and scalar type changes still fail. A present
 nulls without a clock or identity mapping. Null against a value or missing field
 still fails; no null format entry is needed.
 
-Only declared fields receive their selected semantics. Unselected members
-compare exactly. `unordered` compares whole array elements as a multiset,
-preserving duplicate counts and element associations. Descendant field formats
-compose with bounded candidate pairing; a failed candidate does not retain
-identity decisions. Array order remains strict without `unordered`.
+Explicit field policies override automatic comparison at their selectors.
+JSON arrays compare whole elements in Source order. Preserve this order in
+the Target with `brz-collections`. Candidate comparison publishes identity
+decisions only when the candidate matches.
 
 Absent fields do not count as positive witnesses in Replay or plan/apply
 preflight. Unsupported encodings remain exact rather than silently losing

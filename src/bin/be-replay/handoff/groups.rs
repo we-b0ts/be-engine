@@ -8,12 +8,14 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use traffic_e2e::{
-    event_work::ApiConfirmation, repository::implementer_worktree, session::RecordedApi,
-};
+use traffic_e2e::{E2eEventSessionResult, event_work::ApiConfirmation, session::RecordedApi};
 use uuid::Uuid;
 
 use super::{ApiBacklog, api_backlog, api_grouping, is_ancestor, validate_checks, validate_commit};
+
+mod gap;
+mod worker_status;
+pub(super) use gap::Gap;
 
 const WORKER_STATUS_TTL: TimeDelta = TimeDelta::hours(1);
 pub(super) const INLINE_SEQUENCE_LIMIT: usize = 32;
@@ -121,23 +123,18 @@ pub(crate) struct Fix {
     pub commit: String,
     pub sequences: BTreeSet<u64>,
     pub checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub policy_findings: BTreeSet<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct AcceptedFix {
     fix: Fix,
     integrated: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    prior_assignment_ids: BTreeSet<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     apis: Vec<ApiConfirmation>,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Gap {
-    pub group: String,
-    #[serde(with = "uuid::serde::simple")]
-    pub assignment_id: Uuid,
-    pub sequences: BTreeSet<u64>,
-    pub evidence: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -319,23 +316,6 @@ impl Groups {
         self.active_slots().next().is_some()
     }
 
-    pub(super) fn pending_dispatch(&self) -> usize {
-        self.work
-            .values()
-            .filter_map(|group| group.assignment.as_ref())
-            .filter(|assignment| assignment.agent_handle.is_none())
-            .count()
-    }
-
-    pub(super) fn pending_worker_status(&self) -> usize {
-        let now = Utc::now();
-        self.work
-            .values()
-            .filter_map(|group| group.assignment.as_ref())
-            .filter(|assignment| assignment.needs_worker_status(now))
-            .count()
-    }
-
     pub(super) fn needs_api_dispatch(&self) -> bool {
         let now = Utc::now();
         self.work.values().any(|work| {
@@ -430,36 +410,6 @@ impl Groups {
             .is_some_and(|work| work.items.iter().any(|item| item.sequences.contains(&seq)))
     }
 
-    pub(super) fn assignments(&self) -> Value {
-        let now = Utc::now();
-        json!(
-            self.work
-                .iter()
-                .filter_map(|(group, work)| {
-                    let assignment = work.assignment.as_ref()?;
-                    let slot = assignment.slot;
-                    let name = format!("api-implementer-{slot}");
-                    let worktree = implementer_worktree(Path::new(""), slot);
-                    let mut row = json!({
-                        "group": group, "name": name, "worktree": worktree,
-                        "assignment_id": assignment.id.simple().to_string(),
-                        "base_commit": work.base_commit,
-                        "items": work.items.iter().map(WorkItem::handoff).collect::<Vec<_>>(),
-                    });
-                    if let Some(handle) = &assignment.agent_handle {
-                        row["agent_handle"] = json!(handle);
-                        row["worker_status"] = json!(if assignment.needs_worker_status(now) {
-                            "check_required"
-                        } else {
-                            "running"
-                        });
-                    }
-                    Some(row)
-                })
-                .collect::<Vec<_>>()
-        )
-    }
-
     pub(super) fn assignment_sequences(
         &self,
         id: Uuid,
@@ -506,38 +456,65 @@ impl Groups {
         }
     }
 
+    pub(super) fn withdraw_lookahead(&mut self, group: &str, sequences: &BTreeSet<u64>) {
+        if let Some(work) = self.work.get_mut(group) {
+            work.items.retain_mut(|item| {
+                if !item.apis.is_empty() {
+                    return true;
+                }
+                item.sequences.retain(|seq| !sequences.contains(seq));
+                !item.sequences.is_empty()
+            });
+            work.release_empty_assignment();
+        }
+    }
+
     pub(super) fn accept_fixes(&mut self, root: &Path, fixes: Vec<Fix>) -> Result<()> {
         ensure!(
             !fixes.is_empty(),
             "fixes receipt must include an accepted repair"
         );
-        let mut fresh = BTreeMap::<(&str, &str), usize>::new();
+        let mut fresh = BTreeMap::<(&str, &str), (usize, Option<(usize, BTreeSet<u64>)>)>::new();
         let mut covered = BTreeSet::new();
         for (index, fix) in fixes.iter().enumerate() {
+            if self.accepted(fix) {
+                continue;
+            }
             let key = (fix.group.as_str(), fix.commit.as_str());
-            let previous = self
-                .fixes
-                .iter()
-                .find(|accepted| {
-                    accepted.fix.group == fix.group && accepted.fix.commit == fix.commit
-                })
-                .map(|accepted| &accepted.fix)
-                .or_else(|| fresh.get(&key).map(|&i| &fixes[i]));
-            if let Some(previous) = previous {
+            if let Some((prior, _)) = fresh.get(&key) {
                 ensure!(
-                    previous == fix,
-                    "a different delivery exists for {} at {}",
+                    &fixes[*prior] == fix,
+                    "the fixes receipt lists different deliveries for {} at {}",
                     fix.group,
                     fix.commit
                 );
                 continue;
             }
+            let mut extension = None;
+            if let Some((prior, accepted)) = self.fixes.iter().enumerate().find(|(_, accepted)| {
+                accepted.fix.group == fix.group && accepted.fix.commit == fix.commit
+            }) {
+                ensure!(
+                    !accepted.integrated,
+                    "the repair for {} at {} is already integrated",
+                    fix.group,
+                    fix.commit
+                );
+                extension = Some((
+                    prior,
+                    fix.sequences
+                        .difference(&accepted.fix.sequences)
+                        .copied()
+                        .collect(),
+                ));
+            }
+            let sequences = extension.as_ref().map_or(&fix.sequences, |(_, new)| new);
             let base =
-                self.validate_delivery_sequences(&fix.group, fix.assignment_id, &fix.sequences)?;
+                self.validate_delivery_sequences(&fix.group, fix.assignment_id, sequences)?;
             ensure!(
-                fix.sequences
+                sequences
                     .iter()
-                    .all(|seq| covered.insert((fix.assignment_id, seq))),
+                    .all(|&seq| covered.insert((fix.assignment_id, seq))),
                 "the fixes receipt claims a sequence twice for group {}",
                 fix.group
             );
@@ -549,19 +526,40 @@ impl Groups {
                 fix.group,
                 base
             );
-            fresh.insert(key, index);
+            fresh.insert(key, (index, extension));
         }
-        let fresh: BTreeSet<_> = fresh.into_values().collect();
+        let mut fresh: BTreeMap<_, _> = fresh.into_values().collect();
         for (index, fix) in fixes.into_iter().enumerate() {
-            if fresh.contains(&index) {
-                let work = self
-                    .work
-                    .get_mut(&fix.group)
-                    .expect("validated active group");
-                let apis = work.consume(&fix.sequences, true);
+            let Some(extension) = fresh.remove(&index) else {
+                continue;
+            };
+            let work = self
+                .work
+                .get_mut(&fix.group)
+                .expect("validated active group");
+            let sequences = extension.as_ref().map_or(&fix.sequences, |(_, new)| new);
+            let apis = work.consume(sequences, true);
+            if let Some((prior, sequences)) = extension {
+                let accepted = &mut self.fixes[prior];
+                if accepted.fix.assignment_id != fix.assignment_id {
+                    accepted
+                        .prior_assignment_ids
+                        .insert(accepted.fix.assignment_id);
+                    accepted.fix.assignment_id = fix.assignment_id;
+                }
+                accepted.fix.sequences.extend(sequences);
+                accepted.fix.policy_findings.extend(fix.policy_findings);
+                for check in fix.checks {
+                    if !accepted.fix.checks.contains(&check) {
+                        accepted.fix.checks.push(check);
+                    }
+                }
+                accepted.apis.extend(apis);
+            } else {
                 self.fixes.push(AcceptedFix {
                     fix,
                     integrated: false,
+                    prior_assignment_ids: BTreeSet::new(),
                     apis,
                 });
             }
@@ -633,11 +631,28 @@ impl Groups {
         Ok(())
     }
 
-    pub(super) fn ready_fixes(&self) -> impl Iterator<Item = &Fix> {
+    pub(super) fn ready_fixes(&self) -> impl Iterator<Item = &Fix> + Clone {
         self.fixes
             .iter()
             .filter(|accepted| !accepted.integrated)
             .map(|accepted| &accepted.fix)
+    }
+
+    pub(super) fn accepted(&self, fix: &Fix) -> bool {
+        !fix.sequences.is_empty()
+            && !fix.checks.is_empty()
+            && self.fixes.iter().any(|accepted| {
+                accepted.fix.group == fix.group
+                    && accepted.fix.commit == fix.commit
+                    && (accepted.fix.assignment_id == fix.assignment_id
+                        || accepted.prior_assignment_ids.contains(&fix.assignment_id))
+                    && fix.sequences.is_subset(&accepted.fix.sequences)
+                    && fix.policy_findings.is_subset(&accepted.fix.policy_findings)
+                    && fix
+                        .checks
+                        .iter()
+                        .all(|check| accepted.fix.checks.contains(check))
+            })
     }
 
     pub(super) fn integrated_sequences<'a>(
@@ -666,6 +681,60 @@ impl Groups {
                 reported.dismissed.insert(seq);
             }
         }
+    }
+
+    pub(super) fn verify_replayed_gaps(
+        &mut self,
+        through: u64,
+        exclusions: &BTreeSet<u64>,
+        attempt: &E2eEventSessionResult,
+        pending_policy: &BTreeSet<u64>,
+    ) -> BTreeSet<u64> {
+        let mut verified = BTreeMap::<String, BTreeSet<u64>>::new();
+        for reported in &mut self.gaps {
+            if !reported.gap.can_verify_with(attempt) {
+                continue;
+            }
+            for &seq in reported
+                .gap
+                .sequences
+                .range(..=through)
+                .chain(reported.gap.sequences.intersection(exclusions))
+            {
+                if !pending_policy.contains(&seq) && reported.dismissed.insert(seq) {
+                    verified
+                        .entry(reported.gap.group.clone())
+                        .or_default()
+                        .insert(seq);
+                }
+            }
+        }
+        let mut sequences = BTreeSet::new();
+        for (group, mut group_sequences) in verified {
+            group_sequences.retain(|&seq| self.gap_for_sequence(seq).is_none());
+            self.consume_lookahead(&group, &group_sequences);
+            sequences.append(&mut group_sequences);
+        }
+        sequences
+    }
+
+    pub(super) fn has_stale_gap_between(
+        &self,
+        after: u64,
+        through: u64,
+        attempt: &E2eEventSessionResult,
+    ) -> bool {
+        self.gaps.iter().any(|reported| {
+            reported.gap.can_verify_with(attempt)
+                && reported
+                    .gap
+                    .sequences
+                    .range((
+                        std::ops::Bound::Excluded(after),
+                        std::ops::Bound::Included(through),
+                    ))
+                    .any(|seq| !reported.dismissed.contains(seq))
+        })
     }
 
     pub(super) fn api_work_for<'a>(
@@ -699,34 +768,35 @@ impl Groups {
                 .any(|fix| !fix.integrated && !fix.apis.is_empty())
     }
 
-    pub(super) fn has_lookahead_work(&self) -> bool {
-        self.work
-            .values()
-            .any(|work| work.items.iter().any(|item| item.apis.is_empty()))
-            || self
-                .fixes
+    pub(super) fn has_lookahead_work(&self, retained: &BTreeSet<u64>) -> bool {
+        self.work.values().any(|work| {
+            work.items
                 .iter()
-                .any(|fix| !fix.integrated && fix.apis.is_empty())
-            || self.gaps.iter().any(|reported| {
-                reported
-                    .gap
-                    .sequences
-                    .iter()
-                    .any(|seq| !reported.dismissed.contains(seq))
-            })
+                .any(|item| item.apis.is_empty() && !item.sequences.is_subset(retained))
+        }) || self.fixes.iter().any(|fix| {
+            !fix.integrated && fix.apis.is_empty() && fix.fix.sequences.is_disjoint(retained)
+        }) || self.gaps.iter().any(|reported| {
+            reported
+                .gap
+                .sequences
+                .iter()
+                .any(|seq| !reported.dismissed.contains(seq))
+        })
     }
 
-    pub(super) fn retire_lookahead_work(&mut self) {
-        self.fixes
-            .retain(|fix| fix.integrated || !fix.apis.is_empty());
+    pub(super) fn retire_lookahead_work(&mut self, retained: &BTreeSet<u64>) {
+        self.fixes.retain(|fix| {
+            fix.integrated || !fix.apis.is_empty() || !fix.fix.sequences.is_disjoint(retained)
+        });
         for work in self.work.values_mut() {
-            work.items.retain(|item| {
+            work.items.retain_mut(|item| {
                 if item.apis.is_empty() {
                     work.reviewed
                         .entry(item.scope.clone())
                         .or_default()
-                        .extend(&item.sequences);
-                    false
+                        .extend(item.sequences.difference(retained));
+                    item.sequences.retain(|seq| retained.contains(seq));
+                    !item.sequences.is_empty()
                 } else {
                     true
                 }

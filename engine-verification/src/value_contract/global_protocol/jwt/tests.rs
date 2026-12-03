@@ -171,6 +171,7 @@ fn authenticated_claims_and_complete_tokens_share_the_global_atomic_corresponden
             .contains_pair(
                 "case",
                 IdentityPair {
+                    position: None,
                     source: json!(A).to_string(),
                     target: json!(Y).to_string()
                 }
@@ -182,6 +183,7 @@ fn authenticated_claims_and_complete_tokens_share_the_global_atomic_corresponden
             .contains_pair(
                 "case",
                 IdentityPair {
+                    position: None,
                     source: fresh_source.to_string(),
                     target: fresh_target.to_string()
                 }

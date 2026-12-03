@@ -18,6 +18,11 @@ closes admission and gives active ingress up to 15 seconds to finish.
 Remaining active requests receive an `engine_shutdown` cancellation before
 Recorder stops Source and seals the run.
 
+New recordings default the Source's `PYTHONHASHSEED` to `1`. The recorder
+records the selected fixed seed in the sealed dependency manifest and managed
+Replay passes it to the Target process. The Source owner can supply a
+different numeric seed with `PYTHONHASHSEED` or `--python-hash-seed`.
+
 Keep ingress paths verbatim, including trailing slashes and repeated
 separators. A recorded 404 is normal assertion evidence. Selected ingress
 HTTP upgrades, CONNECT, and request trailers fail Session capture. Ordinary

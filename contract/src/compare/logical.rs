@@ -79,6 +79,7 @@ pub fn compare_projected_logical_all(
         copies,
         metadata,
         Some((source.logical, target)),
+        None,
     )
 }
 
@@ -134,32 +135,29 @@ mod tests {
     }
 
     #[test]
-    fn unordered_pairs_keep_both_child_paths_during_structural_descent() {
-        let source = serde_json::from_value(json!({"rows":[{"a/~":[1]}, {"a/~":[2]}]})).unwrap();
-        let target = serde_json::from_value(json!({"rows":[{"a/~":[2]}, {"a/~":[1]}]})).unwrap();
-        let fields = [
-            Field {
-                rule_id: "rows",
-                pointer: "/rows",
-                contract: &FieldContract::Unordered,
-            },
-            Field {
-                rule_id: "nested-exact",
-                pointer: "/rows/*/a~1~0/0",
-                contract: &FieldContract::Exact,
-            },
-        ];
-        let compared = compare_logical_all(
-            &source,
-            &target,
-            &fields,
-            &[],
-            &[],
-            AnchorClocks::default(),
-            &[],
-            &RegisteredRules(traffic_extensions::policies()),
+    fn large_byte_value_compares_as_one_node_with_exact_content() {
+        let source = LogicalValue::Bytes(vec![255; 223_704]);
+        let projection = LogicalProjection::new(&source).unwrap();
+        let compare = |target: &LogicalValue| {
+            compare_projected_logical_all(
+                &projection,
+                target,
+                &[],
+                &[],
+                &[],
+                AnchorClocks::default(),
+                &[],
+                &ExplicitRules,
+            )
+        };
+        assert!(compare(&source).passed());
+        assert!(compare(&source.clone()).passed());
+        let mut changed = vec![255; 223_704];
+        changed[223_703] = 254;
+        let compared = compare(&LogicalValue::Bytes(changed));
+        assert_eq!(
+            compared.differences,
+            [difference("", "unselected value or type changed")]
         );
-        assert!(compared.passed(), "{:?}", compared.differences);
-        assert!(compared.evaluated.contains("nested-exact"));
     }
 }

@@ -6,7 +6,8 @@ use crate::primary_protocol::assertion::native::NativeResponseContext;
 pub fn is_response(rule: &CompiledNativeRule) -> bool {
     matches!(
         rule.rule.effect,
-        NativeEffect::ResponseGenerated(_)
+        NativeEffect::ResponseIdentity(_)
+            | NativeEffect::ResponseGenerated(_)
             | NativeEffect::ResponseJwt(_)
             | NativeEffect::ResponseHeaderDate(_)
             | NativeEffect::ResponseBody(_)

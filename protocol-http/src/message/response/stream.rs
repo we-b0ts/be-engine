@@ -55,6 +55,14 @@ impl ProtocolMessage for StreamResponse {
         self.response.project()
     }
 
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.response.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.response.position_kind()
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
         self.response.locate(selector)
     }

@@ -1,5 +1,77 @@
 use super::*;
 
+#[tokio::test]
+async fn a_rejected_frontier_owner_is_rerouted_to_a_new_analyst() {
+    let target = tempfile::tempdir().unwrap();
+    let root = target.path();
+    configure(root);
+    seal_events(&recording_dir(root)).await;
+    let failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(failed.clone(), 5);
+    let original = register_task(root, &assignments(root), "first-analyst");
+    successful(plan(
+        root,
+        bind_delivery(
+            json!({"ownership":{"seq":5,"scope":"startup","group":"startup"}}),
+            &original,
+        ),
+    ));
+    register_implementers(root);
+
+    let workers = assignments(root);
+    let worker = group(&workers, "startup");
+    let mut rejection = json!({
+        "kind":"ownership_rejected", "seq":5, "attempt_id":failed["attempt_id"],
+        "group":"startup", "assignment_id":worker["assignment_id"],
+        "evidence":"The sealed Source caller and its dependency belong to a different job."
+    });
+    rejection["seq"] = json!(7);
+    assert!(!report(root, rejection.clone()).status.success());
+    rejection["seq"] = json!(5);
+
+    let dispatch = successful(report(root, rejection.clone()));
+    assert_dispatch(&dispatch, "ownership_required", "issue-analyst");
+    assert_ne!(
+        dispatch["action"]["details"]["task"]["task_id"],
+        original["action"]["details"]["task"]["task_id"]
+    );
+    assert_eq!(
+        dispatch["action"]["details"]["task"]["previous_owner"]["group"],
+        "startup"
+    );
+    assert_eq!(
+        dispatch["action"]["details"]["task"]["ownership_evidence"],
+        rejection["evidence"]
+    );
+    assert_eq!(
+        successful(report(root, rejection))["action"],
+        dispatch["action"]
+    );
+
+    let analyst = register_task(root, &dispatch, "correcting-analyst");
+    let reroute = json!({"ownership":{"seq":5,"scope":"startup","group":"corrected"}});
+    assert!(
+        !plan(root, bind_delivery(reroute.clone(), &original))
+            .status
+            .success()
+    );
+    successful(plan(root, bind_delivery(reroute, &analyst)));
+    assert!(
+        !report(root, window_confirmation(worker, &[5]))
+            .status
+            .success()
+    );
+    let rerouted = assignments(root);
+    assert_eq!(rerouted["action"]["kind"], "dispatch_required");
+    assert_eq!(
+        group(&rerouted, "corrected")["items"][0]["sequences"],
+        json!([5, 7])
+    );
+}
+
 pub(super) fn assert_dispatch(state: &Value, requirement: &str, role: &str) {
     let action = &state["action"];
     assert_eq!(action["kind"], "dispatch_task");
@@ -54,19 +126,29 @@ fn candidate(attempt: &Value, head: &str, included: &[&str]) -> Value {
         "included_fixes":included})
 }
 
-fn confirmation(worker: &Value, file: &str, rule: &str) -> Value {
+fn confirmation(worker: &Value, file: &str) -> Value {
     json!({
         "kind":"confirmed", "group":worker["group"], "assignment_id":worker["assignment_id"],
-        "sequences_file":file, "format":"matches", "rule":rule
+        "sequences_file":file, "format":"matches"
     })
 }
 
 #[tokio::test]
 async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate() {
+    session_rule_plan_repairs_a_failure("").await;
+}
+
+#[tokio::test]
+async fn a_nested_target_can_register_and_apply_session_rule_plans() {
+    session_rule_plan_repairs_a_failure("backend-rs-intra").await;
+}
+
+async fn session_rule_plan_repairs_a_failure(target_subdirectory: &str) {
     let target = tempfile::tempdir().unwrap();
     let integration = tempfile::tempdir().unwrap();
-    let root = target.path();
-    configure(root);
+    let target_root = target.path().join(target_subdirectory);
+    let root = target_root.as_path();
+    configure_target(root, target.path());
     fs::write(root.join(".traffic-e2e/apis.yaml"), "fixture: [/items/*]\n").unwrap();
     commit_catalog(root);
     let recording = recording_dir(root);
@@ -89,7 +171,7 @@ async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate
     let worker = group(&assigned, "fixture");
     fs::write(recording.join("confirmed.seq"), "8\n").unwrap();
     assert!(
-        !report(root, confirmation(worker, "confirmed.seq", "covered"))
+        !report(root, confirmation(worker, "confirmed.seq"))
             .status
             .success()
     );
@@ -124,17 +206,11 @@ async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate
     let next_plan = successful(command(root, &register));
     let next_plan_id = next_plan["rule_plan"]["id"].as_str().unwrap();
     fs::write(recording.join("confirmed.seq"), "10\n").unwrap();
-    successful(report(
-        root,
-        confirmation(worker, "confirmed.seq", "covered"),
-    ));
+    successful(report(root, confirmation(worker, "confirmed.seq")));
     let pending = assignments(root);
     assert_dispatch(&pending, "integration_required", "code-integrator");
-    assert_eq!(pending["action"]["details"]["rule_plans"][0]["id"], plan_id);
-    assert_eq!(
-        pending["action"]["details"]["rule_plans"][1]["id"],
-        next_plan_id
-    );
+    assert_eq!(pending["handoff"]["rule_plans"][0]["id"], plan_id);
+    assert_eq!(pending["handoff"]["rule_plans"][1]["id"], next_plan_id);
     let registered = register_task(root, &pending, "fixture-integrator");
     let task = registered["action"]["details"]["task"]["task_id"]
         .as_str()
@@ -175,8 +251,12 @@ async fn a_session_rule_plan_repairs_a_failure_through_the_integration_candidate
     assert_eq!(successful(apply(&worktree))["changed"], false);
     assert_eq!(fs::read(root.join(policy_path)).unwrap(), original);
 
-    git(&worktree, &["add", policy_path]);
-    git(&worktree, &["commit", "-qm", "apply reviewed rule"]);
+    let integration_target = worktree.join(target_subdirectory);
+    git(&integration_target, &["add", policy_path]);
+    git(
+        &integration_target,
+        &["commit", "-qm", "apply reviewed rule"],
+    );
     let commit = git(&worktree, &["rev-parse", "HEAD"]);
     git(root, &["merge", "--ff-only", &commit]);
     let mut delivery = bind_delivery(
@@ -298,7 +378,7 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
         reviewed["action"]["details"]["files"],
         json!([".traffic-e2e/apis.yaml"])
     );
-    assert!(reviewed["action"]["details"]["assignments"].is_null());
+    assert!(reviewed["handoff"]["assignments"].is_null());
     assert!(!command(root, &["run"]).status.success());
     assert_eq!(
         successful(command(root, &["status"]))["action"],
@@ -402,10 +482,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     assert_eq!(ownership["seq"], 5);
     assert_eq!(ownership["attempt_id"], initial["attempt_id"]);
     assert_eq!(
-        failed["action"]["details"]["assignments"]
-            .as_array()
-            .unwrap()
-            .len(),
+        failed["handoff"]["assignments"].as_array().unwrap().len(),
         2
     );
     assert_eq!(group(&failed, "users")["items"][0]["sequences"], json!([8]));
@@ -476,11 +553,11 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     fs::write(&path, "7\n").unwrap();
     let batch_worker = group(&assigned, "batch");
     assert!(
-        !report(root, confirmation(batch_worker, file, "not_needed"))
+        !report(root, confirmation(batch_worker, file))
             .status
             .success()
     );
-    let confirmed = confirmation(group(&assigned, "sync"), file, "not_needed");
+    let confirmed = confirmation(group(&assigned, "sync"), file);
     successful(report(root, confirmed.clone()));
     successful(report(root, confirmed));
     assert!(!command(root, &["run"]).status.success());
@@ -490,18 +567,12 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         "assignment_id":batch_worker["assignment_id"], "sequences_file":file,
         "checks":["Route is registered"]});
     assert!(!report(root, route_review).status.success());
-    let ready = successful(report(root, confirmation(batch_worker, file, "not_needed")));
+    let ready = successful(report(root, confirmation(batch_worker, file)));
     assert_dispatch(&ready, "integration_required", "code-integrator");
     assert_eq!(ready["action"]["details"]["task"]["ready_fixes"], 2);
-    assert!(ready["action"]["details"]["fixes"].is_null());
-    assert!(ready["action"]["details"]["assignments"].is_null());
-    assert_eq!(
-        status()["action"]["details"]["fixes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert!(ready["handoff"]["fixes"].is_null());
+    assert!(ready["handoff"]["assignments"].is_null());
+    assert_eq!(status()["handoff"]["fixes"].as_array().unwrap().len(), 2);
     let integrator = register_task(root, &ready, "fixture-integrator");
     git(root, &["merge", "--ff-only", &job_fix]);
     let awaiting_candidate = successful(command(root, &["status"]));
@@ -525,38 +596,19 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
 
     let next = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(next.clone(), 8);
-    let renewed = status();
-    assert_eq!(renewed["action"]["kind"], "dispatch_required");
-    assert_ne!(
-        group(&renewed, "batch")["assignment_id"],
-        batch_worker["assignment_id"]
-    );
-    assert_eq!(
-        group(&renewed, "later")["items"][0]["sequences"],
-        json!([11])
-    );
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "dispatch_required");
+    assert_eq!(retry["handoff"]["window"]["from_seq"], 5);
+    assert_eq!(retry["handoff"]["window"]["through_seq"], 10);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
+    assert_eq!(retry["handoff"]["assignments"].as_array().unwrap().len(), 1);
+    assert_eq!(group(&retry, "users")["items"][0]["sequences"], json!([8]));
     register_implementers(root);
     let next_fix = fixture_fix(root, "worker-next", "users-next.txt", &branch);
-    successful(report(
-        root,
-        delivery(group(&renewed, "users"), &next_fix, 8),
-    ));
-    successful(report(
-        root,
-        confirmation(group(&renewed, "batch"), file, "not_needed"),
-    ));
-    assert!(!command(root, &["run"]).status.success());
-    fs::write(&path, "11\n").unwrap();
-    successful(report(
-        root,
-        confirmation(group(&renewed, "later"), file, "not_needed"),
-    ));
+    successful(report(root, delivery(group(&retry, "users"), &next_fix, 8)));
     let promoted = status();
     assert_dispatch(&promoted, "integration_required", "code-integrator");
-    assert_eq!(
-        promoted["action"]["details"]["fixes"][0]["commit"],
-        next_fix
-    );
+    assert_eq!(promoted["handoff"]["fixes"][0]["commit"], next_fix);
     let new_integrator = register_task(root, &promoted, "next-integrator");
     let obsolete_candidate =
         bind_delivery(candidate(&initial, &job_fix, &[&job_fix]), &new_integrator);
@@ -584,10 +636,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         new_integrator["action"]["details"]["task"]["task_id"]
     );
     let restored = status();
-    assert_eq!(
-        restored["action"]["details"]["fixes"],
-        promoted["action"]["details"]["fixes"]
-    );
+    assert_eq!(restored["handoff"]["fixes"], promoted["handoff"]["fixes"]);
 }
 
 #[tokio::test]
@@ -688,7 +737,7 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     let rejected = plan(root, findings.clone());
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("seq 6"));
-    let checked = confirmation(worker, "checked.seq", "not_needed");
+    let checked = confirmation(worker, "checked.seq");
     fs::write(recording.join("checked.seq"), "8, 6\n").unwrap();
     let rejected = report(root, checked.clone());
     assert!(!rejected.status.success());
@@ -711,7 +760,7 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     );
     assert!(!command(root, &["run"]).status.success());
     fs::write(recording.join("checked.seq"), "11\n").unwrap();
-    successful(report(root, confirmation(worker, "checked.seq", "covered")));
+    successful(report(root, confirmation(worker, "checked.seq")));
     let blocked = assignments(root);
     assert_eq!(blocked["action"]["kind"], "setup_required");
     assert_eq!(blocked["action"]["details"]["seq"], 5);
@@ -724,9 +773,6 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     let worker = group(&assigned, "users");
     assert_eq!(worker["items"][0]["sequences"], json!([5, 7]));
     fs::write(recording.join("checked.seq"), "5, 7\n").unwrap();
-    let ready = successful(report(
-        root,
-        confirmation(worker, "checked.seq", "not_needed"),
-    ));
+    let ready = successful(report(root, confirmation(worker, "checked.seq")));
     assert_dispatch(&ready, "integration_required", "code-integrator");
 }

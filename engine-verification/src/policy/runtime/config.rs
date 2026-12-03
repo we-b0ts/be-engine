@@ -290,6 +290,22 @@ pub struct LoadedReplayPolicy {
 }
 
 impl LoadedReplayPolicy {
+    pub(crate) fn enable_positional_identities(&mut self) {
+        if let Some(compiled) = &mut self.compiled
+            && let Some(global) = &mut std::sync::Arc::make_mut(compiled).global_json
+        {
+            global.enable_positional_identities();
+        }
+    }
+
+    pub(crate) fn use_opaque_response_values(&mut self) {
+        if let Some(compiled) = &mut self.compiled
+            && let Some(global) = &mut std::sync::Arc::make_mut(compiled).global_json
+        {
+            global.use_opaque_response_values();
+        }
+    }
+
     pub fn prepare_signatures(&self) -> Result<()> {
         if let Some(global) = self
             .compiled
@@ -376,6 +392,7 @@ pub fn validate_replay_policy(path: &Path) -> Result<ReplayPolicyValidationRepor
                                 | crate::policy::NativeEffect::ResponseJwt(_)
                                 | crate::policy::NativeEffect::ResponseBody(_)
                                 | crate::policy::NativeEffect::ResponseHeaderDate(_)
+                                | crate::policy::NativeEffect::ResponseIdentity(_)
                         )
                     })
                     .map(|rule| rule.rule.id.clone()),

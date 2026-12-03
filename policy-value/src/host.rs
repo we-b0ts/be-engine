@@ -61,6 +61,19 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn document_policy(&self, _clocks: AnchorClocks) -> Option<Arc<dyn crate::DocumentPolicy>> {
         None
     }
+    fn managed_http_request_document_policy(
+        &self,
+        clocks: AnchorClocks,
+    ) -> Option<Arc<dyn crate::DocumentPolicy>> {
+        self.document_policy(clocks)
+    }
+    fn native_request_document_policy(
+        &self,
+        _protocol: &str,
+        clocks: AnchorClocks,
+    ) -> Option<Arc<dyn crate::DocumentPolicy>> {
+        self.document_policy(clocks)
+    }
     /// Bind an exact, protocol-owned request shape with strict comparison of
     /// its remaining values. Other requests use the normal policy bindings.
     fn native_request_bindings(
@@ -77,6 +90,10 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
         Ok(Vec::new())
     }
     fn native_request_auth(&self) -> Option<crate::auth::Matcher> {
+        None
+    }
+    /// Optional unique column tuple for physical row readback.
+    fn storage_row_key(&self, _protocol: ProtocolId, _table: &str) -> Option<&[String]> {
         None
     }
     fn native_request_projection(
@@ -135,6 +152,20 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
         pairs: &[IdentityPair],
         case_owned: bool,
     ) -> Result<IdentityDecision>;
+    fn preview_inferred_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<IdentityDecision> {
+        self.preview_identity_pairs(scope, pairs, false)
+    }
+    fn inferred_request_mapping_cost(&self, scope: &str, pairs: &[IdentityPair]) -> Result<usize> {
+        self.preview_inferred_request_identities(scope, pairs)?;
+        Ok(pairs
+            .iter()
+            .filter(|pair| pair.source != pair.target)
+            .count())
+    }
     fn identity_deliveries(
         &self,
         scope: &str,

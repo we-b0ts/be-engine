@@ -213,6 +213,29 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
     match &rule.effect {
         NativeEffect::Identity(effect) => validate_identity(rule, effect),
         NativeEffect::RedisSequence(sequence) => validate_sequence(rule, sequence),
+        NativeEffect::ResponseIdentity(effect) => {
+            response_scope(rule)?;
+            ensure!(
+                rule.selector.api.as_deref() != Some("*"),
+                "response identity requires a concrete API selector"
+            );
+            match effect {
+                ResponseIdentityEffect::Json { pointer } => {
+                    compiler::validate_pointer(pointer, true)
+                }
+                ResponseIdentityEffect::Header { header } => {
+                    text(header, "response header", 128)?;
+                    let name = header
+                        .parse::<hyper::header::HeaderName>()
+                        .context("invalid identity response header")?;
+                    ensure!(
+                        !traffic_protocol_http::header_values::is_framing_or_integrity(&name),
+                        "HTTP framing and integrity headers cannot be response identities"
+                    );
+                    Ok(())
+                }
+            }
+        }
         NativeEffect::ResponseJwt(effect) => {
             response_scope(rule)?;
             compiler::validate_pointer(&effect.pointer, true)?;
@@ -303,9 +326,7 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 "structured response accepts at most 128 fields"
             );
             for field in &effect.fields {
-                proven(field, |field| {
-                    validate_body_field(effect.codec, field, context)
-                })?;
+                proven(field, |field| validate_body_field(effect.codec, field))?;
             }
             effect.value_codec(context.codecs)?;
             Ok(())

@@ -33,20 +33,24 @@ impl FileStamp {
     }
     pub fn read_native(path: &std::path::Path) -> anyhow::Result<Self> {
         use anyhow::ensure;
-        use std::os::unix::fs::MetadataExt;
         let m = std::fs::symlink_metadata(path)?;
         ensure!(
             m.is_file() && !m.file_type().is_symlink(),
             "dependency evidence must be a regular unlinked file: {}",
             path.display()
         );
-        Ok(Self {
+        Ok(Self::from_metadata(&m))
+    }
+
+    pub(super) fn from_metadata(m: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
             size: m.len(),
             device: m.dev(),
             inode: m.ino(),
             modified: (m.mtime(), m.mtime_nsec()),
             changed: (m.ctime(), m.ctime_nsec()),
-        })
+        }
     }
 }
 

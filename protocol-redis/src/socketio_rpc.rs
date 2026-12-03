@@ -51,14 +51,18 @@ pub fn request(command: &str, args: &[Vec<u8>]) -> Result<Option<Request>> {
     if command != "PUBLISH" || args.len() != 2 {
         return Ok(None);
     }
-    let Some(value) = document(&args[1]) else {
+    request_payload(&args[0], &args[1])
+}
+
+pub(crate) fn request_payload(channel: &[u8], payload: &[u8]) -> Result<Option<Request>> {
+    let Some(value) = document(payload) else {
         return Ok(None);
     };
     if value["method"] != "emit" || value["callback"].is_null() {
         return Ok(None);
     }
     ensure!(
-        args[0].len() <= 1024 && !args[0].is_empty(),
+        channel.len() <= 1024 && !channel.is_empty(),
         "invalid RPC channel"
     );
     ensure!(
@@ -107,6 +111,31 @@ pub fn notification_namespace(channel: &[u8], payload: &[u8]) -> Option<String> 
         .map(str::to_owned)
 }
 
+pub(crate) fn callback_identity(payload: &[u8]) -> Option<Identity> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        #[serde(rename = "method")]
+        _method: Method,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Method {
+        Callback,
+    }
+
+    if payload.len() > MAX_RPC_BYTES
+        || payload.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{')
+        || serde_json::from_slice::<Header>(payload).is_err()
+    {
+        return None;
+    }
+    callback(payload)
+        .ok()
+        .flatten()
+        .map(|(identity, _)| identity)
+}
+
 pub fn callback(payload: &[u8]) -> Result<Option<(Identity, Value)>> {
     let Some(value) = document(payload) else {
         return Ok(None);
@@ -128,6 +157,13 @@ pub fn callback(payload: &[u8]) -> Result<Option<(Identity, Value)>> {
             .context("invalid RPC callback id")?,
     };
     Ok(Some((identity, value)))
+}
+
+pub(crate) fn render_callback(mut value: Value, actual: &Identity) -> Result<Vec<u8>> {
+    value["host_id"] = actual.host.clone().into();
+    value["sid"] = actual.sid.clone().into();
+    value["id"] = actual.id.into();
+    Ok(serde_json::to_vec(&value)?)
 }
 
 impl Request {

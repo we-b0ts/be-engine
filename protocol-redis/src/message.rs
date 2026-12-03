@@ -5,8 +5,9 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use traffic_protocol::connection::Operation;
 use traffic_protocol::message::{
-    MessageEncoder, ProjectedMessage, ProjectedValue, ProtocolMessage,
+    CacheKeySlot, MessageEncoder, ProjectedMessage, ProjectedValue, ProtocolMessage, ReplayReadKeys,
 };
 
 mod response;
@@ -49,6 +50,121 @@ impl ProtocolMessage for RequestMessage {
         })
     }
 
+    fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
+        self.independent_read_keys()
+    }
+
+    fn replay_read_witness_bytes(&self) -> Option<usize> {
+        // Ignore writes and bound the work even for an unusually wide HMGET.
+        self.independent_read_keys()?;
+        (self.args.len() <= 64).then(|| {
+            std::mem::size_of::<Self>()
+                + self.command.capacity()
+                + self.username.as_ref().map_or(0, String::capacity)
+                + self.args.capacity() * std::mem::size_of::<Bytes>()
+                + self.args.iter().map(Bytes::len).sum::<usize>()
+        })
+    }
+
+    fn replay_writes_single_cache_key(&self) -> bool {
+        self.writes_single_cache_key()
+    }
+
+    fn replay_can_pass_with_read(&self, read: &ReplayReadKeys<'_>) -> bool {
+        if matches!(self.command.as_str(), "PUBLISH" | "SPUBLISH") && self.args.len() == 2 {
+            // The notification and its reply stay ordered. Publishing does
+            // not access the keyspace used by the early read.
+            return true;
+        }
+        // PFCOUNT can update the cached cardinality in the stored value.
+        if self.command == "PFCOUNT"
+            || crate::access::classify(&self.command, &self.args) != Operation::Read
+        {
+            return false;
+        }
+        let Ok(database) = u64::try_from(self.database) else {
+            return false;
+        };
+        let Ok(mut keys) = crate::key_slots::key_positions(&self.command, &self.args) else {
+            return false;
+        };
+        // Global reads and commands without a proven key layout stay ordered.
+        let Some(first) = keys.next() else {
+            return false;
+        };
+        database != read.namespace
+            || std::iter::once(first)
+                .chain(keys)
+                .all(|index| !read.keys.contains(&self.args[index]))
+    }
+
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        // Redis can record and replay a server error for malformed arguments.
+        let values =
+            crate::value_rules::request_values(&self.command.to_ascii_uppercase(), &self.args)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|field| field.argument.map(location))
+                .collect();
+        Ok(Some(values))
+    }
+
+    fn position_operation(&self) -> &str {
+        &self.command
+    }
+
+    fn review_positions(&self) -> BTreeMap<String, String> {
+        let Some((digest, first_argument)) = super::script::review_scope(&self.command, &self.args)
+        else {
+            return BTreeMap::new();
+        };
+        (first_argument..self.args.len())
+            .enumerate()
+            .map(|(offset, index)| {
+                (
+                    location(index),
+                    format!("redis/{digest}/argv/{}", offset + 1),
+                )
+            })
+            .collect()
+    }
+
+    fn cache_key_slot(&self) -> Result<Option<CacheKeySlot>> {
+        let command = self.command.to_ascii_uppercase();
+        Ok(crate::key_slots::key_positions(&command, &self.args)
+            .ok()
+            .and_then(|mut keys| keys.next())
+            .map(|index| CacheKeySlot {
+                location: location(index),
+                namespace: self.database.to_string(),
+            }))
+    }
+
+    fn position_kind(&self) -> &'static str {
+        "redis.request"
+    }
+
+    fn position_context(&self, _: &ProjectedMessage) -> Result<String> {
+        let command = self.command.to_ascii_uppercase();
+        let keys = crate::key_slots::key_positions(&command, &self.args)?;
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        let mut add = |value: &[u8]| {
+            digest.update((value.len() as u64).to_le_bytes());
+            digest.update(value);
+        };
+        add(&self.database.to_le_bytes());
+        if matches!(command.as_str(), "EVAL" | "EVALSHA")
+            && let Some(script) = self.args.first()
+        {
+            add(script);
+        }
+        for key in keys {
+            add(&self.args[key]);
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    }
+
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
         let selector: RequestLocation = serde_json::from_value(selector.clone())?;
         let command = self.command.to_ascii_uppercase();
@@ -61,7 +177,7 @@ impl ProtocolMessage for RequestMessage {
                 );
                 vec![index]
             }
-            RequestLocation::Key => crate::key_slots::key_indices(&command, &self.arguments())?,
+            RequestLocation::Key => crate::key_slots::key_indices(&command, &self.args)?,
             RequestLocation::HashField => match command.as_str() {
                 "HSET" | "HMSET" => {
                     ensure!(
@@ -76,12 +192,10 @@ impl ProtocolMessage for RequestMessage {
                 }
                 _ => Vec::new(),
             },
-            RequestLocation::Value => {
-                crate::value_rules::request_values(&command, &self.arguments())?
-                    .into_iter()
-                    .filter_map(|field| field.argument)
-                    .collect()
-            }
+            RequestLocation::Value => crate::value_rules::request_values(&command, &self.args)?
+                .into_iter()
+                .filter_map(|field| field.argument)
+                .collect(),
         };
         Ok(indices.into_iter().map(location).collect())
     }
@@ -133,10 +247,6 @@ impl RequestMessage {
                 sha256,
                 &[key],
             )
-    }
-
-    fn arguments(&self) -> Vec<Vec<u8>> {
-        self.args.iter().map(|value| value.to_vec()).collect()
     }
 }
 

@@ -9,6 +9,8 @@ use traffic_policy::{Evaluation, EvaluationHost, ValuePair};
 struct PolicyHost<'a, 'rules> {
     comparator: &'a mut Comparator<'rules>,
     decisions: &'a mut Decisions,
+    staged: Option<Decisions>,
+    identity: Option<identity::Binding>,
     pointer: &'a str,
     target_pointer: &'a str,
     projected_source: &'a Value,
@@ -66,10 +68,11 @@ impl Comparator<'_> {
             source_path: pointer,
             target_path: target_pointer,
         };
-        let mut staged = decisions.clone();
         let mut host = PolicyHost {
             comparator: self,
-            decisions: &mut staged,
+            decisions,
+            staged: None,
+            identity: None,
             pointer,
             target_pointer,
             projected_source: source.projected,
@@ -91,15 +94,25 @@ impl Comparator<'_> {
             ));
         }
         if evaluation.passed() {
+            let decisions = host.commit();
+            if field.rule_id.starts_with("builtin.") && pair.source != pair.target {
+                let format = match field.contract {
+                    FieldContract::Time { format, .. } => Some(format.as_str().to_owned()),
+                    FieldContract::Identity { format, .. } => Some(format!("{format:?}")),
+                    _ => None,
+                };
+                decisions
+                    .inferences
+                    .record_with_format(field.rule_id, pointer, format);
+            }
             for (metric, count) in evaluation.counts {
-                *staged
+                *decisions
                     .counts
                     .entry(metric)
                     .or_default()
                     .entry(field.rule_id.into())
                     .or_default() += count;
             }
-            *decisions = staged;
             return Ok(());
         }
         let reason = evaluation
@@ -111,7 +124,27 @@ impl Comparator<'_> {
     }
 }
 
-impl PolicyHost<'_, '_> {
+impl<'a> PolicyHost<'a, '_> {
+    // A scalar identity normally adds one pair. Only policies with additional
+    // effects or speculative children need a complete decision snapshot.
+    fn stage(&mut self) -> &mut Decisions {
+        let staged = self.staged.get_or_insert_with(|| self.decisions.clone());
+        if let Some(binding) = self.identity.take() {
+            staged.identities.commit(binding);
+        }
+        staged
+    }
+
+    fn commit(self) -> &'a mut Decisions {
+        if let Some(staged) = self.staged {
+            *self.decisions = staged;
+        }
+        if let Some(binding) = self.identity {
+            self.decisions.identities.commit(binding);
+        }
+        self.decisions
+    }
+
     fn take_checkpoint(&mut self, checkpoint: u64) -> Result<Decisions> {
         ensure!(
             self.checkpoints.last().map(|(id, _)| *id) == Some(checkpoint),
@@ -133,22 +166,38 @@ impl EvaluationHost for PolicyHost<'_, '_> {
         } else {
             Cow::Owned(crate::codec::project_value(pair.target)?)
         };
-        self.decisions
-            .identities
-            .observe(&source, &target)
-            .map_err(|reason| anyhow::anyhow!(reason))
+        if self.identity.is_some() || self.staged.is_some() {
+            self.stage()
+                .identities
+                .observe(&source, &target)
+                .map_err(|reason| anyhow::anyhow!(reason))?;
+        } else {
+            self.identity = self
+                .decisions
+                .identities
+                .preview(&source, &target)
+                .map_err(|reason| anyhow::anyhow!(reason))?;
+        }
+        Ok(())
     }
     fn observe(&mut self, state: Box<dyn traffic_policy::ObservationState>) -> Result<()> {
-        self.decisions.observations.observe(&self.descriptor, state)
+        let descriptor = self.descriptor.clone();
+        self.stage().observations.observe(&descriptor, state)
     }
     fn scope(&mut self, scope: &traffic_policy::ValueScope) -> Result<traffic_policy::ScopeKey> {
+        let decisions = if matches!(scope, traffic_policy::ValueScope::Entity { .. }) {
+            self.stage();
+            self.staged.as_mut().expect("staged scope")
+        } else {
+            &mut *self.decisions
+        };
         scope::resolve(
             self.comparator,
             self.pattern,
             scope,
             self.pointer,
             self.target_pointer,
-            self.decisions,
+            decisions,
         )
         .map_err(|error| anyhow::anyhow!(error.reason))
     }
@@ -174,6 +223,7 @@ impl EvaluationHost for PolicyHost<'_, '_> {
         Ok(serde_json::from_value(serde_json::json!({
             "clocks":self.comparator.clocks.observations(),
             "binding":{"id":self.rule_id,"pattern":self.pattern},
+            "time_precision_tolerance":self.comparator.rule_metadata.uses_time_precision_tolerance(),
         }))?)
     }
     fn has_descendant_rules(&self) -> bool {
@@ -199,12 +249,12 @@ impl EvaluationHost for PolicyHost<'_, '_> {
             .generation
             .checked_add(1)
             .context("policy checkpoint generation exhausted")?;
-        self.checkpoints
-            .push((self.generation, self.decisions.clone()));
+        let checkpoint = self.stage().clone();
+        self.checkpoints.push((self.generation, checkpoint));
         Ok(self.generation)
     }
     fn rollback(&mut self, checkpoint: u64) -> Result<()> {
-        *self.decisions = self.take_checkpoint(checkpoint)?;
+        self.staged = Some(self.take_checkpoint(checkpoint)?);
         Ok(())
     }
     fn accept(&mut self, checkpoint: u64) -> Result<()> {
@@ -212,6 +262,7 @@ impl EvaluationHost for PolicyHost<'_, '_> {
         Ok(())
     }
     fn compare(&mut self, source_path: &str, target_path: &str) -> Result<Evaluation> {
+        self.stage();
         let (logical_source, logical_target) = match self.comparator.logical_roots {
             Some((source, target)) => {
                 let source = source.pointer(source_path);
@@ -243,7 +294,7 @@ impl EvaluationHost for PolicyHost<'_, '_> {
                     logical: logical_target,
                 },
                 &mut Paths::new(source_path, target_path),
-                self.decisions,
+                self.staged.as_mut().expect("staged child comparison"),
                 self.depth + 1,
             ) {
                 Ok(()) => Evaluation::matched(),

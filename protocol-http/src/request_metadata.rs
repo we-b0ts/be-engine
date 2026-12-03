@@ -176,6 +176,10 @@ struct MetadataRequest {
 }
 
 impl ProtocolMessage for MetadataRequest {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -185,6 +189,18 @@ impl ProtocolMessage for MetadataRequest {
             structure: self.projection.structure.clone(),
             values: self.projection.values.clone(),
         })
+    }
+
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.raw.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.raw.position_kind()
+    }
+
+    fn position_operation(&self) -> &str {
+        self.raw.position_operation()
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
@@ -232,12 +248,28 @@ pub(crate) fn wire_request(mut raw: &dyn ProtocolMessage) -> Option<&RequestMess
 }
 
 impl ProtocolMessage for TlsRequest {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
 
     fn project(&self) -> Result<ProjectedMessage> {
         self.raw.project()
+    }
+
+    fn document_slots(&self) -> Result<Option<Vec<String>>> {
+        self.raw.document_slots()
+    }
+
+    fn position_kind(&self) -> &'static str {
+        self.raw.position_kind()
+    }
+
+    fn position_operation(&self) -> &str {
+        self.raw.position_operation()
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
@@ -250,6 +282,10 @@ impl ProtocolMessage for TlsRequest {
 }
 
 impl ProtocolMessage for TargetRequest {
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.raw.replay_has_isolated_storage()
+    }
+
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         Some(&self.equivalent)
     }

@@ -80,10 +80,6 @@ pub fn build_codecs() -> Result<CodecRegistry> {
 #[allow(unused_mut)] // An installation with no policies is a supported catalog.
 pub fn build_policies() -> Result<PolicyRegistry> {
     let mut registry = PolicyRegistry::default();
-    #[cfg(feature = "policy-unordered")]
-    registry.register(Arc::new(traffic_policy_unordered::UnorderedPolicy))?;
-    #[cfg(feature = "policy-unordered")]
-    registry.register(Arc::new(traffic_policy_unordered::JoinedStringPolicy))?;
     #[cfg(feature = "policy-time")]
     registry.register(Arc::new(traffic_policy_time::DurationPolicy))?;
     #[cfg(feature = "policy-time")]

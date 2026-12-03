@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::super::*;
-use super::dependency_evidence::dependency_evidence_path;
+use super::{attach_policy_inference, dependency_evidence::dependency_evidence_path};
 
 #[tokio::test]
 async fn loading_runtime_does_not_publish_report() {
@@ -104,6 +104,36 @@ async fn final_report_publishes_bounded_case_dependency_evidence() {
         .unwrap();
     assert_eq!(network.endpoint.as_ref().unwrap().host, "breeze.recording");
     assert_eq!(network.endpoint.as_ref().unwrap().port, 9301);
+}
+
+#[tokio::test]
+async fn final_report_references_policy_inference_details() {
+    let temp = tempfile::tempdir().unwrap();
+    let report_path = temp.path().join("replay-report.json");
+    let mut trace = traffic_contract::compare::InferenceTrace::default();
+    trace.record("builtin.identity", "/2");
+    trace.scope(Some("protobuf"), Some("primary_response"), Some(17));
+    let mut report = json!({});
+    attach_policy_inference(&report_path, &mut report, &trace)
+        .await
+        .unwrap();
+    write_final_report_value(
+        report_path.clone(),
+        &report,
+        crate::protocols::default_providers().report_codecs(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report,
+        json!({"policy_inference": "replay-report-policy-inference.json"})
+    );
+    let path = report_path.with_file_name(report["policy_inference"].as_str().unwrap());
+    let details: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        details["entries"][0],
+        json!({"rule":"builtin.identity","pointer":"/2","codec":"protobuf","location":"primary_response","sequence":17})
+    );
 }
 
 #[tokio::test]

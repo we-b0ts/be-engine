@@ -18,6 +18,7 @@ pub(super) struct ApiProgress {
     apis: Vec<(String, SessionApiCounts)>,
     in_flight: HashMap<Uuid, usize>,
     verified: usize,
+    in_scope: usize,
     cases_completed: u64,
     cases_total: u64,
 }
@@ -59,11 +60,13 @@ impl ApiProgress {
                 "duplicate route in sealed recording summary"
             );
         }
+        let in_scope = apis.len();
         Ok(Self {
             by_route,
             apis,
             in_flight: HashMap::new(),
             verified: 0,
+            in_scope,
             cases_completed: 0,
             cases_total,
         })
@@ -95,18 +98,20 @@ impl ApiProgress {
         }
     }
 
-    pub(super) fn finish(&mut self, exchange: Uuid) -> Result<()> {
+    pub(super) fn finish(&mut self, exchange: Uuid, verified: bool) -> Result<()> {
         if let Some(index) = self.in_flight.remove(&exchange) {
             let counts = &mut self.apis[index].1;
-            ensure!(
-                counts.verified < counts.recorded,
-                "matched more primary exchanges than were recorded"
-            );
-            counts.verified += 1;
-            self.cases_completed += 1;
-            if counts.verified == counts.recorded {
-                self.verified += 1;
+            if verified {
+                ensure!(
+                    counts.verified < counts.recorded,
+                    "matched more primary exchanges than were recorded"
+                );
+                counts.verified += 1;
+                if counts.verified == counts.recorded {
+                    self.verified += 1;
+                }
             }
+            self.cases_completed += 1;
         }
         Ok(())
     }
@@ -114,7 +119,7 @@ impl ApiProgress {
     pub(super) fn status(&self) -> E2eEventSessionApiProgress {
         E2eEventSessionApiProgress {
             verified: self.verified,
-            total: Some(self.apis.len()),
+            total: Some(self.in_scope),
         }
     }
 
@@ -126,7 +131,33 @@ impl ApiProgress {
     }
 
     pub(super) fn into_counts(self) -> BTreeMap<String, SessionApiCounts> {
-        self.apis.into_iter().collect()
+        self.apis
+            .into_iter()
+            .filter(|(_, counts)| counts.recorded > 0)
+            .collect()
+    }
+
+    pub(super) fn close_at_stop(&mut self) -> Result<()> {
+        for index in std::mem::take(&mut self.in_flight).into_values() {
+            self.exclude_case(index)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn exclude_case(&mut self, index: usize) -> Result<()> {
+        let counts = &mut self.apis[index].1;
+        ensure!(
+            counts.recorded > counts.verified,
+            "shutdown exchange exceeds the recorded route count"
+        );
+        counts.recorded -= 1;
+        self.cases_total -= 1;
+        if counts.recorded == 0 {
+            self.in_scope -= 1;
+        } else if counts.verified == counts.recorded {
+            self.verified += 1;
+        }
+        Ok(())
     }
 }
 
@@ -135,6 +166,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn stop_excludes_unfinished_and_shutdown_only_exchanges() -> Result<()> {
+        let routes = [("/ok", 2), ("/shutdown", 1)].map(|(path, requests)| SessionRouteSummary {
+            method: "GET".into(),
+            path: path.into(),
+            requests,
+            first_seq: 1,
+        });
+        let mut progress = ApiProgress::new(routes.into(), &[])?;
+        let active = progress.identify(&json!({"method":"GET", "uri":"/ok"}))?;
+        let finished = Uuid::new_v4();
+        progress.start(finished, active);
+        progress.finish(finished, true)?;
+        progress.start(Uuid::new_v4(), active);
+        progress.close_at_stop()?;
+        let shutdown = progress
+            .identify(&json!({"method":"GET", "uri":"/shutdown"}))?
+            .unwrap();
+        progress.exclude_case(shutdown)?;
+        assert_eq!(progress.case_status().completed, 1);
+        assert_eq!(progress.case_status().total, Some(1));
+        assert_eq!(progress.status().verified, 1);
+        assert_eq!(progress.status().total, Some(1));
+        assert_eq!(progress.into_counts().len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn verifies_an_api_after_all_canonical_route_exchanges_finish() -> Result<()> {
@@ -159,7 +217,7 @@ mod tests {
         let probe_id = progress
             .identify(&json!({"method":"GET", "uri":"/api/ready", "_session_probe":true}))?;
         progress.start(probe, probe_id);
-        progress.finish(probe)?;
+        progress.finish(probe, true)?;
         assert_eq!(progress.status().verified, 0);
         assert_eq!(progress.case_status().completed, 0);
 
@@ -174,14 +232,17 @@ mod tests {
             let api = progress.identify(&json!({"method":"GET", "uri":uri}))?;
             progress.start(id, api);
         }
-        progress.finish(second)?;
+        progress.finish(second, true)?;
         assert_eq!(progress.status().verified, 0);
         assert_eq!(progress.case_status().completed, 1);
-        progress.finish(second)?;
+        progress.finish(second, true)?;
         assert_eq!(progress.case_status().completed, 1);
-        progress.finish(first)?;
+        progress.finish(first, true)?;
         assert_eq!(progress.status().verified, 1);
         assert_eq!(progress.case_status().completed, 2);
+        progress.finish(current, false)?;
+        assert_eq!(progress.status().verified, 1);
+        assert_eq!(progress.case_status().completed, 3);
         let counts = progress.into_counts();
         assert_eq!(counts["GET /api/items/*"].recorded, 2);
         assert_eq!(counts["GET /api/items/*"].verified, 2);

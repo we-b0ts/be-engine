@@ -26,6 +26,7 @@ impl<P: ReplayProtocolSet> Host<P> {
                 None,
                 Some(session),
                 request::RequestAdmission::AutocommitCompletion,
+                None,
             )
             .await?
             .context("autocommit write has no sealed commit to cover")?;

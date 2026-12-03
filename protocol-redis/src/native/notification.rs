@@ -105,6 +105,7 @@ pub(super) fn describe(
         input: RecordedInput::Emission {
             after,
             offset: Duration::from_millis(push.duration_ms),
+            allows_independent_reads: true,
         },
         response,
     })
@@ -176,6 +177,7 @@ fn subscription_identity(event: &Value) -> Result<(Uuid, u64)> {
 pub(super) struct NotificationMessage {
     original: Bytes,
     push: frame::Push,
+    pub(super) callback: Option<crate::socketio_rpc::Identity>,
 }
 
 pub(super) fn kind_name(kind: RedisSubscriptionKind) -> &'static str {
@@ -189,7 +191,24 @@ pub(super) fn kind_name(kind: RedisSubscriptionKind) -> &'static str {
 impl NotificationMessage {
     pub(super) fn decode(original: Bytes) -> Result<Self> {
         let push = frame::decode(&original)?.context("Redis notification has no push frame")?;
-        Ok(Self { original, push })
+        let callback = if push.kind == RedisSubscriptionKind::ShardChannel {
+            None
+        } else {
+            crate::socketio_rpc::callback_identity(&push.payload)
+        };
+        Ok(Self {
+            original,
+            push,
+            callback,
+        })
+    }
+
+    pub(super) fn publication_payload(&self) -> Option<&Bytes> {
+        (self.push.kind != RedisSubscriptionKind::ShardChannel).then_some(&self.push.payload)
+    }
+
+    pub(super) fn channel(&self) -> &Bytes {
+        &self.push.channel
     }
 
     fn encode_packet(&self, values: &BTreeMap<String, Bytes>) -> Result<(Bytes, usize)> {
@@ -220,6 +239,10 @@ impl NotificationMessage {
 }
 
 impl ProtocolMessage for NotificationMessage {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn project(&self) -> Result<ProjectedMessage> {
         let kind = kind_name(self.push.kind);
         Ok(ProjectedMessage {
@@ -248,11 +271,16 @@ impl ProtocolMessage for NotificationMessage {
 
 impl MessageEncoder for NotificationMessage {
     fn prefetch_retained_bytes(&self) -> Option<usize> {
-        // All push fields are slices of the same original frame allocation.
-        Some(std::mem::size_of::<Self>() + self.original.len())
+        let callback_bytes = self.callback.as_ref().map_or(0, |identity| {
+            identity.host.capacity() + identity.sid.capacity() + identity.namespace.capacity()
+        });
+        Some(std::mem::size_of::<Self>() + self.original.len() + callback_bytes)
     }
 
     fn prefetch_packet(&self, values: &BTreeMap<String, Bytes>) -> Result<Option<(Bytes, usize)>> {
+        if self.callback.is_some() {
+            return Ok(None);
+        }
         self.encode_packet(values).map(Some)
     }
 

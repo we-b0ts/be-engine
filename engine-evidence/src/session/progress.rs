@@ -109,6 +109,7 @@ mod tests {
             run_epoch,
             process_epochs: vec![process_epoch],
             capture_policy_identity: "test".into(),
+            source_python_hash_seed: None,
             source_artifact: SourceArtifactIdentity::Unavailable {
                 reason: "test".into(),
             },

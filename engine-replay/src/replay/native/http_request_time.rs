@@ -42,7 +42,9 @@ pub(super) fn binding(
     };
     Ok(Some(RuleBinding {
         rule: Arc::new(ValueRule {
-            id: "builtin.http.x-amz-date".into(),
+            // This fixed header contract is applied directly. The `builtin.`
+            // namespace reports inferred strategies for review.
+            id: "http.x-amz-date".into(),
             contract: FieldContract::Policy(
                 time.registered_definition(false).expect("time policy"),
             ),

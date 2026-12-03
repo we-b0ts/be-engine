@@ -113,6 +113,7 @@ impl OutputStream for ResponseOutput<'_> {
             OutputBoundary::Headers => "failed to flush MySQL result metadata",
             OutputBoundary::Part => "failed to flush MySQL result rows",
             OutputBoundary::End
+            | OutputBoundary::FramingEnd
             | OutputBoundary::TargetStop
             | OutputBoundary::ClientTermination => self.end_context,
         }
@@ -162,9 +163,17 @@ pub fn response<E>(
                 complete: true,
             })
         });
+        let continuing =
+            crate::types::SERVER_MORE_RESULTS_EXISTS | crate::types::SERVER_STATUS_CURSOR_EXISTS;
         let end = std::iter::once(Ok(Message {
             payload: eof_payload_with_status(status_flags),
-            boundary: OutputBoundary::End,
+            boundary: if (response.server_status.unwrap_or_default() | status_flags) & continuing
+                == 0
+            {
+                OutputBoundary::FramingEnd
+            } else {
+                OutputBoundary::End
+            },
             complete: true,
         }));
         return ResponseOutput::new(

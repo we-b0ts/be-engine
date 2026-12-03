@@ -16,7 +16,12 @@ use traffic_protocol::{
 use uuid::Uuid;
 
 mod session_admission;
+mod statement_metadata;
 use session_admission::accepts_session;
+mod request_order;
+mod selection;
+pub use request_order::REQUEST_MATCH_GRACE;
+use request_order::compare_request;
 mod sessions;
 pub use sessions::SessionBindings;
 mod stream;
@@ -32,6 +37,13 @@ use crate::{
     },
     rules::{ExactRules, RuleRuntime},
 };
+
+mod concurrent_read;
+mod early_read;
+mod fifo_reply;
+mod read_witness;
+use crate::early_reply::EarlyReply;
+use read_witness::ReadWitnesses;
 
 #[derive(Debug, Clone)]
 pub struct SourceContext {
@@ -57,7 +69,10 @@ pub struct PreparedExchange<R: RuleRuntime = ExactRules> {
     pub delivery: R::Delivery,
     pub status: ReplayExchangeStatus,
     pub session_step: Option<ReplaySessionStep>,
+    /// Immediately preceding native admission in the sealed Source stream.
+    pub previous_stream_input: Option<u64>,
     lane_id: Uuid,
+    concurrent_read: std::sync::OnceLock<bool>,
 }
 
 impl<R: RuleRuntime> std::fmt::Debug for PreparedExchange<R> {
@@ -114,6 +129,7 @@ pub struct ExchangeInventory<R: RuleRuntime = ExactRules> {
     pub sessions: SessionBindings,
     candidates: CandidateIndex<CandidateKey>,
     lanes: LaneIndex,
+    read_witnesses: ReadWitnesses,
     lane_ids: HashMap<LaneIdentity, Uuid>,
     cases: CaseMembership,
     references: BTreeMap<String, BTreeMap<ProtocolRef, Option<usize>>>,
@@ -138,6 +154,7 @@ impl<R: RuleRuntime> Default for ExchangeInventory<R> {
             sessions: Default::default(),
             candidates: Default::default(),
             lanes: Default::default(),
+            read_witnesses: Default::default(),
             lane_ids: Default::default(),
             cases: Default::default(),
             references: Default::default(),
@@ -158,13 +175,34 @@ impl<R: RuleRuntime> std::fmt::Debug for ExchangeInventory<R> {
 pub struct SelectedExchange<C = bool> {
     pub index: usize,
     pub comparison: C,
+    /// Cost used to arbitrate an optimistic head claim. Early delivery bypasses arbitration.
+    pub new_mappings: usize,
 }
 
 pub enum Selection<C = bool> {
     Matched(Box<SelectedExchange<C>>),
-    LaneBlocked { candidate: usize, blocker: usize },
+    /// A later Source request matches without the head's proposed identity mappings.
+    PreferLater {
+        current: Box<SelectedExchange<C>>,
+        later: usize,
+    },
+    LaneBlocked {
+        candidate: usize,
+        blocker: usize,
+    },
     SessionUnverified,
     NotFound,
+}
+
+pub struct EarlyReplyClaim {
+    index: usize,
+    reply: EarlyReply,
+}
+
+impl EarlyReplyClaim {
+    pub fn source_head(&self) -> u64 {
+        self.reply.head
+    }
 }
 
 pub struct MatchContext<'a, R: RuleRuntime = ExactRules> {
@@ -217,10 +255,10 @@ impl<'a> RequestForms<'a> {
         &self,
         prepared: &R::Prepared,
         exchange: &PreparedExchange<R>,
-    ) -> Result<Option<&'a dyn ProtocolMessage>> {
+    ) -> Result<Option<&RequestForm<'a>>> {
         let structure = R::structure(prepared);
         if self.primary.projection.structure == *structure {
-            return Ok(Some(self.primary.message));
+            return Ok(Some(&self.primary));
         }
         if let Some(form) = &self.read_only_end_alternative
             && matches!(
@@ -229,51 +267,27 @@ impl<'a> RequestForms<'a> {
             )
             && form.projection.structure == *structure
         {
-            return Ok(Some(form.message));
+            return Ok(Some(form));
         }
         if let Some(form) = &self.exact_alternative
-            && form.projection.structure == *structure
+            && (form.projection.structure == *structure
+                || R::allows_deferred_structure(prepared, &form.projection.structure))
         {
             let source = exchange
                 .native
                 .request()
                 .context("alternate request has no Source request")?
                 .project()?;
-            if source.structure == form.projection.structure
-                && source.values.len() == form.projection.values.len()
-                && source.values.iter().all(|(path, value)| {
-                    form.projection.values.get(path).is_some_and(|actual| {
-                        actual.scalar_encoding == value.scalar_encoding
-                            && actual.bytes == value.bytes
-                    })
-                })
-            {
-                return Ok(Some(form.message));
+            let exact = source.exactly_matches(&form.projection);
+            if exact || R::allows_deferred_alternative(prepared, &source, &form.projection) {
+                return Ok(Some(form));
             }
         }
-        Ok(None)
+        Ok(
+            R::allows_deferred_structure(prepared, &self.primary.projection.structure)
+                .then_some(&self.primary),
+        )
     }
-}
-
-fn compare_request<R: RuleRuntime>(
-    exchange: &PreparedExchange<R>,
-    prepared: &R::Prepared,
-    actual: &dyn ProtocolMessage,
-    context: &MatchContext<'_, R>,
-    clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
-    session_trace: bool,
-) -> Result<R::Comparison> {
-    let comparison = R::compare(prepared, actual, clocks(exchange), context.metadata)?;
-    if session_trace
-        && !R::passed(&comparison)
-        && let Some(source) = exchange.native.request()
-        && actual.exact_request_reordering_of(source)
-    {
-        // The protocol proved that reordering the Target's unchanged values
-        // reconstructs the Source view. Keep physical value-rule locations.
-        return R::compare(prepared, source, clocks(exchange), context.metadata);
-    }
-    Ok(comparison)
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
@@ -307,7 +321,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         &mut self,
         protocol: ProtocolId,
         native: RecordedExchange,
-        source: SourceContext,
+        mut source: SourceContext,
         delivery: R::Delivery,
         (request, response): (Option<R::Prepared>, Option<R::Prepared>),
     ) -> Result<usize> {
@@ -319,7 +333,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             source.source != ReplaySource::Case || source.case_id.is_some(),
             "Case exchange has no owner"
         );
-        let index = self.exchanges.next_index(&source)?;
+        let index = self.exchanges.assign_position(&mut source)?;
         let scope = ScopePartition::new(source.source, source.case_id.as_deref());
         let lane_id = native
             .lane
@@ -342,7 +356,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             endpoint: native.endpoint.clone(),
             structure: request
                 .as_ref()
-                .map(|request| serde_json::to_vec(R::structure(request)))
+                .map(|request| serde_json::to_vec(R::indexed_structure(request)))
                 .transpose()?
                 .unwrap_or_default(),
         };
@@ -388,7 +402,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             delivery,
             status: ReplayExchangeStatus::Available,
             session_step: None,
+            previous_stream_input: None,
             lane_id,
+            concurrent_read: Default::default(),
         });
         Ok(index)
     }
@@ -451,12 +467,22 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         forms: &RequestForms<'_>,
     ) -> Result<CandidateCursor> {
         let lookup = |structure: &Value| -> Result<CandidateCursor> {
-            Ok(self.candidates.lookup(&CandidateKey {
-                scope: scope.clone(),
-                protocol: context.protocol,
-                endpoint: context.endpoint.clone(),
-                structure: serde_json::to_vec(structure)?,
-            }))
+            let by_shape = |structure: &Value| -> Result<CandidateCursor> {
+                Ok(self.candidates.lookup(&CandidateKey {
+                    scope: scope.clone(),
+                    protocol: context.protocol,
+                    endpoint: context.endpoint.clone(),
+                    structure: serde_json::to_vec(structure)?,
+                }))
+            };
+            let exact = by_shape(structure)?;
+            if self.lifecycle.sequence.is_session_trace()
+                && let Some(relaxed) = R::deferred_lookup_structure(structure)
+                && &relaxed != structure
+            {
+                return Ok(exact.merge(by_shape(&relaxed)?));
+            }
+            Ok(exact)
         };
         let primary = lookup(&forms.primary.projection.structure)?;
         let read_only = forms
@@ -474,55 +500,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             (Some(alternate), None) | (None, Some(alternate)) => Ok(primary.merge(alternate)),
             (None, None) => Ok(primary),
         }
-    }
-
-    pub fn statement_metadata(
-        &self,
-        protocol: ProtocolId,
-        endpoint: &Endpoint,
-        template: &dyn ProtocolMessage,
-        session: &RequestSession,
-        head: crate::SourceEvent,
-    ) -> Option<Arc<dyn MessageEncoder>> {
-        let matches = |exchange: &PreparedExchange<R>| {
-            exchange
-                .native
-                .request()
-                .is_some_and(|source| template.matches_statement_template(source))
-        };
-        let expected = self
-            .expected_request(protocol, endpoint, None, session)
-            .filter(|exchange| matches(exchange));
-        let future = || {
-            self.exchanges
-                .iter()
-                .filter_map(|exchange| {
-                    let capture = exchange.source.capture.as_ref()?;
-                    (capture.semantic_required
-                        && capture.sequence >= head.sequence
-                        && exchange.source.source.is_run_owned()
-                        && exchange.protocol == protocol
-                        && exchange.native.endpoint == *endpoint
-                        && self
-                            .lifecycle
-                            .live_status(exchange.index, exchange.status)
-                            .is_available()
-                        && self.sessions.accepts(
-                            protocol,
-                            endpoint,
-                            exchange.native.lane.as_deref(),
-                            None,
-                        )
-                        && accepts_session(exchange.session_step.as_ref(), Some(session))
-                        && matches(exchange))
-                    .then_some((capture.sequence, exchange))
-                })
-                .min_by_key(|(sequence, _)| *sequence)
-                .map(|(_, exchange)| exchange)
-        };
-        expected
-            .or_else(future)
-            .map(|exchange| exchange.native.response.clone())
     }
 
     pub fn case_members(&self, case: &str) -> Arc<[usize]> {
@@ -596,6 +573,10 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         })
     }
 
+    fn source_lane_ready(&self, index: usize) -> bool {
+        self.lane_blocker(index).is_none()
+    }
+
     /// An early observation can wait only while a later compatible request
     /// remains possible. This preview does not bind lanes or commit value rules.
     pub fn may_follow_session_head(
@@ -647,7 +628,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 && R::passed(&compare_request(
                     exchange,
                     prepared,
-                    request,
+                    request.message,
                     context,
                     &clocks,
                     session_trace,
@@ -657,146 +638,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             }
         }
         Ok(false)
-    }
-
-    pub fn select(
-        &self,
-        context: MatchContext<'_, R>,
-        clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
-        validate: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
-    ) -> Result<Selection<R::Comparison>> {
-        self.select_observed(context, clocks, validate, |_, _| Ok(()))
-    }
-
-    pub fn select_observed(
-        &self,
-        context: MatchContext<'_, R>,
-        clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
-        validate: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
-        observe: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
-    ) -> Result<Selection<R::Comparison>> {
-        let case = self.lifecycle.sequence.expected_in(ReplaySource::Case);
-        let run = self.lifecycle.sequence.expected_in(ReplaySource::Startup);
-        let session_trace = self.lifecycle.sequence.is_session_trace();
-        let forms = RequestForms::new(context.request, context.request_session)?;
-        let case = match case {
-            Some(expected) => CandidateCursor::new(expected),
-            None => self.request_candidates(
-                &context,
-                ScopePartition::new(ReplaySource::Case, context.active_case),
-                &forms,
-            )?,
-        };
-        let run = match run {
-            Some(expected) => CandidateCursor::new(expected),
-            None => self.request_candidates(&context, ScopePartition::Run, &forms)?,
-        };
-        let previews = RefCell::new(HashMap::new());
-        let failed = RefCell::new(None);
-        let inspected = std::cell::Cell::new(0_usize);
-        let unverified = std::cell::Cell::new(false);
-        let selected = preferred_match_indexed_with_priority(
-            &self.exchanges,
-            context.active_case,
-            case,
-            run,
-            |exchange, _| {
-                let Some(prepared) = exchange.request.as_ref() else {
-                    return false;
-                };
-                if exchange.protocol != context.protocol
-                    || exchange.native.endpoint != *context.endpoint
-                    || !self
-                        .lifecycle
-                        .live_status(exchange.index, exchange.status)
-                        .is_available()
-                {
-                    return false;
-                }
-                if context
-                    .lane
-                    .is_some_and(|lane| exchange.native.lane.as_deref() != Some(lane))
-                    || !self.sessions.accepts(
-                        exchange.protocol,
-                        &exchange.native.endpoint,
-                        exchange.native.lane.as_deref(),
-                        context.session,
-                    )
-                {
-                    return false;
-                }
-                let session_matches =
-                    accepts_session(exchange.session_step.as_ref(), context.request_session);
-                let session_unverified =
-                    exchange.session_step == Some(ReplaySessionStep::Unverified);
-                if !session_matches && !session_unverified {
-                    return false;
-                }
-                let request = match forms.matching(prepared, exchange) {
-                    Ok(Some(request)) => request,
-                    Ok(None) => return false,
-                    Err(error) => {
-                        *failed.borrow_mut() = Some(error);
-                        return false;
-                    }
-                };
-                inspected.set(inspected.get() + 1);
-                if inspected.get() > 16_384 {
-                    *failed.borrow_mut() = Some(anyhow::anyhow!(
-                        "native candidate comparison budget exceeded"
-                    ));
-                    return false;
-                }
-                match compare_request(
-                    exchange,
-                    prepared,
-                    request,
-                    &context,
-                    &clocks,
-                    session_trace,
-                ) {
-                    Ok(comparison) => {
-                        if let Err(error) = observe(exchange, &comparison) {
-                            *failed.borrow_mut() = Some(error);
-                            return false;
-                        }
-                        if R::passed(&comparison) && validate(exchange, &comparison).is_ok() {
-                            if session_unverified {
-                                unverified.set(true);
-                                return false;
-                            }
-                            previews.borrow_mut().insert(exchange.index, comparison);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    Err(error) => {
-                        *failed.borrow_mut() = Some(error);
-                        false
-                    }
-                }
-            },
-            |_| true,
-            |index| self.lane_blocker(index),
-        );
-        if let Some(error) = failed.into_inner() {
-            return Err(error);
-        }
-        Ok(match selected {
-            PreferredMatch::Matched(index) => Selection::Matched(Box::new(SelectedExchange {
-                index,
-                comparison: previews
-                    .into_inner()
-                    .remove(&index)
-                    .context("selected native comparison absent")?,
-            })),
-            PreferredMatch::LaneBlocked { candidate, blocker } => {
-                Selection::LaneBlocked { candidate, blocker }
-            }
-            PreferredMatch::NotFound if unverified.get() => Selection::SessionUnverified,
-            PreferredMatch::NotFound => Selection::NotFound,
-        })
     }
 
     /// Only provider-selected, actually delivered anchors may enter this path.
@@ -935,6 +776,19 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         self.claim(index)
     }
 
+    /// A concurrent frontier advance can invalidate the preview before admission.
+    /// In that case the request remains unclaimed and can be selected again.
+    pub fn claim_early_reply(&mut self, claim: EarlyReplyClaim) -> Result<Option<ClaimTicket>> {
+        let exchange = &mut self.exchanges[claim.index];
+        tracing::debug!(
+            head = claim.reply.head,
+            dependency = claim.index,
+            "reserve recorded early reply"
+        );
+        self.lifecycle
+            .claim_early_reply(claim.index, &mut exchange.status, claim.reply)
+    }
+
     pub fn claim(&mut self, index: usize) -> Result<ClaimTicket> {
         let exchange = self
             .exchanges
@@ -951,8 +805,13 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         ticket: &ClaimTicket,
         commit: impl FnOnce() -> Result<T>,
     ) -> Finish<T> {
-        self.lifecycle
-            .finish(ticket, &mut self.exchanges[index].status, commit)
+        let result = self
+            .lifecycle
+            .finish(ticket, &mut self.exchanges[index].status, commit);
+        if matches!(result, Finish::Committed(_)) && self.exchanges.is_streaming() {
+            self.read_witnesses.remember(&self.exchanges[index]);
+        }
+        result
     }
 
     pub fn fail(&mut self, index: usize, ticket: &ClaimTicket) {

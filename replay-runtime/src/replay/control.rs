@@ -80,6 +80,36 @@ pub(crate) async fn handle_control_request<P: ReplayProtocolSet>(
         "session_wait" | "session_commit" | "session_fail" | "session_status" => {
             session::control(&request, state.clone()).await
         }
+        "session_policy_inference_preview" => {
+            let snapshot = async {
+                let path = report_path
+                    .as_deref()
+                    .context("Replay report path is unavailable")?;
+                let trace = {
+                    let state = state.lock().await;
+                    let session = state
+                        .session_events
+                        .as_ref()
+                        .context("Replay has no Source session")?;
+                    anyhow::ensure!(
+                        session.has_deferred_findings() || session.runtime.progress().failed,
+                        "Replay has not encountered a mismatch"
+                    );
+                    state.policy_inferences()
+                };
+                let path =
+                    traffic_engine_replay::replay::report::writer::policy_inference_preview_path(
+                        path,
+                    );
+                traffic_engine_replay::replay::report::writer::write_report_value(&path, &trace)
+                    .await
+            }
+            .await;
+            match snapshot {
+                Ok(()) => serde_json::json!({"ok":true}),
+                Err(error) => serde_json::json!({"ok":false,"error":error.to_string()}),
+            }
+        }
         "prefetch" => {
             match deferred::prefetch::enqueue(state.clone(), request.case_id.as_deref()).await {
                 Ok(queued) => serde_json::json!({"ok": true, "queued": queued}),
@@ -234,7 +264,11 @@ pub(crate) async fn handle_control_request<P: ReplayProtocolSet>(
         let publication = async {
             let details = report::global_evidence::prepare(state.clone(), &path).await?;
             report["global_evidence"] = details.manifests.clone();
-            let providers = state.lock().await.providers.clone();
+            let (providers, trace) = {
+                let state = state.lock().await;
+                (state.providers.clone(), state.policy_inferences())
+            };
+            report::attach_policy_inference(&path, report, &trace).await?;
             write_final_report_value(path, report, providers.report_codecs()).await?;
             details.commit();
             Ok::<_, anyhow::Error>(())
@@ -259,7 +293,14 @@ async fn finalize_replay<P: ReplayProtocolSet>(
         tracing::warn!(error=%error,"finalizing incomplete hypothesis evidence");
     }
     let mut state = state.lock().await;
-    if state.has_protocol_io(InFlightScope::All) {
+    // After the managed driver verifies process exit and the full sealed schedule,
+    // sockets from shutdown can still be closing. All pre-Stop receipts are settled.
+    let shutdown_complete = state.managed_acceptance_ended()
+        && state
+            .session_events
+            .as_ref()
+            .is_some_and(|session| session.runtime.complete());
+    if !shutdown_complete && state.has_protocol_io(InFlightScope::All) {
         return (
             serde_json::json!({"ok":false,"complete":false,"error":"cannot finalize Replay while dependency delivery or termination evidence is still in flight"}),
             None,

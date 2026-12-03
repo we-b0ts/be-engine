@@ -4,6 +4,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::policy_evidence;
+use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Registration {
@@ -25,6 +26,11 @@ enum Requirement {
     Ownership {
         attempt_id: String,
         seq: u64,
+    },
+    PolicyReview {
+        attempt_id: String,
+        seq: Option<u64>,
+        evidence: Value,
     },
     Lookahead {
         attempt_id: String,
@@ -52,12 +58,40 @@ impl Task {
         )
     }
 
-    pub fn ownership(run_key: &str, attempt_id: &str, seq: u64) -> Self {
+    pub fn ownership(
+        run_key: &str,
+        attempt_id: &str,
+        seq: u64,
+        rejected_assignment: Option<Uuid>,
+    ) -> Self {
+        let mut scope = json!(["ownership_required", run_key, attempt_id, seq]);
+        if let Some(assignment) = rejected_assignment {
+            scope
+                .as_array_mut()
+                .expect("ownership task identity")
+                .push(json!(assignment));
+        }
         Self::new(
-            json!(["ownership_required", run_key, attempt_id, seq]),
+            scope,
             Requirement::Ownership {
                 attempt_id: attempt_id.to_owned(),
                 seq,
+            },
+        )
+    }
+
+    pub fn policy_review(
+        run_key: &str,
+        attempt_id: &str,
+        seq: Option<u64>,
+        evidence: Value,
+    ) -> Self {
+        Self::new(
+            json!(["policy_review_required", run_key, attempt_id, seq]),
+            Requirement::PolicyReview {
+                attempt_id: attempt_id.to_owned(),
+                seq,
+                evidence,
             },
         )
     }
@@ -121,6 +155,10 @@ impl Task {
         matches!(self.requirement, Requirement::Ownership { .. })
     }
 
+    pub fn is_policy_review(&self) -> bool {
+        matches!(self.requirement, Requirement::PolicyReview { .. })
+    }
+
     pub fn is_lookahead(&self) -> bool {
         matches!(self.requirement, Requirement::Lookahead { .. })
     }
@@ -140,6 +178,27 @@ impl Task {
                     "requirement":"ownership_required", "attempt_id":attempt_id, "seq":seq
                 }),
             ),
+            Requirement::PolicyReview {
+                attempt_id,
+                seq,
+                evidence,
+            } => {
+                let mut task = evidence.clone();
+                task["requirement"] = if (task["response_repairs"].is_object()
+                    || task["http_header_repairs"].is_object())
+                    && task["pending_count"] == 0
+                    && task.get("timer_review").is_none()
+                {
+                    json!("ownership_required")
+                } else {
+                    json!("policy_review_required")
+                };
+                task["attempt_id"] = json!(attempt_id);
+                if let Some(seq) = seq {
+                    task["seq"] = json!(seq);
+                }
+                ("issue-analyst", task)
+            }
             Requirement::Lookahead {
                 attempt_id,
                 from_seq,
@@ -272,13 +331,13 @@ mod tests {
         );
         assert_ne!(
             integration.id(),
-            Task::ownership("round", "attempt", 5).id()
+            Task::ownership("round", "attempt", 5, None).id()
         );
     }
 
     #[test]
     fn deliveries_require_current_registration() {
-        let task = Task::ownership("round", "attempt", 5);
+        let task = Task::ownership("round", "attempt", 5, None);
         let first = Registration {
             task_id: task.id().to_owned(),
             agent_handle: "first".into(),

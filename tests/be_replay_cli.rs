@@ -7,6 +7,8 @@ use traffic_recording_store::writer::{JsonlBufferSettings, JsonlWriterPool, Ledg
 
 #[path = "be_replay_cli/delegation.rs"]
 mod delegation;
+#[path = "be_replay_cli/timer_corrections.rs"]
+mod timer_corrections;
 #[path = "be_replay_cli/worktrees.rs"]
 mod worktrees;
 use delegation::{assert_dispatch, bind_delivery, register_task};
@@ -65,6 +67,10 @@ fn git(target: &Path, args: &[&str]) -> String {
 }
 
 fn configure(target: &Path) {
+    configure_target(target, target);
+}
+
+fn configure_target(target: &Path, git_root: &Path) {
     let traffic = target.join(".traffic-e2e");
     fs::create_dir_all(&traffic).unwrap();
     fs::write(
@@ -82,12 +88,12 @@ fn configure(target: &Path) {
     .unwrap();
     fs::write(traffic.join("Dockerfile.target"), "FROM scratch\n").unwrap();
     fs::write(target.join(".gitignore"), "/.traffic-e2e/local/\n").unwrap();
-    git(target, &["init", "-q", "-b", "dev-migration"]);
-    git(target, &["config", "user.name", "Test"]);
-    git(target, &["config", "user.email", "test@example.com"]);
-    git(target, &["add", "."]);
+    git(git_root, &["init", "-q", "-b", "dev-migration"]);
+    git(git_root, &["config", "user.name", "Test"]);
+    git(git_root, &["config", "user.email", "test@example.com"]);
+    git(git_root, &["add", "."]);
     git(
-        target,
+        git_root,
         &[
             "-c",
             "user.name=Test",
@@ -138,7 +144,7 @@ async fn status_starts_a_new_round_on_approval_and_preserves_attempt_history() {
     let not_started = successful(command(root, &["status"]));
     assert_eq!(not_started["action"]["kind"], "select_recording");
     assert_eq!(
-        not_started["action"]["command"],
+        not_started["action"]["query"],
         json!(["status", "--recording-run-id", "<ID>"])
     );
     assert_eq!(
@@ -152,7 +158,7 @@ async fn status_starts_a_new_round_on_approval_and_preserves_attempt_history() {
     assert_eq!(confirm["action"]["kind"], "confirm_regression");
     assert_eq!(confirm["branch"], "dev-migration");
     assert_eq!(
-        confirm["action"]["command"],
+        confirm["action"]["command_after_approval"],
         json!(["run", "--user-confirm", "--recording-run-id", RECORDING_ID]),
     );
     assert!(!traffic_e2e::internal_runtime::root(root).exists());
@@ -402,15 +408,19 @@ fn persist_attempt(attempt: &Value) {
     fs::write(result, serde_json::to_vec(attempt).unwrap()).unwrap();
 }
 
-fn allow_engine_retry(root: &Path, failed: &mut Value) {
-    let round_file = fs::read_dir(traffic_e2e::internal_runtime::root(root).join("replay-rounds"))
+fn active_round_file(root: &Path) -> PathBuf {
+    fs::read_dir(traffic_e2e::internal_runtime::root(root).join("replay-rounds"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
             path.extension()
                 .is_some_and(|extension| extension == "json")
         })
-        .unwrap();
+        .unwrap()
+}
+
+fn allow_engine_retry(root: &Path, failed: &mut Value) {
+    let round_file = active_round_file(root);
     let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
     round.as_object_mut().unwrap().remove("attempted_engines");
     fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
@@ -468,7 +478,7 @@ fn run_as_passed(mut attempt: Value, api_total: usize) -> Value {
 fn window_confirmation(worker: &Value, sequences: &[u64]) -> Value {
     json!({
         "kind":"confirmed", "group":worker["group"], "assignment_id":worker["assignment_id"],
-        "sequences":sequences, "format":"matches", "rule":"not_needed",
+        "sequences":sequences, "format":"matches",
     })
 }
 
@@ -566,8 +576,12 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
         .collect::<Vec<_>>();
     files.sort_unstable();
     assert_eq!(files, [apis, project, policy]);
-    assert_eq!(current["progress"]["events"], "4/9");
-    assert_eq!(current["progress"]["cases"], "1/6");
+    assert_eq!(current["progress"]["last_seq"], 4);
+    assert_eq!(current["progress"]["end_seq"], 9);
+    assert_eq!(
+        current["progress"]["cases"],
+        json!({"completed":1,"total":6})
+    );
     for args in [
         &["run"][..],
         &plan,
@@ -583,6 +597,13 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
 
     git(root, &["add", project, apis]);
     git(root, &["commit", "-qm", "review managed configuration"]);
+    fs::write(root.join("target-code.rs"), "fn changed() {}\n").unwrap();
+    git(root, &["add", "target-code.rs"]);
+    git(root, &["commit", "-qm", "change Target code"]);
+    assert_ne!(status()["action"]["kind"], "advance_required");
+    assert!(!command(root, &["run"]).status.success());
+    git(root, &["revert", "--no-edit", "HEAD"]);
+
     let current = status();
     assert_eq!(current["action"]["kind"], "advance_required");
     assert_eq!(current["action"]["details"]["reason"], "engine_changed");
@@ -595,7 +616,7 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
         Path::new(first["progress"].as_str().unwrap()).with_file_name("event-result.json");
     let old_result: Value = serde_json::from_slice(&fs::read(old_result).unwrap()).unwrap();
     assert_eq!(old_result["engine_revision"], old_engine);
-    assert_eq!(status()["progress"]["previous_events"], "4/9");
+    assert_eq!(status()["progress"]["previous_last_seq"], 4);
 
     publish_mismatch(next.clone(), 7);
     let current = status();
@@ -606,7 +627,11 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
     );
     assert_eq!(
         current["progress"],
-        json!({"apis":"1/3","cases":"1/6","events":"6/9","previous_events":"4/9"})
+        json!({
+            "apis":{"verified":1,"total":3},
+            "cases":{"completed":1,"total":6},
+            "last_seq":6,"end_seq":9,"previous_last_seq":4
+        })
     );
     let blocked = successful(command(root, &["run"]));
     assert_eq!(blocked["session"]["attempt_id"], next["attempt_id"]);
@@ -636,7 +661,7 @@ fn report(root: &Path, value: Value) -> Output {
 }
 
 fn group<'a>(state: &'a Value, group: &str) -> &'a Value {
-    state["action"]["details"]["assignments"]
+    state["handoff"]["assignments"]
         .as_array()
         .unwrap()
         .iter()
@@ -664,7 +689,7 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     configure(root);
     let recording = recording_dir(root);
     seal_events(&recording).await;
-    let run = run_attempt_with_invalid_source(
+    let mut run = run_attempt_with_invalid_source(
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
@@ -682,20 +707,180 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     let details = assignments(root);
     assert_eq!(group(&details, "startup")["items"][0]["scope"], "startup");
 
-    let gap = json!({
-        "kind":"engine_gap","group":"startup","sequences":[5],
-        "assignment_id":group(&details, "startup")["assignment_id"],
-        "evidence":"Source seq 5 and the Target observation show the same request."
-    });
-    assert!(!report(root, gap.clone()).status.success());
+    let gap = |seq| {
+        json!({
+            "kind":"engine_gap","group":"startup","sequences":[seq],
+            "assignment_id":group(&details, "startup")["assignment_id"],
+            "evidence":"Source seq 5 and the Target observation show the same request."
+        })
+    };
+    assert!(!report(root, gap(5)).status.success());
     register_implementers(root);
-    let reported = successful(report(root, gap));
-    assert_eq!(reported["action"]["kind"], "setup_required");
+    let reported = successful(report(root, gap(5)));
+    assert_eq!(reported["action"]["kind"], "engine_update_required");
+    let status = || successful(command(root, &["status"]));
+    assert_eq!(status()["action"], reported["action"]);
+    assert_eq!(status()["handoff"]["window"], reported["handoff"]["window"]);
+    assert!(reported["action"]["details"].get("evidence").is_none());
+    assert!(reported["handoff"].get("engine_gap").is_none());
+    let expanded = assignments(root);
     assert_eq!(
-        successful(command(root, &["status"]))["action"],
-        reported["action"]
+        expanded["handoff"]["engine_gap"]["evidence"],
+        gap(5)["evidence"]
+    );
+    assert!(expanded["action"].get("query").is_none());
+    assert_eq!(
+        reported["action"]["details"]["reason"],
+        "reported_engine_gap"
+    );
+    assert_eq!(
+        reported["action"]["details"]["reported_engine_revision"],
+        run["engine_revision"]
+    );
+    assert!(!command(root, &["run"]).status.success());
+
+    allow_engine_retry(root, &mut run);
+    publish_mismatch(run.clone(), 5);
+    let assignment = assignments(root);
+    let worker = group(&assignment, "startup");
+    let mut legacy = window_confirmation(worker, &[5]);
+    legacy["rule"] = json!("covered");
+    let rejected = report(root, legacy);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown field `rule`"));
+    successful(report(root, window_confirmation(worker, &[5])));
+    // A confirmation cannot certify that the newer engine fixed the failed frontier.
+    assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
+    successful(report(root, gap(7)));
+    let retriable = status();
+    assert_eq!(retriable["failure"]["seq"], 5);
+    assert_eq!(retriable["action"]["details"]["pending_engine_gaps"], 2);
+    assert_eq!(
+        retriable["session"]["engine_revision"],
+        run["engine_revision"]
     );
 
+    let publish_inference = |attempt: &Value| {
+        let report = Path::new(attempt["report"].as_str().unwrap());
+        let trace = traffic_e2e::replay::report::writer::policy_inference_path(report);
+        fs::create_dir_all(trace.parent().unwrap()).unwrap();
+        fs::write(
+            trace,
+            json!({
+                "entries":[{"rule":"builtin.identity","codec":"json","pointer":"/generated","sequence":5}],
+                "truncated":false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    publish_inference(&run);
+    assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
+
+    // The current failure remains at 5. Sequence 7 is a gap from the previous
+    // engine in the lookahead window, represented by an old saved receipt.
+    let round_file = active_round_file(root);
+    let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
+    round["workflow"]["groups"]["gaps"][1]["gap"]
+        .as_object_mut()
+        .unwrap()
+        .remove("engine_revision");
+    fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
+
+    fs::write(root.join("target-code.rs"), "fn changed() {}\n").unwrap();
+    git(root, &["add", "target-code.rs"]);
+    git(root, &["commit", "-qm", "change Target code"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["command"], json!(["run"]));
+    assert_eq!(retry["action"]["details"]["target_commit"], head);
+    assert_ne!(retry["session"]["target_commit"], head);
+    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 2);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
+    assert!(retry["action"]["details"].get("window").is_none());
+    let next = run_attempt_with_invalid_source(root, &["run"]);
+    assert_ne!(next["attempt_id"], run["attempt_id"]);
+    assert_eq!(next["engine_revision"], retry["engine_revision"]);
+    assert_eq!(next["target_commit"], head);
+    publish_mismatch(next.clone(), 5);
+    publish_inference(&next);
+    let fresh_review = status();
+    assert_dispatch(&fresh_review, "policy_review_required", "issue-analyst");
+    assert_eq!(
+        fresh_review["action"]["details"]["task"]["pending_indices"],
+        json!([0])
+    );
+    assert_eq!(
+        fresh_review["action"]["details"]["task"]["attempt_id"],
+        next["attempt_id"]
+    );
+    assert_ne!(
+        fresh_review["action"]["details"]["task"]["task_id"],
+        analyst["action"]["details"]["task"]["task_id"]
+    );
+    assert!(!command(root, &["run"]).status.success());
+}
+
+#[tokio::test]
+async fn failed_sequence_engine_gap_retries_with_a_pending_later_confirmation() {
+    let target = tempfile::tempdir().unwrap();
+    let root = target.path();
+    configure(root);
+    seal_events(&recording_dir(root)).await;
+    let mut failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(failed.clone(), 5);
+    let analyst = register_task(root, &assignments(root), "ownership-analyst");
+    successful(plan(
+        root,
+        bind_delivery(
+            json!({"ownership":{"seq":5,"scope":"startup","group":"startup"}}),
+            &analyst,
+        ),
+    ));
+    register_implementers(root);
+    let active = assignments(root);
+    let worker = group(&active, "startup");
+    let gap = successful(report(
+        root,
+        json!({"kind":"engine_gap","group":"startup","sequences":[5],
+            "assignment_id":worker["assignment_id"], "evidence":"Request observation matched the Source shape."}),
+    ));
+    assert_eq!(gap["action"]["kind"], "engine_update_required");
+
+    // An installed engine upgrade must work with the saved handoff, including
+    // a confirmation submitted before the retry while the later work is open.
+    allow_engine_retry(root, &mut failed);
+    let round_file = active_round_file(root);
+    let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
+    round["workflow"]["groups"]["gaps"][0]["gap"]["engine_revision"] =
+        failed["engine_revision"].clone();
+    fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
+    publish_mismatch(failed.clone(), 5);
+    let status = || successful(command(root, &["status"]));
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["details"]["reason"], "engine_changed");
+    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 2);
+
+    successful(report(root, window_confirmation(worker, &[5])));
+    let retry = status();
+    assert_eq!(retry["action"]["kind"], "advance_required");
+    assert_eq!(retry["action"]["command"], json!(["run"]));
+    assert_eq!(retry["handoff"]["window"]["first_pending_seq"], 7);
+    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
+
+    let next = run_attempt_with_invalid_source(root, &["run"]);
+    assert_ne!(next["attempt_id"], failed["attempt_id"]);
+    assert_eq!(next["engine_revision"], retry["engine_revision"]);
+    publish_mismatch(next, 5);
+    let failed_again = status();
+    assert_eq!(failed_again["failure"]["seq"], 5);
+    assert_ne!(failed_again["action"]["kind"], "advance_required");
     assert!(!command(root, &["run"]).status.success());
 }
 

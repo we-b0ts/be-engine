@@ -229,13 +229,19 @@ no Target delivery.
 
 A proven SET autocommit=0 describes connection mode. A Target can use an
 implicit transaction with autocommit disabled or an explicit BEGIN. From the
-first write through the recorded COMMIT or ROLLBACK, all required members must
-finish in order on the same physical Target connection and transaction.
-This applies to a single UPDATE affecting zero rows. Ordinary reads preceding
-the first write still match individually. Locking reads, savepoints and observed
+first write through the recorded COMMIT or ROLLBACK, required transaction
+members finish in order on the same physical Target connection. Ordinary reads
+preceding the first write match individually. A proven tail of one UPDATE and
+its immediate successful COMMIT can also match a Target autocommit UPDATE.
+This includes an UPDATE affecting zero rows. A read after the UPDATE remains
+part of the transaction. Locking reads, savepoints and observed
 snapshot requirements preserve the strict transaction boundary. Incomplete
 Source proof grants no control exemption. A local inactive-session cleanup
 response does not satisfy a required Source transaction end.
+
+MySQL text statements project their literal values to the shared codecs. Known
+timestamp literals and times inside decoded JSON preserve their request-relative
+offset within two seconds. Date-only values have a one-day tolerance.
 
 ### Historical transaction reports
 

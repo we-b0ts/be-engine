@@ -1,5 +1,6 @@
 //! Source regression rounds and the active recording for a Target branch.
 mod git;
+mod inspection;
 #[cfg(test)]
 mod tests;
 mod worktrees;
@@ -27,6 +28,7 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::handoff::{ApiBacklog, Workflow};
+pub(super) use inspection::RoundLocation;
 
 #[derive(Debug)]
 pub(super) struct Repository {
@@ -34,6 +36,16 @@ pub(super) struct Repository {
     pub branch: Option<String>,
     pub pr_base: String,
     pub head: String,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EngineRetryBlocker {
+    MissingAttemptIdentity,
+    CurrentEngine,
+    EngineAlreadyTried,
+    RegisteredCandidate,
+    TargetRevisionChanged,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -60,13 +72,69 @@ struct ApiInventoryState {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(from = "StoredBranchRounds")]
 struct BranchRounds {
     #[serde(flatten)]
     active: Round,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     inactive: BTreeMap<String, Round>,
-    #[serde(default)]
     api_backlog: Option<ApiBacklog>,
+}
+
+// Read the existing top-level fields directly. Serde flatten would buffer the
+// active round's workflow in a generic representation before decoding it.
+#[derive(Deserialize)]
+struct StoredBranchRounds<W = Workflow, I = Round, A = ApiBacklog> {
+    branch: String,
+    pr_base: String,
+    base_commit: String,
+    recording_id: String,
+    recording_identity: String,
+    run_key: String,
+    #[serde(default)]
+    attempted_engines: BTreeSet<String>,
+    #[serde(default)]
+    api_inventory: Option<ApiInventoryState>,
+    workflow: W,
+    #[serde(default = "BTreeMap::new")]
+    inactive: BTreeMap<String, I>,
+    #[serde(default = "Option::default")]
+    api_backlog: Option<A>,
+}
+
+impl<W, I, A> StoredBranchRounds<W, I, A> {
+    fn into_parts(
+        self,
+        workflow: impl FnOnce(W) -> Workflow,
+    ) -> (Round, BTreeMap<String, I>, Option<A>) {
+        (
+            Round {
+                branch: self.branch,
+                pr_base: self.pr_base,
+                base_commit: self.base_commit,
+                recording_id: self.recording_id,
+                recording_identity: self.recording_identity,
+                run_key: self.run_key,
+                attempted_engines: self.attempted_engines,
+                api_inventory: self.api_inventory,
+                api_backlog: ApiBacklog::default(),
+                workflow: workflow(self.workflow),
+            },
+            self.inactive,
+            self.api_backlog,
+        )
+    }
+}
+
+impl From<StoredBranchRounds> for BranchRounds {
+    fn from(stored: StoredBranchRounds) -> Self {
+        let (active, inactive, api_backlog) = stored.into_parts(|workflow| workflow);
+        Self {
+            active,
+            inactive,
+            api_backlog,
+        }
+    }
 }
 
 impl BranchRounds {
@@ -128,26 +196,21 @@ impl Repository {
         Ok(self.branch_rounds()?.map(BranchRounds::into_active))
     }
 
-    pub fn inspect_round(&self, id: Option<&str>) -> Result<(Option<Round>, bool)> {
-        let Some(mut rounds) = self.branch_rounds()? else {
-            return Ok((None, false));
-        };
-        if let Some(id) = id.filter(|&id| id != rounds.active.recording_id) {
-            Ok((rounds.inactive.remove(id), true))
-        } else {
-            Ok((Some(rounds.into_active()), false))
-        }
+    fn round_snapshot_path(&self) -> Option<PathBuf> {
+        self.branch
+            .as_deref()
+            .filter(|_| !self.on_base())
+            .map(|branch| self.round_path(branch))
     }
 
     fn branch_rounds(&self) -> Result<Option<BranchRounds>> {
-        let Some(branch) = self.branch.as_deref().filter(|_| !self.on_base()) else {
+        let Some(path) = self.round_snapshot_path() else {
             return Ok(None);
         };
-        let Some(rounds) = read_rounds(&self.round_path(branch))? else {
+        let Some(rounds) = read_rounds(&path)? else {
             return Ok(None);
         };
-        let matches_branch =
-            |round: &Round| round.branch == branch && round.pr_base == self.pr_base;
+        let matches_branch = |round: &Round| self.matches_branch(&round.branch, &round.pr_base);
         ensure!(
             matches_branch(&rounds.active)
                 && rounds
@@ -159,6 +222,10 @@ impl Repository {
             "stored round does not match the current branch and configured pr_base"
         );
         Ok(Some(rounds))
+    }
+
+    fn matches_branch(&self, branch: &str, pr_base: &str) -> bool {
+        self.branch.as_deref() == Some(branch) && self.pr_base == pr_base
     }
 
     pub fn lock(&self) -> Result<RoundLock> {
@@ -404,29 +471,44 @@ impl Round {
         repo: &Repository,
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
-        let engine = build_info::ENGINE_FINGERPRINT;
-        let Some(previous) = attempt.engine_revision.as_deref() else {
-            return Ok(false);
-        };
-        let Some(commit) = attempt.target_commit.as_deref() else {
-            return Ok(false);
-        };
-        if previous == engine
-            || self.attempted_engines.contains(engine)
-            || self.workflow.has_candidate(attempt)
-        {
-            return Ok(false);
-        }
-        execution_identity::configuration_only_between(&repo.root, commit, &repo.head)
+        Ok(self.engine_retry_blocker(repo, attempt, 0)?.is_none())
     }
 
-    pub fn note_engine_attempt(&mut self, previous: Option<&E2eEventSessionResult>) -> bool {
-        let before = self.attempted_engines.len();
-        self.attempted_engines
-            .extend(previous.and_then(|attempt| attempt.engine_revision.clone()));
-        self.attempted_engines
-            .insert(build_info::ENGINE_FINGERPRINT.to_owned());
-        self.attempted_engines.len() != before
+    pub fn engine_retry_blocker(
+        &self,
+        repo: &Repository,
+        attempt: &E2eEventSessionResult,
+        pending_engine_gaps: usize,
+    ) -> Result<Option<EngineRetryBlocker>> {
+        use EngineRetryBlocker::*;
+
+        let engine = build_info::ENGINE_FINGERPRINT;
+        let (Some(previous), Some(commit)) = (
+            attempt.engine_revision.as_deref(),
+            attempt.target_commit.as_deref(),
+        ) else {
+            return Ok(Some(MissingAttemptIdentity));
+        };
+        Ok(if previous == engine {
+            Some(CurrentEngine)
+        } else if self.attempted_engines.contains(engine) {
+            Some(EngineAlreadyTried)
+        } else if self.workflow.has_candidate(attempt) {
+            Some(RegisteredCandidate)
+        } else if pending_engine_gaps == 0
+            && !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
+        {
+            Some(TargetRevisionChanged)
+        } else {
+            None
+        })
+    }
+
+    pub fn note_engine_attempt(&mut self, attempt: &E2eEventSessionResult) -> bool {
+        attempt
+            .engine_revision
+            .as_ref()
+            .is_some_and(|revision| self.attempted_engines.insert(revision.clone()))
     }
 
     pub fn validate_run_key(&self, key: Option<&str>) -> Result<()> {
@@ -539,12 +621,28 @@ fn matches_recording_key(round: &Round, recording_id: &str, key: &str) -> bool {
 }
 
 fn read_rounds(path: &Path) -> Result<Option<BranchRounds>> {
+    read_round_bytes(path)?
+        .map(|bytes| parse_round(&bytes, path))
+        .transpose()
+}
+
+fn read_round_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .with_context(|| format!("parse Replay round {}", path.display())),
+        Ok(bytes) => {
+            ensure!(
+                bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
+                "Replay round {} must be a JSON object",
+                path.display()
+            );
+            Ok(Some(bytes))
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read Replay round {}", path.display())),
     }
+}
+
+fn parse_round<'a, T: Deserialize<'a>>(bytes: &'a [u8], path: &Path) -> Result<T> {
+    serde_json::from_slice(bytes).with_context(|| format!("parse Replay round {}", path.display()))
 }
 
 fn persist(path: &Path, rounds: &BranchRounds) -> Result<()> {

@@ -76,6 +76,7 @@ impl ServerSession for Server {
             };
             let mut reader = wire::Reader::new(io);
             if let Some(head) = reader.request_head().await? {
+                let observed = chrono::Utc::now();
                 let _input = host.begin_input().await?;
                 let http11 = head.http11;
                 let request = reader.request_body(head).await?;
@@ -85,7 +86,7 @@ impl ServerSession for Server {
                 } else {
                     request
                 };
-                let delivery = host.execute(request).await?;
+                let delivery = host.execute_observed(request, observed).await?;
                 let extra_input = reader.has_buffered_input();
                 let (read, mut write) = tokio::io::split(reader.io);
                 let mut framer = Framer {

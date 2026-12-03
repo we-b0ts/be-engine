@@ -89,7 +89,7 @@ impl PreparedMessage {
     /// Resolve selectors against the immutable Source before live delivery.
     pub fn prepare_delivery(&mut self) -> Result<()> {
         if let Some(policy) = &self.policy {
-            for bound in self.values.values_mut() {
+            for bound in self.values.values_mut().filter(|bound| bound.document_slot) {
                 let source = bound.source.view().logical();
                 bound.prepared_delivery = match &bound.prepared_comparison {
                     Some(prepared) => prepared.prepare_delivery(source, policy.as_ref())?,

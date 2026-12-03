@@ -19,7 +19,7 @@ pub(super) struct Target<'a> {
     config: &'a ResolvedProjectConfig,
     layout: &'a RunLayout,
     image: TargetImage,
-    timer: Option<&'a ManagedTimer>,
+    timer: &'a ManagedTimer,
     ca: &'a Path,
     checks: Option<JoinHandle<Result<()>>>,
     stopping: Option<JoinHandle<(ActiveRunState, Result<()>)>>,
@@ -31,7 +31,7 @@ impl<'a> Target<'a> {
         config: &'a ResolvedProjectConfig,
         layout: &'a RunLayout,
         image: TargetImage,
-        timer: Option<&'a ManagedTimer>,
+        timer: &'a ManagedTimer,
         ca: &'a Path,
     ) -> Self {
         Self {
@@ -53,7 +53,7 @@ impl<'a> Target<'a> {
             &mut self.state,
             &self.image,
             self.ca,
-            self.timer,
+            Some(self.timer),
         )
         .await
     }
@@ -61,9 +61,8 @@ impl<'a> Target<'a> {
     pub(super) fn ready(&mut self) {
         let (config, layout, state) =
             (self.config.clone(), self.layout.clone(), self.state.clone());
-        let has_timer = self.timer.is_some();
         self.checks = Some(tokio::spawn(async move {
-            runtime::verify_target_runtime_contract(&config, &layout, &state, has_timer).await
+            runtime::verify_target_runtime_contract(&config, &layout, &state, true).await
         }));
     }
 

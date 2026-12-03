@@ -42,6 +42,7 @@ pub(crate) struct TargetStartOptions<'a> {
     pub(crate) run_id: String,
     pub(crate) replay_ca_cert: Option<PathBuf>,
     pub(crate) replay_timer_socket: Option<&'a Path>,
+    pub(crate) python_hash_seed: Option<u32>,
     pub(crate) runtime_outputs: &'a [crate::runtime_output::RuntimeOutputConfig],
     pub(crate) runtime_output_root: PathBuf,
 }
@@ -58,6 +59,8 @@ pub(crate) struct TargetStartEvidence {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) runtime_outputs: Vec<crate::RuntimeOutputLocation>,
     pub(crate) port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) python_hash_seed: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) replay_ca_cert: Option<&'static str>,
 }

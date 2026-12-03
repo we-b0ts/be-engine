@@ -12,6 +12,7 @@ use crate::{index::ScopePartition, rules::RuleRuntime};
 
 pub struct ExchangeEntries<R: RuleRuntime> {
     frozen: Vec<PreparedExchange<R>>,
+    last_admission: Option<u64>,
     stream: Option<BTreeMap<usize, PreparedExchange<R>>>,
 }
 
@@ -19,12 +20,17 @@ impl<R: RuleRuntime> Default for ExchangeEntries<R> {
     fn default() -> Self {
         Self {
             frozen: Vec::new(),
+            last_admission: None,
             stream: None,
         }
     }
 }
 
 impl<R: RuleRuntime> ExchangeEntries<R> {
+    pub(super) fn is_streaming(&self) -> bool {
+        self.stream.is_some()
+    }
+
     pub fn frozen(&self) -> &[PreparedExchange<R>] {
         &self.frozen
     }
@@ -59,6 +65,13 @@ impl<R: RuleRuntime> ExchangeEntries<R> {
             .chain(self.stream.iter_mut().flat_map(BTreeMap::values_mut))
     }
 
+    pub(super) fn last_stream_index(&self) -> Option<usize> {
+        self.stream
+            .as_ref()?
+            .last_key_value()
+            .map(|(&index, _)| index)
+    }
+
     pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut PreparedExchange<R>> {
         if let Some(stream) = &mut self.stream {
             stream.get_mut(&index)
@@ -67,7 +80,7 @@ impl<R: RuleRuntime> ExchangeEntries<R> {
         }
     }
 
-    pub(super) fn next_index(&self, source: &SourceContext) -> Result<usize> {
+    pub(super) fn assign_position(&self, source: &mut SourceContext) -> Result<usize> {
         let Some(stream) = &self.stream else {
             return Ok(self.frozen.len());
         };
@@ -83,11 +96,15 @@ impl<R: RuleRuntime> ExchangeEntries<R> {
                     .is_none_or(|(&last, _)| index > last),
             "Session native exchange is out of order at Source sequence {sequence}"
         );
+        // Session descriptors are stored at completion. Order each connection
+        // by its recorded admissions, even when a later request finishes first.
+        source.position = sequence;
         Ok(index)
     }
 
-    pub(super) fn push(&mut self, exchange: PreparedExchange<R>) {
+    pub(super) fn push(&mut self, mut exchange: PreparedExchange<R>) {
         if let Some(stream) = &mut self.stream {
+            exchange.previous_stream_input = self.last_admission.replace(exchange.index as u64);
             stream.insert(exchange.index, exchange);
         } else {
             self.frozen.push(exchange);
@@ -139,7 +156,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     scope: scope.clone(),
                     protocol: exchange.protocol,
                     endpoint: exchange.native.endpoint.clone(),
-                    structure: serde_json::to_vec(R::structure(&request))?,
+                    structure: serde_json::to_vec(R::indexed_structure(&request))?,
                 };
                 self.candidates.discard(&key, index);
             }

@@ -14,9 +14,10 @@ mod http_request_time;
 mod redis_storage;
 mod report;
 pub mod request;
+mod storage;
 mod stored;
-pub use redis_storage::StorageDelivery;
 pub use report::ProtocolReport;
+pub use storage::{StorageDelivery, StorageReceipt};
 pub use stored::{LoadedResponse, ResponsePreparation};
 
 #[derive(Debug)]
@@ -36,10 +37,14 @@ pub struct Inventory {
     captures: BTreeMap<(String, Uuid), Option<usize>>,
     optional_references: BTreeMap<String, BTreeSet<ProtocolRef>>,
     redis_storage: redis_storage::Storage,
+    mysql_storage: BTreeMap<Endpoint, traffic_protocol_mysql::native::readback::Storage>,
+    redis_rpc_bindings: traffic_protocol_redis::native::RpcBindings,
+    redis_publications: traffic_protocol_redis::native::PublicationEchoes,
     prepare_redis_storage: bool,
     pub(crate) event_session: bool,
     streaming_session: bool,
     event_session_exclusions: BTreeMap<u64, DriverPreludeExclusion>,
+    event_session_preludes: BTreeMap<ProtocolRef, DriverPrelude>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -72,15 +77,44 @@ impl Inventory {
             captures: Default::default(),
             optional_references: Default::default(),
             redis_storage: Default::default(),
+            mysql_storage: Default::default(),
+            redis_rpc_bindings: Default::default(),
+            redis_publications: Default::default(),
             prepare_redis_storage: true,
             event_session: false,
             streaming_session: false,
             event_session_exclusions: BTreeMap::new(),
+            event_session_preludes: BTreeMap::new(),
         }
     }
 
     pub fn prepare_event_session(&mut self) {
         self.event_session = true;
+    }
+
+    pub fn observe_session_request(
+        &mut self,
+        index: usize,
+        target: &dyn traffic_protocol::message::ProtocolMessage,
+        at_head: bool,
+    ) -> Result<()> {
+        let exchange = &self.core.exchanges[index];
+        let capture = exchange.source.capture.as_ref();
+        if at_head && let Some(capture) = capture {
+            self.redis_publications.advance(capture.started_at);
+        }
+        if self.event_session
+            && exchange.protocol.as_str() == "redis"
+            && let Some(source) = exchange.native.request()
+        {
+            self.redis_rpc_bindings
+                .observe_publish(&exchange.native.endpoint, source, target)?;
+            if let Some(capture) = capture {
+                self.redis_publications
+                    .observe(&exchange.native, capture, source, target);
+            }
+        }
+        Ok(())
     }
 
     pub fn configure_event_session_request_projection(
@@ -111,6 +145,10 @@ impl Inventory {
         &self.event_session_exclusions
     }
 
+    pub fn has_driver_prelude(&self, reference: &ProtocolRef, proof: DriverPrelude) -> bool {
+        self.event_session_preludes.get(reference) == Some(&proof)
+    }
+
     pub fn exclude_driver_prelude(&mut self, event: &Value, proof: DriverPrelude) -> Result<()> {
         let capture: CaptureMetadata = serde_json::from_value(event["capture"].clone())?;
         ensure!(
@@ -122,6 +160,8 @@ impl Inventory {
             reference: capture.protocol_ref,
             proof,
         };
+        self.event_session_preludes
+            .insert(exclusion.reference.clone(), proof);
         ensure!(
             self.event_session_exclusions
                 .insert(exclusion.sequence, exclusion)
@@ -135,10 +175,10 @@ impl Inventory {
     /// Select the storage path once, before loading Source dependencies.
     pub fn configure_storage_preparation(&mut self, policy: Option<&dyn policy::ValueRuleHost>) {
         let redis = self.providers.bindings().for_protocol("redis");
-        self.prepare_redis_storage = !self.event_session
-            && (!redis.request.is_empty()
-                || !redis.response.is_empty()
-                || policy.is_some_and(policy::ValueRuleHost::may_bind_native_documents));
+        self.prepare_redis_storage = self.event_session
+            || !redis.request.is_empty()
+            || !redis.response.is_empty()
+            || policy.is_some_and(policy::ValueRuleHost::may_bind_native_documents);
     }
 
     pub fn register(
@@ -417,7 +457,7 @@ impl Inventory {
         self.core.set_session_step(index, session_step);
         if self.prepare_redis_storage {
             self.redis_storage
-                .register(&self.core.exchanges[index], event);
+                .register(&self.core.exchanges[index], event, self.event_session);
         }
         self.remember_capture(source, case, capture, event, Some(index))?;
         Ok(true)
@@ -470,18 +510,28 @@ impl Inventory {
             .providers
             .bindings()
             .for_protocol(exchange.reference.protocol());
-        let (request_bindings, request_policy) =
-            match contracts.native_request_bindings(exchange)? {
-                Some(bindings) => (bindings, None),
-                None => {
-                    let mut bindings = rules.request;
-                    if let Some(request) = exchange.request() {
-                        bindings.extend(contracts.additional_request_bindings(request)?);
-                        bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
-                    }
-                    (bindings, contracts.document_policy(clocks))
+        let http = matches!(exchange.reference.protocol(), "http" | "https");
+        let managed_http_request = http && self.event_session;
+        let (request_bindings, request_policy, infer_unclaimed) = match contracts
+            .native_request_bindings(exchange)?
+        {
+            Some(bindings) => (bindings, None, false),
+            None => {
+                let mut bindings = rules.request;
+                if let Some(request) = exchange.request() {
+                    bindings.extend(contracts.additional_request_bindings(request)?);
+                    bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
                 }
-            };
+                let document = if managed_http_request {
+                    contracts.managed_http_request_document_policy(clocks)
+                } else if self.event_session {
+                    contracts.native_request_document_policy(exchange.reference.protocol(), clocks)
+                } else {
+                    contracts.document_policy(clocks)
+                };
+                (bindings, document, true)
+            }
+        };
         let response = exchange
             .response
             .stored()
@@ -490,15 +540,48 @@ impl Inventory {
         let prepared_request = exchange
             .request()
             .map(|request| -> Result<_> {
-                let prepared = crate::value_extensions::prepare_message_with_policy(
+                let mut prepared = crate::value_extensions::prepare_message_with_policy(
                     request,
                     &request_bindings,
                     request_policy,
                 )?;
-                if matches!(exchange.reference.protocol(), "http" | "https") {
-                    Ok(prepared.with_request_fallback(http_request_auth::Fallback(
+                if managed_http_request {
+                    use traffic_protocol_http::{
+                        headers::deferred_request_header_name,
+                        message::{
+                            align_managed_request, managed_request_candidate_structure,
+                            request_integrity,
+                        },
+                    };
+                    prepared = prepared
+                        .with_position_scope(
+                            request.position_operation(),
+                            format!("[{}]:{}", exchange.endpoint.host, exchange.endpoint.port),
+                        )
+                        .with_deferred_request_headers(
+                            managed_request_candidate_structure,
+                            deferred_request_header_name,
+                        )
+                        .with_request_location_alignment(align_managed_request)
+                        .with_request_integrity(request_integrity);
+                }
+                if !infer_unclaimed {
+                    return Ok(prepared);
+                }
+                let prepared = prepared.with_cache_key(request, &exchange.endpoint)?;
+                if http {
+                    let fallback = http_request_auth::Fallback::new(
                         contracts.native_request_auth().unwrap_or_default(),
-                    )))
+                    );
+                    let fallback = if managed_http_request {
+                        fallback.with_inferred_uri_values(
+                            &exchange.endpoint,
+                            contracts.document_policy(clocks),
+                        )
+                    } else {
+                        fallback
+                    };
+                    Ok(prepared.with_request_fallback(fallback))
                 } else {
                     Ok(prepared)
                 }

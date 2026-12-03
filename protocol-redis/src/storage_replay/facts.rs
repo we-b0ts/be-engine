@@ -1,5 +1,8 @@
 //! Redis storage locations and effects projected from native messages.
+use std::sync::Arc;
+
 use bytes::Bytes;
+use chrono::TimeDelta;
 use traffic_protocol::{
     connection::Endpoint,
     message::{ProjectedMessage, ProtocolMessage},
@@ -51,7 +54,42 @@ pub fn request(message: &dyn ProtocolMessage) -> Option<&RequestMessage> {
 pub struct WriteEffect {
     pub location: Location,
     pub argument: Option<usize>,
-    pub value: Option<Bytes>,
+    pub value: Option<Arc<ChangedValue>>,
+}
+
+/// Evidence needed to relate a recorded read to one stored argument.
+pub struct SourceArgument<'a> {
+    bytes: &'a Bytes,
+    username: Option<&'a str>,
+    lifetime: Option<TimeDelta>,
+}
+
+impl<'a> SourceArgument<'a> {
+    pub fn from_request(request: &'a RequestMessage, argument: usize) -> Option<Self> {
+        Some(Self {
+            bytes: request.args.get(argument)?,
+            username: request.username.as_deref(),
+            lifetime: request.set_lifetime().flatten(),
+        })
+    }
+}
+
+/// A live Target write retains its recorded value proof across exchange eviction.
+pub struct ChangedValue {
+    pub(super) source: Bytes,
+    pub(super) username: Option<String>,
+    pub(super) lifetime: Option<TimeDelta>,
+    pub target: Bytes,
+}
+
+impl ChangedValue {
+    pub fn source_argument(&self) -> SourceArgument<'_> {
+        SourceArgument {
+            bytes: &self.source,
+            username: self.username.as_deref(),
+            lifetime: self.lifetime,
+        }
+    }
 }
 
 pub struct SourceFacts {
@@ -82,9 +120,16 @@ pub fn delivered_writes(
     if retain_values {
         for effect in &mut writes {
             if let Some(argument) = effect.argument
-                && source.args.get(argument) != target.args.get(argument)
+                && let Some(recorded) = source.args.get(argument)
+                && let Some(actual) = target.args.get(argument)
+                && recorded != actual
             {
-                effect.value = target.args.get(argument).cloned();
+                effect.value = Some(Arc::new(ChangedValue {
+                    source: recorded.clone(),
+                    username: source.username.clone(),
+                    lifetime: source.set_lifetime().flatten(),
+                    target: actual.clone(),
+                }));
             }
         }
     }
@@ -148,9 +193,9 @@ pub struct ReadQuery<'a> {
 impl ScopeHistory {
     pub fn read_links<'a>(
         &self,
-        run: &Self,
+        run: Option<&Self>,
         query: ReadQuery<'_>,
-        mut source_write: impl FnMut(usize) -> Option<&'a RequestMessage>,
+        mut source_argument: impl FnMut(usize, usize, &Location) -> Option<SourceArgument<'a>>,
     ) -> Vec<ReadLink> {
         let ReadQuery {
             endpoint,
@@ -171,16 +216,21 @@ impl ScopeHistory {
                 let writer = self.writer(run, endpoint, stamp, &location)?;
                 let argument = writer.argument?;
                 let writer_index = writer.stamp.index;
-                let write = source_write(writer_index)?;
-                if write.username != source.username || write.args.get(argument)? != bytes {
-                    return None;
-                }
                 let target = match &target_slots {
                     Some(slots) => {
                         Location::value(target.database, slots.get(slot_index)?.position)
                     }
                     None => location,
                 };
+                let write = source_argument(writer_index, argument, &target)?;
+                if write.username != source.username.as_deref()
+                    || write.bytes != bytes
+                    || write
+                        .lifetime
+                        .is_some_and(|lifetime| !writer.stamp.within_lifetime(stamp, lifetime))
+                {
+                    return None;
+                }
                 Some(ReadLink {
                     path: slot.path,
                     writer: writer_index,

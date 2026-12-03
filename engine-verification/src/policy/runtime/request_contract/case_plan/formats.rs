@@ -14,6 +14,7 @@ pub(super) struct FormatRequirement {
 
 fn kind(field: &GlobalField) -> &str {
     match field {
+        GlobalField::Exact => "exact",
         GlobalField::Policy(definition) => &definition.id,
         GlobalField::Time { .. } => "time",
         GlobalField::Identity { .. } => "identity",

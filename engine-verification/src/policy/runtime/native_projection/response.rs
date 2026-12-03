@@ -90,7 +90,7 @@ pub(super) fn project(output: &mut NativeRuntimeProjection, rule: &n::NativeRule
                 }
             }
             for field in &effect.fields {
-                body_field(output, rule, api, &field.contract, field.proof.as_ref())?;
+                body_field(output, api, &field.contract, field.proof.as_ref())?;
             }
         }
         _ => anyhow::bail!("native effect is not a structured assertion"),
@@ -100,122 +100,15 @@ pub(super) fn project(output: &mut NativeRuntimeProjection, rule: &n::NativeRule
 
 fn body_field(
     output: &mut NativeRuntimeProjection,
-    rule: &n::NativeRule,
     api: &str,
     field: &n::BodyField,
     field_proof: Option<&crate::policy::Proof>,
 ) -> Result<()> {
     let source_evidence = proof(field_proof);
     match field {
-        n::BodyField::Unordered {
-            selector: n::BodySelector::Json { pointer },
-        } => {
-            output
-                .document
-                .response_rules
-                .json
-                .entry(api.into())
-                .or_default()
-                .unordered
-                .push(r::JsonUnorderedResponseRule {
-                    pointer: pointer.clone(),
-                    source_evidence,
-                });
-        }
-        n::BodyField::JoinedString {
-            selector: n::BodySelector::Json { pointer },
-            separator,
-        } => {
-            output
-                .document
-                .response_rules
-                .json
-                .entry(api.into())
-                .or_default()
-                .unordered_joined_string
-                .push(r::JsonJoinedStringResponseRule {
-                    pointer: pointer.clone(),
-                    separator: separator.clone(),
-                    source_evidence,
-                });
-        }
-        n::BodyField::Unordered {
-            selector:
-                n::BodySelector::Protobuf {
-                    field_path,
-                    alias,
-                    element_type,
-                },
-        } => {
-            output
-                .document
-                .response_rules
-                .protobuf
-                .entry(api.into())
-                .or_default()
-                .unordered
-                .push(r::ProtobufUnorderedPath {
-                    field_path: r::ProtobufFieldPath(field_path.clone()),
-                    display_path: alias.clone(),
-                    element_type: protobuf_element(*element_type),
-                    source_evidence,
-                });
-        }
-        n::BodyField::JoinedString {
-            selector:
-                n::BodySelector::Protobuf {
-                    field_path, alias, ..
-                },
-            separator,
-        } => {
-            output
-                .document
-                .response_rules
-                .protobuf
-                .entry(api.into())
-                .or_default()
-                .unordered_joined_string
-                .push(r::ProtobufJoinedStringPath {
-                    field_path: r::ProtobufFieldPath(field_path.clone()),
-                    display_path: alias.clone(),
-                    field_type: r::ProtobufJoinedStringFieldType::String,
-                    separator: separator.clone(),
-                    source_evidence,
-                });
-        }
-        n::BodyField::Unordered {
-            selector: n::BodySelector::Hessian2 { value_path, alias },
-        } => {
-            output
-                .document
-                .response_rules
-                .hessian2
-                .entry(api.into())
-                .or_default()
-                .unordered
-                .push(r::Hessian2UnorderedPath {
-                    value_path: r::Hessian2ValuePath(value_path.clone()),
-                    display_path: alias.clone(),
-                    source_evidence,
-                });
-        }
-        n::BodyField::JoinedString {
-            selector: n::BodySelector::Hessian2 { value_path, alias },
-            separator,
-        } => {
-            output
-                .document
-                .response_rules
-                .hessian2
-                .entry(api.into())
-                .or_default()
-                .unordered_joined_string
-                .push(r::Hessian2JoinedStringPath {
-                    value_path: r::Hessian2ValuePath(value_path.clone()),
-                    display_path: alias.clone(),
-                    separator: separator.clone(),
-                    source_evidence,
-                });
+        n::BodyField::Protobuf { .. } => {}
+        n::BodyField::Unordered { .. } | n::BodyField::JoinedString { .. } => {
+            anyhow::bail!("unordered response policies were retired")
         }
         n::BodyField::Timestamp {
             part,
@@ -241,7 +134,6 @@ fn body_field(
                 });
         }
     }
-    let _ = rule;
     Ok(())
 }
 
@@ -307,27 +199,6 @@ pub fn dynamic_claim(value: &n::NonceClaim) -> crate::request_rules::JwtDynamicC
         format,
         decoded_bytes,
     })
-}
-
-fn protobuf_element(value: n::ProtobufElement) -> r::ProtobufRepeatedElementType {
-    match value {
-        n::ProtobufElement::String => r::ProtobufRepeatedElementType::String,
-        n::ProtobufElement::Message => r::ProtobufRepeatedElementType::Message,
-        n::ProtobufElement::Int32 => r::ProtobufRepeatedElementType::Int32,
-        n::ProtobufElement::Int64 => r::ProtobufRepeatedElementType::Int64,
-        n::ProtobufElement::Uint32 => r::ProtobufRepeatedElementType::Uint32,
-        n::ProtobufElement::Uint64 => r::ProtobufRepeatedElementType::Uint64,
-        n::ProtobufElement::Sint32 => r::ProtobufRepeatedElementType::Sint32,
-        n::ProtobufElement::Sint64 => r::ProtobufRepeatedElementType::Sint64,
-        n::ProtobufElement::Bool => r::ProtobufRepeatedElementType::Bool,
-        n::ProtobufElement::Enum => r::ProtobufRepeatedElementType::Enum,
-        n::ProtobufElement::Fixed32 => r::ProtobufRepeatedElementType::Fixed32,
-        n::ProtobufElement::Sfixed32 => r::ProtobufRepeatedElementType::Sfixed32,
-        n::ProtobufElement::Float => r::ProtobufRepeatedElementType::Float,
-        n::ProtobufElement::Fixed64 => r::ProtobufRepeatedElementType::Fixed64,
-        n::ProtobufElement::Sfixed64 => r::ProtobufRepeatedElementType::Sfixed64,
-        n::ProtobufElement::Double => r::ProtobufRepeatedElementType::Double,
-    }
 }
 
 pub fn project_jwt(

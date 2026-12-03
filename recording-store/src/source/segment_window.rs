@@ -1,18 +1,21 @@
 //! Byte access to immutable payload segments with a two-segment forward window.
 
+mod seal;
+
+use super::recording::ReadPurpose;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use sha2::{Digest, Sha256};
+use seal::{SegmentCheck, check_length};
 use std::{
     collections::BTreeMap,
     ffi::CString,
     fmt,
-    fs::{File, OpenOptions},
+    fs::{File, Metadata, OpenOptions},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+        unix::fs::{FileExt, OpenOptionsExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::NonNull,
     sync::{
         Arc,
@@ -22,7 +25,7 @@ use std::{
 };
 
 use crate::format::{PayloadRef, SEGMENT_BYTES};
-use traffic_model::recording::{LedgerFileIdentity, RecordingManifest, SESSION_RECORDING_SCHEMA};
+use traffic_model::recording::{LedgerFileIdentity, RecordingManifest};
 
 // A single value may take a segment past the rollover target. Larger files
 // still support positional reads without expanding the mapping budget.
@@ -37,7 +40,7 @@ pub(crate) struct SegmentWindow {
     current: Option<Segment>,
     next: Option<(u64, JoinHandle<Result<Segment>>)>,
     mapped: Arc<AtomicUsize>,
-    identities: Option<Arc<BTreeMap<String, LedgerFileIdentity>>>,
+    identities: Option<Arc<BTreeMap<String, SegmentCheck>>>,
 }
 
 impl SegmentWindow {
@@ -65,17 +68,16 @@ impl SegmentWindow {
         }
     }
 
-    pub(crate) fn with_seal(mut self, manifest: &RecordingManifest) -> Self {
-        if manifest.schema == SESSION_RECORDING_SCHEMA {
-            self.identities = Some(Arc::new(
-                manifest
-                    .files
-                    .iter()
-                    .filter(|identity| identity.path.starts_with("payload/"))
-                    .map(|identity| (identity.path.clone(), identity.clone()))
-                    .collect(),
-            ));
-        }
+    pub(crate) fn with_manifest(
+        mut self,
+        manifest: &RecordingManifest,
+        purpose: ReadPurpose,
+    ) -> Self {
+        self.identities = Some(Arc::new(
+            payload_entries(manifest)
+                .map(|entry| (entry.path.clone(), SegmentCheck::new(entry, purpose)))
+                .collect(),
+        ));
         self
     }
 
@@ -83,13 +85,7 @@ impl SegmentWindow {
         let directory = if let Some(directory) = &self.directory {
             directory.clone()
         } else {
-            let directory = Arc::new(
-                OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                    .open(self.root.join("payload"))
-                    .context("open recording payload directory")?,
-            );
+            let directory = Arc::new(open_directory(&self.root)?);
             self.directory = Some(directory.clone());
             directory
         };
@@ -200,59 +196,78 @@ impl Drop for SegmentWindow {
     }
 }
 
+fn payload_entries(manifest: &RecordingManifest) -> impl Iterator<Item = &LedgerFileIdentity> {
+    manifest
+        .files
+        .iter()
+        .filter(|entry| entry.path.starts_with("payload/"))
+}
+
+/// Check all declared segments before Replay starts, including ones used late in the run.
+pub fn check_payload_sizes(root: &Path, manifest: &RecordingManifest) -> Result<()> {
+    let mut entries = payload_entries(manifest).peekable();
+    if entries.peek().is_none() {
+        return Ok(());
+    }
+    let directory = open_directory(root)?;
+    for entry in entries {
+        let (_, metadata) = open_segment_file(&directory, &entry.path)?;
+        check_length(&entry.path, entry.length, metadata.len())?;
+    }
+    Ok(())
+}
+
+fn open_directory(root: &Path) -> Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root.join("payload"))
+        .context("open recording payload directory")
+}
+
+fn open_segment_file(directory: &File, path: &str) -> Result<(File, Metadata)> {
+    let name = path
+        .strip_prefix("payload/")
+        .filter(|name| name.ends_with(".bin") && !name.contains('/'))
+        .with_context(|| format!("invalid recording payload segment path: {path}"))?;
+    let name = CString::new(name)?;
+    // SAFETY: name is a NUL-terminated basename and directory is a live fd.
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("open {path}"));
+    }
+    // SAFETY: the successfully opened descriptor is owned exclusively here.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "dependency payload segment is not a regular file: {path}"
+    );
+    Ok((file, metadata))
+}
+
 impl Segment {
     fn open(
         directory: &File,
         number: u64,
         slots: Option<&Arc<AtomicUsize>>,
         prefault: bool,
-        identities: Option<&BTreeMap<String, LedgerFileIdentity>>,
+        identities: Option<&BTreeMap<String, SegmentCheck>>,
     ) -> Result<Self> {
         let path = PayloadRef::path(number);
-        let name = CString::new(path.strip_prefix("payload/").expect("payload segment path"))?;
-        // SAFETY: name is a NUL-terminated basename and directory is a live fd.
-        let fd = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error()).with_context(|| format!("open {path}"));
-        }
-        // SAFETY: the successfully opened descriptor is owned exclusively here.
-        let file = unsafe { File::from_raw_fd(fd) };
-        let metadata = file.metadata()?;
-        ensure!(
-            metadata.is_file(),
-            "dependency payload segment is not a regular file"
-        );
+        let (file, metadata) = open_segment_file(directory, &path)?;
         let length = metadata.len();
         if let Some(identities) = identities {
-            let identity = identities
+            let seal = identities
                 .get(&path)
                 .context("recording seal omits payload segment")?;
-            ensure!(
-                length == identity.length,
-                "sealed payload length changed: {path}"
-            );
-            let mut hash = Sha256::new();
-            let mut offset = 0;
-            let mut buffer = [0; 64 * 1024];
-            while offset < length {
-                let len = (length - offset).min(buffer.len() as u64) as usize;
-                file.read_exact_at(&mut buffer[..len], offset)?;
-                hash.update(&buffer[..len]);
-                offset += len as u64;
-            }
-            let after = file.metadata()?;
-            ensure!(
-                format!("{:x}", hash.finalize()) == identity.sha256
-                    && (metadata.ctime(), metadata.ctime_nsec())
-                        == (after.ctime(), after.ctime_nsec()),
-                "sealed payload changed: {path}"
-            );
+            seal.check(&path, &file, &metadata)?;
         }
         let mut segment = Self {
             number,

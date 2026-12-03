@@ -1,0 +1,433 @@
+use std::borrow::Cow;
+
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use traffic_model::recording::{CaptureMetadata, ProtocolRef};
+use traffic_protocol::evidence::EvidenceSecrets;
+use traffic_replay::{ReplaySource, SequenceBinding, SequencePlan, SourceEvent};
+use uuid::Uuid;
+
+use super::*;
+use crate::replay::{
+    MysqlReplayConfig, ReplayControlRequest, ReplayProtocol, ReplayRuntime, ReplayTarget,
+    session::Session, test_support::serve_native, write_test_recording_network_manifest,
+};
+
+struct PlainHeaders;
+
+impl EvidenceSecrets for PlainHeaders {
+    fn unseal_text<'a>(&self, _label: &str, value: &'a str) -> Result<Cow<'a, str>> {
+        Ok(Cow::Borrowed(value))
+    }
+}
+
+struct Fixture {
+    _directory: tempfile::TempDir,
+    report: std::path::PathBuf,
+    runtime: ReplayRuntime,
+    sequence: u64,
+}
+
+const SEQUENCE: u64 = 7;
+
+impl Fixture {
+    async fn new(source_uri: &str, source_body: Option<&str>) -> Result<Self> {
+        Self::with_exchange(
+            http_exchange(SEQUENCE, source_uri, source_body),
+            source_body.is_some(),
+        )
+        .await
+    }
+
+    async fn with_exchange(exchange: Value, use_policy: bool) -> Result<Self> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let case = root.join("case");
+        std::fs::create_dir(&case)?;
+        std::fs::write(case.join("dependencies.jsonl"), "")?;
+        write_test_recording_network_manifest(root);
+        let policy_path = use_policy.then(|| root.join("policy.yaml"));
+        if let Some(path) = &policy_path {
+            std::fs::write(path, "format: traffic-policy/v3\n")?;
+            std::fs::write(
+                case.join("request.json"),
+                serde_json::to_vec(&json!({
+                    "method": "GET", "uri": "/api", "timestamp": chrono::Utc::now(),
+                    "headers": {}, "body": capture_body(b"", usize::MAX)
+                }))?,
+            )?;
+            std::fs::write(
+                case.join("expected-response.json"),
+                serde_json::to_vec(&json!({
+                    "status": 200, "headers": {}, "body": capture_body(b"", usize::MAX)
+                }))?,
+            )?;
+        }
+        let address = "127.0.0.1:0".parse()?;
+        let report = root.join("reports/replay-report.json");
+        let runtime = ReplayRuntime::load(
+            MysqlReplayConfig {
+                case_dir: root.to_owned(),
+                selected_case_ids: Vec::new(),
+                dns_listen: address,
+                tcp_listen: address,
+                fake_cidr: "198.18.0.0/15".into(),
+                report_path: Some(report.clone()),
+                session_path: None,
+                control_socket_path: None,
+                ca_cert_path: Some(root.join("ca.pem")),
+                ca_key_path: Some(root.join("ca-key.pem")),
+                policy_path,
+                http_ignore_query_params: Vec::new(),
+                process_owned_dependencies: Vec::new(),
+                allowed_unused_http: None,
+            },
+            address,
+            address,
+        )
+        .await?;
+        let sequence = SEQUENCE;
+        let timeline = SequenceRuntime::with_session_timing(
+            SequencePlan::compile(
+                [EventKind::Request, EventKind::ResponseEnd]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, kind)| SourceEvent {
+                        sequence: sequence + index as u64,
+                        dependency_sequence: sequence,
+                        offset_micros: 0,
+                        kind,
+                    }),
+            )?,
+            Some(Duration::ZERO),
+            [],
+        );
+        let mut session = Session::new(timeline.clone(), Duration::from_secs(5));
+        session.prepare_evidence(&report).await?;
+        {
+            let mut state = runtime.state.lock().await;
+            state.active_case_id = None;
+            state.native.prepare_event_session();
+            let projection = state.native.contracts.clone();
+            state
+                .native
+                .configure_event_session_request_projection(Some(projection));
+            state.native.register(
+                &exchange,
+                ReplaySource::Startup,
+                None,
+                0,
+                &mut Default::default(),
+                &PlainHeaders,
+            )?;
+            state.native.configure_session_identities(1)?;
+            state.native.core.seal();
+            state
+                .native
+                .core
+                .lifecycle
+                .sequence
+                .attach_run(SequenceBinding::new(timeline, [(0, sequence)].into_iter()));
+            state.session_events = Some(session);
+        }
+        Ok(Self {
+            _directory: directory,
+            report,
+            runtime,
+            sequence,
+        })
+    }
+
+    async fn control(&self, command: &str) -> Result<Value> {
+        let request: ReplayControlRequest = serde_json::from_value(json!({"command": command}))?;
+        let (response, stopping) = crate::replay::handle_control_request(
+            request,
+            self.runtime.state.clone(),
+            Some(self.report.clone()),
+            None,
+        )
+        .await;
+        assert!(!stopping);
+        Ok(response)
+    }
+
+    async fn request(
+        &self,
+        endpoint: &str,
+        method: &str,
+        uri: &str,
+        tag: &str,
+        body: Option<&str>,
+    ) -> Result<(String, Result<()>)> {
+        let payload = match body {
+            Some(body) => format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            None => "\r\n".into(),
+        };
+        self.send(
+            endpoint,
+            &format!(
+                "{method} {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: {tag}\r\n{payload}"
+            ),
+        )
+        .await
+    }
+
+    async fn send(&self, endpoint: &str, request: &str) -> Result<(String, Result<()>)> {
+        let (mut client, task) = self.connect(endpoint).await?;
+        client.write_all(request.as_bytes()).await?;
+        let mut delivered = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            client.read_to_string(&mut delivered),
+        )
+        .await??;
+        Ok((delivered, task.await?))
+    }
+
+    async fn connect(
+        &self,
+        endpoint: &str,
+    ) -> Result<(tokio::net::TcpStream, tokio::task::JoinHandle<Result<()>>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+        let (server, _) = listener.accept().await?;
+        let target = ReplayTarget {
+            host: endpoint.into(),
+            port: 80,
+            fake_ip: "198.18.0.1".parse()?,
+            protocol: ReplayProtocol::new(traffic_protocol::ProtocolId::new("http")),
+        };
+        let task = tokio::spawn(serve_native(server, target, self.runtime.state.clone()));
+        Ok((client, task))
+    }
+}
+
+#[tokio::test]
+async fn signing_date_is_compared_at_request_head_before_body_arrives() -> Result<()> {
+    let authorization = |date: &str| {
+        format!(
+            "AWS4-HMAC-SHA256 Credential=test-key/{date}/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature={}",
+            "a".repeat(64)
+        )
+    };
+    let mut source = http_exchange(SEQUENCE, "/signed", Some("{}"));
+    source["capture"]["started_at"] = json!("2026-11-29T15:18:33Z");
+    source["request_headers"]["x-amz-date"] = json!(["20261129T151833Z"]);
+    source["request_headers"]["authorization"] = json!([authorization("20261129")]);
+    let fixture = Fixture::with_exchange(source, false).await?;
+    let (mut client, task) = fixture.connect("api.test").await?;
+    let signing_time = chrono::Utc::now();
+    let signing_date = signing_time.format("%Y%m%dT%H%M%SZ");
+    let authorization = authorization(&signing_time.format("%Y%m%d").to_string());
+    client
+        .write_all(
+            format!(
+                "POST /signed HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-Test-Tag: private-source\r\nX-Amz-Date: {signing_date}\r\nAuthorization: {authorization}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .native
+            .inputs
+            .has_in_flight()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    client.write_all(b"{}").await?;
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(7), client.read_to_string(&mut response)).await??;
+    task.await??;
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_websocket_refusal_merges_alternate_and_relaxed_request_candidates() -> Result<()> {
+    let mut source = http_exchange(SEQUENCE, "/connect?room=one", None);
+    source["response_status"] = json!(400);
+    source["request_headers"] = json!({
+        "host":["api.test"], "connection":["Upgrade"], "upgrade":["websocket"],
+        "sec-websocket-version":["13"], "sec-websocket-key":["dGhlIHNhbXBsZSBub25jZQ=="],
+        "user-agent":["recorded-client/1"],
+    });
+    let fixture = Fixture::with_exchange(source, false).await?;
+    let (response, served) = fixture
+        .send(
+            "api.test",
+            concat!(
+                "GET /connect?room=one HTTP/1.1\r\nHost: api.test\r\nConnection: Upgrade\r\n",
+                "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n",
+                "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\nAccept: */*\r\n",
+                "User-Agent: recorded-client/1\r\n\r\n",
+            ),
+        )
+        .await?;
+    served?;
+    assert!(response.starts_with("HTTP/1.1 400"));
+    assert!(response.ends_with("recorded body"));
+    let status = fixture.control("session_status").await?;
+    assert_eq!(status["session_events"]["complete"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_http_wire_accepts_a_header_difference_and_retains_repair_evidence() -> Result<()> {
+    let uri = "/dependency?mode=stable";
+    let fixture = Fixture::new(uri, None).await?;
+    assert_eq!(
+        fixture.control("session_policy_inference_preview").await?["ok"],
+        false
+    );
+
+    let (delivered, served) = fixture
+        .request("api.test", "GET", uri, "private-target", None)
+        .await?;
+    served?;
+    assert!(delivered.starts_with("HTTP/1.1 200"));
+    assert!(delivered.ends_with("recorded body"));
+
+    let status = fixture.control("session_status").await?;
+    assert_eq!(status["ok"], true);
+    assert_eq!(status["session_events"]["complete"], true);
+    let findings = &status["session_events"]["deferred_http_header_findings"];
+    assert_eq!(findings["first_sequence"], fixture.sequence);
+    assert_eq!(findings["count"], 1);
+    assert_eq!(findings["retained"], 1);
+    let evidence =
+        std::fs::read_to_string(findings["evidence"].as_str().context("repair evidence")?)?;
+    let entry: Value = serde_json::from_str(&evidence)?;
+    assert_eq!(entry["sequence"], fixture.sequence);
+    assert_eq!(entry["header"], "x-test-tag");
+    assert!(!evidence.contains("private-"));
+    assert_eq!(
+        fixture.control("session_policy_inference_preview").await?["ok"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_http_uri_fallback_keeps_the_request_endpoint_and_method() -> Result<()> {
+    let source = "/dependency/source-value?term=source-term&mode=stable";
+    let target = "/dependency/target-value?mode=stable&term=target-term";
+    for (method, source_body, target_body) in [
+        ("GET", None, None),
+        (
+            "POST",
+            Some(r#"{"localIp":"192.0.2.1"}"#),
+            Some(r#"{"localIp":"192.0.2.21"}"#),
+        ),
+    ] {
+        let fixture = Fixture::new(source, source_body).await?;
+        let (delivered, served) = fixture
+            .request("api.test", method, target, "private-source", target_body)
+            .await?;
+        served?;
+        assert!(delivered.ends_with("recorded body"));
+        let status = fixture.control("session_status").await?;
+        assert_eq!(status["session_events"]["complete"], true);
+        assert!(status["session_events"]["deferred_http_header_findings"].is_null());
+
+        let trace = fixture.runtime.state.lock().await.policy_inferences();
+        let entries = serde_json::to_value(trace)?["entries"]
+            .as_array()
+            .cloned()
+            .context("request inference entries")?;
+        let locations = entries
+            .iter()
+            .map(|entry| {
+                assert_eq!(entry["rule"], "builtin.identity");
+                assert_eq!(entry["sequence"], fixture.sequence);
+                Ok((
+                    entry["location"].as_str().context("inference location")?,
+                    entry["pointer"].as_str().context("inference pointer")?,
+                    entry["codec"].as_str().context("inference codec")?,
+                ))
+            })
+            .collect::<Result<std::collections::BTreeSet<_>>>()?;
+        let mut expected = [
+            ("/uri/path/1", "", "http"),
+            ("/uri/query/term/0", "", "http"),
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+        if source_body.is_some() {
+            expected.insert(("/body", "/localIp", "json"));
+        }
+        assert_eq!(locations, expected);
+        let trace = serde_json::to_string(&entries)?;
+        assert!(!trace.contains("target-term"));
+        assert!(!trace.contains("192.0.2."));
+    }
+
+    for (endpoint, method) in [("foreign.test", "GET"), ("api.test", "POST")] {
+        let fixture = Fixture::new(source, None).await?;
+        let (delivered, served) = fixture
+            .request(endpoint, method, target, "private-source", None)
+            .await?;
+        assert!(served.is_err());
+        assert!(!delivered.ends_with("recorded body"));
+        let status = fixture.control("session_status").await?;
+        assert_eq!(status["session_events"]["matched"], 0);
+        assert!(
+            fixture
+                .runtime
+                .state
+                .lock()
+                .await
+                .policy_inferences()
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+fn http_exchange(sequence: u64, uri: &str, body: Option<&str>) -> Value {
+    let epoch = Uuid::new_v4();
+    let exchange = Uuid::new_v4();
+    let capture = CaptureMetadata {
+        transformations: Vec::new(),
+        exchange_id: exchange,
+        sequence,
+        process_epoch: epoch,
+        phase: CapturePhase::Runtime,
+        observed_case: None,
+        admitted_case: None,
+        started_at: chrono::Utc::now(),
+        protocol_ref: ProtocolRef::exchange("http", exchange),
+        attribution: DependencyOwner::Startup {
+            process_epoch: epoch,
+            initialization_unit: "session".into(),
+        },
+        matched_rule_id: None,
+        matched_rule_ids: Vec::new(),
+        effect_index: 0,
+        semantic_required: true,
+    };
+    let mut headers =
+        json!({"host":["api.test"], "connection":["close"], "x-test-tag":["private-source"]});
+    if let Some(body) = body {
+        headers["content-type"] = json!(["application/json"]);
+        headers["content-length"] = json!([body.len().to_string()]);
+    }
+    json!({
+        "event_type":"http_exchange", "id":exchange, "scheme":"http",
+        "authority":"api.test:80", "method":if body.is_some() {"POST"} else {"GET"}, "uri":uri,
+        "request_headers":headers,
+        "request_body":capture_body(body.unwrap_or_default().as_bytes(), usize::MAX), "response_status":200,
+        "response_headers":{"content-type":["text/plain"]},
+        "response_body":capture_body(b"recorded body", usize::MAX), "capture":capture
+    })
+}

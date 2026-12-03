@@ -74,7 +74,10 @@ fn same_identity_prefixes(
     new: &crate::policy::GlobalField,
 ) -> bool {
     use crate::policy::GlobalField;
-    let (GlobalField::Identity { formats: old }, GlobalField::Identity { formats: new }) =
+    if old.identity_patterns() != new.identity_patterns() {
+        return false;
+    }
+    let (GlobalField::Identity { formats: old, .. }, GlobalField::Identity { formats: new, .. }) =
         (old, new)
     else {
         return false;

@@ -4,10 +4,11 @@ pub mod diagnosis;
 pub mod host;
 pub mod inference;
 mod message;
+mod metadata;
 pub use message::{
     BindingRegistry, DocumentPolicy, DocumentPolicyPreparation, MessageSide, PrefetchedMessage,
     PreparedDeliveryGuard, PreparedDocumentComparison, PreparedDocumentDelivery, PreparedMessage,
-    RenderedMessage, RuleBinding, StoredValue, ValueRule,
+    RenderedMessage, RequestIntegrity, RuleBinding, StoredValue, ValueRule,
 };
 
 #[derive(Default)]

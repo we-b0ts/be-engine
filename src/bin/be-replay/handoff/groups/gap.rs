@@ -1,0 +1,52 @@
+//! Execution evidence attached by the engine when accepting a gap receipt.
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use traffic_e2e::E2eEventSessionResult;
+use uuid::Uuid;
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Gap {
+    pub group: String,
+    #[serde(with = "uuid::serde::simple")]
+    pub assignment_id: Uuid,
+    pub sequences: BTreeSet<u64>,
+    pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<GapAttempt>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct GapAttempt {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timer_plan_fingerprint: Option<String>,
+}
+
+impl From<&E2eEventSessionResult> for GapAttempt {
+    fn from(attempt: &E2eEventSessionResult) -> Self {
+        Self {
+            id: attempt.attempt_id.clone(),
+            timer_plan_fingerprint: attempt.timer_plan_fingerprint.clone(),
+        }
+    }
+}
+
+impl Gap {
+    pub(super) fn can_verify_with(&self, retry: &E2eEventSessionResult) -> bool {
+        let updated_engine = self
+            .engine_revision
+            .as_ref()
+            .zip(retry.engine_revision.as_ref())
+            .is_some_and(|(reported, current)| reported != current);
+        // Older receipts only identify the engine. An attempt-bound receipt
+        // also distinguishes a run without a timer plan from an unknown plan.
+        updated_engine
+            || self.attempt.as_ref().is_some_and(|reported| {
+                reported.id != retry.attempt_id
+                    && reported.timer_plan_fingerprint != retry.timer_plan_fingerprint
+            })
+    }
+}

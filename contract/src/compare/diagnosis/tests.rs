@@ -61,11 +61,14 @@ fn rule_evaluation_reuses_the_shared_comparator_and_raw_diffs_remain_distinct() 
         rule::FieldContract,
     };
     let source = json!({"items":[1,2],"stable":"same"});
-    let target = json!({"items":[2,1],"stable":"same"});
-    let contract = FieldContract::Unordered;
+    let target = json!({"items":[11,12],"stable":"same"});
+    let contract = FieldContract::Identity {
+        prefix: String::new(),
+        format: crate::rule::IdentityFormat::Decimal,
+    };
     let fields = [Field {
-        rule_id: "source-proven-set",
-        pointer: "/items",
+        rule_id: "source-proven-ids",
+        pointer: "/items/*",
         contract: &contract,
     }];
     let metadata = RegisteredRules(traffic_extensions::policies());
@@ -80,7 +83,7 @@ fn rule_evaluation_reuses_the_shared_comparator_and_raw_diffs_remain_distinct() 
         &metadata,
     );
     assert!(result.passed());
-    assert!(result.evaluated.contains("source-proven-set"));
+    assert!(result.evaluated.contains("source-proven-ids"));
     assert!(
         differences(
             &serde_json::to_vec(&source).unwrap(),
@@ -93,7 +96,7 @@ fn rule_evaluation_reuses_the_shared_comparator_and_raw_diffs_remain_distinct() 
     );
     let failed = compare_all(
         &source,
-        &json!({"items":[2,1],"stable":"changed"}),
+        &json!({"items":[11,12],"stable":"changed"}),
         &fields,
         &[],
         &[],

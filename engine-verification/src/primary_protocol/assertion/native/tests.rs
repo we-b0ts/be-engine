@@ -3,6 +3,8 @@ use crate::policy::native::*;
 use crate::policy::{Proof, TimeAnchor, TimeRelation, TimestampFormat};
 use serde_json::json;
 mod automatic;
+mod docx;
+mod response_identity;
 
 fn clocks() -> AnchorClocks {
     AnchorClocks {
@@ -53,9 +55,8 @@ fn repeated_complete_signed_tokens_cannot_split_even_when_each_signature_and_tim
     };
     let context = NativeResponseContext {
         header_jwt: vec![],
+        identities: Default::default(),
         generated: vec![],
-        joined: vec![],
-        fields: vec![],
         codec: Some(crate::policy::Codec::Json),
         codec_ids: vec![],
         jwt: vec![JwtField {
@@ -83,7 +84,7 @@ fn repeated_complete_signed_tokens_cannot_split_even_when_each_signature_and_tim
 }
 
 #[test]
-fn signed_native_tokens_compose_inside_unordered_items_without_speculative_nonce_leaks() {
+fn signed_native_tokens_compose_in_ordered_items_and_reject_reordering() {
     let effect = ResponseJwtEffect {
         pointer: "/items/*/auth".into(),
         location: None,
@@ -106,9 +107,8 @@ fn signed_native_tokens_compose_inside_unordered_items_without_speculative_nonce
     };
     let context = NativeResponseContext {
         header_jwt: vec![],
+        identities: Default::default(),
         generated: vec![],
-        joined: vec![],
-        fields: vec![("order".into(), "/items".into(), FieldContract::Unordered)],
         codec: Some(crate::policy::Codec::Json),
         codec_ids: vec![],
         jwt: vec![JwtField {
@@ -122,12 +122,20 @@ fn signed_native_tokens_compose_inside_unordered_items_without_speculative_nonce
         }],
     };
     let source = json!({"items":[{"auth":token("11111111-1111-4111-8111-111111111111",1000,"reader"),"name":"A"},{"auth":token("22222222-2222-4222-8222-222222222222",1000,"reader"),"name":"B"}]});
-    let target = json!({"items":[{"auth":token("44444444-4444-4444-8444-444444444444",2000,"reader"),"name":"B"},{"auth":token("33333333-3333-4333-8333-333333333333",2000,"reader"),"name":"A"}]});
+    let target = json!({"items":[{"auth":token("33333333-3333-4333-8333-333333333333",2000,"reader"),"name":"A"},{"auth":token("44444444-4444-4444-8444-444444444444",2000,"reader"),"name":"B"}]});
     let compared = context
         .compare_json(&source, &target, &[], clocks())
         .unwrap();
     assert!(compared.passed(), "{:?}", compared.differences);
     assert_eq!(compared.time_validations["token"], 4);
+    let mut reordered = target.clone();
+    reordered["items"].as_array_mut().unwrap().reverse();
+    assert!(
+        !context
+            .compare_json(&source, &reordered, &[], clocks())
+            .unwrap()
+            .passed()
+    );
     let mut collapsed = target.clone();
     collapsed["items"][0]["auth"] = collapsed["items"][1]["auth"].clone();
     assert!(
@@ -171,9 +179,8 @@ fn global_expiry_formats_compose_with_signed_jwt_companion_proofs() {
     };
     let context = NativeResponseContext {
         header_jwt: vec![],
+        identities: Default::default(),
         generated: vec![],
-        joined: vec![],
-        fields: vec![],
         codec: Some(crate::policy::Codec::Json),
         codec_ids: vec![],
         jwt: vec![JwtField {
@@ -217,7 +224,7 @@ fn global_expiry_formats_compose_with_signed_jwt_companion_proofs() {
 }
 
 #[test]
-fn protobuf_container_rule_and_generic_child_time_share_one_strict_codec() {
+fn protobuf_projection_and_generic_child_time_share_one_strict_codec() {
     let raw: serde_yaml::Value = serde_yaml::from_str(
         r#"
 format: traffic-policy/v3
@@ -241,8 +248,11 @@ rules:
     codec: protobuf
     fields:
     - contract:
-        kind: unordered
-        selector: {kind: protobuf, field_path: [1], alias: /items, element_type: message}
+        kind: protobuf
+        field_path: [1]
+        alias: /items
+        field_type: message
+        repeated: true
       proof: {source: 'source/payload.rs:2', fact: 'items come from a set'}
   proof: {source: 'source/payload.rs:2', fact: 'items come from a set'}
 "#,
@@ -281,7 +291,7 @@ rules:
         [vec![0x0a, bytes.len() as u8], bytes].concat()
     }
     let source = [item(b'A', 1000), item(b'B', 1001)].concat();
-    let target = [item(b'B', 2001), item(b'A', 2000)].concat();
+    let target = [item(b'A', 2000), item(b'B', 2001)].concat();
     let rules = vec![&child];
     assert!(
         context
@@ -296,7 +306,7 @@ rules:
             .unwrap()
             .passed()
     );
-    let collapsed_delta = [item(b'B', 2002), item(b'A', 2000)].concat();
+    let collapsed_delta = [item(b'A', 2000), item(b'B', 2002)].concat();
     assert!(
         !context
             .compare_encoded(&source, &collapsed_delta, &rules, clocks())

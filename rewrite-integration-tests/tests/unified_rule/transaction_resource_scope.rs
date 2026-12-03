@@ -8,7 +8,7 @@ use crate::policy_evidence::{
 
 fn rule() -> serde_json::Value {
     json!({"format":"traffic-policy/v3","json":{"fields":{
-        "/members":{"kind":"unordered"},
+        "/members":{"kind":"exact"},
         "/lastActiveDate":{"kind":"time","formats":[{"format":"calendar_date","utc_offset":"+08:00"}]}
     }}})
 }

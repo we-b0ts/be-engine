@@ -66,19 +66,22 @@ distinguish Replay preparation, Target build, Target startup, event matching,
 and finalization.
 Before the first attempt, `phase` and `progress` are `null`.
 
-`progress.events` shows the last reached Source sequence over the sealed
-recording's final Source sequence, such as `17893/942000`. Source sequence
-numbers can have gaps. The numerator reaches the final sequence when Replay
-completes the timeline. `progress.previous_events` uses the same format for
-the preceding attempt when its snapshot is available. Older rounds can
-populate this field when the next attempt starts.
+`progress.last_seq` is the last reached Source sequence, and `end_seq` is
+the recording's final sequence. Source sequences can have gaps. A new
+attempt has `last_seq: null` before reaching its first sequence.
+`previous_last_seq` gives the preceding attempt's endpoint when available.
+If `failure.previous_attempt` is present, use its attempt ID and revisions
+to compare a previously reached sequence with the current failure.
+When present, `failure.later_source_seq` identifies an exact match for the
+timed-out request on another Source connection. Inspect both dependencies
+before deciding whether the order reflects a Target or Replay issue.
 
-`progress.cases` counts completed ingress requests over recorded ingress
+`progress.cases` gives numeric `completed` and `total` counts for ingress
 requests, excluding readiness checks. Matching a recorded cancellation counts
-as completing the exchange. `progress.apis` counts verified API labels over
-recorded labels, such as `0/17`. A label is verified once every recorded primary
+as completing the exchange. `progress.apis` gives `verified` and `total`
+counts for API labels. A label is verified once every recorded primary
 exchange under it has completed or matched its recorded cancellation.
-An unavailable total appears as `?`.
+An unavailable count appears as `null`.
 
 | State | Meaning and action |
 | --- | --- |
@@ -89,51 +92,70 @@ An unavailable total appears as `?`.
 | `passed` | The selected attempt completed full Replay verification. |
 | `candidate_changed` | The latest result covers earlier Target code or inputs. Follow the current action to verify again. |
 
-`action.kind` drives the coordinator's workflow. `action.summary` describes
-the step, and `action.details` carries any scheduling information. When
-present, `action.command` is the argument array for the next `be-replay`
-command, such as `["status"]`. Historical attempts have `action: null`.
+`action.kind` identifies the next step on the path to Replay.
+`action.command` contains the arguments for an available `be-replay`
+invocation. Run `command_after_approval` after caller approval and
+`command_after_resolution` after resolving the stated blocker. `action.query`
+reads supporting state. `parallel_actions` lists independent worker actions
+when present. Historical attempts have `action: null`.
 
-Default `status` shows counts and the current action. Use `action.query`
-when present to obtain supporting detail. `status --with-assignments` gives
-the worktrees, worker states, window bounds, and ready fixes and rule plans
-for integration. Each item gives a scope and sequence count. Use `sequences`
-to read the full list when the handoff contains only the count.
+When the current round has an analysis window, `handoff.window` reports its
+Source sequence bounds and confirmation counts. The window persists through
+Target build and Replay. `required_confirmations` counts the whole window's
+confirmation inventory, and `pending_confirmations` counts what remains.
+
+`status --with-assignments` expands `handoff.assignments` with worktrees,
+worker states, scopes and sequence counts. Integration inputs appear in
+`handoff.fixes` and `handoff.rule_plans`. Use `sequences` to read the full
+list when an item contains only the count.
 
 | `action.kind` | Coordinator responsibility |
 | --- | --- |
 | `checkout_target_branch` | Check out a named branch. |
 | `select_recording` | Select the exact sealed recording. |
-| `confirm_regression` | Obtain caller approval and use the confirmed `run` command from the pull-request base. |
+| `confirm_regression` | Obtain caller approval and use `action.command_after_approval` from the pull-request base. |
 | `switch_recording` | Run `action.command` to select a different recording on the current branch. |
 | `configuration_commit_required` | Review the paths in `action.details.files`, commit the intended configuration, and check `status` again. |
-| `setup_required` | Resolve the setup error or route a confirmed engine issue to its owner. |
+| `setup_required` | Resolve the reported blocker. Use `command_after_resolution` when supplied. |
+| `engine_update_required` | Follow up on the engine issue and install the revision that addresses it. |
+| `restore_candidate` | Restore the registered Target candidate and check `status` again. |
 | `dispatch_task` | Launch the role named in `action.details.task` and register the returned runtime handle. |
 | `await_delivery` | Follow the registered agent and submit its completed artifact or report its exit. |
-| `dispatch_required` | Launch every assignment without an `agent_handle` in parallel and register the handles. |
-| `worker_status_required` | Query the agent runtime for the registered handles and report their actual state. |
+| `dispatch_required` | Launch assignments with `worker_status: dispatch_required` in parallel and register the handles. |
+| `worker_status_required` | Query the handles with `worker_status: check_required` and report their actual state. |
 | `implementation_required` | Follow the registered implementers and submit sequence confirmations, fixes, and rule plans as they arrive. |
 | `advance_required` | Start a full Replay with `action.command`. |
 | `wait_required` | Follow the active Replay or outstanding assignments and refresh `status`. |
 | `complete` | The candidate passed full Replay and required API work is complete. [Pre-final validation and Replay](coordinator.md#pre-final-validation-and-replay) |
 
 The engine checks that `.traffic-e2e/project.yaml`, `.traffic-e2e/apis.yaml`,
-and the effective policy are committed before `run`, `plan`, and candidate
-publication. Paths in `action.details.files` are relative to the Target root.
+the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
+before `run`, `plan`, and candidate publication. Paths in
+`action.details.files` are relative to the Target root.
 
-An eligible committed engine revision can qualify for a retry on the same
-Target code, including configuration-only commits. Follow the current
-`status` action for API dispatch and window confirmation. When it returns
-`advance_required` with `action.details.reason: engine_changed`, run the
-fresh attempt. The retry identity follows the committed engine revision.
+Each eligible committed engine revision gets one retry per round. A gap from
+an earlier engine at the failed sequence allows a retry with the current
+committed Target HEAD while later confirmations stay pending. The same retry
+is available when all remaining window blockers are gaps from an earlier
+engine. The action gives
+`action.details.target_commit` and `action.details.pending_engine_gaps`.
+For other engine retries, the Target code must match the failed attempt.
+Configuration-only commits are eligible. Follow the current `status` action
+for API dispatch and window confirmation. When it returns `advance_required`
+with `action.details.reason: engine_changed`, run the fresh attempt.
+Status checks the upgraded engine's retry before pending review from the
+failed attempt. An eligible retry supplies new inference evidence. When only
+older engine gaps remain and the retry is blocked, resolve the gate in
+`action.details.retry_blocked_by`.
 
 ## Dispatch and monitor delegated tasks
 
 `dispatch_task` and `await_delivery` use `action.details.task` for the
 `task_id`, `role`, `requirement`, and task-specific context. The requirement
 is `api_grouping_required` for new API groupings, `ownership_required` for
-an unowned failed sequence, `lookahead_ownership_required` for outstanding
-window ownership, or `integration_required` for a candidate.
+an unowned failed sequence, `policy_review_required` for new inferred
+strategies, `lookahead_ownership_required` for outstanding window ownership,
+or `integration_required` for a candidate.
 
 At `dispatch_task`, launch the named role through the agent runtime and pass
 its task context. Ask the agent to load `be-replay` for its assigned role.
@@ -151,7 +173,7 @@ When the runtime returns the handle, register it with
 
 The engine then returns `await_delivery` with the registered `agent_handle`.
 Follow that handle through the runtime. Submit the agent's returned artifact
-with the current task and handle. Grouping and ownership use
+with the current task and handle. Grouping, ownership, and policy review use
 `be-replay plan --findings FILE`. Candidates use `be-replay report --file FILE`.
 When the runtime confirms an agent exited without delivering, submit
 the same `task_dispatch` receipt with `state: exited` to make dispatch
@@ -165,18 +187,34 @@ compact `failure` can give `seq`, an `expected` event summary, a `reason`, and
 a `target_observation_id`. `expected.kind` identifies the expected event.
 `expected.dependency_sequence` identifies the corresponding dependency
 admission when available.
+For a missing request, `observation_role: pending_request` identifies a
+Target request that was waiting when the Source sequence timed out. Current
+engines select retained evidence from the expected protocol, host and port.
+Check the command and arguments to establish how that request relates to the
+Source timeline. Other concurrent arrivals are available in the Replay report.
 A failed `run` with a Replay result prints JSON before exiting unsuccessfully.
 For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. `failure.seq` identifies the
 failed Source read or preparation position when available.
+When `failure.origin` is `engine`, route the failure to the Replay engine
+owner. An eligible engine update can be replayed without Target confirmation.
+For `reported_engine_gap`, `action.details.seq` locates the window blocker,
+`group` identifies the reporting group, and `reported_engine_revision`
+identifies the Replay engine that produced the evidence. Use `status --with-assignments`
+for the original `handoff.engine_gap.evidence` when routing the issue.
+The top-level `engine_revision` describes the current CLI.
+`session.engine_revision` describes the selected attempt. When the engine
+is already updated, `retry_blocked_by` identifies any remaining retry gate.
 
 On a mismatch, the engine opens a fixed 60-second window of Source time
 starting at the failed sequence. Every non-push sequence in the window with
 a matching Source exchange requires confirmation. Recorded request links and
 lifecycle events establish ownership where available. A dependency can refer
 to an earlier request outside the window. The actual failed event always
-receives a diagnosis. The engine considers overlapping sequences on subsequent
-failed attempts. Unresolved ownership and open engine gaps keep the window
+receives a diagnosis. When a retry fails at or below the previous window's
+`through_seq`, the engine keeps that window and revisits the failure without
+repeating the other confirmations. A failure past `through_seq` opens the next
+60-second window. Unresolved ownership and open engine gaps keep the window
 open until resolved.
 
 The analyst and implementers run evidence queries from the canonical Target
@@ -261,6 +299,179 @@ implementation group, or `startup` or `shutdown` with the corresponding
 group. Group names use 1–128 ASCII letters, digits, periods, underscores,
 or hyphens.
 
+### Review automatic strategies
+
+Dispatch `policy_review_required` at the first mismatch when Replay has new
+strategies or timer evidence to review, or when all events have matched with new value strategies or timer decisions. For value strategies the task provides a
+local `inference_file`, its `evidence` digest, and `pending_indices` into
+the file's `entries` array. Only the supplied indices require a decision.
+When `ownership_required` is true, the same analyst can also return the
+failed event's ownership.
+
+If the task contains `timer_review`, return a sibling `timer_review` object in
+the same `--findings` receipt. Include its finalized evidence digest, an
+assessment referring to the actual code and sequence, and a disposition. This
+example routes a missing timer registration to its job owner.
+
+```json
+{
+  "task_id": "task-id-from-status",
+  "agent_handle": "registered-analyst",
+  "timer_review": {
+    "evidence": "timer-evidence-digest-from-status",
+    "assessment": "At seq 42 the Target polling loop uses a Tokio interval for the next recorded dependency read. Its site is absent from the frozen plan and the attempt journal.",
+    "disposition": {"kind": "target_defect", "scope": "job:cache-refresh", "group": "cache-refresh"}
+  }
+}
+```
+
+Use `{"kind":"approved"}` for a reviewed prefix whose I/O-relevant Target
+waits are covered. Review newly reached sequences and the entries in
+`changes_file`, including newly registered timers at previously reviewed
+sequences. The engine remembers the analyst's decisions for this recording.
+Include a `policy_review` object only when the task also has pending value
+indices. [Timer analysis](issue-analyst.md#review-automatically-inferred-strategies)
+
+For a timing correction, include the task's `recording_id` and a
+`corrections` array inside `timer_review`. The following example moves an
+observed wake to the Source sequence that triggered the matching read.
+
+```json
+{
+  "recording_id": "recording-id-from-status",
+  "evidence": "timer-evidence-digest-from-status",
+  "assessment": "The Source read starts at seq 45. The Target polling timer woke at seq 42 before its recorded predecessor completed.",
+  "disposition": {"kind":"approved"},
+  "corrections": [{
+    "observed": {"site":"poll","stream":"refresh","occurrence":1,"consumed_through":0,"wake_at":42},
+    "wake_at": 45
+  }]
+}
+```
+
+Keep the complete observed row from the current attempt's
+`frozen_plan.learned` or `inferred_decisions`. Use one new `wake_at` or a
+`cancelled` object with Source `after_seq` and/or `before_seq` bounds.
+The engine verifies each anchor against the selected recording and merges
+the approved occurrences into
+`.traffic-e2e/local/timer-plans/<recording-id>/reviewed.yaml`. Follow the
+returned run action. Resubmitting the same receipt for the same attempt
+returns its current action. Unchanged approvals leave the plan untouched.
+Target implementation repairs follow the normal commit and candidate flow.
+
+After the attempt finalizes, refresh `status` and submit the findings with
+`be-replay plan --findings FILE`. If the evidence changes during
+finalization, have the analyst confirm the entries in the finalized file.
+Copy the current digest into `policy_review.evidence`. Supply each pending
+zero-based index once, as an entry in `approved` or `findings`. Each
+finding needs evidence and either a `target_defect` disposition with an
+owner scope and group or an `engine_gap` disposition. Replay binds the
+finding to the Source sample sequence from the inference file.
+Supply an `owner` object with `scope` and `group` on an approval or inside
+an engine-gap disposition when Source evidence requires an explicit owner.
+For an approved ID you can attach `patterns` as a single
+whole-value regular expression or a list of alternatives. Copy an actual
+paired occurrence into `example.source` and `example.target` when the values
+are suitable for Git. Use the Source event and its corresponding
+authenticated Target observation. Keep protected values in local evidence.
+
+```json
+{
+  "task_id": "policy-review-task-id-from-status",
+  "agent_handle": "agent-d4e5f6",
+  "policy_review": {
+    "evidence": "digest-from-status",
+    "approved": [{"index": 0, "patterns": "msg_[0-9]+"}],
+    "findings": [
+      {
+        "index": 1,
+        "evidence": "The Source request and Target observation show different fixed channel settings. The Target reads the wrong configuration field.",
+        "disposition": {"kind": "target_defect", "scope": "startup", "group": "startup"}
+      },
+      {
+        "index": 2,
+        "evidence": "Both sets have the same keys, but Replay paired concurrent requests by arrival order.",
+        "disposition": {"kind": "engine_gap"}
+      }
+    ]
+  }
+}
+```
+
+The engine writes accepted strategies to `.traffic-e2e/policy-reviewed.yaml`.
+Commit any updates when `configuration_commit_required` lists the file.
+Its tracked descriptors let subsequent attempts skip the same reviews.
+Use `handoff.policy_findings` for open counts. Its `items` in
+`status --with-assignments` give finding IDs, evidence and disposition.
+The assigned implementer investigates every decision. For an approval or
+engine gap, submit a `policy_checks` receipt.
+Include the applicable IDs in the `policy_findings` array on each
+implementer fix for a Target defect. The engine requires those fixes in the candidate. An
+engine gap requires an updated engine. A repeated inference stays with the
+open finding. A fresh attempt verifies it once Replay reaches the Source
+sample and the finalized, complete inference trace shows the difference is gone.
+
+```json
+{
+  "kind": "policy_checks",
+  "group": "startup",
+  "assignment_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "findings": ["sha256:policy-finding-id-from-status"],
+  "checks": ["Compared the matching Source and Target requests and verified that each channel used its paired credentials."]
+}
+```
+For a decoded document field, review identity uses the rule, codec, field
+pointer, and format when present. A URL query member adds its own path inside
+that field. The outer location and sample sequence stay in the inference
+evidence. A single confirmation applies across carriers and recordings that
+yield the same field strategy. Each Replay builds its own ID correspondences
+from the observed values. For a whole Redis script argument, the engine
+groups the approval under the script's SHA-1 and one-based Lua `ARGV` index.
+`EVAL` uses the digest of the original script bytes. `EVALSHA` supplies that
+same digest. Other whole values and protocol fields use `native`.
+The engine reads the flat version 1 format and writes grouped version 2 when
+it publishes approvals.
+
+```yaml
+version: 2
+codecs:
+  json:
+    /link:
+      - kind: identity
+        member: url.query:/id
+        patterns: 'msg_[0-9]+'
+redis:
+  scripts:
+    0123456789abcdef0123456789abcdef01234567:
+      argv:
+        1:
+          - kind: identity
+            codec: scalar
+```
+
+Reviewed patterns and examples document the analyst's confirmation. Keep
+executable translation rules and corrections in the policy selected by
+`project.policy`. [Rule corrections](rule-policy.md)
+
+Managed outbound HTTP prefers exact matches and always requires an exact
+normalized host and port and an exact HTTP method. When path segments,
+query parameters, and decoded request bodies align structurally, changed
+values can appear among the pending strategy indices. Confirm each changed
+value at its recorded location, including repeated query occurrences.
+
+For managed JSON responses, differences among a missing field, `null` and
+an empty string can be deferred while Replay consumes the remaining events.
+An empty value paired with a meaningful value still blocks Replay. Ordinary
+HTTP response headers and outgoing dependency request headers also defer to
+repair. The analyst action includes `response_repairs.evidence` and
+`http_header_repairs.evidence` when available. The files list sequences,
+affected header names or JSON pointers and optional-value states.
+Identify the first sequence's API or job owner while
+Replay is running. Use the finalized evidence to group the remaining
+findings. Submit `ownership` after the attempt finishes. A repair-only
+action uses `ownership_required` with a zero `pending_count`. These differences require
+Target repairs even when the attempt consumed every Source event.
+
 ### Lookahead ownership
 
 The Issue Analyst reads one representative sequence per outstanding exchange
@@ -314,11 +525,14 @@ Redirect output to a file when handling a large assignment. Lookahead uses
 one `api:/case/pattern` scope across methods. First-run `apis` work retains
 its actual method and pattern.
 
-Use `status --with-assignments` to get the full handoffs. The engine counts
-reservations without a registered handle in `action.details.pending_dispatch`.
-Launch one worker for each of them. Use the actual ID returned by the agent
-runtime in `agent_handle`. Submit registrations in one batch or as the launches
-complete with `be-replay report --file /absolute/implementers.json`.
+Follow `dispatch_required` and `worker_status_required` in `action` or
+`parallel_actions`. The action's `details.count` gives the number of workers.
+Use `handoff.assignments` in `status --with-assignments` to identify the exact
+workers. An assignment marked `waiting_for_engine` has only reported engine
+gaps left. Launch one worker per `dispatch_required` assignment and register the
+actual ID returned by the runtime as `agent_handle`. Submit registrations in
+one batch or as the launches complete with
+`be-replay report --file /absolute/implementers.json`.
 
 ```json
 {
@@ -353,7 +567,7 @@ active API implementer can use Source evidence to connect unassigned window
 dependencies to an assigned API. Use an in-window primary request as the
 anchor and provide the subsequent dependency admission sequences in the file.
 Accepted claims assign those sequences to the implementer. Submit the
-confirmation, repair, or rule plan for those sequences in the same assignment.
+confirmation or repair for those sequences in the same assignment.
 
 ```json
 {
@@ -369,9 +583,16 @@ confirmation, repair, or rule plan for those sequences in the same assignment.
 
 ### Confirm window sequences
 
+When Source evidence contradicts the assigned owner of the current failed
+sequence, submit an `ownership_rejected` receipt with `group`, `assignment_id`,
+`attempt_id`, `seq`, and an `evidence` explanation before submitting a repair.
+The engine reopens `ownership_required`. Follow that action so the analyst can
+return the corrected owner through the regular ownership plan. Pending linked
+events follow the corrected owner. Accepted confirmations retain their coverage.
+
 The implementer checks each assigned sequence's linked Source input and output
-against its Target implementation and branch. Submit every outcome with
-`be-replay report --file FILE` or `be-replay rule plan --file FILE`. Copy the
+against its Target implementation and branch. Submit confirmations and fixes
+with `be-replay report --file FILE`. Copy the
 `group` and `assignment_id` from the handoff, for APIs and jobs alike.
 Submit with the original recording selected and its worker handle registered.
 A `sequences_file` contains positive Source sequences separated by commas or
@@ -380,9 +601,8 @@ plan and receipt files in the ignored Target runtime directory or outside the
 checkout. [Implementer diagnosis](api-implementer-diagnosis.md#confirm-assigned-events)
 
 When the format matches and the branch is implemented, submit this receipt.
-Use `rule: covered` for a rule already in effect and `rule: not_needed` when
-the event needs no rule. Each file can cover multiple sequences with the same
-result. The fields shown are sufficient for unchanged window sequences.
+Each file can cover multiple sequences with the same result. Replay evaluates
+automatic strategies and requests review for the ones it uses.
 
 ```json
 {
@@ -390,8 +610,7 @@ result. The fields shown are sufficient for unchanged window sequences.
   "group": "reports",
   "assignment_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   "sequences_file": "reports-confirmed.txt",
-  "format": "matches",
-  "rule": "not_needed"
+  "format": "matches"
 }
 ```
 
@@ -447,9 +666,9 @@ route it to the engine owner. The affected window sequence stays open.
 }
 ```
 
-Register Source-proven policy changes with `be-replay rule plan --file FILE`
-as part of the same assignment. If a sequence needs both a rule and a code
-fix, register the plan before submitting the fix receipt.
+Register an explicit policy change with `be-replay rule plan --file FILE`
+when evidence shows that Replay needs it. If a sequence needs both an explicit
+rule and a code fix, register the plan before submitting the fix receipt.
 [Rule plan format](api-implementer-rule-diagnosis.md#submit-a-rule-plan)
 
 ### Integrate the candidate
@@ -486,8 +705,8 @@ when resolving conflicts. [Rule application](code-integrator.md#apply-selected-r
 
 The candidate must include all required window fixes and applied plans.
 Follow `advance_required` to run the same complete recording against the
-published candidate. For `setup_required`, resolve the execution error or
-engine gap and refresh `status`.
+published candidate. Follow `setup_required` for execution blockers and
+`engine_update_required` for engine updates, then refresh `status`.
 
 Full Replay closes outstanding lookahead work. Required API implementation
 tasks remain open until integrated or confirmed by a review of an existing

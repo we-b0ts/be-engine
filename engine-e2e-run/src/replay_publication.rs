@@ -37,7 +37,22 @@ pub(super) fn prepare(
             &destination,
         )?;
         crate::policy_evidence::stage(&source, &destination)?;
-        if let Some(report) = rebound {
+        let inference_path = crate::replay::report::writer::policy_inference_path;
+        let source_inference = inference_path(&source);
+        let destination_inference = inference_path(&destination);
+        if source_inference.is_file() {
+            fs::copy(&source_inference, &destination_inference)?;
+            let mut report: Value = match rebound {
+                Some(report) => report,
+                None => serde_json::from_slice(&fs::read(&source)?)?,
+            };
+            report["policy_inference"] = destination_inference
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("policy inference file name is UTF-8")
+                .into();
+            store::write_json(&destination, &report)?;
+        } else if let Some(report) = rebound {
             store::write_json(&destination, &report)?;
         } else {
             fs::copy(&source, &destination)

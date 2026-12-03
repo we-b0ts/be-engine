@@ -15,7 +15,7 @@ fn base() -> TrafficPolicy {
         r#"format: traffic-policy/v3
 json:
   fields:
-    /members: {kind: unordered}
+    /members: {kind: exact}
 "#,
     )
     .unwrap();

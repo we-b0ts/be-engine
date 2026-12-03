@@ -42,10 +42,6 @@ pub fn cluster(facts: &Value, protocol: &str, reason: &str) -> bool {
     })
 }
 
-pub fn complete_candidates(facts: &Value, name: &str) -> bool {
-    nonempty(&facts[name]["candidates"]) && facts[name]["omitted_candidates"] == 0
-}
-
 pub fn try_rule_hints(root: &Path, query: &str, facts: &Value) -> Result<Vec<RewriteRuleHint>> {
     if let Some(hint) = super::policy_freshness::refresh_hint(root, facts) {
         return Ok(vec![hint]);
@@ -84,7 +80,7 @@ pub fn try_rule_hints(root: &Path, query: &str, facts: &Value) -> Result<Vec<Rew
         add(
             "sse_data_contract",
             "sse_data",
-            "Review source_entry.locations and declare JSON field formats once in root json.fields, including terminal output. The same map applies to ordinary bodies, SSE data, SQL JSON and cache JSON. Declare time formats, duration units, unordered collections or generated identity formats from Source behavior. The engine derives complete typed Source equality and distinctness internally across carriers. Immutable and dependency-delivered inputs remain anchored. Missing events, event order and unselected values stay strict. Drafts never infer identity permission. See docs/sse-value-contracts.md.",
+            "Review source_entry.locations and declare JSON field formats once in root json.fields, including terminal output. The same map applies to ordinary bodies, SSE data, SQL JSON and cache JSON. Review automatic time and identity inferences before declaring explicit duration, identity translation, or exact value rules. Preserve Source collection order in Target. Immutable and dependency-delivered inputs remain anchored. Missing events, event order and unselected values stay strict. Drafts never infer identity permission. See docs/sse-value-contracts.md.",
         );
     }
     if query == QUERY_REPRESENTATIVES {
@@ -94,7 +90,7 @@ pub fn try_rule_hints(root: &Path, query: &str, facts: &Value) -> Result<Vec<Rew
                 "response_body",
                 match codec {
                     "protobuf" => {
-                        "The focused-E2E response has a protobuf codec candidate. Declare typed numeric field paths and types before selecting source-proven unordered fields. Encoded bytes alone do not prove a schema or ordering intent."
+                        "The focused-E2E response has a protobuf codec candidate. Declare typed numeric field paths and types for decoded comparison. Confirm the field schema in Source."
                     }
                     "docx" => {
                         "The response has DOCX OPC package differences. Trace the differing part and element to Source before proposing a shared DOCX format and the API codec position. Consult docs/content-policy-layout.md; package members and unselected XML remain strict."
@@ -215,9 +211,6 @@ pub fn applicable_rule_planners(
         )
     {
         return planners;
-    }
-    if complete_candidates(facts, "http_unordered_candidates") {
-        add("dependency_value", "resource_field_contract");
     }
     if facts["cross_case_candidates"]["candidates"]
         .as_array()
@@ -360,56 +353,27 @@ mod cross_case_tests {
     }
 }
 
-#[cfg(test)]
-mod http_unordered_tests {
-    use super::*;
-    #[test]
-    fn unordered_is_discoverable_before_responses_pass_but_planning_requires_candidates() {
-        let root = Path::new("/target");
-        let mut facts =
-            serde_json::json!({"clusters":[{"protocol":"http","reason":"unmatched_target"}]});
-        assert!(
-            rule_hints(root, QUERY_DIRTY_CLUSTERS, &facts)
-                .iter()
-                .any(|h| h.rule == "unordered")
-        );
-        for kind in [
-            RewriteIssueKind::Response,
-            RewriteIssueKind::Dependency,
-            RewriteIssueKind::Replay,
-        ] {
-            assert!(
-                !applicable_rule_planners(root, kind, QUERY_DIRTY_CLUSTERS, &facts, "ev")
-                    .iter()
-                    .any(|p| p.capability == "resource_field_contract")
-            );
-        }
-        facts["http_unordered_candidates"] = serde_json::json!({"candidates":[{"selector":{"pointer":"/department_ids"}}],"omitted_candidates":0});
-        for kind in [
-            RewriteIssueKind::Response,
-            RewriteIssueKind::Dependency,
-            RewriteIssueKind::Replay,
-        ] {
-            let planners = applicable_rule_planners(root, kind, QUERY_DIRTY_CLUSTERS, &facts, "ev");
-            let planner = planners
-                .iter()
-                .find(|p| p.capability == "resource_field_contract")
-                .unwrap();
-            assert_eq!(planner.kind, "dependency_value");
-            assert!(planner.command.argv.contains(&"--file".into()));
-            assert!(planner.command.argv.contains(&"ev".into()));
-        }
-        facts["http_unordered_candidates"]["omitted_candidates"] = serde_json::json!(1);
-        assert!(
-            !applicable_rule_planners(
-                root,
-                RewriteIssueKind::Dependency,
-                QUERY_DIRTY_CLUSTERS,
-                &facts,
-                "ev"
-            )
+#[test]
+fn retired_http_order_evidence_has_no_planner() {
+    let root = Path::new("/target");
+    let facts = serde_json::json!({
+        "clusters":[{"protocol":"http","reason":"unmatched_target"}],
+        "http_unordered_candidates":{"candidates":[{"selector":{"pointer":"/department_ids"}}],"omitted_candidates":0}
+    });
+    assert!(
+        rule_hints(root, QUERY_DIRTY_CLUSTERS, &facts)
             .iter()
-            .any(|p| p.capability == "resource_field_contract")
-        );
-    }
+            .all(|hint| hint.rule != "unordered")
+    );
+    assert!(
+        applicable_rule_planners(
+            root,
+            RewriteIssueKind::Dependency,
+            QUERY_DIRTY_CLUSTERS,
+            &facts,
+            "ev"
+        )
+        .iter()
+        .all(|planner| planner.capability != "resource_field_contract")
+    );
 }

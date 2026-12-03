@@ -1,5 +1,7 @@
 //! One frozen timeline for dependency providers and the primary input driver.
+mod http_header_findings;
 mod locations;
+pub(super) mod pending_requests;
 pub(super) mod prefetch;
 pub(super) mod streaming;
 #[cfg(test)]
@@ -26,6 +28,12 @@ pub(super) struct Session {
     pub(super) prefetch: Option<Arc<prefetch::Responses>>,
     pub(super) stream_task: Option<tokio::task::AbortHandle>,
     first_failure: Option<Failure>,
+    pub(super) timer_wakes: timers::RecentWakes,
+    pub(super) timer_decisions: Option<timers::InferenceJournal>,
+    pub(super) pending_requests: pending_requests::PendingRequests,
+    first_deferred_response: Option<u64>,
+    http_header_findings: Option<http_header_findings::Findings>,
+    pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,7 +41,21 @@ struct Failure {
     expected: Option<SourceEvent>,
     reported_sequence: Option<u64>,
     target_observation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation_role: Option<&'static str>,
     reason: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    optimistic_timer_wakes: Vec<timers::OptimisticWake>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    later_source_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<FailureOrigin>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FailureOrigin {
+    Engine,
 }
 
 #[derive(Debug, Serialize)]
@@ -41,6 +63,10 @@ pub(super) struct Report {
     #[serde(flatten)]
     progress: SequenceProgress,
     failure: Option<Failure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_deferred_response: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deferred_http_header_findings: Option<http_header_findings::Summary>,
 }
 
 impl Report {
@@ -61,23 +87,94 @@ impl Session {
             prefetch: None,
             stream_task: None,
             first_failure: None,
+            timer_wakes: Default::default(),
+            timer_decisions: None,
+            pending_requests: Default::default(),
+            first_deferred_response: None,
+            http_header_findings: None,
+            policy_inferences: Default::default(),
         }
+    }
+
+    pub(super) async fn prepare_evidence(&mut self, report: &Path) -> Result<()> {
+        self.http_header_findings = Some(http_header_findings::Findings::prepare(report).await?);
+        self.timer_decisions = Some(timers::InferenceJournal::prepare(report).await?);
+        Ok(())
+    }
+
+    pub(super) fn record_http_header_findings(
+        &mut self,
+        sequence: u64,
+        headers: &[String],
+        target_observation_id: Option<Uuid>,
+    ) -> Result<()> {
+        self.http_header_findings
+            .as_mut()
+            .context("HTTP header repair evidence is not initialized")?
+            .record(sequence, headers, target_observation_id)
+    }
+
+    fn http_header_summary(&self) -> Option<&http_header_findings::Summary> {
+        self.http_header_findings.as_ref()?.summary.as_ref()
+    }
+
+    pub(super) fn has_deferred_findings(&self) -> bool {
+        self.first_deferred_response.is_some() || self.http_header_summary().is_some()
     }
 
     pub(super) fn report(&self) -> Report {
         let progress = self.runtime.progress();
-        let failure = self.first_failure.clone().or_else(|| {
+        let mut failure = self.first_failure.clone().or_else(|| {
             progress.failed.then(|| Failure {
                 expected: progress.expected,
                 reported_sequence: None,
                 target_observation_id: None,
+                observation_role: None,
                 reason: "recorded dependency delivery or termination failed".into(),
+                later_source_seq: None,
+                origin: None,
+                optimistic_timer_wakes: Vec::new(),
             })
         });
-        Report { progress, failure }
+        if let Some(failure) = &mut failure
+            && let Some(expected) = failure.expected
+        {
+            failure.optimistic_timer_wakes =
+                self.timer_wakes.near(expected, failure.reported_sequence);
+        }
+        Report {
+            progress,
+            failure,
+            first_deferred_response: self.first_deferred_response,
+            deferred_http_header_findings: self.http_header_summary().cloned(),
+        }
     }
 
     pub(super) fn fail(&mut self, sequence: Option<u64>, observation: Option<Uuid>, reason: &str) {
+        self.record_failure(sequence, observation, reason, None, None);
+    }
+
+    pub(super) fn fail_request(
+        &mut self,
+        observation: Option<Uuid>,
+        reason: &str,
+        later_source_seq: Option<u64>,
+    ) {
+        self.record_failure(None, observation, reason, None, later_source_seq);
+    }
+
+    pub(super) fn fail_engine(&mut self, sequence: Option<u64>, reason: &str) {
+        self.record_failure(sequence, None, reason, Some(FailureOrigin::Engine), None);
+    }
+
+    fn record_failure(
+        &mut self,
+        sequence: Option<u64>,
+        observation: Option<Uuid>,
+        reason: &str,
+        origin: Option<FailureOrigin>,
+        later_source_seq: Option<u64>,
+    ) {
         if self.first_failure.is_some() {
             return;
         }
@@ -85,7 +182,13 @@ impl Session {
             expected: self.runtime.expected(),
             reported_sequence: sequence,
             target_observation_id: observation,
+            observation_role: (observation.is_some()
+                && reason == traffic_replay::request::MISSING_REQUEST_TIMEOUT)
+                .then_some("pending_request"),
             reason: reason.chars().take(2048).collect(),
+            optimistic_timer_wakes: Vec::new(),
+            later_source_seq,
+            origin,
         });
         self.stop_prefetch();
         self.runtime.abort();
@@ -193,7 +296,8 @@ pub(super) fn plan(
         manifest.semantic_inventory.total_mandatory,
     );
     let mut unseen_preludes = driver_preludes;
-    let events = session_timeline::read(root)?.filter_map(|row| match row {
+    let mut admissions = 0;
+    let events = session_timeline::read_for_replay(root)?.filter_map(|row| match row {
         Err(error) => Some(Err(error)),
         Ok(SessionTimelineEvent::Primary(event)) => {
             Some(Ok(SessionPlanEvent::Driver(driver_event(event))))
@@ -202,6 +306,7 @@ pub(super) fn plan(
             let sequence = event.event.dependency_sequence()?;
             if sequence == event.sequence {
                 unseen_preludes.remove(&sequence);
+                admissions += usize::from(references.contains(&sequence));
             }
             references
                 .contains(&sequence)
@@ -210,7 +315,7 @@ pub(super) fn plan(
     });
     let plan = SequencePlan::compile_session(events)?;
     ensure!(
-        plan.dependency_count() == references.len() && unseen_preludes.is_empty(),
+        admissions == references.len() && unseen_preludes.is_empty(),
         "session dependency inventory is missing a Source event trace"
     );
     Ok(plan)
@@ -245,14 +350,10 @@ async fn control_result<P: ReplayProtocolSet>(
 ) -> Result<()> {
     let mut locked = state.lock().await;
     ensure!(locked.finalized_at.is_none(), "Replay is already finalized");
-    let RuntimeState {
-        native,
-        session_events,
-        ..
-    } = &mut *locked;
-    let session = session_events
-        .as_mut()
-        .context("session event Replay is not enabled")?;
+    ensure!(
+        locked.session_events.is_some(),
+        "session event Replay is not enabled"
+    );
     if request.command == "session_status" {
         return Ok(());
     }
@@ -260,6 +361,27 @@ async fn control_result<P: ReplayProtocolSet>(
         Some(traffic_value::Value::Number(traffic_value::Number::Unsigned(sequence))) => *sequence,
         _ => anyhow::bail!("session event control requires a sequence"),
     };
+    if request.command == "session_commit" && !locked.target_session_stopped {
+        locked = match super::timers::settle_cancellation(locked, state, sequence).await {
+            Ok(locked) => locked,
+            Err(error) => {
+                if let Some(session) = state.lock().await.session_events.as_mut() {
+                    session.fail(Some(sequence), None, &error.to_string());
+                }
+                return Ok(());
+            }
+        };
+    }
+    let RuntimeState {
+        native,
+        timers,
+        target_session_stopped,
+        session_events,
+        ..
+    } = &mut *locked;
+    let session = session_events
+        .as_mut()
+        .context("session event Replay is not enabled")?;
     if request.command == "session_fail" {
         let reason = request
             .parameters
@@ -277,25 +399,71 @@ async fn control_result<P: ReplayProtocolSet>(
         );
     }
     if request.command == "session_commit" {
-        let committed = if let Some(pairs) = request.parameters.get("identity_pairs") {
+        let deferred = match request.parameters.get("deferred_response") {
+            None => false,
+            Some(traffic_value::Value::Bool(deferred)) => *deferred,
+            _ => anyhow::bail!("deferred_response must be a boolean"),
+        };
+        let inferences = request
+            .parameters
+            .get("policy_inferences")
+            .map(
+                |trace| -> Result<traffic_contract::compare::InferenceTrace> {
+                    let trace: traffic_contract::compare::InferenceTrace =
+                        serde_json::from_value(serde_json::to_value(trace)?)?;
+                    ensure!(
+                        trace.is_bounded(),
+                        "response policy inference exceeds its bound"
+                    );
+                    Ok(trace)
+                },
+            )
+            .transpose()?;
+        let pairs = request.parameters.get("identity_pairs");
+        let mut stopping = false;
+        let committed = if pairs.is_some() || inferences.is_some() || deferred {
             // The driver already asserted the complete response and its formats.
-            let pairs: Vec<IdentityPair> = serde_json::from_value(serde_json::to_value(pairs)?)?;
-            ensure!(
-                pairs.len() <= crate::value_contract::response_constraints::MAX_PAIRS,
-                "response identity constraint bound exceeded"
-            );
+            let pairs: Vec<IdentityPair> = pairs
+                .map(|pairs| serde_json::from_value(serde_json::to_value(pairs)?))
+                .transpose()?
+                .unwrap_or_default();
+            crate::value_contract::response_constraints::validate_pair_count(&pairs)?;
             session.runtime.commit_driver_with(sequence, |event| {
                 ensure!(
-                    event.kind == EventKind::PrimaryResponseEnd,
-                    "response identities require a primary response end"
+                    event.kind == EventKind::PrimaryResponseEnd
+                        || (event.kind == EventKind::PrimaryResponseHeaders
+                            && deferred
+                            && pairs.is_empty()
+                            && inferences.is_none()),
+                    "response value observations require a response end or deferred headers"
                 );
-                native.commit_session_response_identities(&pairs)
+                if !pairs.is_empty() {
+                    native.commit_session_response_identities(&pairs)?;
+                }
+                Ok(())
             })
         } else {
-            session.runtime.commit_driver(sequence)
+            session.runtime.commit_driver_with(sequence, |event| {
+                stopping = event.kind == EventKind::SessionStop;
+                Ok(())
+            })
         };
-        if let Err(error) = committed {
-            session.fail(Some(sequence), None, &error.to_string());
+        match committed {
+            Ok(()) => {
+                if stopping {
+                    *target_session_stopped = true;
+                    timers.session_stopped();
+                    native.core.lifecycle.notify_waiters();
+                }
+                if deferred {
+                    session.first_deferred_response.get_or_insert(sequence);
+                }
+                if let Some(mut trace) = inferences {
+                    trace.scope(None, Some("primary_response"), Some(sequence));
+                    session.policy_inferences.merge(trace);
+                }
+            }
+            Err(error) => session.fail(Some(sequence), None, &error.to_string()),
         }
         return Ok(());
     }

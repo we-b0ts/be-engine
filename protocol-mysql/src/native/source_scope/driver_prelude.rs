@@ -1,15 +1,16 @@
 //! Prove the SQLAlchemy/PyMySQL prelude on each physical connection.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::DriverPrelude;
 use uuid::Uuid;
 
-use crate::{recorded::RecordedMysqlExchange, session_control, session_identity};
+use crate::{isolation, recorded::RecordedMysqlExchange, session_control, session_identity};
 
 use super::{ScopeRecord, missing_table_metadata_read, opens_implicit_read_transaction};
 
 const CONNECTION_COMMAND_COUNT: usize = 6;
+const MAX_POOLED_PREFIX: usize = 16;
 const STARTUP_COMMANDS: [&str; 12] = [
     "set names",
     "set time_zone",
@@ -25,33 +26,31 @@ const STARTUP_COMMANDS: [&str; 12] = [
     "rollback",
 ];
 
-type PrefixEntry<'a> = (u64, usize, &'a ScopeRecord);
+type WireEntry<'a> = (u64, usize, &'a ScopeRecord);
 
 pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, DriverPrelude> {
-    let mut prefixes = BTreeMap::<Uuid, Vec<PrefixEntry<'_>>>::new();
+    let mut connections = BTreeMap::<Uuid, Vec<WireEntry<'_>>>::new();
     for (&position, record) in records {
         let event = &record.exchange;
         let (Some(connection), Some(sequence)) = (event.connection_id, event.query_sequence) else {
             continue;
         };
-        if sequence <= STARTUP_COMMANDS.len() as u64 + 2 {
-            prefixes
-                .entry(connection)
-                .or_default()
-                .push((sequence, position, record));
-        }
+        connections
+            .entry(connection)
+            .or_default()
+            .push((sequence, position, record));
     }
     let mut excluded = BTreeMap::new();
-    for mut prefix in prefixes.into_values() {
-        prefix.sort_unstable_by_key(|(sequence, _, _)| *sequence);
-        let command_count = if valid(&prefix, STARTUP_COMMANDS.len()) {
+    for mut wire in connections.into_values() {
+        wire.sort_unstable_by_key(|(sequence, _, _)| *sequence);
+        let command_count = if valid(&wire, STARTUP_COMMANDS.len()) {
             STARTUP_COMMANDS.len()
-        } else if valid_pooled_connection(&prefix) {
-            CONNECTION_COMMAND_COUNT
+        } else if let Some(pooled) = pooled_command_count(&wire) {
+            pooled
         } else {
             continue;
         };
-        for &(_, position, record) in &prefix[..command_count] {
+        for &(_, position, record) in &wire[..command_count] {
             if record
                 .exchange
                 .capture
@@ -61,15 +60,50 @@ pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, D
                 excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
             }
         }
+        let mut tail = command_count;
         if command_count == STARTUP_COMMANDS.len()
-            && prefix.len() == command_count + 2
-            && let [.., (_, _, probe), (sequence, position, cleanup)] = prefix.as_slice()
+            && let Some([(_, _, probe), (sequence, position, cleanup)]) =
+                wire.get(command_count..command_count + 2)
             && *sequence == command_count as u64 + 2
             && idle_metadata_rollback(&probe.exchange, &cleanup.exchange)
         {
             excluded.insert(*position, DriverPrelude::MysqlIdleMetadataRollback);
+            if probe.complete && cleanup.complete {
+                tail += 2;
+            }
         }
+        prove_checkouts(
+            &wire[tail..],
+            &wire[tail - 1].2.exchange,
+            &BTreeSet::new(),
+            &mut excluded,
+        );
     }
+    excluded
+}
+
+pub(super) fn continue_after_metadata_rollback(
+    records: &BTreeMap<usize, ScopeRecord>,
+    anchor: usize,
+    retained_requests: &BTreeSet<u64>,
+) -> BTreeMap<usize, DriverPrelude> {
+    let mut excluded = BTreeMap::new();
+    let Some(rollback) = records.get(&anchor).filter(|record| {
+        record.complete
+            && record.exchange.query_sequence == Some(STARTUP_COMMANDS.len() as u64 + 2)
+            && matches_command(&record.exchange, 11, "rollback", None)
+    }) else {
+        return excluded;
+    };
+    let mut wire: Vec<_> = records
+        .range((
+            std::ops::Bound::Excluded(anchor),
+            std::ops::Bound::Unbounded,
+        ))
+        .filter_map(|(&position, record)| Some((record.exchange.query_sequence?, position, record)))
+        .collect();
+    wire.sort_unstable_by_key(|(sequence, _, _)| *sequence);
+    prove_checkouts(&wire, &rollback.exchange, retained_requests, &mut excluded);
     excluded
 }
 
@@ -83,22 +117,119 @@ fn idle_metadata_rollback(probe: &RecordedMysqlExchange, cleanup: &RecordedMysql
         && matches_command(cleanup, 11, "rollback", None)
 }
 
-fn valid_pooled_connection(prefix: &[PrefixEntry<'_>]) -> bool {
-    let Some(prefix) = prefix.get(..=CONNECTION_COMMAND_COUNT) else {
-        return false;
-    };
-    // Later connections can omit the dialect probes. A complete ordinary
-    // read that opens a transaction marks the end of their initialization.
-    let first_app = &prefix[CONNECTION_COMMAND_COUNT].2.exchange;
-    prefix.iter().all(|(_, _, record)| record.complete)
+fn pooled_command_count(wire: &[WireEntry<'_>]) -> Option<usize> {
+    if !valid(wire, CONNECTION_COMMAND_COUNT) {
+        return None;
+    }
+    let identity = session_identity::identity_from_exchange(&wire[0].2.exchange)?;
+    let epoch = wire[0].2.exchange.capture.as_ref()?.process_epoch;
+    let mut count = CONNECTION_COMMAND_COUNT;
+    while count < MAX_POOLED_PREFIX
+        && let Some([mode, commit]) = wire.get(count..count + 2)
+        && idle_checkout(mode, commit, &identity, epoch)
+    {
+        count += 2;
+    }
+    let prefix = wire.get(..=count)?;
+    let first_app = &prefix[count].2.exchange;
+    (prefix
+        .iter()
+        .zip(1..)
+        .all(|((sequence, _, record), expected)| *sequence == expected && record.complete)
+        && session_identity::identity_from_exchange(first_app).as_ref() == Some(&identity)
+        && first_app
+            .capture
+            .as_ref()
+            .is_some_and(|capture| capture.semantic_required && capture.process_epoch == epoch)
         && opens_implicit_read_transaction(first_app)
-        && valid(prefix, CONNECTION_COMMAND_COUNT)
         && first_app.sql.as_deref().is_some_and(|sql| {
             session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
-        })
+        }))
+    .then_some(count)
 }
 
-fn valid(prefix: &[PrefixEntry<'_>], command_count: usize) -> bool {
+fn idle_checkout(
+    mode: &WireEntry<'_>,
+    commit: &WireEntry<'_>,
+    identity: &session_identity::DependencyIdentity,
+    epoch: Uuid,
+) -> bool {
+    mode.0.checked_add(1) == Some(commit.0)
+        && mode.1 < commit.1
+        && [mode, commit].into_iter().all(|(_, _, record)| {
+            record.complete
+                && session_identity::identity_from_exchange(&record.exchange).as_ref()
+                    == Some(identity)
+                && record
+                    .exchange
+                    .capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.process_epoch == epoch)
+        })
+        && matches_command(&mode.2.exchange, 4, STARTUP_COMMANDS[4], Some(0))
+        && matches_command(&commit.2.exchange, 5, STARTUP_COMMANDS[5], Some(0))
+}
+
+fn prove_checkouts(
+    mut wire: &[WireEntry<'_>],
+    prior: &RecordedMysqlExchange,
+    retained_requests: &BTreeSet<u64>,
+    excluded: &mut BTreeMap<usize, DriverPrelude>,
+) {
+    let (Some(identity), Some(capture), Some(mut previous)) = (
+        session_identity::identity_from_exchange(prior),
+        prior.capture.as_ref(),
+        prior.query_sequence,
+    ) else {
+        return;
+    };
+    while let [first, rest @ ..] = wire {
+        let (sequence, _, record) = first;
+        let exchange = &record.exchange;
+        if previous.checked_add(1) != Some(*sequence)
+            || !record.complete
+            || session_identity::identity_from_exchange(exchange).as_ref() != Some(&identity)
+            || exchange
+                .capture
+                .as_ref()
+                .is_none_or(|event| event.process_epoch != capture.process_epoch)
+        {
+            break;
+        }
+        if let [second, after @ ..] = rest
+            && idle_checkout(first, second, &identity, capture.process_epoch)
+        {
+            let pair = [first.1, second.1];
+            if !pair
+                .iter()
+                .any(|&position| retained_requests.contains(&(position as u64)))
+            {
+                for position in pair {
+                    excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
+                }
+            }
+            previous = second.0;
+            wire = after;
+            continue;
+        }
+        if exchange.command != "COM_QUERY"
+            || exchange
+                .sql
+                .as_deref()
+                .is_none_or(isolation::changes_isolation)
+            || exchange
+                .server_status_before
+                .zip(exchange.response.server_status)
+                .is_none_or(|(before, after)| before & 2 != 0 || after & 2 != 0)
+        {
+            break;
+        }
+        previous = *sequence;
+        wire = rest;
+    }
+}
+
+fn valid(prefix: &[WireEntry<'_>], command_count: usize) -> bool {
     let Some(prefix) = prefix.get(..=command_count) else {
         return false;
     };

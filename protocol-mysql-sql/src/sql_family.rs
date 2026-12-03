@@ -98,7 +98,7 @@ pub fn select_table(tokens: &[Token]) -> Option<&str> {
     }
     let tail = |tokens: &[Token]| {
         tokens.first().is_none_or(|token| {
-            ["where", "order", "limit", "group", "having"]
+            ["where", "order", "limit", "group", "having", "for", "lock"]
                 .iter()
                 .any(|word| token.is(word))
         })

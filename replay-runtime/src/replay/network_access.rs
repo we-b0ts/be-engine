@@ -126,6 +126,9 @@ impl<P: ReplayProtocolSet> RuntimeState<P> {
     }
 
     pub(super) fn record_unrecorded_target(&mut self, target: TargetKey) {
+        if self.managed_acceptance_ended() {
+            return;
+        }
         if let Some(session) = &mut self.session_events {
             session.fail(
                 None,

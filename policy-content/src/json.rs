@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::joined_string;
 use super::model::{JsonJoinedStringCandidate, ResponseDifference, ResponseDifferenceKind};
 use super::time;
 use traffic_contract::compare::AnchorClocks;
@@ -112,62 +111,18 @@ impl Comparator<'_> {
                         ));
                     }
                 }
-                ResponseRuleKind::Unordered => match (expected, actual) {
-                    (Value::Array(expected), Value::Array(actual))
-                        if unordered_arrays_equal(self.policies, expected, actual) =>
-                    {
-                        report.applied_unordered_rule_ids.push(field.id.clone());
-                    }
-                    (Value::Array(_), Value::Array(_)) => {
+                ResponseRuleKind::Unordered | ResponseRuleKind::UnorderedJoinedString => {
+                    // These fields can survive in historical evidence. Active
+                    // policies reject them during admission.
+                    if expected != actual {
                         report.differences.push(difference(
                             pointer,
-                            ResponseDifferenceKind::UnorderedArrayContentMismatch,
+                            ResponseDifferenceKind::ValueMismatch,
                             Some(expected),
                             Some(actual),
                         ));
                     }
-                    _ => {
-                        report.differences.push(difference(
-                            pointer,
-                            ResponseDifferenceKind::UnorderedFieldNotArray,
-                            Some(expected),
-                            Some(actual),
-                        ));
-                    }
-                },
-                ResponseRuleKind::UnorderedJoinedString => match (expected, actual) {
-                    (Value::String(expected), Value::String(actual))
-                        if joined_string::equal(
-                            self.policies,
-                            expected,
-                            actual,
-                            field
-                                .separator
-                                .as_deref()
-                                .expect("joined-string response field has a separator"),
-                        ) =>
-                    {
-                        report
-                            .applied_unordered_joined_string_rule_ids
-                            .push(field.id.clone());
-                    }
-                    (Value::String(_), Value::String(_)) => {
-                        report.differences.push(difference(
-                            pointer,
-                            ResponseDifferenceKind::UnorderedJoinedStringContentMismatch,
-                            Some(expected),
-                            Some(actual),
-                        ));
-                    }
-                    _ => {
-                        report.differences.push(difference(
-                            pointer,
-                            ResponseDifferenceKind::UnorderedJoinedStringFieldNotString,
-                            Some(expected),
-                            Some(actual),
-                        ));
-                    }
-                },
+                }
                 _ => unreachable!("all response rule kinds are covered"),
             }
             return;
@@ -201,15 +156,6 @@ impl Comparator<'_> {
                 }
             }
             (Value::Array(expected), Value::Array(actual)) => {
-                if expected != actual && unordered_arrays_equal(self.policies, expected, actual) {
-                    report.differences.push(difference(
-                        pointer,
-                        ResponseDifferenceKind::ArrayOrderMismatch,
-                        Some(&Value::Array(expected.clone())),
-                        Some(&Value::Array(actual.clone())),
-                    ));
-                    return;
-                }
                 if expected.len() != actual.len() {
                     report.differences.push(difference(
                         pointer,
@@ -233,22 +179,6 @@ impl Comparator<'_> {
                 Some(expected),
                 Some(actual),
             )),
-            (Value::String(expected), Value::String(actual)) if expected != actual => {
-                report.unordered_joined_string_candidates.extend(
-                    joined_string::matching_discovery_separators(self.policies, expected, actual)
-                        .into_iter()
-                        .map(|separator| JsonJoinedStringCandidate {
-                            pointer: pointer.to_string(),
-                            separator,
-                        }),
-                );
-                report.differences.push(difference(
-                    pointer,
-                    ResponseDifferenceKind::ValueMismatch,
-                    Some(&Value::String(expected.clone())),
-                    Some(&Value::String(actual.clone())),
-                ));
-            }
             _ if expected != actual => report.differences.push(difference(
                 pointer,
                 ResponseDifferenceKind::ValueMismatch,
@@ -258,28 +188,6 @@ impl Comparator<'_> {
             _ => {}
         }
     }
-}
-
-fn unordered_arrays_equal(
-    policies: &traffic_policy::PolicyRegistry,
-    expected: &[Value],
-    actual: &[Value],
-) -> bool {
-    let compare = || -> anyhow::Result<bool> {
-        let policy = policies.prepare("unordered", &traffic_value::Value::Null)?;
-        Ok(policy
-            .evaluate(
-                &traffic_policy::ValuePair {
-                    source: &serde_json::from_value(Value::Array(expected.to_vec()))?,
-                    target: &serde_json::from_value(Value::Array(actual.to_vec()))?,
-                    source_path: "",
-                    target_path: "",
-                },
-                &mut (),
-            )?
-            .passed())
-    };
-    compare().unwrap_or(false)
 }
 
 fn difference(
