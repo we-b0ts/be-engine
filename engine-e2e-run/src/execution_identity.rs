@@ -25,15 +25,35 @@ pub fn repository_fingerprint(target_root: &Path) -> Result<String> {
     if let Some(fingerprint) = cache::repository(target_root) {
         return Ok(fingerprint);
     }
-    let mut hash = repository_files_hash(target_root, false)?;
-    hash_reviewed_request_policy(target_root, &mut hash)?;
-    if let Some(plan) = crate::event_session::primary_dispatch::read(target_root)? {
-        hash.update(b"session-primary-dispatch/v1");
-        hash.update(&plan);
-    }
-    let fingerprint = runtime_inputs_fingerprint(target_root, hash)?;
+    let plan = crate::event_session::primary_dispatch::read(target_root)?;
+    let fingerprint = repository_with_dispatch(target_root, plan.as_deref())?;
     cache::insert_repository(target_root.to_path_buf(), fingerprint.clone());
     Ok(fingerprint)
+}
+
+fn repository_with_dispatch(target_root: &Path, dispatch: Option<&[u8]>) -> Result<String> {
+    let mut hash = repository_files_hash(target_root, false)?;
+    hash_reviewed_request_policy(target_root, &mut hash)?;
+    if let Some(plan) = dispatch {
+        hash.update(b"session-primary-dispatch/v1");
+        hash.update(plan);
+    }
+    runtime_inputs_fingerprint(target_root, hash)
+}
+
+pub fn only_session_dispatch_changed(
+    target_root: &Path,
+    report: &Path,
+    previous_inputs: &str,
+) -> Result<bool> {
+    use crate::event_session::primary_dispatch;
+    let Some(previous) = primary_dispatch::read_frozen(report)? else {
+        return Ok(false);
+    };
+    let previous = (!previous.is_empty()).then_some(previous.as_slice());
+    let current = primary_dispatch::read(target_root)?;
+    Ok(current.as_deref() != previous
+        && repository_with_dispatch(target_root, previous)? == previous_inputs)
 }
 
 /// Managed Session timer anchors are local to one sealed recording.

@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 const PATH: &str = ".traffic-e2e/local/session-dispatch.json";
+const FROZEN: &str = "replay-primary-dispatch.json";
 const LIMIT: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -25,8 +26,15 @@ struct Checkpoint {
 pub(super) struct PrimaryDispatch(BTreeMap<u64, u64>);
 
 pub(crate) fn read(root: &Path) -> Result<Option<Vec<u8>>> {
-    let path = root.join(PATH);
-    let file = match File::open(&path) {
+    read_file(&root.join(PATH))
+}
+
+pub(crate) fn read_frozen(report: &Path) -> Result<Option<Vec<u8>>> {
+    read_file(&report.with_file_name(FROZEN))
+}
+
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
@@ -41,12 +49,22 @@ pub(crate) fn read(root: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 impl PrimaryDispatch {
-    pub(super) fn load(root: &Path, recording_id: &str) -> Result<Self> {
-        let Some(bytes) = read(root)? else {
+    pub(super) fn freeze(root: &Path, recording_id: &str, report: &Path) -> Result<Self> {
+        let bytes = read(root)?;
+        let plan = Self::parse(bytes.as_deref(), recording_id)?;
+        std::fs::write(
+            report.with_file_name(FROZEN),
+            bytes.as_deref().unwrap_or_default(),
+        )?;
+        Ok(plan)
+    }
+
+    fn parse(bytes: Option<&[u8]>, recording_id: &str) -> Result<Self> {
+        let Some(bytes) = bytes else {
             return Ok(Self(BTreeMap::new()));
         };
         let mut plan: FilePlan =
-            serde_json::from_slice(&bytes).context("parse recording primary dispatch plan")?;
+            serde_json::from_slice(bytes).context("parse recording primary dispatch plan")?;
         ensure!(
             plan.version == 1,
             "unsupported primary dispatch plan version"
@@ -94,12 +112,13 @@ mod tests {
             &path,
             br#"{"version":1,"recordings":{"one":[{"primary":4,"before_request":7}]}}"#,
         )?;
-        let mut plan = PrimaryDispatch::load(root.path(), "one")?;
+        let report = root.path().join("report.json");
+        let mut plan = PrimaryDispatch::freeze(root.path(), "one", &report)?;
         assert_eq!(plan.take(3), None);
         assert_eq!(plan.take(4), Some(7));
         assert_eq!(plan.take(4), None);
         plan.require_reached()?;
-        PrimaryDispatch::load(root.path(), "other")?.require_reached()?;
+        PrimaryDispatch::freeze(root.path(), "other", &report)?.require_reached()?;
         Ok(())
     }
 }

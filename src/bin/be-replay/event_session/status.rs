@@ -22,6 +22,7 @@ use crate::handoff::AssignmentDetail;
 
 mod coordinator_view;
 mod diagnostic_retry;
+mod recording_retry;
 pub(super) use coordinator_view::{
     coordinator_snapshot, publish_action, show, task_detail, watch_timeout,
 };
@@ -123,17 +124,10 @@ pub(super) fn attempt_action(
     } else {
         None
     };
-    let timer_retry = if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
+    let recording_retry = if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
         && !matches!(window_retry, Some((_, None)))
-        && round.workflow.reported_frontier_gap(failed, seq)
-        && round
-            .workflow
-            .frontier_retry_covers_batch(failed, Some(seq))
-        && let Some(commit) = failed.target_commit.as_deref()
-        && timer_plan_changed(repo, round, failed)?
-        && execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
     {
-        Some(seq)
+        recording_retry::action(repo, round, failed, seq)?
     } else {
         None
     };
@@ -155,7 +149,7 @@ pub(super) fn attempt_action(
         );
     if let Some(attempt) = attempt
         && !review_after_retry
-        && timer_retry.is_none()
+        && recording_retry.is_none()
     {
         let seq = mismatch;
         if state == Passed || matches!(state, Running | Failed) && seq.is_some() {
@@ -271,12 +265,8 @@ pub(super) fn attempt_action(
                         );
                     }
                     action
-                } else if let Some(seq) = timer_retry {
-                    json!({
-                        "kind":"advance_required", "command":["run"],
-                        "summary":"Verify the reported gap with the changed recording timer plan.",
-                        "details":{"reason":"timer_plan_changed","seq":seq,"target_commit":repo.head}
-                    })
+                } else if let Some(action) = recording_retry {
+                    action
                 } else if let Some(owner) = round.workflow.failure_owner(seq) {
                     if let Some(ready) = round.workflow.ready_integration(Some(last)) {
                         let task =

@@ -64,6 +64,7 @@ impl Workflow {
                     | "timer_plan_changed"
                     | "reviewed_request_policy_changed"
                     | "diagnostic_prefix_verified"
+                    | "primary_dispatch_plan_changed"
             )
         ) && self.groups.needs_api_dispatch()
         {

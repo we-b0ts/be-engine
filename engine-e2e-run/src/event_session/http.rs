@@ -46,7 +46,7 @@ impl<'a> Http<'a> {
         config: &'a ResolvedProjectConfig,
         source: &'a Path,
         target_root: &Path,
-        recording_id: &str,
+        primary_dispatch: PrimaryDispatch,
     ) -> Result<Self> {
         Ok(Self {
             config,
@@ -54,7 +54,7 @@ impl<'a> Http<'a> {
             rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
             assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
             exchanges: HashMap::new(),
-            primary_dispatch: PrimaryDispatch::load(target_root, recording_id)?,
+            primary_dispatch,
             ready_probe_seen: false,
         })
     }

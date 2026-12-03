@@ -2,6 +2,36 @@ use super::*;
 use std::fs;
 
 #[test]
+fn replay_verifies_a_gap_after_same_commit_execution_inputs_change() -> Result<()> {
+    let mut failed = failed_attempt(1, BASE);
+    failed.engine_revision = Some("engine".into());
+    failed.target_inputs = Some("dispatch-before".into());
+    let mut workflow = workflow_at_failure(&failed, 9);
+    workflow.set_owner(owner(9, "startup", "startup"), BASE)?;
+    workflow.reserve_worktrees(|| Ok(0))?;
+    let lease = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", lease);
+    workflow.groups.accept_gap(Gap {
+        group: "startup".into(),
+        assignment_id: lease,
+        sequences: [9].into(),
+        evidence: "Two primary requests require an explicit dispatch boundary.".into(),
+        engine_revision: failed.engine_revision.clone(),
+        attempt: Some((&failed).into()),
+    })?;
+    let mut retry = failed.clone();
+    retry.attempt_id = Uuid::from_u128(2).simple().to_string();
+    retry.events.last_sequence = Some(10);
+    workflow.check_replayed_failures(&retry, 11)?;
+    assert!(workflow.groups.gap_for_sequence(9).is_some());
+    retry.attempt_id = Uuid::from_u128(3).simple().to_string();
+    retry.target_inputs = Some("dispatch-after".into());
+    workflow.check_replayed_failures(&retry, 11)?;
+    assert!(workflow.groups.gap_for_sequence(9).is_none());
+    Ok(())
+}
+
+#[test]
 fn diagnostic_crossing_admits_one_bound_formal_retry() -> Result<()> {
     let mut first = failed_attempt(1, BASE);
     first.target_image_id = Some("fixture-image".into());

@@ -403,11 +403,16 @@ async fn drive(
 ) -> Result<()> {
     result.phase = E2eEventSessionPhase::StartingTarget;
     state::publish_progress(result)?;
+    let primary_dispatch = primary_dispatch::PrimaryDispatch::freeze(
+        &layout.target_root,
+        tape.run_id(),
+        &result.report,
+    )?;
     let mut http = Http::new(
         config,
         &layout.case_source,
         &layout.target_root,
-        tape.run_id(),
+        primary_dispatch,
     )?;
     let execution = run_events(config, control, target, &mut http, tape, live);
     tokio::pin!(execution);

@@ -23,6 +23,10 @@ pub(crate) struct GapAttempt {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timer_plan_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_inputs: Option<String>,
 }
 
 impl From<&E2eEventSessionResult> for GapAttempt {
@@ -30,6 +34,8 @@ impl From<&E2eEventSessionResult> for GapAttempt {
         Self {
             id: attempt.attempt_id.clone(),
             timer_plan_fingerprint: attempt.timer_plan_fingerprint.clone(),
+            target_commit: attempt.target_commit.clone(),
+            target_inputs: attempt.target_inputs.clone(),
         }
     }
 }
@@ -46,7 +52,14 @@ impl Gap {
         updated_engine
             || self.attempt.as_ref().is_some_and(|reported| {
                 reported.id != retry.attempt_id
-                    && reported.timer_plan_fingerprint != retry.timer_plan_fingerprint
+                    && (reported.timer_plan_fingerprint != retry.timer_plan_fingerprint
+                        || reported.target_commit.is_some()
+                            && reported.target_commit == retry.target_commit
+                            && reported
+                                .target_inputs
+                                .as_ref()
+                                .zip(retry.target_inputs.as_ref())
+                                .is_some_and(|(before, after)| before != after))
             })
     }
 }
