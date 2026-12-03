@@ -64,7 +64,9 @@ For an outbound HTTP stream cancelled by Source during the run, Recorder retains
 the headers and chunks with successful flush receipts. A downstream reset, or
 a downstream write-half EOF corroborated by a failed write, supplies the
 cancellation boundary. Replay delivers that prefix and observes the Target
-client close before advancing.
+client close before advancing. If the upstream has already reached HTTP EOF,
+the downstream HTTP writer still has to flush the response end. A proven
+client cancellation before that flush retains only the delivered prefix.
 Dependency outputs can wait for their recorded position while other events
 advance. The Session uses `project.replay.case_no_progress_timeout_ms` for
 stalls in the global sequence.

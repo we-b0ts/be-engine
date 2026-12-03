@@ -8,6 +8,7 @@ use std::sync::{
 use std::task::{Context, Poll};
 use std::time::Instant;
 
+use crate::stream_capture::{StreamEndObserver, StreamEndWriter};
 use traffic_model::TerminationSide;
 use traffic_model::{DependencyTermination, TerminationKind, TerminationScope};
 pub use traffic_protocol::transport::ObservedTermination;
@@ -25,6 +26,7 @@ pub struct ClientTermination {
     observation: ConnectionTermination,
     control: Option<ConnectionControl>,
     delivery: DeliveryProgress,
+    pub(crate) stream_ends: StreamEndObserver,
     server_write_half_closed: Arc<AtomicBool>,
     input_after_server_end: Arc<AtomicBool>,
     watch_raw_input: Arc<AtomicBool>,
@@ -38,6 +40,7 @@ impl Default for ClientTermination {
             observation: ConnectionTermination::default(),
             control: None,
             delivery: DeliveryProgress::default(),
+            stream_ends: StreamEndObserver::default(),
             server_write_half_closed: Arc::new(AtomicBool::new(false)),
             input_after_server_end: Arc::new(AtomicBool::new(false)),
             watch_raw_input: Arc::new(AtomicBool::new(false)),
@@ -245,6 +248,7 @@ impl ClientTermination {
 }
 
 pub struct ObservedClientIo<T> {
+    stream_ends: Option<Arc<StreamEndWriter>>,
     inner: T,
     termination: ClientTermination,
     layer: IoLayer,
@@ -253,6 +257,7 @@ pub struct ObservedClientIo<T> {
 impl<T> ObservedClientIo<T> {
     pub fn new(inner: T, termination: ClientTermination) -> Self {
         Self {
+            stream_ends: Some(termination.stream_ends.writer()),
             inner,
             termination,
             layer: IoLayer::Http,
@@ -266,6 +271,7 @@ impl<T> ObservedClientIo<T> {
             inner,
             termination,
             layer: IoLayer::Transport,
+            stream_ends: None,
         }
     }
 }
@@ -330,8 +336,11 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for ObservedClientIo<T> {
             self.termination
                 .observe_io_error(self.layer, IoOperation::Flush, error);
         }
-        if matches!(result, Poll::Ready(Ok(()))) && self.layer == IoLayer::Http {
+        if matches!(result, Poll::Ready(Ok(())))
+            && let Some(ends) = &self.stream_ends
+        {
             self.termination.delivery.flushed();
+            ends.flushed();
         }
         result
     }
