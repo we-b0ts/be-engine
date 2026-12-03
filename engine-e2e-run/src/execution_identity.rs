@@ -27,6 +27,10 @@ pub fn repository_fingerprint(target_root: &Path) -> Result<String> {
     }
     let mut hash = repository_files_hash(target_root, false)?;
     hash_reviewed_request_policy(target_root, &mut hash)?;
+    if let Some(plan) = crate::event_session::primary_dispatch::read(target_root)? {
+        hash.update(b"session-primary-dispatch/v1");
+        hash.update(&plan);
+    }
     let fingerprint = runtime_inputs_fingerprint(target_root, hash)?;
     cache::insert_repository(target_root.to_path_buf(), fingerprint.clone());
     Ok(fingerprint)

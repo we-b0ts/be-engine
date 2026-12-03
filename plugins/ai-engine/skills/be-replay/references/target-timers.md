@@ -64,3 +64,11 @@ recording's local plan and deliver a `timer_plan_fix` receipt to the
 coordinator. Provide the assignment, failed attempt, timer finding and your
 checks against the Source boundaries. Replay binds the receipt to the effective
 plan and verifies it on a fresh attempt. [Receipt fields](session-regression.md#recording-timer-plan-fix)
+
+When two primary requests contend for an indistinguishable authentication
+lookup, a checkpoint inside the handler runs after authentication. A recording's
+`.traffic-e2e/local/session-dispatch.json` can hold the later primary before its
+own verified Source authentication dependency. For example, use
+`{"version":1,"recordings":{"RECORDING_ID":[{"primary":61437,"before_request":63866}]}}`.
+Use the actual primary request and first required dependency sequences from
+the recording.

@@ -4,6 +4,7 @@ mod api_progress;
 mod control;
 mod deferred_findings;
 mod http;
+pub(crate) mod primary_dispatch;
 mod state;
 mod target;
 
@@ -402,7 +403,12 @@ async fn drive(
 ) -> Result<()> {
     result.phase = E2eEventSessionPhase::StartingTarget;
     state::publish_progress(result)?;
-    let mut http = Http::new(config, &layout.case_source, &layout.target_root)?;
+    let mut http = Http::new(
+        config,
+        &layout.case_source,
+        &layout.target_root,
+        tape.run_id(),
+    )?;
     let execution = run_events(config, control, target, &mut http, tape, live);
     tokio::pin!(execution);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -504,6 +510,7 @@ async fn run_events(
         }
     }
     reader.await.context(SourceEventRead)?;
+    http.require_dispatch_checkpoints_reached()?;
     ensure!(
         http.is_empty(),
         "event Replay ended with unclosed primary HTTP exchanges"
@@ -609,7 +616,7 @@ async fn apply(
                 .identify(&request)?;
             let prepared = http.prepare(&request, Some(sequence))?;
             control.commit(sequence).await?;
-            http.start(exchange, request, prepared)?;
+            http.start(exchange, request, prepared, sequence, control)?;
             live.lock()
                 .expect("Replay driver progress")
                 .apis

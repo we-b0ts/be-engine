@@ -392,7 +392,12 @@ async fn control_result<P: ReplayProtocolSet>(
         session.fail(Some(sequence), None, reason);
         return Ok(());
     }
-    if !session.runtime.is_streaming() {
+    let before_dependency = match request.parameters.get("before_dependency_request") {
+        None => false,
+        Some(traffic_value::Value::Bool(true)) if request.command == "session_wait" => true,
+        _ => anyhow::bail!("before_dependency_request requires a session wait"),
+    };
+    if !before_dependency && !session.runtime.is_streaming() {
         ensure!(
             session.runtime.driver_event(sequence).is_some(),
             "Source sequence {sequence} is not a driver event"
@@ -481,8 +486,17 @@ async fn control_result<P: ReplayProtocolSet>(
         if progress
             .expected
             .is_some_and(|event| event.sequence == sequence)
-            && !runtime.event_is_gated(sequence)
+            && (before_dependency || !runtime.event_is_gated(sequence))
         {
+            if before_dependency {
+                ensure!(
+                    progress
+                        .expected
+                        .is_some_and(|event| event.kind == EventKind::Request),
+                    "Source sequence {sequence} is not a dependency request boundary"
+                );
+                return Ok(());
+            }
             ensure!(
                 progress
                     .expected
