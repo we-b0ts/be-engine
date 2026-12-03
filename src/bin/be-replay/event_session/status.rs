@@ -44,7 +44,7 @@ pub(super) fn attempt_action(
     if matches!(state, Failed | Passed)
         && let Some(attempt) = attempt
         && let Some(review) = &round.workflow.timer_review
-        && round.workflow.timer_retry_covers_batch(mismatch)
+        && round.workflow.timer_retry_covers_batch(attempt, mismatch)
         && review.accepted_corrections(&repo.root, &round.recording_id, attempt)?
     {
         let output = if let Some(candidate) = round.workflow.candidate_commit(attempt)
@@ -83,7 +83,7 @@ pub(super) fn attempt_action(
     let timer_retry = if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
         && !matches!(window_retry, Some((_, None)))
         && round.workflow.reported_frontier_gap(failed, seq)
-        && round.workflow.timer_retry_covers_batch(Some(seq))
+        && round.workflow.timer_retry_covers_batch(failed, Some(seq))
         && let Some(commit) = failed.target_commit.as_deref()
         && timer_plan_changed(repo, round, failed)?
         && execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?

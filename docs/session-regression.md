@@ -230,7 +230,9 @@ stateDiagram-v2
 
 A round grants one retry for each eligible committed engine revision. Finish
 the window and representative API Cases before retrying. Evidence-backed
-gaps from an earlier engine can be carried into the retry for verification. The action gives its
+gaps from an earlier engine can be carried into the retry for verification.
+If Replay stops before those sequences, the next candidate can carry those
+gaps forward for verification after the earlier failure is repaired. The action gives its
 `target_commit` and the gap count in `pending_engine_gaps`. For other engine
 retries, the Target code must match the failed attempt. Configuration-only
 commits are eligible. Follow the current `status` action for dispatch and

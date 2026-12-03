@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Candidate, Workflow, attempt_uuid};
+use traffic_e2e::{E2eEventSessionResult, build_info::ENGINE_FINGERPRINT};
+
+use super::{Candidate, Window, Workflow, attempt_uuid};
 
 // Stored confirmations omit obsolete receipt fields when saved again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,18 +248,27 @@ impl Workflow {
             .is_some_and(|pending| pending.is_empty())
     }
 
-    pub fn timer_retry_covers_batch(&self, frontier: Option<u64>) -> bool {
+    pub fn timer_retry_covers_batch(
+        &self,
+        attempt: &E2eEventSessionResult,
+        frontier: Option<u64>,
+    ) -> bool {
         !self.policy_checks_pending()
             && !self.window_changes_ready()
             && self
-                .pending_confirmation()
-                .is_none_or(|pending| pending.iter().all(|&seq| Some(seq) == frontier))
+                .window
+                .as_ref()
+                .zip(self.pending_confirmation())
+                .is_none_or(|(window, pending)| {
+                    pending.iter().all(|&seq| {
+                        frontier.is_some_and(|frontier| {
+                            seq == frontier || self.defer_gap(window, attempt, frontier, seq)
+                        })
+                    })
+                })
     }
 
-    pub(super) fn window_ready_for_candidate(
-        &self,
-        attempt: &traffic_e2e::E2eEventSessionResult,
-    ) -> bool {
+    pub(super) fn window_ready_for_candidate(&self, attempt: &E2eEventSessionResult) -> bool {
         let Some((window, pending)) = self.window.as_ref().zip(self.pending_confirmation()) else {
             return false;
         };
@@ -268,16 +279,28 @@ impl Workflow {
             return false;
         };
         attempt_uuid(attempt).ok() == Some(failure.attempt_id)
-            && attempt.engine_revision.as_deref().is_some_and(|previous| {
-                previous != traffic_e2e::build_info::ENGINE_FINGERPRINT
-                    && pending.iter().all(|&seq| {
-                        seq != failure.seq
-                            && !window.is_unowned(seq)
-                            && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
-                                gap.engine_revision.as_deref().unwrap_or(previous)
-                                    != traffic_e2e::build_info::ENGINE_FINGERPRINT
-                            })
-                    })
+            && pending
+                .iter()
+                .all(|&seq| self.defer_gap(window, attempt, failure.seq, seq))
+    }
+
+    fn defer_gap(
+        &self,
+        window: &Window,
+        attempt: &E2eEventSessionResult,
+        frontier: u64,
+        seq: u64,
+    ) -> bool {
+        let attempted = attempt.engine_revision.as_deref();
+        // A retry that stops early leaves later gaps untested on the installed engine.
+        seq != frontier
+            && !window.is_unowned(seq)
+            && (seq > frontier || attempted.is_some_and(|revision| revision != ENGINE_FINGERPRINT))
+            && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
+                gap.engine_revision
+                    .as_deref()
+                    .or(attempted)
+                    .is_some_and(|revision| revision != ENGINE_FINGERPRINT)
             })
     }
 

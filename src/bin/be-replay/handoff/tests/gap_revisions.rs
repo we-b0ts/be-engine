@@ -1,6 +1,85 @@
 use super::*;
 
 #[test]
+fn an_early_failure_on_the_installed_engine_can_carry_a_later_old_gap() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let root = target.path();
+    git(root, &["init", "-qb", "target"]);
+    let base = commit(root, "initial candidate");
+    let mut first = failed_attempt(1, &base);
+    first.engine_revision = Some("old-engine".into());
+    let mut workflow = workflow_at_failure(&first, 9);
+    workflow.set_owner(owner(9, "startup", "startup"), &base)?;
+    workflow
+        .groups
+        .reopen("startup", item("startup", &[15]), &base);
+    let coverage = workflow.window.as_mut().unwrap().coverage.as_mut().unwrap();
+    coverage.reopen(15);
+    coverage.mark_applied([9]);
+    workflow.reserve_worktrees(|| Ok(0))?;
+    let assignment = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", assignment);
+    let gap = Receipt::EngineGap {
+        group: "startup".into(),
+        assignment_id: assignment,
+        sequences: [15].into(),
+        evidence: "The earlier engine could not execute the later request.".into(),
+    };
+    workflow.report(root, &base, Some(&first), Some(9), None, gap)?;
+
+    let mut failed = failed_attempt(2, &base);
+    failed.engine_revision = Some(traffic_e2e::build_info::ENGINE_FINGERPRINT.into());
+    failed.events.last_sequence = Some(10);
+    workflow.reuse_window(&base, attempt_uuid(&failed)?, 11, None)?;
+    workflow.set_owner(owner(11, "startup", "startup"), &base)?;
+    assert!(!workflow.window_ready_for_candidate(&failed));
+    assert!(workflow.timer_retry_covers_batch(&failed, Some(11)));
+
+    let repaired = commit(root, "repair event 11");
+    workflow.report(
+        root,
+        &base,
+        Some(&failed),
+        Some(11),
+        None,
+        fix("startup", assignment, &repaired, &[11]),
+    )?;
+    assert_eq!(workflow.ready_integration(Some(&failed)), Some(1));
+    assert_eq!(
+        workflow.pending_confirmation().unwrap().into_owned(),
+        [15].into()
+    );
+
+    // An ordinary future confirmation still blocks integration.
+    workflow
+        .window
+        .as_mut()
+        .unwrap()
+        .coverage
+        .as_mut()
+        .unwrap()
+        .reopen(16);
+    assert!(workflow.ready_integration(Some(&failed)).is_none());
+    workflow
+        .window
+        .as_mut()
+        .unwrap()
+        .coverage
+        .as_mut()
+        .unwrap()
+        .mark_applied([16]);
+    assert_eq!(workflow.ready_integration(Some(&failed)), Some(1));
+
+    let mut replayed = failed_attempt(3, &repaired);
+    replayed.engine_revision.clone_from(&failed.engine_revision);
+    replayed.events.last_sequence = Some(16);
+    workflow.check_replayed_failures(&replayed, 17)?;
+    assert!(workflow.groups.gap_for_sequence(15).is_none());
+    assert!(workflow.window_ready());
+    Ok(())
+}
+
+#[test]
 fn a_late_frontier_receipt_uses_the_attempt_engine_for_retry() -> Result<()> {
     let mut attempt = failed_attempt(1, BASE);
     attempt.engine_revision = Some("failed-engine".into());
