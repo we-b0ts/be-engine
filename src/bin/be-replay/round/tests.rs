@@ -160,7 +160,8 @@ fn round_inspection_only_decodes_the_selected_workflow() {
     let bytes = serde_json::to_vec(&snapshot).unwrap();
     fs::write(&path, &bytes).unwrap();
 
-    let (current, needs_switch) = repo.inspect_round(None).unwrap();
+    let mut cache = RoundInspectionCache::default();
+    let (current, needs_switch) = repo.inspect_round(None, &mut cache).unwrap();
     assert!(!needs_switch);
     assert_eq!(current.unwrap().recording_id, active);
     let location = repo
@@ -169,6 +170,58 @@ fn round_inspection_only_decodes_the_selected_workflow() {
         .unwrap();
     assert_eq!(location.recording_id, archived);
     assert_eq!(location.run_key, "archived-run");
-    assert!(repo.inspect_round(Some(archived)).is_err());
+    assert!(repo.inspect_round(Some(archived), &mut cache).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let mut repo = self::target(target.path());
+    let branch = "codex/replay";
+    git(&repo.root, &["switch", "-qc", branch]);
+    repo.branch = Some(branch.into());
+    let lock = repo.lock()?;
+    let path = repo.round_path(branch);
+    let scope = "20261125131020/run";
+    let mut snapshot = serde_json::json!({
+        "branch": branch,
+        "pr_base": repo.pr_base,
+        "base_commit": repo.head,
+        "recording_id": "20261125131020",
+        "recording_identity": "fixture",
+        "run_key": "run",
+        "workflow": {},
+        "api_backlog": ApiBacklog::default()
+    });
+    persist(&path, &snapshot)?;
+    let mut cache = RoundInspectionCache::default();
+    let (round, _) = repo.inspect_round(None, &mut cache)?;
+    let round = round.unwrap();
+    let original_cursor = round.workflow.coordinator.cursor(scope);
+    cache.retain(round);
+
+    let mut updated = repo.read_round()?.unwrap();
+    updated.workflow.coordinator.publish(
+        scope,
+        &serde_json::json!({"kind":"submit_delivery"}),
+        &serde_json::Value::Null,
+        &repo.head,
+    )?;
+    let updated_cursor = updated.workflow.coordinator.cursor(scope);
+    assert_ne!(original_cursor, updated_cursor);
+    repo.publish_actions(&lock, &updated)?;
+
+    let (read, _) = repo.inspect_round(None, &mut cache)?;
+    let read = read.unwrap();
+    assert_eq!(read.workflow.coordinator.cursor(scope), updated_cursor);
+    cache.retain(read);
+
+    snapshot["base_commit"] = serde_json::json!("replacement");
+    persist(&path, &snapshot)?;
+    let (read, _) = repo.inspect_round(None, &mut cache)?;
+    let read = read.unwrap();
+    assert_eq!(read.base_commit, "replacement");
+    assert_eq!(read.workflow.coordinator.cursor(scope), original_cursor);
+    Ok(())
 }

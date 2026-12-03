@@ -29,7 +29,7 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::handoff::{ApiBacklog, Workflow};
-pub(super) use inspection::RoundLocation;
+pub(super) use inspection::{RoundInspectionCache, RoundLocation};
 
 #[derive(Debug)]
 pub(super) struct Repository {

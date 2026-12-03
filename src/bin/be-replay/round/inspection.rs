@@ -14,6 +14,29 @@ pub(crate) struct RoundLocation {
     pub run_key: String,
 }
 
+/// Reuse the parsed active round across one watch. Both files are checked under
+/// the round lock on each tick. A change in either makes the next read reload.
+#[derive(Default)]
+pub(crate) struct RoundInspectionCache {
+    input: Option<InspectionInput>,
+    round: Option<Round>,
+}
+
+#[derive(Eq, PartialEq)]
+struct InspectionInput {
+    path: PathBuf,
+    snapshot: action_checkpoint::SnapshotStamp,
+    actions: Option<action_checkpoint::SnapshotStamp>,
+}
+
+impl RoundInspectionCache {
+    pub(crate) fn retain(&mut self, round: Round) {
+        if self.input.is_some() {
+            self.round = Some(round);
+        }
+    }
+}
+
 impl<A> StoredRoundView<'_, A> {
     fn location(
         &self,
@@ -67,8 +90,27 @@ impl Repository {
         Ok(read_round_bytes(&path)?.map(|(bytes, stamp)| (path, bytes, stamp)))
     }
 
-    pub fn inspect_round(&self, id: Option<&str>) -> Result<(Option<Round>, bool)> {
-        let Some((path, bytes, stamp)) = self.round_inspection()? else {
+    pub fn inspect_round(
+        &self,
+        id: Option<&str>,
+        cache: &mut RoundInspectionCache,
+    ) -> Result<(Option<Round>, bool)> {
+        let Some(path) = self.round_snapshot_path() else {
+            *cache = RoundInspectionCache::default();
+            return Ok((None, false));
+        };
+        let actions = action_checkpoint::SnapshotStamp::read(&action_checkpoint::path_for(&path))?;
+        if let (Some(cached), Some(round)) = (&cache.input, cache.round.take())
+            && cached.path == path
+            && cached.actions == actions
+            && self.matches_branch(&round.branch, &round.pr_base)
+            && id.is_none_or(|id| id == round.recording_id)
+            && action_checkpoint::SnapshotStamp::read(&path)?.as_ref() == Some(&cached.snapshot)
+        {
+            return Ok((Some(round), false));
+        }
+        cache.input = None;
+        let Some((bytes, stamp)) = read_round_bytes(&path)? else {
             return Ok((None, false));
         };
         let view: StoredRoundView<'_, ApiBacklog> = parse_round(&bytes, &path)?;
@@ -80,16 +122,22 @@ impl Repository {
             let raw = view.inactive[&location.recording_id];
             return Ok((Some(parse_round(raw.get().as_bytes(), &path)?), true));
         }
-        if view.api_backlog.is_none() {
+        let mut round = if view.api_backlog.is_none() {
             // Older snapshots reconstruct the shared backlog from all rounds.
-            let mut rounds: BranchRounds = parse_round(&bytes, &path)?;
-            action_checkpoint::load(&path, &stamp, &mut rounds.active)?;
-            return Ok((Some(rounds.into_active()), false));
-        }
-        let workflow = parse_round(view.workflow.get().as_bytes(), &path)?;
-        let (mut round, _, backlog) = view.into_parts(|_| workflow);
-        round.api_backlog = backlog.expect("stored backlog is present");
+            let rounds: BranchRounds = parse_round(&bytes, &path)?;
+            rounds.into_active()
+        } else {
+            let workflow = parse_round(view.workflow.get().as_bytes(), &path)?;
+            let (mut round, _, backlog) = view.into_parts(|_| workflow);
+            round.api_backlog = backlog.expect("stored backlog is present");
+            round
+        };
         action_checkpoint::load(&path, &stamp, &mut round)?;
+        cache.input = Some(InspectionInput {
+            path,
+            snapshot: stamp,
+            actions,
+        });
         Ok((Some(round), false))
     }
 

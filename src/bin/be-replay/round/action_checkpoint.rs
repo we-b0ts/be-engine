@@ -13,6 +13,16 @@ pub(super) struct SnapshotStamp {
     length: u64,
 }
 
+impl SnapshotStamp {
+    pub(super) fn read(path: &Path) -> Result<Option<Self>> {
+        match fs::metadata(path) {
+            Ok(metadata) => Ok(Some(Self::from(&metadata))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
+        }
+    }
+}
+
 impl From<&fs::Metadata> for SnapshotStamp {
     fn from(metadata: &fs::Metadata) -> Self {
         Self {
@@ -31,7 +41,7 @@ struct ActionCheckpoint<C> {
     coordinator: C,
 }
 
-fn path_for(round_path: &Path) -> PathBuf {
+pub(super) fn path_for(round_path: &Path) -> PathBuf {
     round_path.with_extension("actions")
 }
 

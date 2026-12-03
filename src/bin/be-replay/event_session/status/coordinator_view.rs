@@ -13,7 +13,7 @@ use crate::event_session::workflow::{
 use crate::{
     handoff::AssignmentDetail,
     print_json,
-    round::{Repository, Round, RoundLock},
+    round::{Repository, Round, RoundInspectionCache, RoundLock},
 };
 
 pub(crate) fn watch_timeout(value: &str) -> Result<Duration, String> {
@@ -37,6 +37,7 @@ pub(crate) async fn show(
     wait: Duration,
 ) -> Result<()> {
     let start = tokio::time::Instant::now();
+    let mut cache = RoundInspectionCache::default();
     loop {
         let mut view = match Repository::load(root) {
             Ok(repo) if key.is_some() || attempt.is_some() => {
@@ -50,7 +51,7 @@ pub(crate) async fn show(
                     pretty,
                 );
             }
-            Ok(repo) => coordinator_snapshot(
+            Ok(repo) => coordinator_snapshot_in_watch(
                 &repo,
                 id,
                 if full {
@@ -58,6 +59,7 @@ pub(crate) async fn show(
                 } else {
                     AssignmentDetail::Summary
                 },
+                &mut cache,
             )?,
             Err(error) => {
                 let Some(action) = configuration_action(root)? else {
@@ -91,12 +93,21 @@ pub(crate) fn coordinator_snapshot(
     id: Option<&str>,
     detail: AssignmentDetail,
 ) -> Result<Value> {
+    coordinator_snapshot_in_watch(repo, id, detail, &mut RoundInspectionCache::default())
+}
+
+fn coordinator_snapshot_in_watch(
+    repo: &Repository,
+    id: Option<&str>,
+    detail: AssignmentDetail,
+    cache: &mut RoundInspectionCache,
+) -> Result<Value> {
     // Entry and preview reads must not initialize round storage.
     if !repo.has_round_snapshot()? {
         return Ok(entry_cursor(entry_status(repo, id, false)?));
     }
     let lock = repo.lock_round_for_update()?;
-    let (location, switching) = repo.inspect_round(id)?;
+    let (location, switching) = repo.inspect_round(id, cache)?;
     let Some(mut round) = location else {
         return Ok(entry_cursor(entry_status(repo, id, switching)?));
     };
@@ -152,6 +163,7 @@ pub(crate) fn coordinator_snapshot(
     }
     view["action_cursor"] = json!(cursor);
     view["action"] = action;
+    cache.retain(round);
     Ok(view)
 }
 
