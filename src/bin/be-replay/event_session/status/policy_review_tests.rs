@@ -172,6 +172,22 @@ fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
 }
 
 #[test]
+fn legacy_response_inference_limit_does_not_open_target_work() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    attempt.events.failure = Some(json!({
+        "expected":{"sequence":10, "kind":"primary_response_end"},
+        "reason":"policy inference exceeds its bounded Source inventory",
+    }));
+    attempt.engine_revision = Some("older-engine".into());
+    assert_eq!(mismatch_sequence(&attempt), None);
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert!(retry.task.is_none());
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+}
+
+#[test]
 fn changed_timer_plan_retries_a_reported_gap_once_on_the_same_candidate() -> Result<()> {
     let target = tempfile::tempdir()?;
     let (mut repo, mut round, mut attempt) = fixture(target.path(), false);

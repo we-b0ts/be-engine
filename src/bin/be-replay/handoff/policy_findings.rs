@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::{
     E2eEventSessionResult, build_info,
-    config::api_catalog,
+    config::{api_catalog, reviewed_requests},
     replay::report::writer::{policy_inference_path, policy_inference_preview_path},
 };
 
@@ -125,6 +125,34 @@ impl PolicyFinding {
     fn is_pending_fix(&self) -> bool {
         matches!(self.disposition, PolicyDisposition::TargetDefect { .. })
             && self.candidate.is_none()
+    }
+
+    fn verified_by_reviewed_mysql_request(
+        &self,
+        root: &Path,
+        base: &str,
+        attempt: &E2eEventSessionResult,
+    ) -> Result<bool> {
+        if attempt.target_commit.as_deref() != Some(base)
+            || !matches!(self.disposition, PolicyDisposition::EngineGap { .. })
+            || !self.strategy["location"]
+                .as_str()
+                .is_some_and(|loc| loc.starts_with("/literals/"))
+        {
+            return Ok(false);
+        }
+        let policies = reviewed_requests::load(root)?;
+        if !policies
+            .values()
+            .any(|policy| matches!(policy, reviewed_requests::RequestPolicy::MysqlQuery { .. }))
+        {
+            return Ok(false);
+        }
+        let request = traffic_e2e::session::dependency(&attempt.recording_root, self.seq)?;
+        Ok(policies.values().any(|policy| {
+            matches!(policy, reviewed_requests::RequestPolicy::MysqlQuery { .. })
+                && policy.validate_example(&request).is_ok()
+        }))
     }
 
     fn covered_by(&self, fix: &Fix) -> bool {
@@ -398,6 +426,18 @@ impl Workflow {
             } else {
                 continue;
             };
+            // Reusable inference keys can be shared by different queries.
+            // A reached query with an explicit exact contract independently
+            // proves the old mismatch even if another query still infers here.
+            if changed
+                && reached
+                && complete_evidence
+                && sample.is_some_and(|seq| seq != finding.seq)
+                && finding.verified_by_reviewed_mysql_request(root, base, attempt)?
+            {
+                verified.push(id.clone());
+                continue;
+            }
             if let Some(seq) = sample {
                 finding.observation = Some(Observation::new(attempt, seq, timer));
                 if changed && (reached || timer) {

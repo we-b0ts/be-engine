@@ -649,7 +649,12 @@ fn is_engine_failure(attempt: &E2eEventSessionResult) -> bool {
             || failure["reason"].as_str().is_some_and(|reason| {
                 // Older Session writers could expire an output while the
                 // driver was still waiting for other events at the frontier.
-                reason == "recorded output sequence wait timed out"
+                matches!(
+                    reason,
+                    "recorded output sequence wait timed out"
+                        | "policy inference exceeds its bounded Source inventory"
+                        | "inferred value-field inventory exceeds its bound"
+                )
                     // Older Session requests could also expire before their
                     // turn while Replay still owed an earlier event.
                     || (reason == "next recorded dependency request timed out"

@@ -2,13 +2,12 @@
 use std::fmt::Write;
 
 use anyhow::{Result, ensure};
-use traffic_contract::rule::FieldContract;
+use traffic_contract::{compare::MAX_VALUE_NODES, rule::FieldContract};
 use traffic_policy::{PolicyInference, PolicyRegistry};
 use traffic_value::{Value, path};
 
-const MAX_NODES: usize = 16_384;
 const MAX_DEPTH: usize = 128;
-const MAX_FIELDS: usize = 4096;
+const MAX_FIELDS: usize = 32_768;
 
 pub struct InferredField {
     pub pointer: String,
@@ -53,7 +52,7 @@ fn select(
     let mut visit = InferenceWalk {
         infer,
         excludes,
-        remaining: MAX_NODES,
+        remaining: MAX_VALUE_NODES,
         output: Vec::new(),
     };
     let complete = visit.value(source, &mut String::new(), 0)?;
@@ -145,5 +144,15 @@ mod tests {
             .map(|field| field.pointer.as_str())
             .collect::<Vec<_>>();
         assert_eq!(pointers, ["/a~1~0/0/time", "/a~1~0/1", "/z"]);
+    }
+
+    #[test]
+    fn inference_checks_values_past_the_old_node_limit() {
+        let mut documents = vec![Value::Null; 38_239];
+        documents.push(serde_json::from_str(r#""2026-01-02""#).unwrap());
+        let source = Value::Array(documents);
+        let fields = fields(traffic_extensions::policies(), &source, &Value::Null).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].pointer, "/38239");
     }
 }

@@ -34,7 +34,8 @@ pub use native::{
     LeafContext, LeafObservations, NativeContext, NativeField, NonceIdentity, VerifiedField,
 };
 
-const MAX_COMPARISONS: usize = 16_384;
+/// Shared by Source rule discovery and verification of the same decoded value.
+pub const MAX_VALUE_NODES: usize = 262_144;
 const MAX_DEPTH: usize = 128;
 
 type NonceRelationship = ([u8; 32], [u8; 32]);
@@ -420,7 +421,7 @@ fn compare_inputs(
         projected: source,
         logical: logical_roots.map(|(source, _)| source),
     };
-    let mut remaining = MAX_COMPARISONS;
+    let mut remaining = MAX_VALUE_NODES;
     if std::ptr::eq(source, target)
         && fields.is_empty()
         && native.is_empty()
@@ -449,7 +450,7 @@ fn compare_inputs(
                 index
             }),
         clocks,
-        remaining: MAX_COMPARISONS,
+        remaining: MAX_VALUE_NODES,
         source_root: source,
         target_root: target,
         logical_roots,
@@ -955,14 +956,14 @@ fn test_compare(
 #[cfg(test)]
 #[test]
 fn exact_same_reference_keeps_the_comparison_budget_and_diagnostic() {
-    let source = Value::Array(vec![Value::Null; MAX_COMPARISONS - 1]);
+    let source = Value::Array(vec![Value::Null; MAX_VALUE_NODES - 1]);
     assert!(compare(&source, &source, &[], AnchorClocks::default()).passed());
-    let source = Value::Array(vec![Value::Null; MAX_COMPARISONS]);
+    let source = Value::Array(vec![Value::Null; MAX_VALUE_NODES]);
     let result = compare(&source, &source, &[], AnchorClocks::default());
     assert_eq!(result.differences.len(), 1);
     assert_eq!(
         result.differences[0].pointer,
-        format!("/{}", MAX_COMPARISONS - 1)
+        format!("/{}", MAX_VALUE_NODES - 1)
     );
     assert_eq!(
         result.differences[0].reason,
