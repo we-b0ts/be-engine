@@ -139,6 +139,12 @@ impl WindowCoverage {
             .any(|c| c.group == group && c.assignment_id == id && c.sequences.contains(&seq))
     }
 
+    pub(super) fn confirmed_for_group(&self, group: &str, seq: u64) -> bool {
+        self.confirmations
+            .iter()
+            .any(|c| c.group == group && c.sequences.contains(&seq))
+    }
+
     pub(super) fn acknowledged(&self, seq: u64) -> bool {
         if let Some(pending) = &self.unconfirmed {
             return self.required.contains(&seq) && !pending.contains(&seq);
