@@ -196,7 +196,7 @@ impl Fixture {
         Ok(())
     }
 
-    async fn connect(&self) -> Result<(TcpStream, tokio::task::JoinHandle<Result<()>>)> {
+    pub(super) async fn connect(&self) -> Result<(TcpStream, tokio::task::JoinHandle<Result<()>>)> {
         self.connect_host("redis.internal").await
     }
 
@@ -235,7 +235,7 @@ fn event(
     }
 }
 
-fn exchange(
+pub(super) fn exchange(
     lane: Uuid,
     command: &str,
     args: &[&str],

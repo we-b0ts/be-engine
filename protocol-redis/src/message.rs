@@ -78,6 +78,10 @@ impl ProtocolMessage for RequestMessage {
         self.writes_single_cache_key()
     }
 
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.independent_read_keys().is_some() || self.writes_single_cache_key()
+    }
+
     fn replay_can_pass_with_read(&self, read: &ReplayReadKeys<'_>) -> bool {
         if matches!(self.command.as_str(), "PUBLISH" | "SPUBLISH") && self.args.len() == 2 {
             // The notification and its reply stay ordered. Publishing does

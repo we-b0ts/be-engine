@@ -150,8 +150,8 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
-    /// This provider's storage effects cannot change a different protocol's
-    /// keyed read. Its command and output still run at their original slots.
+    /// This provider's storage effects cannot change a read on a different
+    /// protocol's isolated storage. This operation still runs at its own slot.
     fn replay_has_isolated_storage(&self) -> bool {
         self.replay_read_keys().is_some()
     }

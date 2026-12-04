@@ -180,7 +180,16 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 allows_independent_reads,
                 ..
             } => *allows_independent_reads,
-            RecordedInput::Request(_) => {
+            RecordedInput::Request(request) => {
+                // A proven native storage operation cannot affect a read on
+                // a different protocol's isolated storage. Its own output
+                // still has to be written at the original Source boundary.
+                let isolated_storage = other.protocol != candidate.protocol
+                    && request.replay_has_isolated_storage()
+                    && candidate
+                        .native
+                        .request()
+                        .is_some_and(ProtocolMessage::replay_has_isolated_storage);
                 other.native.lane.is_some()
                     && (other.protocol != candidate.protocol
                         || other.native.endpoint != candidate.native.endpoint
@@ -191,7 +200,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                         other.native.lane.as_deref(),
                         None,
                     )
-                    && other.is_concurrent_read()
+                    && (other.is_concurrent_read() || isolated_storage)
             }
         }
     }

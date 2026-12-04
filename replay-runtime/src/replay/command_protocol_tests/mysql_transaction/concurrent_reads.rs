@@ -212,6 +212,78 @@ async fn admitted_equivalent_mysql_grant_replies_before_the_blocked_successor() 
 }
 
 #[tokio::test]
+async fn equivalent_admitted_mysql_read_can_reply_across_a_redis_unlock() -> Result<()> {
+    let fixture = StreamingFixture::new().await?;
+    let first_lane = Uuid::new_v4();
+    let unlock = [
+        "EVALSHA",
+        "c3f8721cbb97f72bc19e972846bd7aaf91901658",
+        "1",
+        "lease:example",
+        "token",
+    ];
+    fixture
+        .install_session_schedule(
+            vec![
+                read(first_lane, 1, SHARED, "id"),
+                read(Uuid::new_v4(), 1, SHARED, "id"),
+                read(first_lane, 2, B, "name"),
+                super::super::redis_early_reads::exchange(
+                    Uuid::new_v4(),
+                    unlock[0],
+                    &unlock[1..],
+                    b":1\r\n",
+                    "integer",
+                ),
+            ],
+            None,
+            |mut events| {
+                // Source admits both successor requests before returning the
+                // second grant. The grant has to reply before Target can send B.
+                let order = [
+                    1, 2, 3, 4, 5, 6, 17, 18, 19, 20, 11, 21, 22, 23, 24, 16, 25, 26,
+                ];
+                for (event, sequence) in events.iter_mut().zip(order) {
+                    event.source.sequence = sequence;
+                    event.source.offset_micros = sequence;
+                    event.receipt_start =
+                        event.receipt_start.map(|start| order[start as usize - 1]);
+                }
+                events.sort_by_key(|event| event.source.sequence);
+                events
+            },
+        )
+        .await?;
+    let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+    let (mut second, second_task) = connect_mysql(&fixture.runtime).await;
+    let (mut redis, redis_task) = fixture.connect().await?;
+    send_query(&mut first, SHARED).await;
+    receive_result(&mut first, "id").await;
+    send_query(&mut second, SHARED).await;
+    receive_result(&mut second, "id").await;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 11);
+
+    send_query(&mut second, B).await;
+    let unlock_bytes: Vec<_> = unlock.iter().map(|value| value.as_bytes()).collect();
+    redis
+        .write_all(&traffic_protocol_redis::encode_array(&unlock_bytes))
+        .await?;
+    receive_result(&mut second, "name").await;
+    let mut result = [0; 4];
+    tokio::time::timeout(Duration::from_secs(1), redis.read_exact(&mut result)).await??;
+    assert_eq!(&result, b":1\r\n");
+    if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
+        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    }
+    assert!(fixture.timeline.complete());
+    drop((first, second, redis));
+    first_task.await??;
+    second_task.await??;
+    redis_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn admitted_different_mysql_grant_replies_only_after_the_source_head() -> Result<()> {
     let fixture = admitted_reads("different_id").await?;
     let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
