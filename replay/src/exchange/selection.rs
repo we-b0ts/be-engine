@@ -216,6 +216,14 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 {
                     return Ok(Selection::NotFound);
                 }
+                if preference == RequestPreference::Ranked
+                    && R::has_deferred_request_headers(&comparison)
+                    && self.wait_for_matching_request_headers(
+                        index, &forms, &context, &clocks, &cost,
+                    )?
+                {
+                    return Ok(Selection::NotFound);
+                }
                 if preference != RequestPreference::Normal
                     && new_mappings > 0
                     && let Some(later) = self.preferred_later_request(

@@ -47,6 +47,9 @@ pub trait RuleRuntime: Send + Sync + 'static {
     fn has_deferred_findings(_prepared: &Self::Prepared, _comparison: &Self::Comparison) -> bool {
         false
     }
+    fn has_deferred_request_headers(_comparison: &Self::Comparison) -> bool {
+        false
+    }
     fn inferred_identity_count(_comparison: &Self::Comparison) -> usize {
         0
     }

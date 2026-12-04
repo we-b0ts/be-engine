@@ -122,6 +122,14 @@ impl SequenceBinding {
         runtime.request_window_end(index.try_into().ok()?, span)
     }
 
+    pub(crate) fn overlapping_request_window(
+        &self,
+        index: usize,
+    ) -> Option<crate::stream::RequestWindow> {
+        let (_, runtime) = self.session_run()?;
+        runtime.overlapping_request_window(index.try_into().ok()?)
+    }
+
     pub(crate) fn concurrent_request_tail(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
         self.session_run()
             .into_iter()

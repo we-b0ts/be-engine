@@ -26,7 +26,27 @@ impl SequenceRuntime {
         if state.scheduler.expected() != Some(head) || state.scheduler.event_is_gated(head) {
             return None;
         }
-        state.scheduler.concurrent_read_window(head)
+        state.scheduler.overlapping_request_window(head)
+    }
+
+    pub(crate) fn overlapping_request_window(
+        &self,
+        index: u64,
+    ) -> Option<crate::stream::RequestWindow> {
+        let mut state = self.state.lock().expect("sequence runtime poisoned");
+        let head = state.scheduler.expected()?;
+        if head.dependency_sequence != index || state.scheduler.event_is_gated(head) {
+            return None;
+        }
+        let window = state.scheduler.overlapping_request_window(head)?;
+        if window.refilling {
+            let until = head
+                .offset_micros
+                .saturating_add(crate::early_reply::MAX_SOURCE_GAP_MICROS)
+                .saturating_add(1);
+            self.extend_buffer(&mut state, until);
+        }
+        Some(window)
     }
 
     pub fn needs_stream_refill(&self, low_water: usize) -> bool {

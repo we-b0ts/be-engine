@@ -4,7 +4,8 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use traffic_model::recording::{CaptureMetadata, ProtocolRef};
 use traffic_protocol::evidence::EvidenceSecrets;
-use traffic_replay::{ReplaySource, SequenceBinding, SequencePlan, SourceEvent};
+use traffic_protocol::{ProtocolId, connection::Endpoint};
+use traffic_replay::{ReplaySource, SequenceBinding, SequencePlan, SourceEvent, StreamEvent};
 use uuid::Uuid;
 
 use super::*;
@@ -40,13 +41,14 @@ impl Fixture {
     }
 
     async fn with_exchange(exchange: Value, use_policy: bool) -> Result<Self> {
-        Self::with_exchanges(vec![exchange], use_policy, None).await
+        Self::with_exchanges(vec![exchange], use_policy, None, None).await
     }
 
     async fn with_exchanges(
         exchanges: Vec<Value>,
         use_policy: bool,
         reviewed: Option<&str>,
+        stream: Option<Vec<StreamEvent>>,
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
@@ -107,21 +109,27 @@ impl Fixture {
         .await?;
         let sequence = SEQUENCE;
         let requests = (0..exchanges.len()).map(|index| sequence + 2 * index as u64);
-        let timeline = SequenceRuntime::with_session_timing(
-            SequencePlan::compile(requests.clone().flat_map(|sequence| {
-                [EventKind::Request, EventKind::ResponseEnd]
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(index, kind)| SourceEvent {
-                        sequence: sequence + index as u64,
-                        dependency_sequence: sequence,
-                        offset_micros: 0,
-                        kind,
-                    })
-            }))?,
-            Some(Duration::ZERO),
-            [],
-        );
+        let timeline = if let Some(events) = stream {
+            let timeline = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+            timeline.push_stream(events, true)?;
+            timeline
+        } else {
+            SequenceRuntime::with_session_timing(
+                SequencePlan::compile(requests.clone().flat_map(|sequence| {
+                    [EventKind::Request, EventKind::ResponseEnd]
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(index, kind)| SourceEvent {
+                            sequence: sequence + index as u64,
+                            dependency_sequence: sequence,
+                            offset_micros: 0,
+                            kind,
+                        })
+                }))?,
+                Some(Duration::ZERO),
+                [],
+            )
+        };
         let mut session = Session::new(timeline.clone(), Duration::from_secs(5));
         session.prepare_evidence(&report).await?;
         {
@@ -129,6 +137,12 @@ impl Fixture {
             state.active_case_id = None;
             state.native.prepare_event_session();
             let projection = state.native.contracts.clone();
+            if timeline.is_streaming() {
+                state.native.core.enable_streaming()?;
+                state
+                    .native
+                    .configure_streaming_contracts(projection.clone())?;
+            }
             state
                 .native
                 .configure_event_session_request_projection(Some(projection));
@@ -144,12 +158,12 @@ impl Fixture {
             }
             state.native.configure_session_identities(exchanges.len())?;
             state.native.core.seal();
-            state
-                .native
-                .core
-                .lifecycle
-                .sequence
-                .attach_run(SequenceBinding::new(timeline, requests.enumerate()));
+            let binding = if timeline.is_streaming() {
+                SequenceBinding::streaming_session(timeline)
+            } else {
+                SequenceBinding::new(timeline, requests.enumerate())
+            };
+            state.native.core.lifecycle.sequence.attach_run(binding);
             state.session_events = Some(session);
         }
         Ok(Self {
@@ -341,6 +355,97 @@ async fn managed_http_wire_accepts_a_header_difference_and_retains_repair_eviden
 }
 
 #[tokio::test]
+async fn overlapping_http_requests_keep_the_response_for_their_exact_headers() -> Result<()> {
+    let uri = "/dependency?mode=stable";
+    let make_exchange = |sequence, tag, response: &str| {
+        let mut event = http_exchange(sequence, uri, None);
+        event["request_headers"]["x-test-tag"] = json!([tag]);
+        event["response_body"] = json!(capture_body(response.as_bytes(), usize::MAX));
+        event
+    };
+    let first = SEQUENCE;
+    let second = first + 1;
+    let stream = [
+        (first, first, 0, EventKind::Request),
+        (second, second, 227_000, EventKind::Request),
+        (second + 1, second, 600_000, EventKind::ResponseEnd),
+        (second + 2, first, 700_000, EventKind::ResponseEnd),
+    ]
+    .into_iter()
+    .map(
+        |(sequence, dependency_sequence, offset_micros, kind)| StreamEvent {
+            source: SourceEvent {
+                sequence,
+                dependency_sequence,
+                offset_micros,
+                kind,
+            },
+            receipt_start: None,
+        },
+    )
+    .collect();
+    let fixture = Fixture::with_exchanges(
+        vec![
+            make_exchange(first, "first", "response for first"),
+            make_exchange(second, "second", "response for second"),
+        ],
+        false,
+        None,
+        Some(stream),
+    )
+    .await?;
+
+    let (mut early_client, early_task) = fixture.connect("api.test").await?;
+    early_client
+        .write_all(
+            format!(
+                "GET {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: second\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    let endpoint = Endpoint {
+        host: "api.test".into(),
+        port: 80,
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let state = fixture.runtime.state.lock().await;
+            let session = state.session_events.as_ref().unwrap();
+            assert_eq!(session.runtime.expected().unwrap().sequence, first);
+            if !session
+                .pending_requests
+                .candidates(ProtocolId::new("http"), &endpoint, None)
+                .is_empty()
+            {
+                break;
+            }
+            drop(state);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .context("second request did not park at the first Source slot")?;
+    let (response, served) = fixture
+        .request("api.test", "GET", uri, "first", None)
+        .await?;
+    served?;
+    assert!(response.ends_with("response for first"));
+    let mut earlier_response = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        early_client.read_to_string(&mut earlier_response),
+    )
+    .await??;
+    early_task.await??;
+    assert!(earlier_response.ends_with("response for second"));
+    let status = fixture.control("session_status").await?;
+    assert_eq!(status["session_events"]["complete"], true);
+    assert!(status["session_events"]["deferred_http_header_findings"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
 async fn managed_http_uri_fallback_keeps_the_request_endpoint_and_method() -> Result<()> {
     let source = "/dependency/source-value?term=source-term&mode=stable";
     let target = "/dependency/target-value?mode=stable&term=target-term";
@@ -436,7 +541,7 @@ request_matching:
     inbox["response_body"] = json!(capture_body(b"inbox body", usize::MAX));
     let rules = traffic_engine_config::config::reviewed_requests::decode(reviewed.as_bytes())?;
     rules["issue-labels"].validate_example(&source)?;
-    let fixture = Fixture::with_exchanges(vec![source, inbox], true, Some(reviewed)).await?;
+    let fixture = Fixture::with_exchanges(vec![source, inbox], true, Some(reviewed), None).await?;
     let (mut early, early_task) = fixture.connect("api.test").await?;
     early
         .write_all(format!("GET {inbox_uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: private-source\r\n\r\n").as_bytes())

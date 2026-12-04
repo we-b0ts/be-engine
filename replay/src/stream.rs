@@ -184,8 +184,8 @@ impl SequenceScheduler {
         })
     }
 
-    /// Another connection can overlap this request only until its recorded terminal.
-    pub(crate) fn concurrent_read_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+    /// A request can overlap this head only until its recorded terminal.
+    pub(crate) fn overlapping_request_window(&self, head: SourceEvent) -> Option<RequestWindow> {
         let stream = self.stream.as_ref()?;
         let time_limit = head
             .offset_micros

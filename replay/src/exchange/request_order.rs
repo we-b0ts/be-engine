@@ -34,6 +34,60 @@ pub(super) fn compare_request<R: RuleRuntime>(
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
+    /// An overlapping Source request with an exact header contract takes
+    /// precedence over deferring a header repair at the current frontier.
+    pub(super) fn wait_for_matching_request_headers(
+        &self,
+        index: usize,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<bool> {
+        let head = &self.exchanges[index];
+        if context.session.is_some()
+            || context.lane.is_some()
+            || head.session_step.is_some()
+            || !head.source.source.is_run_owned()
+        {
+            return Ok(false);
+        }
+        let Some(window) = self.lifecycle.sequence.overlapping_request_window(index) else {
+            return Ok(false);
+        };
+        let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        for next in candidates
+            .after(index)
+            .take_while(|next| *next <= window.end)
+            .take(MAX_LATER_REQUEST_CANDIDATES)
+        {
+            let exchange = &self.exchanges[next];
+            if !self.later_request_is_eligible(exchange) {
+                continue;
+            }
+            let Some(prepared) = &exchange.request else {
+                continue;
+            };
+            let Some(form) = forms.matching(prepared, exchange)? else {
+                continue;
+            };
+            let compared =
+                compare_request(exchange, prepared, form.message, context, clocks, true)?;
+            if R::passed(&compared)
+                && !R::has_deferred_findings(prepared, &compared)
+                && matches!(cost(exchange, &compared), Ok(0))
+            {
+                tracing::debug!(
+                    head = index,
+                    candidate = next,
+                    "prefer exact request headers"
+                );
+                return Ok(true);
+            }
+        }
+        Ok(window.refilling)
+    }
+
     /// Find a better match at an eligible Source connection's first unclaimed request.
     pub(super) fn preferred_later_request(
         &self,
@@ -86,24 +140,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             .take(MAX_LATER_REQUEST_CANDIDATES)
         {
             let exchange = &self.exchanges[next];
-            if exchange.session_step.is_some()
-                || exchange
-                    .source
-                    .capture
-                    .as_ref()
-                    .is_none_or(|capture| !capture.semantic_required)
-                || !self
-                    .lifecycle
-                    .live_status(next, exchange.status)
-                    .is_available()
-                || !self.source_lane_ready(next)
-                || !self.sessions.accepts(
-                    exchange.protocol,
-                    &exchange.native.endpoint,
-                    exchange.native.lane.as_deref(),
-                    None,
-                )
-            {
+            if !self.later_request_is_eligible(exchange) {
                 continue;
             }
             let Some(prepared) = &exchange.request else {
@@ -146,6 +183,26 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             }
         }
         Ok(None)
+    }
+
+    fn later_request_is_eligible(&self, exchange: &PreparedExchange<R>) -> bool {
+        exchange.session_step.is_none()
+            && exchange
+                .source
+                .capture
+                .as_ref()
+                .is_some_and(|capture| capture.semantic_required)
+            && self
+                .lifecycle
+                .live_status(exchange.index, exchange.status)
+                .is_available()
+            && self.source_lane_ready(exchange.index)
+            && self.sessions.accepts(
+                exchange.protocol,
+                &exchange.native.endpoint,
+                exchange.native.lane.as_deref(),
+                None,
+            )
     }
 
     pub(super) fn has_closer_concurrent_request(
