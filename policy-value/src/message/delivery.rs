@@ -87,14 +87,14 @@ impl StoredValue {
 
 impl PreparedMessage {
     pub fn with_response_time_rebases(mut self, fields: BTreeSet<String>) -> Self {
-        self.response_time_rebases = (!fields.is_empty()).then(|| Box::new(fields));
+        self.response_time_rebases = fields.into_iter().collect();
         self
     }
 
     pub(super) fn rebases_response_time(&self, rule: &str) -> bool {
         self.response_time_rebases
-            .as_ref()
-            .is_some_and(|fields| fields.contains(rule))
+            .binary_search_by(|field| field.as_str().cmp(rule))
+            .is_ok()
     }
 
     /// Resolve selectors against the immutable Source before live delivery.
@@ -127,7 +127,7 @@ impl PreparedMessage {
         metadata: &dyn RuleMetadata,
         source_comparison: &mut Comparison,
     ) -> Result<Option<PrefetchedMessage>> {
-        if !source_comparison.passed() || self.response_time_rebases.is_some() {
+        if !source_comparison.passed() || !self.response_time_rebases.is_empty() {
             return Ok(None);
         }
         let mut updates = Vec::new();

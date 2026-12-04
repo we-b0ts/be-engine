@@ -147,8 +147,10 @@ pub async fn run_registered_event_session_with_timer_plan(
             tape,
             &mut result,
             &mut apis,
-            pinned_timer_plan,
-            companion.as_ref(),
+            ReplayLaunch {
+                pinned_timer_plan,
+                companion: companion.as_ref(),
+            },
         )
         .await;
         api_counts = apis.into_counts();
@@ -217,6 +219,11 @@ fn lock(root: &Path) -> Result<state::ReplayLock> {
     Ok(state::ReplayLock(file))
 }
 
+struct ReplayLaunch<'a> {
+    pinned_timer_plan: Option<E2eEventSessionTimerPlan>,
+    companion: Option<&'a PinnedReplayCompanion>,
+}
+
 async fn run(
     config: &ResolvedProjectConfig,
     layout: &RunLayout,
@@ -224,8 +231,7 @@ async fn run(
     tape: ReplayEvents,
     result: &mut E2eEventSessionResult,
     apis: &mut ApiProgress,
-    pinned_timer_plan: Option<E2eEventSessionTimerPlan>,
-    companion: Option<&PinnedReplayCompanion>,
+    launch: ReplayLaunch<'_>,
 ) -> Result<()> {
     state.source_python_hash_seed = tape.source_python_hash_seed();
     let plan = replay_timer::read_plan(&layout.target_root, tape.run_id())?;
@@ -239,13 +245,13 @@ async fn run(
     let frozen = replay_timer::select_frozen_plan(
         &result.timer_plan_fingerprint,
         frozen,
-        pinned_timer_plan,
+        launch.pinned_timer_plan,
     )?;
     let reports = layout.active_dir.join("reports");
     fs::write(reports.join("replay-timer-plan.json"), &frozen)?;
     let timer = ManagedTimer::stage(Some(&frozen))?;
     drop(frozen);
-    let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer, companion)?;
+    let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer, launch.companion)?;
     state.replay_pid = replay.id();
     if let Err(error) = store::write_active(layout, &state) {
         runtime::stop_replay_process(&mut state, &mut replay).await;

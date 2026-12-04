@@ -146,7 +146,6 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
                     );
                     match format {
                         IdentityFormat::String | IdentityFormat::Decimal | IdentityFormat::Uuid => {
-                            ()
                         }
                         IdentityFormat::BoundedString(size)
                         | IdentityFormat::Hex(size)
