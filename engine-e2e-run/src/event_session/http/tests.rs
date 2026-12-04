@@ -52,6 +52,32 @@ async fn primary_stream_observes_source_parts_across_target_chunks() {
 }
 
 #[tokio::test]
+async fn primary_sse_compares_ping_shape_and_keeps_business_parts_exact() {
+    let source = b": ping - 2026-12-04 03:30:53.970082+00:00\r\n\r\n";
+    let valid = b": ping - 2026-12-05 17:12:24.151601+00:00\r\n\r\n";
+    let invalid = b": ping - 2026-12-05 17:12:xx.151601+00:00\r\n\r\n";
+    for (ping, should_match) in [(valid, true), (invalid, false)] {
+        let body = [ping.as_slice(), b"data: x\r\n\r\n"].concat();
+        let mut wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        wire.extend_from_slice(&body);
+        let mut response = target_response(
+            wire.into(),
+            json!({"status":200,"headers":{"content-type":["text/event-stream"]}}),
+            128,
+        )
+        .await;
+        assert_eq!(response.part(1, source).await.is_ok(), should_match);
+        if should_match {
+            assert!(response.part(2, b"data: y\r\n\r\n").await.is_err());
+        }
+    }
+}
+
+#[tokio::test]
 async fn primary_stream_rejects_bytes_beyond_the_recorded_end() {
     let mut response = target_stream().await;
     response.part(1, b"abcd").await.unwrap();
