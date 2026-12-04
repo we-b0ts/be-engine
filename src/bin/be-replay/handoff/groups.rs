@@ -710,12 +710,6 @@ impl Groups {
             .map(|reported| &reported.gap)
     }
 
-    pub(super) fn has_reported_gap(&self, seq: u64) -> bool {
-        self.gaps
-            .iter()
-            .any(|reported| reported.gap.sequences.contains(&seq))
-    }
-
     pub(super) fn dismiss_gap(&mut self, group: &str, seq: u64) {
         for reported in &mut self.gaps {
             if reported.gap.group == group && reported.gap.sequences.contains(&seq) {

@@ -270,12 +270,9 @@ impl Workflow {
         frontier: Option<u64>,
     ) -> bool {
         self.retry_covers_batch(frontier, |window, frontier, seq| {
-            // A changed recording schedule can be tested before later gaps are resolved.
-            // Keep those gaps pending until Replay actually verifies their sequences.
-            (seq > frontier
-                && !window.is_unowned(seq)
-                && self.groups.gap_for_sequence(seq).is_some())
-                || self.defer_gap(window, attempt, frontier, seq)
+            // Reverify the prefix with the changed schedule before requiring
+            // confirmations for later events. Their coverage stays pending.
+            seq > frontier || self.defer_gap(window, attempt, frontier, seq)
         })
     }
 
@@ -340,12 +337,6 @@ impl Workflow {
         seq: u64,
     ) -> bool {
         self.failure_observed(attempt, seq) && self.groups.gap_for_sequence(seq).is_some()
-    }
-
-    pub fn timer_plan_retry_frontier(&self, attempt: &E2eEventSessionResult, seq: u64) -> bool {
-        // A new failure at a formerly verified gap can still be tested with a
-        // corrected timer plan. Keep the earlier verification in history.
-        self.failure_observed(attempt, seq) && self.groups.has_reported_gap(seq)
     }
 
     pub fn engine_retry_pending_gaps(

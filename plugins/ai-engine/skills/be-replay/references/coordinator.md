@@ -79,6 +79,10 @@ to the code integrator. Register the handle and submit the returned receipt
 through the usual task actions. [Integrator checks](code-integrator.md#pre-final)
 
 When the integrator delivers an updated candidate, follow `advance_required`
-to replay it. A checked candidate that already passed goes to progress
+to replay it. For the same failed sequence, a committed Target code change or
+changed recording-local plan also gives one `advance_required`. Commit code
+on the canonical Target or publish the [recording plan](target-timers.md),
+then refresh `status`. Leave unresolved confirmations open for the next
+attempt. A checked candidate that already passed goes to progress
 publication and commit. Record the delivery commit, recording ID, passing
 attempt, API counts and check results at `complete`.

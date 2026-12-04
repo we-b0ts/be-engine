@@ -26,8 +26,10 @@ under the same reservation.
    Target entrypoints. [Confirm assigned events](api-implementer-diagnosis.md#confirm-assigned-events)
 4. Return the `assignment_id`, a file with the exact Source sequences addressed,
    and the result for those sequences. Include the commit ID and tests for a
-   code fix, the format and rule result for unchanged window sequences, or
-   evidence and the required capability for an engine gap.
+   code fix or the format and rule result for unchanged window sequences.
+   For a recording-local plan adjustment, include the plan and the verified
+   Source boundaries. Submit an engine gap when actionable work for the
+   failure is exhausted and the engine needs a new capability or repair.
    [Implementation delivery](api-implementer-delivery.md)
 
 Clippy, standalone builds, and review-check commands are prohibited during

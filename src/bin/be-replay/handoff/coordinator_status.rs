@@ -61,6 +61,7 @@ impl Workflow {
             action["details"]["reason"].as_str(),
             Some(
                 "engine_changed"
+                    | "target_code_changed"
                     | "timer_plan_changed"
                     | "reviewed_request_policy_changed"
                     | "diagnostic_prefix_verified"

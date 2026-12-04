@@ -256,7 +256,10 @@ fn changed_timer_plan_retries_a_reported_gap_once_on_the_same_candidate() -> Res
     git(&repo.root, &["add", "target.rs"]);
     git(&repo.root, &["commit", "-qm", "new Target code"]);
     repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
-    assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    assert_eq!(
+        next(&repo, &attempt)["details"]["reason"],
+        "target_code_changed"
+    );
     repo.head = initial_head;
     attempt.timer_plan_fingerprint =
         execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?;
@@ -265,7 +268,7 @@ fn changed_timer_plan_retries_a_reported_gap_once_on_the_same_candidate() -> Res
 }
 
 #[test]
-fn changed_timer_plan_retries_a_recurring_gap_before_later_pending_gaps() -> Result<()> {
+fn changed_timer_plan_retries_the_failure_before_later_confirmations() -> Result<()> {
     let target = tempfile::tempdir()?;
     let (repo, mut round, mut failed) = fixture(target.path(), false);
     failed.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
@@ -278,7 +281,7 @@ fn changed_timer_plan_retries_a_recurring_gap_before_later_pending_gaps() -> Res
     };
     let workflow = json!({
         "failure":{"attempt_id":failed.attempt_id,"seq":10},
-        "window":{"from_seq":9,"through_seq":20,"coverage":{"required":[10,12]}},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{"required":[10,12,13]}},
         "owners":{
             "10":{"group":"startup","scope":"startup","seq":10},
             "12":{"group":"startup","scope":"startup","seq":12}
@@ -301,9 +304,12 @@ fn changed_timer_plan_retries_a_recurring_gap_before_later_pending_gaps() -> Res
     assert_eq!(retry["details"]["seq"], 10);
 
     let mut unreported = workflow.clone();
-    unreported["groups"]["gaps"] = json!([{"gap":gap(12)}]);
+    unreported["groups"]["gaps"] = json!([]);
     round.workflow = serde_json::from_value(unreported)?;
-    assert_ne!(next(&round, &failed)["kind"], "advance_required");
+    assert_eq!(
+        next(&round, &failed)["details"]["reason"],
+        "timer_plan_changed"
+    );
 
     round.workflow = serde_json::from_value(workflow)?;
     failed.timer_plan_fingerprint =
@@ -313,7 +319,8 @@ fn changed_timer_plan_retries_a_recurring_gap_before_later_pending_gaps() -> Res
 }
 
 #[test]
-fn changed_primary_dispatch_retries_the_frontier_and_keeps_the_later_gap_pending() -> Result<()> {
+fn changed_primary_dispatch_retries_the_frontier_and_keeps_later_confirmations_pending()
+-> Result<()> {
     let target = tempfile::tempdir()?;
     let (repo, mut round, mut failed) = fixture(target.path(), false);
     failed.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
@@ -330,7 +337,9 @@ fn changed_primary_dispatch_retries_the_frontier_and_keeps_the_later_gap_pending
     };
     let workflow = json!({
         "failure":{"attempt_id":failed.attempt_id,"seq":10},
-        "window":{"from_seq":9,"through_seq":20,"coverage":{"required":[10,12]}},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{
+            "required":[10,12,13], "unconfirmed":[10,12,13]
+        }},
         "owners":{
             "10":{"group":"startup","scope":"startup","seq":10},
             "12":{"group":"startup","scope":"startup","seq":12}
@@ -358,9 +367,20 @@ fn changed_primary_dispatch_retries_the_frontier_and_keeps_the_later_gap_pending
     assert_eq!(retry["details"]["seq"], 10);
 
     let mut unreported = workflow.clone();
-    unreported["groups"]["gaps"] = json!([gap(10)]);
+    unreported["groups"]["gaps"] = json!([]);
     round.workflow = serde_json::from_value(unreported)?;
-    assert_ne!(next(&round)["kind"], "advance_required");
+    assert_eq!(
+        next(&round)["details"]["reason"],
+        "primary_dispatch_plan_changed"
+    );
+
+    fs::write(&frozen, plan)?;
+    let mut already_tried = failed.clone();
+    already_tried.target_inputs = Some(execution_identity::repository_fingerprint(&repo.root)?);
+    assert_ne!(
+        action(&repo, &round, E2eEventSessionState::Failed, &already_tried).output["kind"],
+        "advance_required"
+    );
 
     round.workflow = serde_json::from_value(workflow)?;
     let mut retry = failed.clone();
@@ -372,7 +392,41 @@ fn changed_primary_dispatch_retries_the_frontier_and_keeps_the_later_gap_pending
     let progress = serde_json::to_value(&round.workflow)?;
     assert_eq!(progress["groups"]["gaps"][0]["dismissed"], json!([10]));
     assert!(progress["groups"]["gaps"][1].get("dismissed").is_none());
+    assert_eq!(
+        progress["window"]["coverage"]["unconfirmed"],
+        json!([12, 13])
+    );
 
+    Ok(())
+}
+
+#[test]
+fn changed_target_code_retries_a_failure_without_a_gap_report() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (mut repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    round.workflow = serde_json::from_value(json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{"required":[10,12]}}
+    }))?;
+    let next = |repo: &Repository, attempt: &E2eEventSessionResult| {
+        action(repo, &round, E2eEventSessionState::Failed, attempt).output
+    };
+    assert_ne!(next(&repo, &failed)["kind"], "advance_required");
+    fs::write(repo.root.join("target.rs"), "fn repair() {}")?;
+    assert_ne!(next(&repo, &failed)["kind"], "advance_required");
+    git(&repo.root, &["add", "target.rs"]);
+    git(&repo.root, &["commit", "-qm", "repair the Target"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+
+    let retry = next(&repo, &failed);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "target_code_changed");
+    assert_eq!(retry["details"]["target_commit"], repo.head);
+
+    failed.target_commit = Some(repo.head.clone());
+    failed.target_inputs = Some(execution_identity::repository_fingerprint(&repo.root)?);
+    assert_ne!(next(&repo, &failed)["kind"], "advance_required");
     Ok(())
 }
 

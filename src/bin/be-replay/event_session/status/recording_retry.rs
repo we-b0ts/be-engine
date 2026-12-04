@@ -1,4 +1,4 @@
-//! Reverify a reported gap after a recording-local scheduling change.
+//! Reverify the current failure after a change to Target code or a Replay plan.
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -15,32 +15,38 @@ pub(super) fn action(
     let Some(commit) = failed.target_commit.as_deref() else {
         return Ok(None);
     };
-    let workflow = &round.workflow;
-    if !workflow.timer_plan_retry_frontier(failed, seq)
-        || !workflow.recording_schedule_retry_covers_batch(failed, Some(seq))
-    {
+    if !round.workflow.failure_observed(failed, seq) {
         return Ok(None);
     }
-    let (reason, summary) = if timer_plan_changed(repo, round, failed)? {
-        if !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)? {
-            return Ok(None);
-        }
+    let code_changed =
+        !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
+            && match failed.target_inputs.as_deref() {
+                Some(inputs) => execution_identity::repository_fingerprint(&repo.root)? != inputs,
+                None => true,
+            };
+    let (reason, summary) = if code_changed {
+        (
+            "target_code_changed",
+            "Verify the current failure with the updated Target code.",
+        )
+    } else if timer_plan_changed(repo, round, failed)? {
         (
             "timer_plan_changed",
-            "Verify the reported gap with the changed recording timer plan.",
+            "Verify the current failure with the changed recording timer plan.",
         )
-    } else if commit == repo.head
-        && workflow.reported_frontier_gap(failed, seq)
-        && let Some(inputs) = failed.target_inputs.as_deref()
+    } else if let Some(inputs) = failed.target_inputs.as_deref()
         && execution_identity::only_session_dispatch_changed(&repo.root, &failed.report, inputs)?
     {
         (
             "primary_dispatch_plan_changed",
-            "Verify the reported gap with the changed primary dispatch plan.",
+            "Verify the current failure with the changed primary dispatch plan.",
         )
     } else {
         return Ok(None);
     };
+    if !execution_identity::matches_revision(&repo.root, &repo.head)? {
+        return Ok(None);
+    }
     Ok(Some(json!({
         "kind":"advance_required", "command":["run"], "summary":summary,
         "details":{"reason":reason,"seq":seq,"target_commit":repo.head}
