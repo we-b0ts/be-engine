@@ -370,15 +370,23 @@ impl Workflow {
         let evidence_only_frontier = needs_frontier_evidence
             && pending.contains(&failure.seq)
             && !has_older_gap(failure.seq);
-        if !pending
-            .iter()
-            .copied()
-            .all(|seq| has_older_gap(seq) || evidence_only_frontier && seq == failure.seq)
-        {
-            return None;
+        let frontier_has_gap = has_older_gap(failure.seq);
+        let mut count = usize::from(!pending.contains(&failure.seq) && frontier_has_gap);
+        for &seq in pending.iter() {
+            if has_older_gap(seq) {
+                count += 1;
+                continue;
+            }
+            // An unassigned failure outside this window is closed by replay
+            // reaching it. Keep it pending while we verify the earlier gap.
+            let replayed_later = frontier_has_gap
+                && seq > failure.seq
+                && !window.has_window_sequence(seq)
+                && self.failure_owner(seq).is_none();
+            if !(evidence_only_frontier && seq == failure.seq || replayed_later) {
+                return None;
+            }
         }
-        let count = pending.len() - usize::from(evidence_only_frontier)
-            + usize::from(!pending.contains(&failure.seq) && has_older_gap(failure.seq));
         Some(count)
     }
 

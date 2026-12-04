@@ -285,6 +285,51 @@ fn a_late_frontier_receipt_uses_the_attempt_engine_for_retry() -> Result<()> {
 }
 
 #[test]
+fn an_engine_retry_can_reach_a_later_unassigned_failure_outside_the_window() -> Result<()> {
+    let opening = failed_attempt(1, BASE);
+    let mut workflow = workflow_at_failure(&opening, 20);
+    workflow
+        .window
+        .as_mut()
+        .unwrap()
+        .coverage
+        .as_mut()
+        .unwrap()
+        .mark_applied([20]);
+    let later = failed_attempt(2, BASE);
+    workflow.reuse_window(BASE, attempt_uuid(&later)?, 18, None)?;
+    let mut frontier = failed_attempt(3, BASE);
+    frontier.engine_revision = Some("failed-engine".into());
+    workflow.reuse_window(BASE, attempt_uuid(&frontier)?, 9, None)?;
+    workflow.set_owner(owner(9, "startup", "startup"), BASE)?;
+    workflow.reserve_worktrees(|| Ok(0))?;
+    let lease = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", lease);
+    workflow.groups.accept_gap(Gap {
+        group: "startup".into(),
+        assignment_id: lease,
+        sequences: [9].into(),
+        evidence: "The engine rejected a supported request.".into(),
+        engine_revision: frontier.engine_revision.clone(),
+        attempt: Some((&frontier).into()),
+    })?;
+
+    assert_eq!(
+        workflow.engine_retry_pending_gaps(&frontier, "new-engine", false),
+        Some(1)
+    );
+    assert!(workflow.pending_confirmation().unwrap().contains(&18));
+    workflow
+        .owners
+        .insert("18".into(), owner(18, "startup", "startup"));
+    assert_eq!(
+        workflow.engine_retry_pending_gaps(&frontier, "new-engine", false),
+        None
+    );
+    Ok(())
+}
+
+#[test]
 fn a_changed_timer_plan_verifies_only_gaps_crossed_by_the_retry() -> Result<()> {
     let root = Path::new(".");
     for (before, after) in [
