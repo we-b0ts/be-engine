@@ -63,6 +63,20 @@ pub async fn run_registered_event_session(
     options: E2eEventSessionOptions,
     registered: impl FnOnce(&E2eEventSessionResult) -> Result<()>,
 ) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
+    run_registered_event_session_with_timer_plan(options, None, registered).await
+}
+
+/// The configured identity and effective plan witnessed by a diagnostic Replay.
+pub struct E2eEventSessionTimerPlan {
+    pub configured_fingerprint: Option<String>,
+    pub frozen: Vec<u8>,
+}
+
+pub async fn run_registered_event_session_with_timer_plan(
+    options: E2eEventSessionOptions,
+    pinned_timer_plan: Option<E2eEventSessionTimerPlan>,
+    registered: impl FnOnce(&E2eEventSessionResult) -> Result<()>,
+) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
     let companion = PinnedReplayCompanion::load(crate::build_info::ENGINE_FINGERPRINT)?;
     let (config, mut layout) = run_config::resolve_session_layout(
         &options.target_root,
@@ -133,6 +147,7 @@ pub async fn run_registered_event_session(
             tape,
             &mut result,
             &mut apis,
+            pinned_timer_plan,
             companion.as_ref(),
         )
         .await;
@@ -208,6 +223,7 @@ async fn run(
     tape: ReplayEvents,
     result: &mut E2eEventSessionResult,
     apis: &mut ApiProgress,
+    pinned_timer_plan: Option<E2eEventSessionTimerPlan>,
     companion: Option<&PinnedReplayCompanion>,
 ) -> Result<()> {
     state.source_python_hash_seed = tape.source_python_hash_seed();
@@ -218,6 +234,11 @@ async fn run(
         tape.run_id(),
         tape.recording_epoch(),
         plan.as_deref(),
+    )?;
+    let frozen = replay_timer::select_frozen_plan(
+        &result.timer_plan_fingerprint,
+        frozen,
+        pinned_timer_plan,
     )?;
     let reports = layout.active_dir.join("reports");
     fs::write(reports.join("replay-timer-plan.json"), &frozen)?;

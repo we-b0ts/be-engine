@@ -40,12 +40,14 @@ fn diagnostic_crossing_admits_one_bound_formal_retry() -> Result<()> {
     let mut workflow = workflow_at_failure(&first, 9);
     workflow.set_owner(owner(9, "startup", "startup"), BASE)?;
     let mut saved = serde_json::to_value(workflow)?;
+    let frozen = br#"{"inferred":[]}"#;
     saved["replay_retry"] = json!({
         "failed_attempt":attempt_uuid(&first)?,
         "diagnostic_attempt":Uuid::from_u128(42),
         "diagnostic_run_key":"diagnostic",
         "target_commit":BASE,"target_image":"fixture-image","target_inputs":"fixture-inputs",
         "timer_plan":"fixture-plan","group":"startup","seq":9,
+        "frozen_timer_plan":traffic_e2e::policy_evidence::digest(frozen),
         "checks":["Diagnostic crossed the failed request with the same plan."]
     });
     let mut workflow: Workflow = serde_json::from_value(saved)?;
@@ -70,6 +72,16 @@ fn diagnostic_crossing_admits_one_bound_formal_retry() -> Result<()> {
     assert!(!workflow.diagnostic_retry_ready(&next, 9, BASE, || {
         Ok((next.timer_plan_fingerprint.clone(), "fixture-inputs".into()))
     })?);
+    let target = tempfile::tempdir()?;
+    next.report = target.path().join("replay-report.json");
+    let plan = next
+        .report
+        .with_file_name(crate::event_session::timer_review::FROZEN);
+    fs::write(&plan, br#"{"inferred":[{"wake_at":9}]}"#)?;
+    assert!(workflow.check_replayed_failures(&next, 11)?);
+    assert!(!workflow.window_ready());
+    next.attempt_id = Uuid::from_u128(3).simple().to_string();
+    fs::write(&plan, frozen)?;
     assert!(workflow.check_replayed_failures(&next, 11)?);
     assert!(workflow.window_ready());
     Ok(())

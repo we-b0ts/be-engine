@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
+use crate::event_session::E2eEventSessionTimerPlan;
+
 const PLAN_ENV: &str = "TRAFFIC_E2E_REPLAY_TIMER_PLAN";
 pub(crate) const POLICY_PATH: &str = ".traffic-e2e/timer-policy.yaml";
 const MAX_PLAN_BYTES: usize = 1_048_576;
@@ -71,6 +73,25 @@ fn resolve_plan(
 
 pub(crate) fn fingerprint(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn select_frozen_plan(
+    configured_fingerprint: &Option<String>,
+    current: Vec<u8>,
+    pinned: Option<E2eEventSessionTimerPlan>,
+) -> Result<Vec<u8>> {
+    let Some(pinned) = pinned else {
+        return Ok(current);
+    };
+    ensure!(
+        &pinned.configured_fingerprint == configured_fingerprint,
+        "configured timer plan changed after the diagnostic Replay"
+    );
+    ensure!(
+        pinned.frozen.len() <= recording_plan::MAX_BYTES,
+        "frozen diagnostic timer plan is too large"
+    );
+    Ok(pinned.frozen)
 }
 
 fn read_plan_file(path: &Path) -> Result<Vec<u8>> {

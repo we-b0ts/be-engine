@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use traffic_e2e::{
     E2eEventSessionOptions, E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus,
-    execution_identity, run_registered_event_session, session,
+    e2e_run::run_registered_event_session_with_timer_plan, execution_identity, session,
 };
 use uuid::Uuid;
 
@@ -113,15 +113,23 @@ pub(super) async fn replay(
         run_key: Some(round.run_key.clone()),
         expected_target_commit: Some(repo.head.clone()),
     };
+    let pinned_timer_plan = (action.output["details"]["reason"] == "diagnostic_prefix_verified")
+        .then(|| {
+            round
+                .workflow
+                .diagnostic_timer_plan(&repo.root, &recording.root)
+        })
+        .transpose()?;
     drop(lock);
 
-    let (result, apis) = run_registered_event_session(options, |attempt| {
-        if background {
-            super::background::registered(&recording.id, attempt)?;
-        }
-        Ok(())
-    })
-    .await?;
+    let (result, apis) =
+        run_registered_event_session_with_timer_plan(options, pinned_timer_plan, |attempt| {
+            if background {
+                super::background::registered(&recording.id, attempt)?;
+            }
+            Ok(())
+        })
+        .await?;
     let lock = repo.lock_round_for_update()?;
     let round = require_round(&repo)?;
     let current = CurrentAttempt::load(&repo, &round, &recording)?;

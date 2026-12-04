@@ -1,13 +1,19 @@
 //! Admit a repeat of an intermittent failure using an independent Replay.
 
-use std::path::Path;
+use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use traffic_e2e::{E2eEventSessionResult, E2eEventSessionState, status_e2e_event_session};
+use traffic_e2e::{
+    E2eEventSessionResult, E2eEventSessionState,
+    e2e_run::{E2eEventSessionTimerPlan, event_session_report},
+    policy_evidence, status_e2e_event_session,
+};
 use uuid::Uuid;
 
 use super::{Workflow, attempt_uuid, validate_checks};
+
+const MAX_FROZEN_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +35,8 @@ pub(super) struct ReplayRetry {
     target_inputs: String,
     target_image: String,
     timer_plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frozen_timer_plan: Option<String>,
     group: String,
     seq: u64,
     checks: Vec<String>,
@@ -94,11 +102,29 @@ impl Workflow {
                 && witness.events.last_sequence.is_some_and(|last| last >= seq),
             "diagnostic Replay must reach the failure on the same engine, Target image and timer plan"
         );
-        if let Some(retry) = &self.replay_retry {
+        let diagnostic_report = event_session_report(
+            root,
+            &failed.recording_root,
+            &report.diagnostic_run_key,
+            report.diagnostic_attempt_id,
+        )?;
+        let frozen_timer_plan = Some(policy_evidence::digest(&read_frozen_timer_plan(
+            &diagnostic_report,
+        )?));
+        if let Some(retry) = self
+            .replay_retry
+            .as_ref()
+            .filter(|retry| retry.diagnostic_attempt == report.diagnostic_attempt_id)
+        {
             ensure!(
-                retry.diagnostic_attempt != report.diagnostic_attempt_id
-                    || retry.failed_attempt == report.attempt_id,
+                retry.failed_attempt == report.attempt_id,
                 "this diagnostic attempt was already used to retry another failure"
+            );
+            ensure!(
+                retry.diagnostic_run_key == report.diagnostic_run_key
+                    && (retry.frozen_timer_plan.is_none()
+                        || retry.frozen_timer_plan == frozen_timer_plan),
+                "diagnostic Replay inputs changed after the retry receipt was accepted"
             );
         }
         self.replay_retry = Some(ReplayRetry {
@@ -109,11 +135,41 @@ impl Workflow {
             target_inputs: target_inputs.clone(),
             target_image: target_image.clone(),
             timer_plan: failed.timer_plan_fingerprint.clone(),
+            frozen_timer_plan,
             group: report.group,
             seq,
             checks: report.checks,
         });
         Ok(())
+    }
+
+    pub(crate) fn diagnostic_timer_plan(
+        &self,
+        root: &Path,
+        recording_root: &Path,
+    ) -> Result<E2eEventSessionTimerPlan> {
+        let retry = self
+            .replay_retry
+            .as_ref()
+            .context("missing diagnostic retry")?;
+        let report = event_session_report(
+            root,
+            recording_root,
+            &retry.diagnostic_run_key,
+            retry.diagnostic_attempt,
+        )?;
+        let frozen = read_frozen_timer_plan(&report)?;
+        ensure!(
+            retry
+                .frozen_timer_plan
+                .as_ref()
+                .is_none_or(|digest| *digest == policy_evidence::digest(&frozen)),
+            "diagnostic Replay timer plan changed after the retry receipt was accepted"
+        );
+        Ok(E2eEventSessionTimerPlan {
+            configured_fingerprint: retry.timer_plan.clone(),
+            frozen,
+        })
     }
 
     pub fn diagnostic_retry_ready(
@@ -145,7 +201,34 @@ impl Workflow {
             && attempt.target_commit.as_deref() == Some(&retry.target_commit)
             && attempt.target_inputs.as_deref() == Some(&retry.target_inputs)
             && attempt.target_image_id.as_deref() == Some(&retry.target_image)
-            && attempt.timer_plan_fingerprint == retry.timer_plan)
-            .then(|| (retry.seq, retry.group.clone()))
+            && attempt.timer_plan_fingerprint == retry.timer_plan
+            && retry.frozen_timer_plan.as_ref().is_none_or(|digest| {
+                read_frozen_timer_plan(&attempt.report)
+                    .is_ok_and(|frozen| *digest == policy_evidence::digest(&frozen))
+            }))
+        .then(|| (retry.seq, retry.group.clone()))
     }
+}
+
+fn read_frozen_timer_plan(report: &Path) -> Result<Vec<u8>> {
+    let path = report.with_file_name(crate::event_session::timer_review::FROZEN);
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .with_context(|| format!("open frozen Replay timer plan {}", path.display()))?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= MAX_FROZEN_PLAN_BYTES,
+        "invalid frozen Replay timer plan {}",
+        path.display()
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_FROZEN_PLAN_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_FROZEN_PLAN_BYTES,
+        "frozen Replay timer plan is too large"
+    );
+    Ok(bytes)
 }

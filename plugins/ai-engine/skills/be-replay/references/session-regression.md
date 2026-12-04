@@ -510,7 +510,9 @@ image, and timer plan. Include `group`, `assignment_id`, the failed
 `attempt_id`, `diagnostic_run_key`, `diagnostic_attempt_id`, and `checks`.
 The coordinator submits the receipt and reads `status`. Replay keeps the
 formal verification pending until an attempt on the canonical Target crosses
-the failed sequence.
+the failed sequence. The formal retry uses the diagnostic attempt's frozen
+timer plan, even if the recording's learned cache has grown since the diagnostic
+started.
 
 ### Lookahead ownership
 
