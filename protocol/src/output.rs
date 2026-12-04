@@ -34,6 +34,10 @@ pub struct OutputChunk {
 pub trait OutputStream: Send {
     fn part_count(&self) -> usize;
     fn next(&mut self) -> Result<Option<OutputChunk>>;
+    /// The next chunk can be framed with the current chunk before either write.
+    fn complete_end_is_next(&self) -> bool {
+        false
+    }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         Box::pin(async { anyhow::bail!("native output cannot observe client termination") })
     }
@@ -72,6 +76,11 @@ impl OutputStream for BufferedOutput {
     fn next(&mut self) -> Result<Option<OutputChunk>> {
         Ok(self.chunks.pop_front())
     }
+    fn complete_end_is_next(&self) -> bool {
+        self.chunks
+            .front()
+            .is_some_and(|chunk| chunk.complete && chunk.boundary == OutputBoundary::End)
+    }
 }
 
 /// Apply connection-local native framing while retaining the original logical
@@ -101,6 +110,9 @@ impl OutputStream for FramedOutput<'_> {
             chunk.bytes = self.framer.frame(chunk.bytes)?;
         }
         Ok(Some(chunk))
+    }
+    fn complete_end_is_next(&self) -> bool {
+        self.output.complete_end_is_next()
     }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         self.framer.wait_for_client_close()

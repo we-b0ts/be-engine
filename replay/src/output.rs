@@ -1,5 +1,6 @@
 //! Deliver finite native output with shared ordering and actual flush receipts.
 use anyhow::{Context, Result, ensure};
+use bytes::{Buf, Bytes, BytesMut};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
     time::Duration,
@@ -23,6 +24,7 @@ pub async fn deliver(
     });
     let mut cursor = Cursor::new(output.part_count(), sequence);
     while let Some(chunk) = output.next()? {
+        let first_chunk = cursor.active.is_none();
         let no_bytes = matches!(
             chunk.boundary,
             OutputBoundary::TargetStop | OutputBoundary::ClientTermination
@@ -32,6 +34,26 @@ pub async fn deliver(
             "native termination must be a complete, zero-byte boundary"
         );
         cursor.begin(chunk.boundary).await?;
+        if let Some(sequence) = sequence
+            && first_chunk
+            && chunk.boundary == OutputBoundary::Headers
+            && chunk.complete
+            && cursor.part_count == 0
+            && output.complete_end_is_next()
+            && let Some(ticket) = sequence.reserve_coflushed_end()?
+        {
+            let end = output.next()?.context("finite response end is missing")?;
+            ensure!(
+                end.complete && end.boundary == OutputBoundary::End,
+                "finite response did not supply its advertised end"
+            );
+            write_coflushed(writer, output, chunk.bytes, end.bytes).await?;
+            sequence.publish_coflushed_headers(ticket)?;
+            cursor.active = None;
+            cursor.headers = true;
+            cursor.ended = true;
+            continue;
+        }
         if chunk.boundary == OutputBoundary::ClientTermination {
             tokio::time::timeout(Duration::from_secs(30), output.wait_for_client_close())
                 .await
@@ -50,6 +72,27 @@ pub async fn deliver(
         "native response ended without a complete output boundary"
     );
     Ok(())
+}
+
+async fn write_coflushed(
+    writer: &mut (impl AsyncWrite + Unpin + Send + ?Sized),
+    output: &mut (impl OutputStream + ?Sized),
+    headers: Bytes,
+    body: Bytes,
+) -> Result<()> {
+    let written = if body.is_empty() {
+        writer.write_all(&headers).await
+    } else if writer.is_write_vectored() {
+        AsyncWriteExt::write_all_buf(&mut &mut *writer, &mut headers.chain(body)).await
+    } else {
+        let mut response = BytesMut::with_capacity(headers.len() + body.len());
+        response.extend_from_slice(&headers);
+        response.extend_from_slice(&body);
+        writer.write_all(&response).await
+    };
+    output.written(written.is_ok());
+    written.context(output.write_context())?;
+    flush(writer, output, OutputBoundary::End).await
 }
 
 struct Cursor<'a> {

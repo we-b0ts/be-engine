@@ -2,6 +2,84 @@
 use super::*;
 
 impl SequenceClaim {
+    /// Reserve a finite end whose Source flush also acknowledged the headers.
+    pub(crate) fn reserve_coflushed_end(&self) -> Result<Option<crate::DeliveryTicket>> {
+        let delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
+        let mut state = self
+            .0
+            .runtime
+            .state
+            .lock()
+            .expect("sequence runtime poisoned");
+        let Delivery::Reserved { ticket, source, .. } = *delivery else {
+            return Ok(None);
+        };
+        let scheduler = &mut state.scheduler;
+        let (Some(end_start), Some(headers), Some(end)) = (
+            scheduler.event_at(scheduler.cursor),
+            scheduler.event_at(scheduler.cursor + 1),
+            scheduler.event_at(scheduler.cursor + 2),
+        ) else {
+            return Ok(None);
+        };
+        let dependency = self.0.dependency;
+        if source.kind != EventKind::ResponseHeaders
+            || scheduler.early_replies.contains_key(&dependency)
+            || end_start.source.kind != EventKind::ResponseEndStarted
+            || headers.source.kind != EventKind::ResponseHeaders
+            || end.source.kind != EventKind::ResponseEnd
+            || end_start.source.dependency_sequence != dependency
+            || headers.receipt_start != Some(ticket.id)
+            || end.receipt_start != Some(end_start.source.sequence)
+            || headers.source.offset_micros != end.source.offset_micros
+            || [end_start, headers, end]
+                .iter()
+                .any(|event| scheduler.event_is_gated(event.source))
+        {
+            return Ok(None);
+        }
+        scheduler.reserve_delivery(dependency)
+    }
+
+    /// Commit headers after the shared write and flush, leaving End to the caller.
+    pub(crate) fn publish_coflushed_headers(&self, end: crate::DeliveryTicket) -> Result<()> {
+        let runtime = &self.0.runtime;
+        let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
+        let mut state = runtime.state.lock().expect("sequence runtime poisoned");
+        let Delivery::Reserved {
+            ticket,
+            source,
+            after_target_exit,
+            ..
+        } = *delivery
+        else {
+            anyhow::bail!("co-flushed response lost its header reservation");
+        };
+        ensure!(
+            source.kind == EventKind::ResponseHeaders
+                && end.receipt.kind == EventKind::ResponseEnd
+                && end.receipt.dependency_sequence == self.0.dependency,
+            "co-flushed response has incompatible boundaries"
+        );
+        let previous = state.scheduler.previous();
+        state.scheduler.finish_delivery(ticket, true)?;
+        *delivery = Delivery::Reserved {
+            ticket: end,
+            source: end.receipt,
+            after_target_exit,
+            not_before: None,
+        };
+        let progressed = state.scheduler.previous() != previous;
+        if progressed && runtime.tracks_progress() {
+            state.record_progress();
+        }
+        let notifications = state.notifications(progressed);
+        drop(state);
+        drop(delivery);
+        runtime.notify(notifications);
+        Ok(())
+    }
+
     /// Fast Session Replay may flush a protocol's framing end with its last
     /// part. The scheduler will retire its actual receipt at the Source end.
     pub(crate) fn reserve_framing_end(&self) -> Result<bool> {

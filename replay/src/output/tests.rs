@@ -11,6 +11,7 @@ use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 use traffic_protocol::output::{OutputChunk, SingleOutput};
 
+mod coflushed_response;
 mod concurrent_read;
 mod framing_end;
 
@@ -127,6 +128,8 @@ struct Writer {
     bytes: Vec<u8>,
     flushes: Vec<Vec<u8>>,
     fail_flush: Option<usize>,
+    writes: usize,
+    fail_write: Option<usize>,
 }
 
 impl AsyncWrite for Writer {
@@ -135,6 +138,10 @@ impl AsyncWrite for Writer {
         _cx: &mut TaskContext<'_>,
         bytes: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        self.writes += 1;
+        if self.fail_write == Some(self.writes) {
+            return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+        }
         self.bytes.extend_from_slice(bytes);
         Poll::Ready(Ok(bytes.len()))
     }
