@@ -720,7 +720,6 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     successful(command(root, &["switch-recording-id", RECORDING_ID]));
     let initial = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(initial, 2);
-    register_implementers(root);
 
     let dispatch = assignments(root);
     assert_dispatch(&dispatch, "lookahead_ownership_required", "issue-analyst");
@@ -754,6 +753,7 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     assert_eq!(read_sequences(&unowned), "5\n10\n");
 
     let analyst = register_task(root, &dispatch, "lookahead-analyst");
+    register_implementers(root);
     let claim = json!({"kind":"claim", "group":"users", "assignment_id":id, "scope":"api:/users/*",
         "request_seq":8, "sequences_file":"claim.seq", "evidence":"Source call path."});
     fs::write(recording.join("claim.seq"), "9\n10\n").unwrap();

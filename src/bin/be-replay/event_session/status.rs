@@ -273,10 +273,11 @@ pub(super) fn attempt_action(
                             Task::integration(&round.run_key, &last.attempt_id, ready, Some(seq));
                         return Ok(delegated_action(round, task, state_label));
                     }
-                    if round.workflow.can_dispatch_lookahead()
-                        && let Some(task) = round
-                            .workflow
-                            .lookahead_task(&round.run_key, &last.attempt_id)
+                    // The analyst can resolve unowned events while the
+                    // coordinator starts workers for the known owners.
+                    if let Some(task) = round
+                        .workflow
+                        .lookahead_task(&round.run_key, &last.attempt_id)
                     {
                         return Ok(delegated_action(round, task, state_label));
                     }

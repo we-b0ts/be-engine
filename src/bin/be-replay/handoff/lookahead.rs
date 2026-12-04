@@ -510,12 +510,6 @@ impl Workflow {
         Some(window.task(run_key, window.attempt_id?))
     }
 
-    pub fn can_dispatch_lookahead(&self) -> bool {
-        self.groups
-            .worker_action_counts(&self.policy_findings.pending_sequences())
-            == (0, 0)
-    }
-
     pub fn lookahead_task_sequences(&self, run_key: &str, task_id: &str) -> Result<BTreeSet<u64>> {
         let window = self.window.as_ref().context("no active lookahead window")?;
         let attempt = window
