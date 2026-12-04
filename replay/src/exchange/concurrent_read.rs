@@ -5,7 +5,7 @@ use crate::{EventKind, SourceEvent, early_reply::ReplyOrder};
 use traffic_protocol::connection::RecordedInput;
 
 impl<R: RuleRuntime> PreparedExchange<R> {
-    fn is_concurrent_read(&self) -> bool {
+    pub(super) fn is_concurrent_read(&self) -> bool {
         *self.concurrent_read.get_or_init(|| {
             self.native
                 .request()
@@ -126,6 +126,32 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return Ok(None);
         }
         Ok(selected)
+    }
+
+    pub(super) fn admitted_concurrent_read_can_reply(
+        &self,
+        candidate: &PreparedExchange<R>,
+        reply: &EarlyReply,
+    ) -> Result<bool> {
+        let Some(blocked) = self
+            .exchanges
+            .get(usize::try_from(reply.head.dependency_sequence)?)
+        else {
+            return Ok(false);
+        };
+        // At this frontier the admitted request and the blocked request
+        // overlapped in Source. Either Target wire may have sent the first
+        // copy of an identical read, so check the results after its receipt.
+        if !self.lane_deliveries_complete(blocked.index)
+            || !self.lane_deliveries_complete(candidate.index)
+            || !reply
+                .crossed
+                .iter()
+                .all(|&other| self.concurrent_read_can_cross(candidate, other))
+        {
+            return Ok(false);
+        }
+        self.read_witnesses.compatible(blocked, candidate)
     }
 
     fn lane_deliveries_complete(&self, index: usize) -> bool {

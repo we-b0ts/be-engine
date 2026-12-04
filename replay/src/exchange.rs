@@ -201,7 +201,7 @@ pub struct EarlyReplyClaim {
 
 impl EarlyReplyClaim {
     pub fn source_head(&self) -> u64 {
-        self.reply.head
+        self.reply.head.sequence
     }
 }
 
@@ -781,7 +781,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
     pub fn claim_early_reply(&mut self, claim: EarlyReplyClaim) -> Result<Option<ClaimTicket>> {
         let exchange = &mut self.exchanges[claim.index];
         tracing::debug!(
-            head = claim.reply.head,
+            head = claim.reply.head.sequence,
             dependency = claim.index,
             "reserve recorded early reply"
         );

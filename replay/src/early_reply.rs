@@ -8,7 +8,7 @@ use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent
 pub(crate) const MAX_EVENTS: usize = 4096;
 pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplyOrder {
     IndependentRead,
     ConcurrentRead,
@@ -17,7 +17,7 @@ pub(crate) enum ReplyOrder {
 
 /// A proof about one immutable buffered span, checked before a wire reservation.
 pub(crate) struct EarlyReply {
-    pub(crate) head: u64,
+    pub(crate) head: SourceEvent,
     pub(crate) start: SourceEvent,
     pub(crate) receipt: SourceEvent,
     pub(crate) crossed: HashSet<u64>,
@@ -63,7 +63,7 @@ impl EarlyReply {
 
     fn covers_frontier(&self, sequence: u64) -> bool {
         if self.order != ReplyOrder::Fifo {
-            return sequence == self.head;
+            return sequence == self.head.sequence;
         }
         // A FIFO prefix was authorized by a real match on this wire. As other
         // wires advance, the remaining events are a suffix of the checked span.
@@ -73,7 +73,7 @@ impl EarlyReply {
         } else {
             self.start.sequence
         };
-        (self.head..ordered_event).contains(&sequence)
+        (self.head.sequence..ordered_event).contains(&sequence)
     }
 }
 
@@ -105,7 +105,8 @@ impl SequenceScheduler {
                 false
             }
             SlotState::Admitted
-                if order != ReplyOrder::ConcurrentRead && head.sequence > dependency =>
+                if head.sequence > dependency
+                    && (order != ReplyOrder::ConcurrentRead || head.kind == EventKind::Request) =>
             {
                 true
             }
@@ -174,7 +175,7 @@ impl SequenceScheduler {
                                 || slot == SlotState::Available
                                 || crossed_request))
                             .then_some(EarlyReply {
-                                head: head.sequence,
+                                head,
                                 start,
                                 receipt: event,
                                 crossed,
@@ -253,9 +254,9 @@ impl SequenceScheduler {
         {
             return Ok(None);
         }
-        if plan.head != head.sequence {
+        if plan.head.sequence != head.sequence {
             tracing::debug!(
-                preview = plan.head,
+                preview = plan.head.sequence,
                 head = head.sequence,
                 dependency,
                 "reserve FIFO reply after Source progress"
