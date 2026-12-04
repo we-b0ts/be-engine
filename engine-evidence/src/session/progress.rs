@@ -3,17 +3,44 @@
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::verification_progress::{
     ApiObservation, EVENT_SESSION_RUN_PREFIX, LatestCounts, ProgressObservation, ProgressReport,
     VerificationStage, fingerprint, load, lock_publication, write,
 };
 
-#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub const SESSION_PROGRESS_PATH: &str = ".traffic-e2e/progress.yaml";
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 pub struct SessionApiCounts {
     pub recorded: u64,
     pub verified: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionProgressPublication {
+    Missing,
+    NeedsSynchronization,
+    Published,
+}
+
+pub fn session_progress_publication(
+    target_root: &Path,
+    recording_id: &str,
+) -> Result<SessionProgressPublication> {
+    let path = target_root.join(SESSION_PROGRESS_PATH);
+    let key = format!("{EVENT_SESSION_RUN_PREFIX}{recording_id}");
+    Ok(match load(&path, VerificationStage::Progress)? {
+        Some(report) if report.counted_runs.contains_key(&key) => {
+            if report.requires_persistence() {
+                SessionProgressPublication::NeedsSynchronization
+            } else {
+                SessionProgressPublication::Published
+            }
+        }
+        _ => SessionProgressPublication::Missing,
+    })
 }
 
 /// A complete, strictly matched session contributes one logical regression.
@@ -31,7 +58,7 @@ pub fn publish_passed_progress(
         "passing session does not cover every recorded API exchange"
     );
     let (_, manifest) = traffic_recording_store::source::recording::manifest(recording_root)?;
-    let path = target_root.join(".traffic-e2e/progress.yaml");
+    let path = target_root.join(SESSION_PROGRESS_PATH);
     let _lock = lock_publication(&path)?;
     let mut report = load(&path, VerificationStage::Progress)?
         .unwrap_or_else(|| ProgressReport::new(VerificationStage::Progress));

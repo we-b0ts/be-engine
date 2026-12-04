@@ -22,6 +22,20 @@ The coordinator publishes the exact candidate and submits the receipt with
 the registered task and agent identities before running full Replay.
 [Candidate receipt](session-regression.md#integrate-the-candidate)
 
+## Pre-final
+
+For `pre_final_required`, use the canonical Target checkout and the exact
+`quality_check` and `review_command` from your task. Run the configured tool
+from the Target (`cargo clippy` for `cargo-clippy`). Execute `review_command`
+after it passes, filling in the registered agent handle. Save review evidence
+and receipts under `.traffic-e2e/local/`. Use `--evidence` when the Source
+review asks for evidence on a finding.
+
+Keep the checked candidate committed. If a gate requires a code change, commit
+the fix and check the updated candidate. Return the `receipt` object from
+`review check` to the coordinator as a standalone JSON file. The coordinator
+follows the next engine action after submission.
+
 ## Apply selected rule plans
 
 Run this command against the canonical Target. Use the complete set of

@@ -22,8 +22,9 @@ pub use crate::dirty_evidence::{
     E2eSourcePreReadiness, E2eSourcePreReadinessEndpoint,
 };
 pub use crate::event_session::{
-    event_session_report, run_e2e_event_session, run_e2e_event_session_with_apis,
-    status_e2e_event_session,
+    E2eEventSessionTimerPlan, event_session_api_counts, event_session_report,
+    run_e2e_event_session, run_e2e_event_session_with_apis, run_registered_event_session,
+    run_registered_event_session_with_timer_plan, status_e2e_event_session,
 };
 pub use crate::evidence::{
     E2eCaseResponseDifference, E2eCaseResponseDifferences, E2eDependencyCorrelation,

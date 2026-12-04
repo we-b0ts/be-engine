@@ -4,10 +4,11 @@ mod api_progress;
 mod control;
 mod deferred_findings;
 mod http;
+pub(crate) mod primary_dispatch;
 mod state;
 mod target;
 
-pub use state::{event_session_report, status_e2e_event_session};
+pub use state::{event_session_api_counts, event_session_report, status_e2e_event_session};
 
 use std::{
     collections::BTreeMap,
@@ -41,6 +42,7 @@ use super::{
     model::{ActiveRunState, ResolvedProjectConfig, RunLayout, RunStatus},
     run_config, runtime, store,
 };
+use crate::engine_binary::PinnedReplayCompanion;
 use crate::replay_timer::{self, ManagedTimer};
 
 pub async fn run_e2e_event_session(
@@ -53,6 +55,29 @@ pub async fn run_e2e_event_session(
 pub async fn run_e2e_event_session_with_apis(
     options: E2eEventSessionOptions,
 ) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
+    run_registered_event_session(options, |_| Ok(())).await
+}
+
+/// Notify the caller once the attempt is durable and visible to status readers.
+pub async fn run_registered_event_session(
+    options: E2eEventSessionOptions,
+    registered: impl FnOnce(&E2eEventSessionResult) -> Result<()>,
+) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
+    run_registered_event_session_with_timer_plan(options, None, registered).await
+}
+
+/// The configured identity and effective plan witnessed by a diagnostic Replay.
+pub struct E2eEventSessionTimerPlan {
+    pub configured_fingerprint: Option<String>,
+    pub frozen: Vec<u8>,
+}
+
+pub async fn run_registered_event_session_with_timer_plan(
+    options: E2eEventSessionOptions,
+    pinned_timer_plan: Option<E2eEventSessionTimerPlan>,
+    registered: impl FnOnce(&E2eEventSessionResult) -> Result<()>,
+) -> Result<(E2eEventSessionResult, BTreeMap<String, SessionApiCounts>)> {
+    let companion = PinnedReplayCompanion::load(crate::build_info::ENGINE_FINGERPRINT)?;
     let (config, mut layout) = run_config::resolve_session_layout(
         &options.target_root,
         &options.recording_root,
@@ -100,6 +125,7 @@ pub async fn run_e2e_event_session_with_apis(
     let _attempt = state::begin(&attempts, attempt_id, &result)?;
     let mut api_counts = BTreeMap::new();
     let outcome = async {
+        registered(&result)?;
         let recording = layout.case_source.clone();
         let target = layout.target_root.clone();
         let (tape, mut apis) = tokio::task::spawn_blocking(move || {
@@ -114,7 +140,19 @@ pub async fn run_e2e_event_session_with_apis(
         result.apis = apis.status();
         result.cases = apis.case_status();
         state::publish_progress(&result)?;
-        let replay = run(&config, &layout, state, tape, &mut result, &mut apis).await;
+        let replay = run(
+            &config,
+            &layout,
+            state,
+            tape,
+            &mut result,
+            &mut apis,
+            ReplayLaunch {
+                pinned_timer_plan,
+                companion: companion.as_ref(),
+            },
+        )
+        .await;
         api_counts = apis.into_counts();
         replay?;
         if let (Some(commit), Some(inputs)) = (&result.target_commit, &result.target_inputs) {
@@ -143,6 +181,7 @@ pub async fn run_e2e_event_session_with_apis(
     result.passed = result.error.is_none() && result.events.complete;
     if result.passed {
         result.phase = E2eEventSessionPhase::Complete;
+        state::publish_api_counts(&layout.run_root, &api_counts)?;
     }
     state::finish(&layout.run_root, &result)?;
     Ok((result, api_counts))
@@ -180,6 +219,11 @@ fn lock(root: &Path) -> Result<state::ReplayLock> {
     Ok(state::ReplayLock(file))
 }
 
+struct ReplayLaunch<'a> {
+    pinned_timer_plan: Option<E2eEventSessionTimerPlan>,
+    companion: Option<&'a PinnedReplayCompanion>,
+}
+
 async fn run(
     config: &ResolvedProjectConfig,
     layout: &RunLayout,
@@ -187,6 +231,7 @@ async fn run(
     tape: ReplayEvents,
     result: &mut E2eEventSessionResult,
     apis: &mut ApiProgress,
+    launch: ReplayLaunch<'_>,
 ) -> Result<()> {
     state.source_python_hash_seed = tape.source_python_hash_seed();
     let plan = replay_timer::read_plan(&layout.target_root, tape.run_id())?;
@@ -197,11 +242,16 @@ async fn run(
         tape.recording_epoch(),
         plan.as_deref(),
     )?;
+    let frozen = replay_timer::select_frozen_plan(
+        &result.timer_plan_fingerprint,
+        frozen,
+        launch.pinned_timer_plan,
+    )?;
     let reports = layout.active_dir.join("reports");
     fs::write(reports.join("replay-timer-plan.json"), &frozen)?;
     let timer = ManagedTimer::stage(Some(&frozen))?;
     drop(frozen);
-    let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer)?;
+    let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer, launch.companion)?;
     state.replay_pid = replay.id();
     if let Err(error) = store::write_active(layout, &state) {
         runtime::stop_replay_process(&mut state, &mut replay).await;
@@ -381,7 +431,17 @@ async fn drive(
 ) -> Result<()> {
     result.phase = E2eEventSessionPhase::StartingTarget;
     state::publish_progress(result)?;
-    let mut http = Http::new(config, &layout.case_source, &layout.target_root)?;
+    let primary_dispatch = primary_dispatch::PrimaryDispatch::freeze(
+        &layout.target_root,
+        tape.run_id(),
+        &result.report,
+    )?;
+    let mut http = Http::new(
+        config,
+        &layout.case_source,
+        &layout.target_root,
+        primary_dispatch,
+    )?;
     let execution = run_events(config, control, target, &mut http, tape, live);
     tokio::pin!(execution);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -483,6 +543,7 @@ async fn run_events(
         }
     }
     reader.await.context(SourceEventRead)?;
+    http.require_dispatch_checkpoints_reached()?;
     ensure!(
         http.is_empty(),
         "event Replay ended with unclosed primary HTTP exchanges"
@@ -588,7 +649,7 @@ async fn apply(
                 .identify(&request)?;
             let prepared = http.prepare(&request, Some(sequence))?;
             control.commit(sequence).await?;
-            http.start(exchange, request, prepared)?;
+            http.start(exchange, request, prepared, sequence, control)?;
             live.lock()
                 .expect("Replay driver progress")
                 .apis

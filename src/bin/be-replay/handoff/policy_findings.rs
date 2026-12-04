@@ -10,12 +10,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::{
     E2eEventSessionResult, build_info,
-    config::api_catalog,
+    config::{api_catalog, reviewed_requests},
+    e2e_run::E2eEventSessionIdentity,
     replay::report::writer::{policy_inference_path, policy_inference_preview_path},
 };
 
 use super::{Fix, Ownership, WorkItem, Workflow, is_ancestor, validate_scope};
 use crate::event_session::{policy_review::ReviewTrace, timer_review::FROZEN};
+
+mod request_retry;
+mod timer_plan_fix;
+use timer_plan_fix::TimerPlanFix;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -45,6 +50,8 @@ pub(crate) struct PolicyFinding {
     implementer_checked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     candidate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timer_plan_fix: Option<TimerPlanFix>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engine_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +115,7 @@ impl PolicyFinding {
             owner,
             implementer_checked: false,
             candidate: None,
+            timer_plan_fix: None,
             engine_revision: None,
             observation: None,
         })
@@ -125,6 +133,73 @@ impl PolicyFinding {
     fn is_pending_fix(&self) -> bool {
         matches!(self.disposition, PolicyDisposition::TargetDefect { .. })
             && self.candidate.is_none()
+            && self.timer_plan_fix.is_none()
+    }
+
+    fn verified_by_reviewed_request(
+        &self,
+        root: &Path,
+        base: &str,
+        attempt: &E2eEventSessionResult,
+    ) -> Result<bool> {
+        if attempt.target_commit.as_deref() != Some(base) || !self.is_reviewed_request_gap() {
+            return Ok(false);
+        }
+        let policies = reviewed_requests::load(root)?;
+        if !policies
+            .values()
+            .any(|policy| self.request_policy_covers_location(policy))
+        {
+            return Ok(false);
+        }
+        let request = traffic_e2e::session::dependency(&attempt.recording_root, self.seq)?;
+        Ok(self.exact_request_selectors(&policies, &request) == 1)
+    }
+
+    fn is_reviewed_request_gap(&self) -> bool {
+        matches!(self.disposition, PolicyDisposition::EngineGap { .. })
+            && (self.is_mysql_request_location() || self.http_query_parameter().is_some())
+    }
+
+    fn is_mysql_request_location(&self) -> bool {
+        self.strategy["location"]
+            .as_str()
+            .is_some_and(|location| location.starts_with("/literals/"))
+    }
+
+    fn http_query_parameter(&self) -> Option<String> {
+        if self.strategy["codec"] != "http" || self.strategy["rule"] != "builtin.identity" {
+            return None;
+        }
+        let location = self.strategy["location"].as_str()?;
+        let (name, occurrence) = location.strip_prefix("/uri/query/")?.rsplit_once('/')?;
+        occurrence.parse::<usize>().ok()?;
+        Some(name.replace("~1", "/").replace("~0", "~"))
+    }
+
+    fn request_policy_covers_location(&self, policy: &reviewed_requests::RequestPolicy) -> bool {
+        match policy {
+            reviewed_requests::RequestPolicy::MysqlQuery { .. } => self.is_mysql_request_location(),
+            reviewed_requests::RequestPolicy::HttpQuery(query) => self
+                .http_query_parameter()
+                .is_some_and(|name| query.exact_query.contains(&name)),
+            reviewed_requests::RequestPolicy::RedisPublish { .. }
+            | reviewed_requests::RequestPolicy::RedisSigv4Expiry { .. } => false,
+        }
+    }
+
+    fn exact_request_selectors(
+        &self,
+        policies: &reviewed_requests::RequestPolicies,
+        request: &Value,
+    ) -> usize {
+        policies
+            .values()
+            .filter(|policy| {
+                self.request_policy_covers_location(policy)
+                    && policy.validate_example(request).is_ok()
+            })
+            .count()
     }
 
     fn covered_by(&self, fix: &Fix) -> bool {
@@ -329,6 +404,7 @@ impl Workflow {
         root: &Path,
         base: &str,
         attempt: &E2eEventSessionResult,
+        previous: Option<&E2eEventSessionIdentity>,
     ) -> Result<bool> {
         if !self.policy_findings_need_check(attempt) {
             return Ok(false);
@@ -348,6 +424,14 @@ impl Workflow {
             .map(ReviewTrace::observations)
             .transpose()?
             .unwrap_or_default();
+        let corrected = if attempt.target_commit.as_deref() == Some(base)
+            && attempt.target_inputs.is_some()
+            && let Some(previous) = previous
+        {
+            self.changed_request_policy_findings(root, &attempt.recording_root, previous, base)?
+        } else {
+            BTreeSet::new()
+        };
         let mut verified = Vec::new();
         let mut reopen = Vec::new();
         let mut candidates = BTreeMap::new();
@@ -359,25 +443,30 @@ impl Workflow {
             let changed = match &finding.disposition {
                 PolicyDisposition::Approved { .. } => continue,
                 PolicyDisposition::TargetDefect { .. } => {
-                    match (&finding.candidate, &attempt.target_commit) {
-                        (Some(commit), Some(actual)) if commit == actual => true,
-                        (Some(commit), Some(actual)) => {
-                            if let Some(&contains) = candidates.get(commit) {
-                                contains
-                            } else {
-                                let contains = is_ancestor(root, commit, actual)?;
-                                candidates.insert(commit.clone(), contains);
-                                contains
+                    if let Some(fix) = &finding.timer_plan_fix {
+                        fix.exercised_by(attempt)
+                    } else {
+                        match (&finding.candidate, &attempt.target_commit) {
+                            (Some(commit), Some(actual)) if commit == actual => true,
+                            (Some(commit), Some(actual)) => {
+                                if let Some(&contains) = candidates.get(commit) {
+                                    contains
+                                } else {
+                                    let contains = is_ancestor(root, commit, actual)?;
+                                    candidates.insert(commit.clone(), contains);
+                                    contains
+                                }
                             }
+                            _ => false,
                         }
-                        _ => false,
                     }
                 }
                 PolicyDisposition::EngineGap { .. } => {
                     finding.implementer_checked
-                        && attempt.engine_revision.as_ref().is_some_and(|revision| {
-                            Some(revision) != finding.engine_revision.as_ref()
-                        })
+                        && (corrected.contains(id)
+                            || attempt.engine_revision.as_ref().is_some_and(|revision| {
+                                Some(revision) != finding.engine_revision.as_ref()
+                            }))
                 }
             };
             let timer = finding.is_timer();
@@ -388,7 +477,12 @@ impl Workflow {
                     .failure
                     .as_ref()
                     .and_then(|failure| failure.pointer("/expected/sequence"))
-                    .and_then(Value::as_u64);
+                    .and_then(Value::as_u64)
+                    .or_else(|| {
+                        finding.timer_plan_fix.as_ref().and_then(|_| {
+                            attempt.events.expected.as_ref()?.get("sequence")?.as_u64()
+                        })
+                    });
                 (failed_at.filter(|seq| *seq == finding.seq), true)
             } else if let Some(trace) = &trace {
                 (
@@ -398,6 +492,19 @@ impl Workflow {
             } else {
                 continue;
             };
+            // Reusable inference keys can be shared by different queries.
+            // A reached query with an explicit exact contract independently
+            // proves the old mismatch even if another query still infers here.
+            if changed
+                && reached
+                && complete_evidence
+                && sample.is_some_and(|seq| seq != finding.seq)
+                && (corrected.contains(id)
+                    || finding.verified_by_reviewed_request(root, base, attempt)?)
+            {
+                verified.push(id.clone());
+                continue;
+            }
             if let Some(seq) = sample {
                 finding.observation = Some(Observation::new(attempt, seq, timer));
                 if changed && (reached || timer) {
@@ -405,6 +512,7 @@ impl Workflow {
                         && let Some(owner) = &finding.owner
                     {
                         finding.candidate = None;
+                        finding.timer_plan_fix = None;
                         reopen.push(owner.clone());
                     } else {
                         finding.engine_revision.clone_from(&attempt.engine_revision);
@@ -413,6 +521,11 @@ impl Workflow {
             } else if reached && changed && complete_evidence {
                 verified.push(id.clone());
             }
+        }
+        if !corrected.is_empty()
+            && let (Some(previous), Some(through)) = (previous, attempt.events.last_sequence)
+        {
+            self.verify_request_policy_frontier(previous, through, &verified, &corrected);
         }
         for id in verified {
             self.policy_findings.open.remove(&id);
@@ -473,6 +586,18 @@ impl Workflow {
         }
         self.groups
             .validate_delivery_sequences(group, assignment_id, &sequences)?;
+        let corrected_frontier = failed_sequence.filter(|&seq| {
+            self.timer_review
+                .as_ref()
+                .is_some_and(|review| review.corrected_frontier(seq))
+                && findings.iter().any(|id| {
+                    self.policy_findings.open.get(id).is_some_and(|finding| {
+                        finding.seq == seq
+                            && finding.is_timer()
+                            && matches!(finding.disposition, PolicyDisposition::Approved { .. })
+                    })
+                })
+        });
         for id in findings {
             if let Some(finding) = self.policy_findings.open.get_mut(&id) {
                 if matches!(finding.disposition, PolicyDisposition::Approved { .. }) {
@@ -482,6 +607,15 @@ impl Workflow {
                 }
             }
             self.policy_findings.checked_findings.insert(id);
+        }
+        if let Some(seq) = corrected_frontier
+            && let Some(coverage) = self
+                .window
+                .as_mut()
+                .and_then(|window| window.coverage.as_mut())
+        {
+            coverage.mark_applied([seq]);
+            self.groups.consume_lookahead(group, &[seq].into());
         }
         let pending = self.policy_findings.pending_sequences();
         sequences.retain(|seq| Some(*seq) != failed_sequence && !pending.contains(seq));
@@ -505,9 +639,11 @@ impl Workflow {
     }
 
     pub fn policy_engine_revision_blocker(&self) -> Option<Value> {
-        let finding = self.policy_findings.open.values().find(|finding| {
-            finding.engine_revision.as_deref() == Some(build_info::ENGINE_FINGERPRINT)
-        })?;
+        let finding = self
+            .policy_findings
+            .open
+            .values()
+            .find(|finding| finding.needs_engine_update())?;
         Some(json!({
             "kind": "engine_update_required",
             "summary": "Resolve the reviewed engine gap and install the updated Replay engine.",

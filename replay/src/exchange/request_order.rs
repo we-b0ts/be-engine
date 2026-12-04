@@ -22,7 +22,7 @@ pub(super) fn compare_request<R: RuleRuntime>(
 ) -> Result<R::Comparison> {
     let comparison = R::compare(prepared, actual, clocks(exchange), context.metadata)?;
     if session_trace
-        && !R::passed(&comparison)
+        && (!R::passed(&comparison) || R::inferred_identity_count(&comparison) > 0)
         && let Some(source) = exchange.native.request()
         && actual.exact_request_reordering_of(source)
     {
@@ -34,10 +34,11 @@ pub(super) fn compare_request<R: RuleRuntime>(
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
-    /// Find a later eligible request that requires no new identity correspondences.
+    /// Find a better match at an eligible Source connection's first unclaimed request.
     pub(super) fn preferred_later_request(
         &self,
         index: usize,
+        current_cost: usize,
         forms: &RequestForms<'_>,
         context: &MatchContext<'_, R>,
         clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
@@ -58,6 +59,14 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         else {
             return Ok(None);
         };
+        // A callback must reach the right call even when both requests carry
+        // new per-call identities. Only compare these nonzero costs for RPCs.
+        let rank_callbacks = current_cost > 1
+            && context.request.replay_has_correlated_callback()
+            && head
+                .native
+                .request()
+                .is_some_and(|source| source.replay_has_correlated_callback());
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
         for next in candidates
             .after(index)
@@ -93,7 +102,18 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             };
             let compared =
                 compare_request(exchange, prepared, form.message, context, clocks, true)?;
-            if R::passed(&compared) && cost(exchange, &compared).is_ok_and(|cost| cost == 0) {
+            if R::passed(&compared)
+                && cost(exchange, &compared).is_ok_and(|value| {
+                    value == 0
+                        || rank_callbacks
+                            && value < current_cost
+                            && !R::has_deferred_findings(prepared, &compared)
+                            && exchange
+                                .native
+                                .request()
+                                .is_some_and(|source| source.replay_has_correlated_callback())
+                })
+            {
                 return Ok(Some(next));
             }
         }

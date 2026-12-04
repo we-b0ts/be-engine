@@ -19,6 +19,7 @@ fn exposes_the_flat_source_commands() {
             "run",
             "switch-recording-id",
             "status",
+            "task",
             "apis",
             "events",
             "dependency",
@@ -26,6 +27,8 @@ fn exposes_the_flat_source_commands() {
             "target",
             "plan",
             "rule",
+            "review",
+            "publish-progress",
             "report"
         ]
     );
@@ -47,7 +50,6 @@ fn exposes_the_flat_source_commands() {
         "repair",
         "worker",
         "expert",
-        "review",
         "operation",
         "verification",
         "target-quality",
@@ -81,7 +83,7 @@ fn source_command_options_bind_the_selected_recording_and_attempt() {
     assert_eq!(cli.recording_run_id.as_deref(), Some(recording));
     assert!(matches!(
         cli.command,
-        RewriteCommand::Source(event_session::SourceCommand::Status { run_key, attempt_id, with_assignments: false })
+        RewriteCommand::Source(event_session::SourceCommand::Status { run_key, attempt_id, with_assignments: false, .. })
             if run_key.as_deref() == Some("target-main") && attempt_id == Some(attempt)
     ));
     let cli = Cli::try_parse_from([
@@ -96,7 +98,7 @@ fn source_command_options_bind_the_selected_recording_and_attempt() {
     assert_eq!(cli.recording_run_id.as_deref(), Some(recording));
     assert!(matches!(
         cli.command,
-        RewriteCommand::Source(event_session::SourceCommand::Run { run_key, user_confirm: false })
+        RewriteCommand::Source(event_session::SourceCommand::Run { run_key, user_confirm: false, .. })
             if run_key.as_deref() == Some("target-main")
     ));
     assert!(Cli::try_parse_from(["test", "status", "--attempt-id", "not-a-uuid"]).is_err());

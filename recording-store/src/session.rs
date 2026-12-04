@@ -33,7 +33,9 @@ pub use request_lookup::{
     PrimaryRequestLocation, PrimaryRoute, first_primary_request, primary_completion_offsets,
 };
 mod window;
-pub use window::{PrimaryDispatchWindow, WindowFailureOwner, primary_dispatch_window};
+pub use window::{
+    PrimaryDispatchWindow, WindowFailureOwner, primary_case_sequences, primary_dispatch_window,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimaryEventKind {

@@ -2,6 +2,28 @@ use super::*;
 use std::os::unix::net::UnixListener;
 
 #[test]
+fn diagnostic_retry_uses_the_witnessed_plan_after_the_cache_grows() -> Result<()> {
+    let configured = Some(fingerprint(b"configured policy"));
+    let witnessed = br#"{"inferred":[{"site":"retry","wake_at":8}]}"#.to_vec();
+    let current =
+        br#"{"inferred":[{"site":"retry","wake_at":8},{"site":"expiry","wake_at":9}]}"#.to_vec();
+    let pinned = || E2eEventSessionTimerPlan {
+        configured_fingerprint: configured.clone(),
+        frozen: witnessed.clone(),
+    };
+    assert_eq!(
+        select_frozen_plan(&configured, current.clone(), Some(pinned()))?,
+        witnessed
+    );
+    assert_eq!(
+        select_frozen_plan(&configured, current.clone(), None)?,
+        current
+    );
+    assert!(select_frozen_plan(&None, current, Some(pinned())).is_err());
+    Ok(())
+}
+
+#[test]
 fn session_plan_uses_only_its_recording_and_preserves_explicit_overrides() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

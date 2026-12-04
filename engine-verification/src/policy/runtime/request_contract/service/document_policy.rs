@@ -1,7 +1,7 @@
 //! Reuse immutable field applicability across Source and live document comparisons.
-use std::{mem::size_of, sync::Arc};
+use std::{collections::BTreeSet, mem::size_of, sync::Arc};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use traffic_contract::{
     compare::{AnchorClocks, Comparison, Field, LogicalProjection},
     rule::{ClockScope, FieldContract},
@@ -10,7 +10,7 @@ use traffic_policy_value::{
     DocumentPolicy, DocumentPolicyPreparation, PreparedDocumentComparison,
     PreparedDocumentDelivery,
     fields::{FieldOrigin, MatchedFormatField, SelectedGlobalField},
-    formats::{self, FormatChecks, FormatHost},
+    formats::{self, FormatChecks, FormatHost, sigv4_expiry},
 };
 use traffic_value::Value;
 
@@ -32,6 +32,7 @@ pub(super) struct GlobalDocumentPolicy {
     clocks: AnchorClocks,
     http_request: bool,
     time_precision_tolerance: bool,
+    sigv4_expiries: Vec<sigv4_expiry::Declaration>,
 }
 
 impl GlobalDocumentPolicy {
@@ -41,6 +42,7 @@ impl GlobalDocumentPolicy {
             clocks,
             http_request: false,
             time_precision_tolerance: false,
+            sigv4_expiries: Vec::new(),
         }
     }
 
@@ -51,6 +53,11 @@ impl GlobalDocumentPolicy {
 
     pub(super) fn with_time_precision_tolerance(mut self, enabled: bool) -> Self {
         self.time_precision_tolerance = enabled;
+        self
+    }
+
+    pub(super) fn with_sigv4_expiries(mut self, expiries: Vec<sigv4_expiry::Declaration>) -> Self {
+        self.sigv4_expiries = expiries;
         self
     }
 
@@ -95,7 +102,7 @@ impl DocumentPolicy for GlobalDocumentPolicy {
     }
 
     fn paths(&self, source: &Value) -> Result<Vec<String>> {
-        if self.http_request {
+        if self.http_request || !self.sigv4_expiries.is_empty() {
             return Ok(self.prepare_source(source)?.paths);
         }
         global::policy_paths(source, policy(&self.owner), self.clocks)
@@ -116,7 +123,8 @@ impl DocumentPolicy for GlobalDocumentPolicy {
             .field_plan()
             .select_projected_fields(source, self.clocks)?;
         self.filter_implicit_fields(source.logical(), &mut selected);
-        let native = formats::checks(plan, source.json())?;
+        let mut native = formats::checks(plan, source.json())?;
+        add_sigv4_checks(&self.sigv4_expiries, source, &mut native, &mut selected)?;
         let prepared = bind_prepared_fields(selected, &native);
         Ok(self.bind_fields(prepared, None))
     }
@@ -129,11 +137,17 @@ impl DocumentPolicy for GlobalDocumentPolicy {
             .field_plan()
             .prepare_json_fields(source.logical(), self.clocks)?;
         self.filter_implicit_fields(source.logical(), &mut selected.comparison);
-        let checks = formats::checks_at_matches(
+        let mut checks = formats::checks_at_matches(
             self.owner.clone(),
             |owner: &Arc<RequestContracts>| policy(owner) as &dyn FormatHost,
             source.json(),
             &selected.native,
+        )?;
+        add_sigv4_checks(
+            &self.sigv4_expiries,
+            source,
+            &mut checks,
+            &mut selected.comparison,
         )?;
         let prepared =
             traffic_policy_execution::global::bind_prepared_fields(selected.comparison, &checks);
@@ -175,6 +189,7 @@ impl DocumentPolicy for GlobalDocumentPolicy {
             fields,
             &selected,
             clocks,
+            &self.sigv4_expiries,
         )
     }
 }
@@ -209,6 +224,7 @@ impl GlobalDocumentPolicy {
                 json,
                 bytes,
                 metadata: self.comparison_metadata(),
+                sigv4_expiries: self.sigv4_expiries.clone(),
             }) as Box<dyn PreparedDocumentComparison>
         });
         DocumentPolicyPreparation {
@@ -247,6 +263,7 @@ struct PreparedFields {
     json: Option<PreparedJson>,
     bytes: usize,
     metadata: CompareMetadata,
+    sigv4_expiries: Vec<sigv4_expiry::Declaration>,
 }
 
 impl PreparedDocumentComparison for PreparedFields {
@@ -314,6 +331,7 @@ impl PreparedDocumentComparison for PreparedFields {
             fields,
             &self.fields,
             clocks,
+            &self.sigv4_expiries,
         )
     }
 
@@ -334,6 +352,7 @@ struct CompareMetadata {
     time_precision_tolerance: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare_projected(
     metadata: CompareMetadata,
     source: &LogicalProjection<'_>,
@@ -342,6 +361,7 @@ fn compare_projected(
     fields: &[Field<'_>],
     selected: &[SelectedGlobalField],
     clocks: AnchorClocks,
+    sigv4_expiries: &[sigv4_expiry::Declaration],
 ) -> Result<Comparison> {
     let base = crate::value_contract::execution_context();
     let auth = traffic_policy_value::auth::Metadata::new(base.metadata, None)
@@ -351,6 +371,19 @@ fn compare_projected(
         metadata: auth.rules(),
         ..base
     };
+    if !sigv4_expiries.is_empty() {
+        let mut checks = formats::checks(plan, source.json())?;
+        let mut selected = selected.to_vec();
+        add_sigv4_checks(sigv4_expiries, source, &mut checks, &mut selected)?;
+        let auth = traffic_policy_value::auth::Metadata::for_plan(context.metadata, plan);
+        let context = traffic_policy_execution::ExecutionContext {
+            metadata: auth.rules(),
+            ..context
+        };
+        return Ok(traffic_policy_execution::global::compare_selected_fields(
+            &context, source, target, fields, &selected, &checks, clocks,
+        ));
+    }
     traffic_policy_execution::global::compare_projected_fields(
         &context,
         source,
@@ -360,6 +393,29 @@ fn compare_projected(
         Some(selected),
         clocks,
     )
+}
+
+fn add_sigv4_checks(
+    contracts: &[sigv4_expiry::Declaration],
+    source: &LogicalProjection<'_>,
+    checks: &mut FormatChecks<'_>,
+    selected: &mut Vec<SelectedGlobalField>,
+) -> Result<()> {
+    if contracts.is_empty() {
+        return Ok(());
+    }
+    let mut paths = BTreeSet::new();
+    for contract in contracts {
+        for pointer in checks.extend_sigv4_expiry(source.json(), contract)? {
+            ensure!(
+                paths.insert(pointer),
+                "overlapping reviewed SigV4 expiry selections"
+            );
+        }
+    }
+    selected
+        .retain(|field| field.origin != FieldOrigin::Inferred || !paths.contains(&field.pointer));
+    Ok(())
 }
 
 fn retained_fields(fields: &[SelectedGlobalField], capacity: usize) -> Option<usize> {

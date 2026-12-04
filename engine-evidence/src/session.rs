@@ -15,13 +15,18 @@ use traffic_model::{
 pub use traffic_recording_store::session_summary::recording_end_sequence;
 use traffic_recording_store::{session, source::recording};
 
+mod api_cases;
+pub use api_cases::{ApiCase, representative_api_cases};
 mod dispatch_window;
 pub use dispatch_window::{
     DispatchWindow, WindowApi, WindowMatch, WindowMatchKind, WindowOwner, dispatch_window,
     failed_event_owner,
 };
 mod progress;
-pub use progress::{SessionApiCounts, publish_passed_progress};
+pub use progress::{
+    SESSION_PROGRESS_PATH, SessionApiCounts, SessionProgressPublication, publish_passed_progress,
+    session_progress_publication,
+};
 mod request_lookup;
 pub use request_lookup::{ApiRequest, first_api_request};
 mod recorded_apis;

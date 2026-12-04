@@ -1,0 +1,341 @@
+//! Coordinator status, bounded watches, and task-bound role inputs.
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    fs,
+    os::unix::{fs::MetadataExt, process::CommandExt},
+    path::Path,
+    process::Command,
+    time::Duration,
+};
+use traffic_e2e::{
+    E2eEventSessionState, build_info, engine_binary::PinnedReplayCompanion, policy_evidence,
+};
+use uuid::Uuid;
+
+use super::{attempt_fields, configuration_action, entry_status, historical_status, switch_action};
+use crate::event_session::admission::CurrentAttempt;
+use crate::event_session::workflow::{
+    needs_round_sync, require_round, round_recording, sync_round,
+};
+use crate::{
+    handoff::AssignmentDetail,
+    print_json,
+    round::{Repository, Round, RoundInspectionCache, RoundLock},
+};
+
+pub(crate) fn watch_timeout(value: &str) -> Result<Duration, String> {
+    value
+        .strip_suffix('s')
+        .unwrap_or(value)
+        .parse::<u32>()
+        .map(|v| Duration::from_secs(v.into()))
+        .map_err(|_| "use a nonnegative number of seconds, such as 30s".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn show(
+    root: &Path,
+    id: Option<&str>,
+    key: Option<&str>,
+    attempt: Option<Uuid>,
+    full: bool,
+    pretty: bool,
+    after: Option<&str>,
+    wait: Duration,
+) -> Result<()> {
+    let start = tokio::time::Instant::now();
+    let mut cache = RoundInspectionCache::default();
+    let executable = if after.is_some() && !wait.is_zero() {
+        let path = std::env::current_exe().context("locate the status executable")?;
+        let metadata = fs::metadata(&path).context("inspect the status executable")?;
+        Some((path, metadata))
+    } else {
+        None
+    };
+    loop {
+        if let Some((path, original)) = &executable
+            && fs::metadata(path).is_ok_and(|current| executable_replaced(original, &current))
+        {
+            // Re-evaluate the cursor using the newly installed engine. The old
+            // process could otherwise publish a stale action after the update.
+            return Err(Command::new(path)
+                .args(watch_args(
+                    std::env::args_os().skip(1).collect(),
+                    wait.saturating_sub(start.elapsed()),
+                ))
+                .exec())
+            .context("restart status with the updated engine");
+        }
+        let mut view = match Repository::load(root) {
+            Ok(repo) if key.is_some() || attempt.is_some() => {
+                let location = if key.is_some() && id.is_some() {
+                    None
+                } else {
+                    repo.inspect_round_location(id)?
+                };
+                return print_json(
+                    &historical_status(&repo, location.as_ref(), id, key, attempt)?,
+                    pretty,
+                );
+            }
+            Ok(repo) => coordinator_snapshot_in_watch(
+                &repo,
+                id,
+                if full {
+                    AssignmentDetail::Full
+                } else {
+                    AssignmentDetail::Summary
+                },
+                &mut cache,
+            )?,
+            Err(error) => {
+                let Some(action) = configuration_action(root)? else {
+                    return Err(error);
+                };
+                entry_cursor(
+                    json!({"recording_id":id,"action":action,"state":null,"engine_revision":build_info::ENGINE_FINGERPRINT}),
+                )
+            }
+        };
+        if after.is_none() || after != view["action_cursor"].as_str() {
+            return print_json(&view, pretty);
+        }
+        let remaining = wait.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            view["action"] = Value::Null;
+            view["timed_out"] = json!(true);
+            return print_json(&view, pretty);
+        }
+        tokio::time::sleep(remaining.min(Duration::from_secs(1))).await;
+    }
+}
+
+fn executable_replaced(original: &fs::Metadata, current: &fs::Metadata) -> bool {
+    (original.dev(), original.ino()) != (current.dev(), current.ino())
+}
+
+fn watch_args(mut args: Vec<OsString>, remaining: Duration) -> Vec<OsString> {
+    let wait = format!("--wait={}", remaining.as_secs());
+    if let Some(index) = args.iter().position(|arg| arg == "--wait") {
+        args.splice(index..index + 2, [wait.into()]);
+    } else if let Some(index) = args
+        .iter()
+        .position(|arg| arg.as_encoded_bytes().starts_with(b"--wait="))
+    {
+        args[index] = wait.into();
+    } else {
+        let index = args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(args.len());
+        args.insert(index, wait.into());
+    }
+    args
+}
+
+fn entry_cursor(mut view: Value) -> Value {
+    check_replay_installation(&mut view["action"]);
+    view["action_cursor"] = json!(policy_evidence::digest(view.to_string().as_bytes()));
+    view
+}
+
+fn check_replay_installation(action: &mut Value) {
+    if action["kind"] == "advance_required"
+        && let Err(error) = PinnedReplayCompanion::load(build_info::ENGINE_FINGERPRINT)
+    {
+        *action = json!({
+            "kind":"engine_update_required",
+            "summary":"Install matching be-replay and traffic-e2e binaries.",
+            "details":{"reason":"incomplete_engine_installation", "error":format!("{error:#}")}
+        });
+    }
+}
+
+pub(crate) fn coordinator_snapshot(
+    repo: &Repository,
+    id: Option<&str>,
+    detail: AssignmentDetail,
+) -> Result<Value> {
+    coordinator_snapshot_in_watch(repo, id, detail, &mut RoundInspectionCache::default())
+}
+
+fn coordinator_snapshot_in_watch(
+    repo: &Repository,
+    id: Option<&str>,
+    detail: AssignmentDetail,
+    cache: &mut RoundInspectionCache,
+) -> Result<Value> {
+    // Entry and preview reads must not initialize round storage.
+    if !repo.has_round_snapshot()? {
+        return Ok(entry_cursor(entry_status(repo, id, false)?));
+    }
+    let lock = repo.lock_round_for_update()?;
+    let (location, switching) = repo.inspect_round(id, cache)?;
+    let Some(mut round) = location else {
+        return Ok(entry_cursor(entry_status(repo, id, switching)?));
+    };
+    if switching {
+        return Ok(entry_cursor(
+            json!({"recording_id":round.recording_id,"branch":repo.branch,"action":switch_action(&round.recording_id)}),
+        ));
+    }
+    let recording = round_recording(repo, &round, id)?;
+    if round
+        .workflow
+        .timer_review
+        .as_ref()
+        .is_some_and(|review| review.publishing())
+    {
+        round = crate::event_session::timer_review::delivery::finish(repo, &lock, round)?;
+    }
+    let attempts = CurrentAttempt::load(repo, &round, &recording)?;
+    let status = &attempts.latest;
+    let config = if status.state == E2eEventSessionState::Running {
+        None
+    } else {
+        configuration_action(&repo.root)?
+    };
+    if config.is_none() && needs_round_sync(&round, attempts.observations(), &repo.head) {
+        round = sync_round(repo, &lock, round, &recording, attempts.observations())?;
+    }
+    let (state, raw) = if let Some(action) = config {
+        (json!(status.state), action)
+    } else {
+        let action = attempts.action(repo, &round)?;
+        (action.state, action.output)
+    };
+    let mut view = attempt_fields(status, &recording.root);
+    let (action, cursor) = publish_action(
+        repo,
+        &lock,
+        &mut round,
+        &raw,
+        &view["session"]["attempt_id"],
+    )?;
+    view["branch"] = json!(round.branch);
+    view["recording_id"] = json!(recording.id);
+    view["state"] = state;
+    if detail == AssignmentDetail::Full {
+        view["action"] = raw;
+        round.workflow.attach_handoff(&mut view, detail);
+        let diagnostic = view["action"].take();
+        view["handoff"]["workflow_action"] = diagnostic;
+        view.as_object_mut().unwrap().remove("parallel_actions");
+    } else if let Some(failure) = view["failure"].as_object_mut() {
+        failure.retain(|key, _| matches!(key.as_str(), "seq" | "reason" | "origin"));
+    }
+    view["action_cursor"] = json!(cursor);
+    view["action"] = action;
+    cache.retain(round);
+    Ok(view)
+}
+
+pub(in crate::event_session) fn publish_action(
+    repo: &Repository,
+    lock: &RoundLock,
+    round: &mut Round,
+    raw: &Value,
+    attempt_id: &Value,
+) -> Result<(Value, String)> {
+    let mut action = round.workflow.coordinator_action(raw);
+    check_replay_installation(&mut action);
+    let scope = format!("{}/{}", round.recording_id, round.run_key);
+    let changed = round
+        .workflow
+        .coordinator
+        .publish(&scope, &action, attempt_id, &repo.head)?;
+    let cursor = round.workflow.coordinator.cursor(&scope);
+    if changed {
+        repo.publish_actions(lock, round)?;
+    }
+    if !action["next"]["receipt"].is_null() {
+        action["next"]["receipt"]["action_cursor"] = json!(cursor);
+    }
+    Ok((action, cursor))
+}
+
+pub(crate) fn task_detail(
+    root: &Path,
+    id: Option<&str>,
+    task_id: &str,
+    pretty: bool,
+) -> Result<()> {
+    let repo = Repository::load(root)?;
+    let round = require_round(&repo)?;
+    let recording = round_recording(&repo, &round, id)?;
+    let attempts = CurrentAttempt::load(&repo, &round, &recording)?;
+    let status = attempts.handoff();
+    let mut task = round.workflow.assignment_detail(task_id);
+    if task.is_none() {
+        let action = attempts.action(&repo, &round)?;
+        let raw = if action.output["details"]["task"]["task_id"] == task_id {
+            action.output
+        } else {
+            let other = status
+                .attempt
+                .as_ref()
+                .and_then(|attempt| {
+                    round
+                        .workflow
+                        .lookahead_delivery_task(&round.run_key, &attempt.attempt_id)
+                })
+                .filter(|t| t.id() == task_id)
+                .context("unknown or stale task for this recording")?;
+            round.workflow.task_action(&other)
+        };
+        let mut detail = json!({"action":raw});
+        round
+            .workflow
+            .attach_handoff(&mut detail, AssignmentDetail::Full);
+        let mut data = detail["action"]["details"]["task"].take();
+        if data["requirement"] == "lookahead_ownership_required"
+            && let Some(disputes) = round.workflow.ownership_disputes()
+        {
+            data["ownership_disputes"] = disputes;
+        }
+        if data["requirement"] == "integration_required" {
+            for key in ["fixes", "rule_plans"] {
+                if let Some(value) = detail["handoff"].get(key) {
+                    data[key] = value.clone();
+                }
+            }
+        }
+        task = Some(data);
+    }
+    let task = task.context("unknown task")?;
+    let failure = status.attempt.as_ref().and_then(super::failure_view);
+    print_json(
+        &json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
+        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "failure":failure, "task":task}),
+        pretty,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restarted_watch_preserves_its_cursor_and_remaining_wait() {
+        let prefix = [
+            "--target-root",
+            "/tmp/a target",
+            "status",
+            "--after",
+            "cursor",
+        ];
+        for wait_args_input in [&[][..], &["--wait", "30s"], &["--wait=30s"]] {
+            let args = prefix
+                .iter()
+                .chain(wait_args_input)
+                .map(OsString::from)
+                .collect();
+            assert_eq!(
+                watch_args(args, Duration::from_millis(4500)),
+                [prefix.as_slice(), &["--wait=4"]].concat()
+            );
+        }
+    }
+}

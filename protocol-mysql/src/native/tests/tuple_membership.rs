@@ -124,3 +124,19 @@ fn tuple_permutation_keeps_literals_types_duplicates_and_outer_sql_strict() {
         assert!(!actual.exact_request_reordering_of(&source), "{after}");
     }
 }
+
+#[test]
+fn scalar_membership_permutation_keeps_each_predicate_multiset() {
+    let sql = |first, second| {
+        format!(
+            "SELECT items.id FROM items WHERE items.owner IN ({first}) AND (items.name IN ({second}) OR items.name IS NULL)"
+        )
+    };
+    let source = sql("1,2,1", "'a','b'");
+    let matches = |actual: &str| crate::sql_match::exact_membership_reordering(&source, actual);
+    assert!(matches(&sql("2,1,1", "'b','a'")));
+    assert!(!matches(&sql("2,2,1", "'b','a'")));
+    assert!(!matches(&sql("2,'1',1", "'b','a'")));
+    assert!(!matches(&sql("2,1,1", "'b','c'")));
+    assert!(!matches(&sql("2,1,1", "'b',?")));
+}

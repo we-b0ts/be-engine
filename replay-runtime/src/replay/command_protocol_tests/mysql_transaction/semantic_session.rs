@@ -23,6 +23,25 @@ struct SessionFixture {
     stop: u64,
 }
 
+#[tokio::test]
+async fn primary_dispatch_can_wait_at_a_dependency_without_consuming_it() -> Result<()> {
+    let fixture = SessionFixture::new(&[("SELECT 1", 2, 2)]).await?;
+    let request = serde_json::from_value::<ReplayControlRequest>(json!({
+        "command":"session_wait","sequence":3,"before_dependency_request":true
+    }))?;
+    let (response, _) = crate::replay::handle_control_request(
+        request,
+        fixture.runtime.state.clone(),
+        fixture.runtime.report_path.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["session_events"]["last_sequence"], 2);
+    assert_eq!(response["session_events"]["expected"]["sequence"], 3);
+    Ok(())
+}
+
 impl SessionFixture {
     async fn new(statements: &[(&str, u16, u16)]) -> Result<Self> {
         Self::with_schedule(statements, false).await

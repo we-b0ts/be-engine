@@ -59,6 +59,7 @@ pub(super) struct Pending {
     prior_through: u64,
     configuration: Option<String>,
     known_digest: Option<String>,
+    mismatched: bool,
     pub(super) details: Value,
 }
 
@@ -212,8 +213,11 @@ impl Pending {
             });
         let review_prefix = mismatched && (through_seq > prior_through || recheck);
         let configuration = attempt.timer_plan_fingerprint.clone();
-        let changed_configuration =
-            prior.is_some_and(|review| review.configuration != configuration);
+        // A published correction changes the next attempt's configuration.
+        // The current attempt keeps its frozen plan while the window drains.
+        let changed_configuration = prior.is_some_and(|review| {
+            review.configuration != configuration && !review.corrected_this_attempt(attempt)
+        });
         let record_dir = delivery::directory(root, &round.recording_id)?;
         let mut details = json!({
             "through_seq":through_seq, "previously_reviewed_through":prior_through,
@@ -262,6 +266,7 @@ impl Pending {
             through_seq,
             prior_through,
             configuration,
+            mismatched,
             details,
         }))
     }
@@ -285,7 +290,12 @@ impl Pending {
     ) -> Result<(Checkpoint, Option<PolicyFinding>)> {
         self.validate_receipt(&submission)?;
         let finding = match submission.disposition {
-            PolicyDisposition::Approved { .. } => None,
+            PolicyDisposition::Approved { .. }
+                if !self.mismatched
+                    || (self.details["new_decisions"] == 0 && !submission.has_corrections()) =>
+            {
+                None
+            }
             _ => Some(PolicyFinding::new(
                 digest(&("timer_plan", &submission.evidence))?,
                 self.through_seq,

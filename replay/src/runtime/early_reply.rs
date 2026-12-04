@@ -95,10 +95,20 @@ impl SequenceClaim {
     }
 
     pub(crate) fn plan_admitted_early_reply(&self, order: ReplyOrder) -> Option<EarlyReply> {
-        self.0
-            .early_reply_possible
-            .then(|| self.0.runtime.plan_early_reply(self.0.dependency, order))
-            .flatten()
+        if !self.0.early_reply_possible {
+            return None;
+        }
+        let runtime = &self.0.runtime;
+        let plan = runtime.plan_early_reply(self.0.dependency, order);
+        if plan.is_none()
+            && order == ReplyOrder::ConcurrentRead
+            && let Some(head) = runtime.expected()
+            && head.kind == EventKind::Request
+            && head.sequence > self.0.dependency
+        {
+            runtime.request_early_read_window(head);
+        }
+        plan
     }
 
     pub(crate) fn reserve_admitted_early_reply(&self, plan: EarlyReply) -> Result<bool> {

@@ -1,6 +1,7 @@
 //! Durable attempt selection and read-only status for a Source event recording.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
 };
@@ -13,6 +14,7 @@ use traffic_engine_e2e_contract::{
     E2eEventSessionIdentity, E2eEventSessionPhase, E2eEventSessionSequenceProgress,
     E2eEventSessionStatusProgress,
 };
+use traffic_engine_evidence::session::SessionApiCounts;
 use uuid::Uuid;
 
 use super::{
@@ -24,6 +26,7 @@ const LATEST_ATTEMPT: &str = "current-attempt.json";
 const ATTEMPT_LOCK: &str = "attempt.lock";
 const INITIAL_RESULT: &str = "event-attempt.json";
 const FINAL_RESULT: &str = "event-result.json";
+const API_COUNTS: &str = "event-api-counts.json";
 pub(super) const PROGRESS: &str = "event-progress.json";
 
 // A single pointer publishes both the new attempt and its previous baseline.
@@ -53,6 +56,8 @@ struct AttemptBaseline {
     previous_events: Option<E2eEventSessionSequenceProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_attempt: Option<E2eEventSessionIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_replay_attempt: Option<E2eEventSessionIdentity>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,7 +101,7 @@ pub(super) fn begin(
 ) -> Result<ReplayLock> {
     let latest_path = attempts.join(LATEST_ATTEMPT);
     let baseline = match read_optional::<LatestAttempt>(&latest_path)? {
-        Some(latest) => previous_baseline(attempts, latest.into_parts().0, initial)?,
+        Some(latest) => previous_baseline(attempts, latest, initial)?,
         None => AttemptBaseline::default(),
     };
     let directory = attempts.join(attempt_id.simple().to_string());
@@ -120,32 +125,56 @@ pub(super) fn begin(
 
 fn previous_baseline(
     attempts: &Path,
-    id: Uuid,
+    latest: LatestAttempt,
     initial: &E2eEventSessionResult,
 ) -> Result<AttemptBaseline> {
+    let (id, baseline) = latest.into_parts();
     let directory = attempts.join(id.simple().to_string());
     if let Some(result) = read_optional::<E2eEventSessionResult>(&directory.join(FINAL_RESULT))? {
         let previous_attempt = (result.attempt_id == id.simple().to_string()
             && result.run_key == initial.run_key
             && result.recording_root == initial.recording_root)
             .then(|| result.identity());
+        let previous_replay_attempt =
+            if previous_attempt.is_some() && result.failed_before_playback() {
+                baseline
+                    .previous_replay_attempt
+                    .or(baseline.previous_attempt)
+            } else {
+                None
+            };
         return Ok(AttemptBaseline {
             previous_events: Some(E2eEventSessionSequenceProgress {
                 last_sequence: result.events.last_sequence,
                 complete: result.events.complete,
             }),
             previous_attempt,
+            previous_replay_attempt,
         });
     }
     Ok(AttemptBaseline {
         previous_events: read_optional(&directory.join(PROGRESS))?,
-        previous_attempt: None,
+        ..Default::default()
     })
 }
 
 pub(super) fn finish(directory: &Path, result: &E2eEventSessionResult) -> Result<()> {
     publish_progress(result)?;
     store::write_json(&directory.join(FINAL_RESULT), result)
+}
+
+pub(super) fn publish_api_counts(
+    directory: &Path,
+    counts: &BTreeMap<String, SessionApiCounts>,
+) -> Result<()> {
+    store::write_json(&directory.join(API_COUNTS), counts)
+}
+
+pub fn event_session_api_counts(
+    result: &E2eEventSessionResult,
+) -> Result<Option<BTreeMap<String, SessionApiCounts>>> {
+    let path = result.progress.with_file_name(API_COUNTS);
+    read_optional(&path)
 }
 
 pub(super) fn publish_progress(result: &E2eEventSessionResult) -> Result<()> {
@@ -222,6 +251,7 @@ fn inspect_status(
                 attempt: None,
                 previous_events: None,
                 previous_attempt: None,
+                previous_replay_attempt: None,
             },
             attempts,
         ));
@@ -282,6 +312,7 @@ fn inspect_status(
             attempt: Some(attempt),
             previous_events: baseline.previous_events,
             previous_attempt: baseline.previous_attempt,
+            previous_replay_attempt: baseline.previous_replay_attempt,
         },
         attempts,
     ))

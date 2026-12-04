@@ -30,6 +30,7 @@ fn fixture(root: &Path, passed: bool) -> (Repository, Round, E2eEventSessionResu
         root: root.to_owned(),
         branch: Some("work".into()),
         pr_base: "main".into(),
+        quality_check: "cargo-clippy".into(),
         head,
     };
     let round = serde_json::from_value(json!({
@@ -74,7 +75,31 @@ fn action(
     state: E2eEventSessionState,
     attempt: &E2eEventSessionResult,
 ) -> AttemptAction {
-    attempt_action(repo, round, state, Some(attempt)).unwrap()
+    attempt_action(repo, round, state, Some(attempt), None).unwrap()
+}
+
+#[test]
+fn committed_reviewed_policy_can_extend_a_registered_candidate() {
+    let target = tempfile::tempdir().unwrap();
+    let (mut repo, _, _) = fixture(target.path(), false);
+    let candidate = repo.head.clone();
+    let path = repo.root.join(REVIEWED_POLICY_PATH);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "version: 2\nrequest_matching: {}\n").unwrap();
+    git(&repo.root, &["add", "."]);
+    git(&repo.root, &["commit", "-qm", "reviewed policy"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    let advance = registered_candidate_action(&repo, &candidate).unwrap();
+    assert_eq!(advance["kind"], "advance_required");
+    assert_eq!(advance["details"]["candidate_commit"], candidate);
+    assert_eq!(advance["details"]["target_commit"], repo.head);
+
+    fs::write(repo.root.join("target.rs"), "// code changed\n").unwrap();
+    git(&repo.root, &["add", "."]);
+    git(&repo.root, &["commit", "-qm", "code change"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    let restore = registered_candidate_action(&repo, &candidate).unwrap();
+    assert_eq!(restore["kind"], "restore_candidate");
 }
 
 #[test]
@@ -145,6 +170,54 @@ fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
     assert!(retry.task.is_none());
     assert_eq!(mismatch_sequence(&attempt), None);
     assert_eq!(json!(failure_view(&attempt))["origin"], "engine");
+}
+
+#[test]
+fn legacy_response_inference_limit_does_not_open_target_work() {
+    let target = tempfile::tempdir().unwrap();
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    attempt.events.failure = Some(json!({
+        "expected":{"sequence":10, "kind":"primary_response_end"},
+        "reason":"policy inference exceeds its bounded Source inventory",
+    }));
+    attempt.engine_revision = Some("older-engine".into());
+    assert_eq!(mismatch_sequence(&attempt), None);
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert!(retry.task.is_none());
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+}
+
+#[test]
+fn retry_for_legacy_response_evidence_waits_for_other_window_work() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut attempt) = fixture(target.path(), false);
+    attempt.events.failure = Some(json!({
+        "expected":{"sequence":10, "kind":"primary_response_end"},
+        "reason":"Target primary HTTP response differs (1 differences)",
+    }));
+    attempt.engine_revision = Some("older-engine".into());
+    let workflow = |required| {
+        serde_json::from_value(json!({
+            "failure":{"attempt_id":attempt.attempt_id,"seq":10},
+            "window":{"from_seq":9,"through_seq":20,"coverage":{"required":required}},
+            "owners":{"10":{"group":"startup","scope":"startup","seq":10}}
+        }))
+    };
+    round.workflow = workflow(json!([10, 11]))?;
+    let blocked = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_ne!(blocked.output["kind"], "advance_required");
+
+    round.workflow = workflow(json!([10]))?;
+    let retry = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+    assert_eq!(retry.output["details"]["pending_engine_gaps"], 0);
+
+    attempt.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    let blocked = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_ne!(blocked.output["kind"], "advance_required");
+    Ok(())
 }
 
 #[test]
@@ -274,7 +347,13 @@ fn check_assigned_policy(
     attempt: &E2eEventSessionResult,
 ) -> Result<()> {
     round.workflow.reserve_worktrees(|| Ok(1))?;
-    let primary = attempt_action(repo, round, E2eEventSessionState::Passed, Some(attempt))?;
+    let primary = attempt_action(
+        repo,
+        round,
+        E2eEventSessionState::Passed,
+        Some(attempt),
+        None,
+    )?;
     let mut status = json!({"action":primary.output});
     round
         .workflow
@@ -298,6 +377,122 @@ fn check_assigned_policy(
             serde_json::from_value(receipt)?,
         )?;
     }
+    Ok(())
+}
+
+#[test]
+fn committed_exact_request_policy_can_verify_a_finding_on_the_same_engine() -> Result<()> {
+    use traffic_model::recording::{
+        LedgerFileIdentity, MANIFEST_FILE, RECORDING_SCHEMA, RecordingManifest,
+        SourceArtifactIdentity,
+    };
+
+    let target = tempfile::tempdir()?;
+    let (mut repo, mut round, mut failed) = fixture(target.path(), true);
+    let recording = repo.root.join(".traffic-e2e/local/recording");
+    fs::create_dir_all(&recording)?;
+    let request = json!({
+        "capture":{"sequence":7},"event_type":"mysql_exchange","command":"COM_QUERY",
+        "database":"example","sql":"SELECT id FROM credentials WHERE token = 'source-token'"
+    });
+    let mut records = serde_json::to_vec(&request)?;
+    records.push(b'\n');
+    let mut files = Vec::new();
+    for (name, bytes) in [
+        ("dependencies.jsonl", records.as_slice()),
+        ("dependency-lifecycle.jsonl", &[][..]),
+    ] {
+        fs::write(recording.join(name), bytes)?;
+        files.push(LedgerFileIdentity {
+            path: name.into(),
+            length: bytes.len() as u64,
+            sha256: traffic_recording_store::source::digest(bytes),
+            chunk_root: None,
+        });
+    }
+    let manifest = RecordingManifest {
+        schema: RECORDING_SCHEMA.into(),
+        run_id: "fixture".into(),
+        run_epoch: Uuid::nil(),
+        process_epochs: vec![],
+        capture_policy_identity: "fixture".into(),
+        source_artifact: SourceArtifactIdentity::Unavailable {
+            reason: "fixture".into(),
+        },
+        source_python_hash_seed: None,
+        sealed: true,
+        capture_complete: true,
+        coverage: Default::default(),
+        records: 1,
+        unattributed_records: 0,
+        semantic_inventory: Default::default(),
+        inputs: vec![],
+        files,
+    };
+    fs::write(
+        recording.join(MANIFEST_FILE),
+        serde_json::to_vec(&manifest)?,
+    )?;
+    failed.recording_root = recording;
+    failed.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    failed.events.last_sequence = Some(8);
+    let finding = crate::handoff::PolicyFinding::new(
+        "request-identity".into(),
+        7,
+        json!({"rule":"builtin.identity","location":"/literals/0","codec":"string"}),
+        "Concurrent credentials must retain their recorded values.".into(),
+        serde_json::from_value(json!({
+            "kind":"engine_gap","owner":{"scope":"startup","group":"startup"}
+        }))?,
+    )?;
+    round
+        .workflow
+        .record_policy_findings(&repo.root, &repo.head, &failed, vec![finding])?;
+    check_assigned_policy(&repo, &mut round, &failed)?;
+    assert_eq!(
+        action(&repo, &round, E2eEventSessionState::Passed, &failed).output["kind"],
+        "engine_update_required"
+    );
+
+    let policy = repo.root.join(REVIEWED_POLICY_PATH);
+    fs::write(
+        &policy,
+        r#"version: 2
+request_matching:
+  credentials:
+    kind: mysql_query
+    database: example
+    sql: SELECT id FROM credentials WHERE token = ?
+"#,
+    )?;
+    git(&repo.root, &["add", REVIEWED_POLICY_PATH]);
+    git(&repo.root, &["commit", "-qm", "review credential request"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        action(&repo, &round, E2eEventSessionState::Passed, &failed).output["details"]["reason"],
+        "reviewed_request_policy_changed"
+    );
+
+    let mut retry = failed.clone();
+    retry.attempt_id = Uuid::new_v4().simple().to_string();
+    let directory = retry
+        .report
+        .parent()
+        .unwrap()
+        .with_file_name(&retry.attempt_id);
+    fs::create_dir_all(&directory)?;
+    retry.report = directory.join("replay-report.json");
+    retry.progress = directory.join("event-progress.json");
+    retry.target_commit = Some(repo.head.clone());
+    retry.target_inputs = Some(execution_identity::repository_fingerprint(&repo.root)?);
+    write_trace(&policy_inference_path(&retry.report), &[]);
+    assert!(round.workflow.check_policy_findings(
+        &repo.root,
+        &repo.head,
+        &retry,
+        Some(&failed.identity()),
+    )?);
+    assert!(!round.workflow.has_policy_findings());
     Ok(())
 }
 
@@ -337,8 +532,8 @@ fn successful_replay_requires_review_and_assigned_check_after_the_ledger_commit(
     assert!(configuration_action(&repo.root).unwrap().is_none());
     check_assigned_policy(&repo, &mut round, &attempt)?;
     assert_eq!(
-        action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["kind"],
-        "complete"
+        action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["details"]["task"]["requirement"],
+        "pre_final_required"
     );
     Ok(())
 }
@@ -375,7 +570,7 @@ fn reviewed_engine_gap_blocks_completion_and_stays_open_when_it_recurs() -> Resu
         (2, &[][..], 6, false, "policy_verification_incomplete"),
         (3, &[][..], 12, true, "policy_verification_incomplete"),
         (4, &["/id"][..], 12, false, "policy_engine_gap"),
-        (5, &[][..], 12, false, "complete"),
+        (5, &[][..], 12, false, "pre_final_required"),
     ] {
         attempt.attempt_id = uuid::Uuid::from_u128(id).simple().to_string();
         let directory = traffic_e2e::internal_runtime::root(&repo.root).join(&attempt.attempt_id);
@@ -402,13 +597,14 @@ fn reviewed_engine_gap_blocks_completion_and_stays_open_when_it_recurs() -> Resu
         assert!(
             round
                 .workflow
-                .check_policy_findings(&repo.root, &repo.head, &attempt)?
+                .check_policy_findings(&repo.root, &repo.head, &attempt, None)?
         );
         let result = action(&repo, &round, E2eEventSessionState::Passed, &attempt);
-        assert!(result.task.is_none());
-        if expected == "complete" {
-            assert_eq!(result.output["kind"], expected);
+        if expected == "pre_final_required" {
+            assert!(result.task.unwrap().is_pre_final());
+            assert_eq!(result.output["details"]["task"]["requirement"], expected);
         } else {
+            assert!(result.task.is_none());
             let kind = if expected == "policy_engine_gap" {
                 "engine_update_required"
             } else {

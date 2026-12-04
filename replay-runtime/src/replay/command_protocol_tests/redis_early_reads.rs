@@ -23,7 +23,7 @@ const EMPTY_SCAN: &[u8] = b"*2\r\n$1\r\n0\r\n*0\r\n";
 const CONFIRMED: &[u8] = b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n";
 
 pub(super) struct Fixture {
-    directory: tempfile::TempDir,
+    pub(super) directory: tempfile::TempDir,
     pub(super) runtime: ReplayRuntime,
     pub(super) timeline: std::sync::Arc<SequenceRuntime>,
 }
@@ -33,7 +33,7 @@ impl Fixture {
         Self::load(false).await
     }
 
-    async fn load(with_policy: bool) -> Result<Self> {
+    pub(super) async fn load(with_policy: bool) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let local = directory.path().join(".traffic-e2e/local");
         let key = local.join(crate::test_support::LOCAL_ENCRYPTION_KEY_FROM_LOCAL);

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{fingerprint, read_bounded};
 const PLAN_ROOT: &str = ".traffic-e2e/local/timer-plans";
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 const DECISIONS: &str = "replay-report-inferred-timers.jsonl";
 type Key = (String, String, u64);
 type Entries = BTreeMap<Key, Value>;

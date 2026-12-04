@@ -127,6 +127,11 @@ pub trait ProtocolMessage: Send + Sync {
         false
     }
 
+    /// The provider binds a separately delivered callback to this request.
+    fn replay_has_correlated_callback(&self) -> bool {
+        false
+    }
+
     /// Only the protocol can prove a request reads these keys without
     /// changing storage or connection state.
     fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {

@@ -323,13 +323,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             .comparison
             .inferences
             .scope(None, Some(self.protocol.as_str()), recorded_sequence);
-        // A managed Session can run without an authored replay policy. Its
-        // strict native value host commits correspondences but has no audit store.
-        let session_inferences = (state.session_events.is_some() && state.replay_policy.is_none())
-            .then(|| std::mem::take(&mut selected.comparison.inferences));
-        let deferred_headers =
-            std::mem::take(&mut selected.comparison.deferred_http_request_headers);
-        let deferred_sequence = if deferred_headers.is_empty() {
+        let deferred_sequence = if selected.comparison.deferred_http_request_headers.is_empty() {
             None
         } else {
             Some(recorded_sequence.context("deferred HTTP headers require a Source sequence")?)
@@ -361,6 +355,24 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             (None, Some(owner)) => state.native.core.claim_bound(index, owner)?,
             (None, None) => state.native.core.claim(index)?,
         };
+        let early_read = ranked
+            && ticket
+                .sequence()
+                .is_some_and(traffic_replay::SequenceClaim::early_reply_possible)
+            && state
+                .native
+                .core
+                .exact_admitted_read(
+                    &selected,
+                    &match_context(self, &state.native, observation.case.as_deref()),
+                )
+                .inspect_err(|_| state.native.core.fail(index, &ticket))?;
+        // A managed Session can run without an authored replay policy. Its
+        // strict native value host commits correspondences but has no audit store.
+        let session_inferences = (state.session_events.is_some() && state.replay_policy.is_none())
+            .then(|| std::mem::take(&mut selected.comparison.inferences));
+        let deferred_headers =
+            std::mem::take(&mut selected.comparison.deferred_http_request_headers);
         if let Err(error) = state
             .native
             .contracts
@@ -395,16 +407,6 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             state.native.core.fail(index, &ticket);
             return Err(error.into());
         }
-        let early_read = self.admission == RequestAdmission::Required
-            && self.session.is_none()
-            && self.request_session.is_none()
-            && ticket
-                .sequence()
-                .is_some_and(traffic_replay::SequenceClaim::early_reply_possible)
-            && state
-                .native
-                .core
-                .exact_independent_read(index, self.message.as_ref())?;
         if let Some(trace) = session_inferences
             && let Some(session) = &mut state.session_events
         {

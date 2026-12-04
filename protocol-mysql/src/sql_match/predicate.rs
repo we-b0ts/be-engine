@@ -209,10 +209,10 @@ impl Template {
             .then(|| self.bind_with_order(tokens, false))?
     }
 
-    pub(super) fn canonical_tuple_literals(&self, tokens: &[Token]) -> Option<Vec<Token>> {
+    pub(super) fn canonical_in_literals(&self, tokens: &[Token]) -> Option<Vec<Token>> {
         let mut canonical = tokens.to_vec();
         self.predicate
-            .normalize_tuple_literals(&mut canonical)?
+            .normalize_in_literals(&mut canonical)?
             .then_some(canonical)
     }
 
@@ -352,14 +352,14 @@ impl Operand {
 }
 
 impl Predicate {
-    fn normalize_tuple_literals(&self, tokens: &mut [Token]) -> Option<bool> {
+    fn normalize_in_literals(&self, tokens: &mut [Token]) -> Option<bool> {
         match self {
-            Self::In(Operand::Tuple(_), false, rows) if rows.len() >= 2 => {
+            Self::In(Operand::Column(_) | Operand::Tuple(_), false, rows) if rows.len() >= 2 => {
                 in_list::normalize_literal_rows(rows, tokens)?;
                 Some(true)
             }
             Self::And(terms) | Self::Or(terms) => terms.iter().try_fold(false, |found, term| {
-                Some(term.normalize_tuple_literals(tokens)? || found)
+                Some(term.normalize_in_literals(tokens)? || found)
             }),
             _ => Some(false),
         }

@@ -31,6 +31,7 @@ pub mod mysql_tables;
 pub mod native_policy;
 pub mod process_owned_dependencies;
 mod recording;
+pub mod reviewed_requests;
 pub mod rule_document;
 pub mod source_traffic_policy;
 mod unified_policy_path;

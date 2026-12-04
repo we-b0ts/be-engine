@@ -57,12 +57,28 @@ fn repository_fingerprint_ignores_runner_progress_but_tracks_policy_and_source()
     fs::write(local_artifacts.join("runtime.jsonl"), "local evidence\n").unwrap();
     assert_eq!(repository_fingerprint(repository.path()).unwrap(), baseline);
 
+    let report = local_artifacts.join("replay-report.json");
+    let frozen = report.with_file_name("replay-primary-dispatch.json");
+    let dispatch = repository
+        .path()
+        .join(".traffic-e2e/local/session-dispatch.json");
+    assert!(!only_session_dispatch_changed(repository.path(), &report, &baseline).unwrap());
+    fs::write(&frozen, b"").unwrap();
+    fs::write(
+        &dispatch,
+        br#"{"version":1,"recordings":{"one":[{"primary":4,"before_request":7}]}}"#,
+    )
+    .unwrap();
+    assert!(only_session_dispatch_changed(repository.path(), &report, &baseline).unwrap());
+
     fs::write(
         repository.path().join(".traffic-e2e/policy.yaml"),
         "version: 2\nresponses: changed\n",
     )
     .unwrap();
     assert_ne!(repository_fingerprint(repository.path()).unwrap(), baseline);
+    assert!(!only_session_dispatch_changed(repository.path(), &report, &baseline).unwrap());
+    fs::remove_file(dispatch).unwrap();
 
     git_ok(
         repository.path(),

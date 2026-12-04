@@ -182,10 +182,14 @@ pub struct PreparedMessage {
     projection: ProjectedMessage,
     values: BTreeMap<String, BoundValue>,
     policy: Option<Arc<dyn DocumentPolicy>>,
+    response_time_rebases: Box<[String]>,
     request_fallback: Option<Box<dyn NativeRequestFallback>>,
+    request_value_alignment: Option<RequestValueAlignment>,
     cache_key: Option<Box<cache_key::PreparedKey>>,
     deferred_headers: Option<Box<request_headers::DeferredHeaders>>,
 }
+
+type RequestValueAlignment = fn(&ProjectedMessage, &mut ProjectedMessage) -> Option<Comparison>;
 
 fn json_heap_bytes(value: &Value) -> usize {
     match value {
@@ -221,6 +225,11 @@ impl PreparedMessage {
 
     pub fn with_request_fallback(mut self, fallback: impl NativeRequestFallback + 'static) -> Self {
         self.request_fallback = Some(Box::new(fallback));
+        self
+    }
+
+    pub fn with_request_value_alignment(mut self, align: RequestValueAlignment) -> Self {
+        self.request_value_alignment = Some(align);
         self
     }
 
@@ -502,7 +511,9 @@ impl PreparedMessage {
             projection,
             values,
             policy,
+            response_time_rebases: Box::default(),
             request_fallback: None,
+            request_value_alignment: None,
             cache_key: None,
             deferred_headers: None,
         })
@@ -515,6 +526,9 @@ impl PreparedMessage {
         metadata: &dyn RuleMetadata,
     ) -> Result<Comparison> {
         let mut actual = actual.project()?;
+        let alignment = self
+            .request_value_alignment
+            .and_then(|align| align(&self.projection, &mut actual));
         if let Some(align) = self
             .deferred_headers
             .as_ref()
@@ -522,7 +536,12 @@ impl PreparedMessage {
         {
             align(&self.projection, &mut actual);
         }
-        Ok(self.compare_projection(&actual, clocks, metadata, &BTreeMap::new()))
+        let mut comparison = self.compare_projection(&actual, clocks, metadata, &BTreeMap::new());
+        if let Some(mut alignment) = alignment {
+            alignment.scope_identity_positions(&[&self.position_context]);
+            comparison.merge_and_validate(alignment);
+        }
+        Ok(comparison)
     }
 
     pub fn compare_source(&self, clocks: AnchorClocks, metadata: &dyn RuleMetadata) -> Comparison {
@@ -643,7 +662,14 @@ impl PreparedMessage {
             if exact_value && bound.is_none_or(|value| value.fields.is_empty()) {
                 continue;
             }
-            if stored && bound.is_none_or(|value| value.fields.is_empty()) {
+            if stored
+                && bound.is_none_or(|value| {
+                    value
+                        .fields
+                        .iter()
+                        .all(|field| self.rebases_response_time(&field.rule.id))
+                })
+            {
                 continue;
             }
             let Some(target) = actual.values.get(location) else {
@@ -736,6 +762,7 @@ impl PreparedMessage {
             let fields = bound
                 .fields
                 .iter()
+                .filter(|field| !stored || !self.rebases_response_time(&field.rule.id))
                 .map(|field| Field {
                     rule_id: &field.rule.id,
                     pointer: &field.pointer,

@@ -103,28 +103,46 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         Ok(found.map(|(_, selected)| selected))
     }
 
-    pub fn exact_independent_read(
+    pub fn exact_admitted_read(
         &self,
-        index: usize,
-        request: &dyn ProtocolMessage,
+        selected: &SelectedExchange<R::Comparison>,
+        context: &MatchContext<'_, R>,
     ) -> Result<bool> {
-        let exchange = &self.exchanges[index];
-        if !exchange.source.source.is_run_owned()
+        let exchange = &self.exchanges[selected.index];
+        if context.session.is_some()
+            || context.lane.is_some()
+            || !exchange.source.source.is_run_owned()
             || exchange.native.lane.is_none()
             || exchange.session_step.is_some()
-            || request.replay_read_keys().is_none()
-            || exchange
-                .native
-                .request()
-                .and_then(ProtocolMessage::replay_read_keys)
-                .is_none()
+            || selected.new_mappings != 0
+            || R::inferred_identity_count(&selected.comparison) != 0
         {
             return Ok(false);
         }
-        let Some(prepared) = exchange.request.as_ref().and_then(R::projection) else {
+        let (Some(request), Some(prepared)) = (exchange.native.request(), &exchange.request) else {
             return Ok(false);
         };
-        Ok(prepared.exactly_matches(&request.project()?))
+        let Some(source) = R::projection(prepared) else {
+            return Ok(false);
+        };
+        if R::has_deferred_findings(prepared, &selected.comparison) {
+            return Ok(false);
+        }
+        if request.replay_read_keys().is_some() {
+            return Ok(context.request_session.is_none()
+                && context.request.replay_read_keys().is_some()
+                && source.exactly_matches(&context.request.project()?));
+        }
+        if !accepts_session(None, context.request_session)
+            || !exchange.is_concurrent_read()
+            || !context.request.replay_is_concurrent_read()
+        {
+            return Ok(false);
+        }
+        let forms = RequestForms::new(context.request, context.request_session)?;
+        Ok(forms
+            .matching(prepared, exchange)?
+            .is_some_and(|form| source.exactly_matches(&form.projection)))
     }
 
     pub fn reserve_admitted_read_reply(
@@ -133,26 +151,42 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         claim: &crate::SequenceClaim,
         delivery_ready: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        let Some(reply) = claim.plan_admitted_early_reply(ReplyOrder::IndependentRead) else {
-            return Ok(false);
-        };
         let exchange = &self.exchanges[index];
-        let Some(keys) = exchange
+        let keys = exchange
             .native
             .request()
-            .and_then(ProtocolMessage::replay_read_keys)
-        else {
+            .and_then(ProtocolMessage::replay_read_keys);
+        let order = if keys.is_some() {
+            ReplyOrder::IndependentRead
+        } else {
+            ReplyOrder::ConcurrentRead
+        };
+        let Some(reply) = claim.plan_admitted_early_reply(order) else {
             return Ok(false);
         };
-        if !reply
-            .crossed
-            .iter()
-            .all(|&dependency| self.can_cross_dependency(dependency, exchange.protocol, &keys))
-            || !delivery_ready()
-        {
+        let can_reply = if let Some(keys) = keys {
+            reply
+                .crossed
+                .iter()
+                .all(|&dependency| self.can_cross_dependency(dependency, exchange.protocol, &keys))
+        } else {
+            self.admitted_concurrent_read_can_reply(exchange, &reply)?
+        };
+        if !can_reply || !delivery_ready() {
             return Ok(false);
         }
-        claim.reserve_admitted_early_reply(reply)
+        let head = reply.head.sequence;
+        if !claim.reserve_admitted_early_reply(reply)? {
+            return Ok(false);
+        }
+        tracing::debug!(
+            head,
+            dependency = index,
+            protocol = exchange.protocol.as_str(),
+            ?order,
+            "reserve reply for an admitted read"
+        );
+        Ok(true)
     }
 
     fn can_cross_dependency(

@@ -49,6 +49,8 @@ struct Assignment {
     agent_handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running_reported_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_update: Option<Uuid>,
 }
 
 impl Assignment {
@@ -223,7 +225,15 @@ impl Groups {
         }
     }
 
-    pub(super) fn enqueue(&mut self, group: &str, mut item: WorkItem, base: &str) {
+    pub(super) fn enqueue(&mut self, group: &str, item: WorkItem, base: &str) {
+        self.queue(group, item, base, false);
+    }
+
+    pub(super) fn reopen(&mut self, group: &str, item: WorkItem, base: &str) {
+        self.queue(group, item, base, true);
+    }
+
+    fn queue(&mut self, group: &str, mut item: WorkItem, base: &str, reopen: bool) {
         let work = self.work.entry(group.to_owned()).or_insert_with(|| Group {
             base_commit: base.to_owned(),
             assignment: None,
@@ -231,10 +241,12 @@ impl Groups {
             reviewed: BTreeMap::new(),
             reviews: Vec::new(),
         });
-        if item.apis.is_empty()
-            && let Some(reviewed) = work.reviewed.get(&item.scope)
-        {
-            item.sequences.retain(|seq| !reviewed.contains(seq));
+        if let Some(reviewed) = work.reviewed.get_mut(&item.scope) {
+            if reopen {
+                reviewed.retain(|seq| !item.sequences.contains(seq));
+            } else if item.apis.is_empty() {
+                item.sequences.retain(|seq| !reviewed.contains(seq));
+            }
         }
         if item.sequences.is_empty() {
             return;
@@ -247,21 +259,16 @@ impl Groups {
             .iter_mut()
             .find(|existing| existing.scope == item.scope && existing.apis == item.apis)
         {
+            // A reopened sequence can carry new policy findings even when
+            // it was already queued for this implementer.
+            if !reopen && item.sequences.is_subset(&existing.sequences) {
+                return;
+            }
             existing.sequences.extend(item.sequences);
         } else {
             work.items.push(item);
         }
-    }
-
-    pub(super) fn reopen(&mut self, group: &str, item: WorkItem, base: &str) {
-        if let Some(reviewed) = self
-            .work
-            .get_mut(group)
-            .and_then(|work| work.reviewed.get_mut(&item.scope))
-        {
-            reviewed.retain(|seq| !item.sequences.contains(seq));
-        }
-        self.enqueue(group, item, base);
+        work.changed_assignment();
     }
 
     pub(super) fn retain_lookahead(&mut self, keep: impl Fn(u64) -> bool) {
@@ -301,6 +308,7 @@ impl Groups {
                 slot: allocate()?,
                 agent_handle: None,
                 running_reported_at: None,
+                pending_update: None,
             });
         }
         Ok(())
@@ -341,6 +349,7 @@ impl Groups {
             .values_mut()
             .filter_map(|group| group.assignment.as_mut())
         {
+            assignment.pending_update = None;
             assignment.agent_handle = None;
             assignment.running_reported_at = None;
         }
@@ -396,6 +405,7 @@ impl Groups {
                     assignment.running_reported_at = Some(Utc::now());
                 }
                 ImplementerState::Exited => {
+                    assignment.pending_update = None;
                     assignment.agent_handle = None;
                     assignment.running_reported_at = None;
                 }
@@ -408,6 +418,14 @@ impl Groups {
         self.work
             .get(group)
             .is_some_and(|work| work.items.iter().any(|item| item.sequences.contains(&seq)))
+    }
+
+    pub(super) fn refresh_pending_evidence(&mut self, group: &str, seq: u64) {
+        if let Some(work) = self.work.get_mut(group)
+            && work.items.iter().any(|item| item.sequences.contains(&seq))
+        {
+            work.changed_assignment();
+        }
     }
 
     pub(super) fn assignment_sequences(
@@ -444,6 +462,22 @@ impl Groups {
         Ok(&work.base_commit)
     }
 
+    pub(super) fn has_reservation(&self, group: &str) -> bool {
+        self.work
+            .get(group)
+            .is_some_and(|work| work.assignment.is_some())
+    }
+
+    pub(super) fn delivered_assignment(&self, group: &str, id: Uuid) -> bool {
+        self.work
+            .get(group)
+            .is_some_and(|w| w.reviews.iter().any(|r| r.assignment_id == id))
+            || self
+                .fixes
+                .iter()
+                .any(|f| f.fix.group == group && f.fix.assignment_id == id)
+    }
+
     pub(super) fn assignment_base(&self, group: &str, id: Uuid) -> Result<&str> {
         let work = self.active(group, id)?;
         work.require_worker(group)?;
@@ -465,6 +499,7 @@ impl Groups {
                 item.sequences.retain(|seq| !sequences.contains(seq));
                 !item.sequences.is_empty()
             });
+            work.changed_assignment();
             work.release_empty_assignment();
         }
     }
@@ -819,6 +854,14 @@ impl Groups {
 }
 
 impl Group {
+    fn changed_assignment(&mut self) {
+        if let Some(assignment) = &mut self.assignment
+            && assignment.agent_handle.is_some()
+        {
+            assignment.pending_update = Some(Uuid::new_v4());
+        }
+    }
+
     fn require_sequences(&self, group: &str, sequences: &BTreeSet<u64>) -> Result<()> {
         validate_sequences(sequences)?;
         if let Some(seq) = sequences

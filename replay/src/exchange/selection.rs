@@ -218,8 +218,14 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 }
                 if preference != RequestPreference::Normal
                     && new_mappings > 0
-                    && let Some(later) =
-                        self.preferred_later_request(index, &forms, &context, &clocks, &cost)?
+                    && let Some(later) = self.preferred_later_request(
+                        index,
+                        new_mappings,
+                        &forms,
+                        &context,
+                        &clocks,
+                        &cost,
+                    )?
                 {
                     // An exact later read may depend on an intervening write.
                     // Keep it on the existing read/receipt admission path.

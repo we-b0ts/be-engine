@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use traffic_contract::compare::{LeafContext, LeafObservations, VerifiedField};
 pub mod identity_pattern;
 pub mod jwt;
+pub mod sigv4_expiry;
 pub mod template;
 pub mod url;
 type Check<'a> =
@@ -13,7 +14,7 @@ pub struct FormatChecks<'a> {
     clock_independent: bool,
     captured_bytes: usize,
 }
-impl FormatChecks<'_> {
+impl<'a> FormatChecks<'a> {
     pub fn clock_independent(&self) -> bool {
         self.clock_independent
     }
@@ -41,6 +42,23 @@ impl FormatChecks<'_> {
                 .iter()
                 .map(|(pointer, _)| pointer.capacity() + 128)
                 .sum::<usize>()
+    }
+
+    pub fn extend_sigv4_expiry(
+        &mut self,
+        source: &serde_json::Value,
+        contract: &sigv4_expiry::Declaration,
+    ) -> anyhow::Result<Vec<String>> {
+        let paths = contract.source_paths(source)?;
+        for pointer in &paths {
+            let member = contract.url_member.clone();
+            self.captured_bytes += member.capacity();
+            self.checks.push((
+                pointer.clone(),
+                Box::new(move |context| sigv4_expiry::compare(context, &member)),
+            ));
+        }
+        Ok(paths)
     }
 }
 

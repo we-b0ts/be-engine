@@ -70,6 +70,7 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn native_request_document_policy(
         &self,
         _protocol: &str,
+        _request: Option<&dyn ProtocolMessage>,
         clocks: AnchorClocks,
     ) -> Option<Arc<dyn crate::DocumentPolicy>> {
         self.document_policy(clocks)
@@ -86,6 +87,21 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn additional_request_bindings(
         &self,
         _source: &dyn ProtocolMessage,
+    ) -> Result<Vec<RuleBinding>> {
+        Ok(Vec::new())
+    }
+    /// Add reviewed bindings selected using the recorded dependency endpoint.
+    fn reviewed_http_query_bindings(
+        &self,
+        _exchange: &traffic_protocol::connection::RecordedExchange,
+    ) -> Result<Vec<RuleBinding>> {
+        Ok(Vec::new())
+    }
+    /// Physical response fields whose declared clock offsets govern live delivery.
+    fn response_time_bindings(
+        &self,
+        _source: &dyn ProtocolMessage,
+        _clock: Option<DateTime<Utc>>,
     ) -> Result<Vec<RuleBinding>> {
         Ok(Vec::new())
     }

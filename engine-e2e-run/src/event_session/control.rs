@@ -34,6 +34,7 @@ impl ResponseValues {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct SessionControl {
     socket: std::path::PathBuf,
 }
@@ -59,6 +60,20 @@ impl SessionControl {
         // independently checks control socket health with session_status.
         self.request(json!({"command":"session_wait","sequence":sequence}), None)
             .await?;
+        Ok(())
+    }
+
+    pub(super) async fn wait_before_dependency(&self, sequence: u64) -> Result<()> {
+        let reply = self.request(
+            json!({"command":"session_wait","sequence":sequence,"before_dependency_request":true}),
+            None,
+        ).await?;
+        ensure!(
+            reply
+                .pointer("/session_events/failure")
+                .is_none_or(Value::is_null),
+            "Replay ended while a primary request awaited its dependency boundary"
+        );
         Ok(())
     }
 

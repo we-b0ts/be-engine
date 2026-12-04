@@ -1,4 +1,5 @@
 //! Source regression rounds and the active recording for a Target branch.
+mod action_checkpoint;
 mod git;
 mod inspection;
 #[cfg(test)]
@@ -8,7 +9,7 @@ mod worktrees;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{BufWriter, ErrorKind, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -28,13 +29,14 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::handoff::{ApiBacklog, Workflow};
-pub(super) use inspection::RoundLocation;
+pub(super) use inspection::{RoundInspectionCache, RoundLocation};
 
 #[derive(Debug)]
 pub(super) struct Repository {
     pub root: PathBuf,
     pub branch: Option<String>,
     pub pr_base: String,
+    pub quality_check: String,
     pub head: String,
 }
 
@@ -184,6 +186,7 @@ impl Repository {
             root,
             branch,
             pr_base: config.project.delivery.pr_base,
+            quality_check: config.project.delivery.quality_check,
             head,
         })
     }
@@ -228,6 +231,7 @@ impl Repository {
         self.branch.as_deref() == Some(branch) && self.pr_base == pr_base
     }
 
+    #[cfg(test)]
     pub fn lock(&self) -> Result<RoundLock> {
         self.lock_file("replay-round.lock", false)
     }
@@ -471,7 +475,7 @@ impl Round {
         repo: &Repository,
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
-        Ok(self.engine_retry_blocker(repo, attempt, 0)?.is_none())
+        Ok(self.engine_retry_blocker(repo, attempt, 0, None)?.is_none())
     }
 
     pub fn engine_retry_blocker(
@@ -479,6 +483,7 @@ impl Round {
         repo: &Repository,
         attempt: &E2eEventSessionResult,
         pending_engine_gaps: usize,
+        setup_failure: Option<&E2eEventSessionResult>,
     ) -> Result<Option<EngineRetryBlocker>> {
         use EngineRetryBlocker::*;
 
@@ -491,12 +496,21 @@ impl Round {
         };
         Ok(if previous == engine {
             Some(CurrentEngine)
-        } else if self.attempted_engines.contains(engine) {
+        } else if self.attempted_engines.contains(engine)
+            && !setup_failure
+                .is_some_and(|failed| failed.engine_revision.as_deref() == Some(engine))
+        {
             Some(EngineAlreadyTried)
         } else if self.workflow.has_candidate(attempt) {
             Some(RegisteredCandidate)
         } else if pending_engine_gaps == 0
-            && !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
+            && !execution_identity::configuration_only_between(
+                &repo.root,
+                commit,
+                setup_failure
+                    .and_then(|failed| failed.target_commit.as_deref())
+                    .unwrap_or(&repo.head),
+            )?
         {
             Some(TargetRevisionChanged)
         } else {
@@ -621,42 +635,51 @@ fn matches_recording_key(round: &Round, recording_id: &str, key: &str) -> bool {
 }
 
 fn read_rounds(path: &Path) -> Result<Option<BranchRounds>> {
-    read_round_bytes(path)?
-        .map(|bytes| parse_round(&bytes, path))
-        .transpose()
+    let Some((bytes, snapshot)) = read_round_bytes(path)? else {
+        return Ok(None);
+    };
+    let mut rounds: BranchRounds = parse_round(&bytes, path)?;
+    action_checkpoint::load(path, &snapshot, &mut rounds.active)?;
+    Ok(Some(rounds))
 }
 
-fn read_round_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            ensure!(
-                bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
-                "Replay round {} must be a JSON object",
-                path.display()
-            );
-            Ok(Some(bytes))
+fn read_round_bytes(path: &Path) -> Result<Option<(Vec<u8>, action_checkpoint::SnapshotStamp)>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("read Replay round {}", path.display()));
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("read Replay round {}", path.display())),
-    }
+    };
+    let metadata = file.metadata()?;
+    let mut bytes = Vec::with_capacity(metadata.len().try_into()?);
+    file.read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
+        "Replay round {} must be a JSON object",
+        path.display()
+    );
+    Ok(Some((bytes, (&metadata).into())))
 }
 
 fn parse_round<'a, T: Deserialize<'a>>(bytes: &'a [u8], path: &Path) -> Result<T> {
     serde_json::from_slice(bytes).with_context(|| format!("parse Replay round {}", path.display()))
 }
 
-fn persist(path: &Path, rounds: &BranchRounds) -> Result<()> {
+fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
     let directory = path.parent().context("round path has no parent")?;
     fs::create_dir_all(directory)?;
     let temporary = directory.join(format!(".round-{}.tmp", Uuid::new_v4().simple()));
     let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&temporary)?;
-        serde_json::to_writer(&mut file, rounds)?;
-        file.write_all(b"\n")?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer(&mut writer, value)?;
+        writer.write_all(b"\n")?;
+        let file = writer.into_inner()?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;

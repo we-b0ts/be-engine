@@ -82,18 +82,24 @@ pub(super) fn bind(values: &[Operand], tokens: &[Token]) -> Option<Vec<Operand>>
 pub(super) fn normalize_literal_rows(rows: &[Operand], tokens: &mut [Token]) -> Option<()> {
     let sorted = bind(rows, tokens)?;
     for (original, sorted) in rows.iter().zip(sorted) {
-        let (Operand::Tuple(original), Operand::Tuple(sorted)) = (original, sorted) else {
-            return None;
-        };
-        for (slot, value) in original.iter().zip(sorted) {
-            let (Operand::Slot(slot), Operand::Value(value @ (Token::Number(_) | Token::Bytes(_)))) =
-                (slot, value)
-            else {
-                return None;
-            };
-            *tokens.get_mut(*slot)? = value;
+        if let (Operand::Tuple(slots), Operand::Tuple(values)) = (original, &sorted) {
+            for (slot, value) in slots.iter().zip(values) {
+                replace_literal(slot, value, tokens)?;
+            }
+        } else {
+            replace_literal(original, &sorted, tokens)?;
         }
     }
+    Some(())
+}
+
+fn replace_literal(slot: &Operand, value: &Operand, tokens: &mut [Token]) -> Option<()> {
+    let (Operand::Slot(slot), Operand::Value(value @ (Token::Number(_) | Token::Bytes(_)))) =
+        (slot, value)
+    else {
+        return None;
+    };
+    tokens.get_mut(*slot)?.clone_from(value);
     Some(())
 }
 

@@ -27,6 +27,7 @@ fn an_unconfirmed_or_expired_worker_requires_a_runtime_check() {
         slot: 0,
         agent_handle: Some("actual-handle".into()),
         running_reported_at: None,
+        pending_update: None,
     };
     assert!(assignment.needs_worker_status(now));
     assignment.running_reported_at = Some(now);
@@ -147,6 +148,35 @@ fn overlapping_windows_keep_one_assignment_and_can_reopen_a_failed_sequence() {
         .unwrap();
     groups.reserve(1, None, || Ok(5)).unwrap();
     assert_eq!(groups.assignments(&BTreeSet::new())[0]["group"], "workers");
+}
+
+#[test]
+fn new_policy_work_notifies_the_implementer_of_an_already_queued_sequence() {
+    let mut groups = Groups::default();
+    let scope = "job:refresh";
+    groups.enqueue("things", item(scope, &[11, 13]), "base");
+    groups.reserve(1, None, || Ok(0)).unwrap();
+    let lease = groups.work["things"].assignment.as_ref().unwrap().id;
+    start_worker(&mut groups, "things", lease);
+    groups
+        .update_implementers(vec![ImplementerUpdate {
+            group: "things".into(),
+            assignment_id: lease,
+            agent_handle: "worker-things".into(),
+            state: ImplementerState::Running,
+        }])
+        .unwrap();
+
+    groups.enqueue("things", item(scope, &[13]), "base");
+    assert!(groups.next_worker(&BTreeSet::new()).is_none());
+
+    groups.reopen("things", item(scope, &[13]), "base");
+    groups.enqueue("other", item("job:scan", &[19]), "base");
+    groups.reserve(2, None, || Ok(1)).unwrap();
+    let action = groups.next_worker(&[13].into()).unwrap();
+    assert_eq!(action["kind"], "notify_agent");
+    assert_eq!(action["task_id"], lease.simple().to_string());
+    assert_eq!(action["agent_handle"], "worker-things");
 }
 
 #[test]

@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
+mod companion;
+pub use companion::PinnedReplayCompanion;
+
 const REPLAY_BINARY_NAME: &str = "be-replay";
 const ENGINE_BINARY_NAME: &str = "traffic-e2e";
 

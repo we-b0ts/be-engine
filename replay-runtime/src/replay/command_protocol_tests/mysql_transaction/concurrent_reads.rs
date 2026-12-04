@@ -108,6 +108,227 @@ async fn finish(fixture: &StreamingFixture) -> Result<()> {
     Ok(())
 }
 
+async fn admitted_reads(second_column: &str) -> Result<StreamingFixture> {
+    let fixture = StreamingFixture::new().await?;
+    let left = Uuid::new_v4();
+    let right = Uuid::new_v4();
+    fixture
+        .install_session_schedule(
+            vec![
+                read(left, 1, SHARED, "id"),
+                read(right, 1, SHARED, second_column),
+                read(left, 2, B, "name"),
+                read(right, 2, C, "version"),
+            ],
+            None,
+            |mut events| {
+                // Keep the request sequences at 1, 6, 11, and 16. The first
+                // grant ends after the second grant arrives. Request 11 then
+                // blocks all output of the second grant.
+                let order = [
+                    1, 2, 3, 7, 8, 6, 12, 13, 14, 15, 11, 21, 22, 23, 24, 16, 17, 18, 19, 20,
+                ];
+                for (event, sequence) in events.iter_mut().zip(order) {
+                    event.source.sequence = sequence;
+                    event.source.offset_micros = sequence;
+                    event.receipt_start =
+                        event.receipt_start.map(|start| order[start as usize - 1]);
+                }
+                events.sort_by_key(|event| event.source.sequence);
+                events
+            },
+        )
+        .await?;
+    Ok(fixture)
+}
+
+async fn prepare_grant(client: &mut TcpStream) -> Result<u32> {
+    write_packet(
+        client,
+        &MysqlPacket {
+            sequence_id: 0,
+            payload: b"\x16SELECT id FROM grants WHERE group_id = ?".to_vec(),
+        },
+    )
+    .await?;
+    let prepared = packet(client).await.unwrap().payload;
+    assert_eq!(prepared[0], 0);
+    assert_eq!(&prepared[5..9], &[1, 0, 1, 0]);
+    for _ in 0..2 {
+        let _definition = packet(client).await.unwrap();
+        assert_eq!(packet(client).await.unwrap().payload[0], 0xfe);
+    }
+    Ok(u32::from_le_bytes(prepared[1..5].try_into()?))
+}
+
+async fn execute_grant(client: &mut TcpStream, statement: u32) -> Result<()> {
+    let mut payload = vec![0x17];
+    payload.extend_from_slice(&statement.to_le_bytes());
+    payload.extend_from_slice(&[0, 1, 0, 0, 0, 0, 1, 8, 0]);
+    payload.extend_from_slice(&18_i64.to_le_bytes());
+    write_packet(
+        client,
+        &MysqlPacket {
+            sequence_id: 0,
+            payload,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn admitted_equivalent_mysql_grant_replies_before_the_blocked_successor() -> Result<()> {
+    for reversed in [true, false] {
+        let fixture = admitted_reads("id").await?;
+        let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
+        let (mut right, right_task) = connect_mysql(&fixture.runtime).await;
+        let (first, second) = if reversed {
+            (&mut right, &mut left)
+        } else {
+            (&mut left, &mut right)
+        };
+        let statement = prepare_grant(second).await?;
+        send_query(first, SHARED).await;
+        if let Some(wait) = fixture.timeline.wait_for_frontier(6) {
+            tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+        }
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
+        execute_grant(second, statement).await?;
+        receive_result(first, "id").await;
+        receive_result(second, "id").await;
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 11);
+
+        send_query(&mut left, B).await;
+        send_query(&mut right, C).await;
+        receive_result(&mut left, "name").await;
+        receive_result(&mut right, "version").await;
+        finish(&fixture).await?;
+        drop((left, right));
+        left_task.await??;
+        right_task.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn admitted_different_mysql_grant_replies_only_after_the_source_head() -> Result<()> {
+    let fixture = admitted_reads("different_id").await?;
+    let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
+    let (mut right, right_task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut left, SHARED).await;
+    if let Some(wait) = fixture.timeline.wait_for_frontier(6) {
+        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    }
+    send_query(&mut right, SHARED).await;
+    receive_result(&mut left, "id").await;
+    if let Some(wait) = fixture.timeline.wait_for_frontier(11) {
+        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    }
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 11);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), right.peek(&mut [0]))
+            .await
+            .is_err()
+    );
+
+    send_query(&mut left, B).await;
+    receive_result(&mut right, "different_id").await;
+    send_query(&mut right, C).await;
+    receive_result(&mut left, "name").await;
+    receive_result(&mut right, "version").await;
+    finish(&fixture).await?;
+    drop((left, right));
+    left_task.await??;
+    right_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviewed_mysql_query_waits_for_the_source_head_on_reversed_target_arrival() -> Result<()> {
+    let fixture = StreamingFixture::load(true).await?;
+    let project = fixture.directory.path().join(".traffic-e2e");
+    std::fs::write(
+        project.join("project.yaml"),
+        "project:\n  policy: .traffic-e2e/policy.yaml\n",
+    )?;
+    std::fs::write(
+        project.join("policy-reviewed.yaml"),
+        "version: 2\nrequest_matching:\n  lookup:\n    kind: mysql_query\n    database: app\n    sql: SELECT id FROM grants WHERE group_id = ?\n",
+    )?;
+    let policy =
+        traffic_engine_verification::policy::runtime::ReplayPolicyRuntime::load_with_sources(
+            &project.join("policy.yaml"),
+            &Default::default(),
+            false,
+        )?;
+    fixture
+        .runtime
+        .state
+        .lock()
+        .await
+        .native
+        .install_contracts(std::sync::Arc::new(policy.request_contracts))?;
+    let recorded = Uuid::new_v4();
+    let second = "SELECT id FROM grants WHERE group_id = 27";
+    fixture
+        .install_session_schedule(
+            vec![
+                read(recorded, 1, SHARED, "first"),
+                read(recorded, 2, second, "second"),
+            ],
+            None,
+            |events| events,
+        )
+        .await?;
+    let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
+    let (mut right, right_task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut right, second).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(75), right.peek(&mut [0]))
+            .await
+            .is_err()
+    );
+    send_query(&mut left, SHARED).await;
+    receive_result(&mut left, "first").await;
+    receive_result(&mut right, "second").await;
+    assert!(fixture.timeline.complete());
+    drop((left, right));
+    left_task.await??;
+    right_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mysql_scalar_in_reordering_does_not_infer_identity_mapping() -> Result<()> {
+    let fixture = StreamingFixture::load(true).await?;
+    let source = "SELECT id FROM grants WHERE owner IN ('one','two','three') AND id IN (1,2)";
+    let reordered = "SELECT id FROM grants WHERE owner IN ('two','three','one') AND id IN (2,1)";
+    fixture
+        .install_session_schedule(
+            vec![read(Uuid::new_v4(), 1, source, "result")],
+            None,
+            |events| events,
+        )
+        .await?;
+    let (mut client, task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut client, reordered).await;
+    receive_result(&mut client, "result").await;
+    assert!(fixture.timeline.complete());
+    assert!(
+        fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .policy_inferences()
+            .is_empty()
+    );
+    drop(client);
+    task.await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn reversed_waiters_get_their_mysql_result_before_the_blocked_successor_arrives() -> Result<()>
 {

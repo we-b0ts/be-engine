@@ -52,6 +52,7 @@ impl RequestContracts {
             hypothesis_context: None,
             hypothesis_journal: None,
             compiled: None,
+            reviewed_requests: Arc::default(),
             rule_catalogue: Arc::default(),
             witnesses: None,
             input_origin: Some(derived_inputs::InputOrigin::Root(target_root.to_owned())),

@@ -22,11 +22,16 @@ use traffic_model::session::ENGINE_SHUTDOWN_CANCEL_REASON;
 use uuid::Uuid;
 
 use super::super::model::ResolvedProjectConfig;
-use super::control::ResponseValues;
+use super::{
+    control::{ResponseValues, SessionControl},
+    primary_dispatch::PrimaryDispatch,
+};
 use crate::{
     primary_protocol::assertion::ResponseAssertionRuntime, request_rules::RequestRuleRuntime,
 };
 use response::{Response, Verification, snapshot_headers};
+
+const SOURCE_TIMESTAMP_HEADER: &str = "x-traffic-e2e-source-timestamp";
 
 pub(super) struct Http<'a> {
     config: &'a ResolvedProjectConfig,
@@ -34,6 +39,7 @@ pub(super) struct Http<'a> {
     rules: RequestRuleRuntime,
     assertions: ResponseAssertionRuntime,
     exchanges: HashMap<Uuid, Exchange>,
+    primary_dispatch: PrimaryDispatch,
     ready_probe_seen: bool,
 }
 
@@ -42,6 +48,7 @@ impl<'a> Http<'a> {
         config: &'a ResolvedProjectConfig,
         source: &'a Path,
         target_root: &Path,
+        primary_dispatch: PrimaryDispatch,
     ) -> Result<Self> {
         Ok(Self {
             config,
@@ -49,12 +56,17 @@ impl<'a> Http<'a> {
             rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
             assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
             exchanges: HashMap::new(),
+            primary_dispatch,
             ready_probe_seen: false,
         })
     }
 
     pub(super) fn ready_probe_seen(&self) -> bool {
         self.ready_probe_seen
+    }
+
+    pub(super) fn require_dispatch_checkpoints_reached(&self) -> Result<()> {
+        self.primary_dispatch.require_reached()
     }
 
     pub(super) fn prepare(
@@ -71,12 +83,19 @@ impl<'a> Http<'a> {
             sent_at,
         )
         .context("could not prepare recorded primary HTTP request")?;
+        // A captured client header cannot supply Replay's Source clock.
+        outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
         let headers = snapshot_headers(outbound.headers());
         if let Some(sequence) = timer_stream {
             outbound.headers_mut().insert(
                 "x-traffic-e2e-source-sequence",
                 header::HeaderValue::from(sequence),
             );
+            if let Some(timestamp) = source_timestamp_header(request) {
+                outbound
+                    .headers_mut()
+                    .insert(SOURCE_TIMESTAMP_HEADER, timestamp);
+            }
         }
         Ok(PreparedRequest {
             outbound,
@@ -90,6 +109,8 @@ impl<'a> Http<'a> {
         id: Uuid,
         request: Value,
         prepared: PreparedRequest,
+        sequence: u64,
+        control: &SessionControl,
     ) -> Result<()> {
         ensure!(
             !self.exchanges.contains_key(&id),
@@ -107,7 +128,26 @@ impl<'a> Http<'a> {
             self.config.target_request_timeout
         };
         let budget = ResponseBudget::new(timeout, probe);
-        let task = tokio::spawn(request_target(outbound, budget.dispatch_deadline, probe));
+        let gate = self
+            .primary_dispatch
+            .take(sequence)
+            .map(|before| (control.clone(), before));
+        ensure!(
+            gate.is_none() || !probe,
+            "a readiness probe cannot use deferred dispatch"
+        );
+        let deadline = budget.dispatch_deadline;
+        let task = tokio::spawn(async move {
+            if let Some((control, before)) = gate {
+                control.wait_before_dependency(before).await?;
+                tracing::info!(
+                    sequence,
+                    before,
+                    "released recorded primary request for dispatch"
+                );
+            }
+            request_target(outbound, deadline, probe).await
+        });
         self.exchanges.insert(
             id,
             Exchange {
@@ -286,6 +326,12 @@ impl<'a> Http<'a> {
     pub(super) fn close_at_stop(&mut self) {
         self.exchanges.clear();
     }
+}
+
+fn source_timestamp_header(request: &Value) -> Option<header::HeaderValue> {
+    let timestamp: DateTime<Utc> = request["timestamp"].as_str()?.parse().ok()?;
+    header::HeaderValue::from_str(&timestamp.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+        .ok()
 }
 
 pub(super) struct PreparedRequest {

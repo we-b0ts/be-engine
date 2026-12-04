@@ -167,11 +167,12 @@ async fn serve_wait<P: ReplayProtocolSet>(
         } else {
             None
         };
+        let allow_stall_wake = state.timers.allows_stall_wake(&request.site);
         let (learned, cached_window) = match action {
             Some(super::learned::Action::InferredWake { window, .. })
                 if request.delay_micros.is_some() =>
             {
-                (None, window)
+                (None, window.filter(|_| allow_stall_wake))
             }
             Some(action) => (
                 Some(super::learned::Wait::new(
@@ -186,12 +187,13 @@ async fn serve_wait<P: ReplayProtocolSet>(
         let optimistic = if lease.is_none()
             && learned.is_none()
             && let (Some(delay), Some(seq)) = (request.delay_micros, sequence)
+            && (delay != 0
+                || cached_window.is_some()
+                || state.timers.has_reviewed_delay(&request.site))
         {
-            seq.register_source_timer(
-                state.timers.allows_stall_wake(&request.site),
-                cached_window,
-                |offset| state.timers.reviewed_delay(&request, delay, offset),
-            )?
+            seq.register_source_timer(allow_stall_wake, cached_window, |offset| {
+                state.timers.reviewed_delay(&request, delay, offset)
+            })?
             .map(|timer| super::optimistic::Wait {
                 timer,
                 scope: state.timers.changed.subscribe(),

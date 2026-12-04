@@ -86,6 +86,17 @@ impl StoredValue {
 }
 
 impl PreparedMessage {
+    pub fn with_response_time_rebases(mut self, fields: BTreeSet<String>) -> Self {
+        self.response_time_rebases = fields.into_iter().collect();
+        self
+    }
+
+    pub(super) fn rebases_response_time(&self, rule: &str) -> bool {
+        self.response_time_rebases
+            .binary_search_by(|field| field.as_str().cmp(rule))
+            .is_ok()
+    }
+
     /// Resolve selectors against the immutable Source before live delivery.
     pub fn prepare_delivery(&mut self) -> Result<()> {
         if let Some(policy) = &self.policy {
@@ -116,7 +127,7 @@ impl PreparedMessage {
         metadata: &dyn RuleMetadata,
         source_comparison: &mut Comparison,
     ) -> Result<Option<PrefetchedMessage>> {
-        if !source_comparison.passed() {
+        if !source_comparison.passed() || !self.response_time_rebases.is_empty() {
             return Ok(None);
         }
         let mut updates = Vec::new();
@@ -301,7 +312,10 @@ impl PreparedMessage {
                                     .context("Source identity disappeared")?,
                             });
                         }
-                        contract if rebase_time.contains(&field.rule.id) => {
+                        contract
+                            if rebase_time.contains(&field.rule.id)
+                                || self.rebases_response_time(&field.rule.id) =>
+                        {
                             let time = contract
                                 .time()
                                 .context("delivery time grant requires a time field")?;

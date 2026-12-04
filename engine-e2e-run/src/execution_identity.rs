@@ -11,8 +11,8 @@ mod engine;
 
 pub use crate::config::{REVIEWED_POLICY_PATH, project_policy_path as policy_file};
 pub use configuration::{
-    ConfigurationChange, configuration_changes, configuration_only_between,
-    reviewed_policy_only_between,
+    ConfigurationChange, cargo_lock_repair_between, configuration_changes,
+    configuration_only_between, delivery_records_only_between, reviewed_policy_only_between,
 };
 
 const RUNTIME_PROGRESS_PATHSPECS: &[&str] = &[
@@ -25,10 +25,35 @@ pub fn repository_fingerprint(target_root: &Path) -> Result<String> {
     if let Some(fingerprint) = cache::repository(target_root) {
         return Ok(fingerprint);
     }
-    let hash = repository_files_hash(target_root, false)?;
-    let fingerprint = runtime_inputs_fingerprint(target_root, hash)?;
+    let plan = crate::event_session::primary_dispatch::read(target_root)?;
+    let fingerprint = repository_with_dispatch(target_root, plan.as_deref())?;
     cache::insert_repository(target_root.to_path_buf(), fingerprint.clone());
     Ok(fingerprint)
+}
+
+fn repository_with_dispatch(target_root: &Path, dispatch: Option<&[u8]>) -> Result<String> {
+    let mut hash = repository_files_hash(target_root, false)?;
+    hash_reviewed_request_policy(target_root, &mut hash)?;
+    if let Some(plan) = dispatch {
+        hash.update(b"session-primary-dispatch/v1");
+        hash.update(plan);
+    }
+    runtime_inputs_fingerprint(target_root, hash)
+}
+
+pub fn only_session_dispatch_changed(
+    target_root: &Path,
+    report: &Path,
+    previous_inputs: &str,
+) -> Result<bool> {
+    use crate::event_session::primary_dispatch;
+    let Some(previous) = primary_dispatch::read_frozen(report)? else {
+        return Ok(false);
+    };
+    let previous = (!previous.is_empty()).then_some(previous.as_slice());
+    let current = primary_dispatch::read(target_root)?;
+    Ok(current.as_deref() != previous
+        && repository_with_dispatch(target_root, previous)? == previous_inputs)
 }
 
 /// Managed Session timer anchors are local to one sealed recording.
@@ -52,6 +77,7 @@ pub fn replay_identity(target_root: &Path) -> Result<String> {
     let mut hash = Fnv1a::default();
     hash.update(b"rewrite-replay-identity-v1");
     hash.update(review_fingerprint(target_root)?.as_bytes());
+    hash_reviewed_request_policy(target_root, &mut hash)?;
     let policy = policy_file(target_root)?;
     match fs::read(&policy) {
         Ok(bytes) => {
@@ -67,6 +93,15 @@ pub fn replay_identity(target_root: &Path) -> Result<String> {
         }
     }
     Ok(hash.finish())
+}
+
+fn hash_reviewed_request_policy(root: &Path, hash: &mut Fnv1a) -> Result<()> {
+    let rules = traffic_engine_config::config::reviewed_requests::load(root)?;
+    if !rules.is_empty() {
+        hash.update(b"reviewed-request-matching/v1");
+        hash.update(&serde_json::to_vec(&rules)?);
+    }
+    Ok(())
 }
 
 fn runtime_inputs_fingerprint(target_root: &Path, mut hash: Fnv1a) -> Result<String> {

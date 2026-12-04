@@ -17,10 +17,13 @@ use traffic_protocol::{
 };
 
 mod document_policy;
+#[cfg(test)]
+mod mysql_response_time_tests;
 mod redis_eval_time;
 mod redis_key_identity;
 mod response_constraints;
 mod response_identities;
+mod reviewed_requests;
 
 impl IdentityDeliveryHost for RequestContracts {
     fn translate_identity_plan(
@@ -113,18 +116,30 @@ impl ValueRuleHost for RequestContracts {
     fn native_request_document_policy(
         &self,
         protocol: &str,
+        request: Option<&dyn ProtocolMessage>,
         clocks: AnchorClocks,
     ) -> Option<Arc<dyn traffic_policy_value::DocumentPolicy>> {
         self.global_json().map(|_| {
             let policy = document_policy::GlobalDocumentPolicy::new(self.clone(), clocks);
-            Arc::new(policy.with_time_precision_tolerance(protocol == "mysql"))
-                as Arc<dyn traffic_policy_value::DocumentPolicy>
+            let policy = policy.with_time_precision_tolerance(protocol == "mysql");
+            let policy = if protocol == "redis" {
+                policy.with_sigv4_expiries(reviewed_requests::sigv4_expiries(
+                    &self.reviewed_requests,
+                    request,
+                ))
+            } else {
+                policy
+            };
+            Arc::new(policy) as Arc<dyn traffic_policy_value::DocumentPolicy>
         })
     }
     fn native_request_bindings(
         &self,
         exchange: &traffic_protocol::connection::RecordedExchange,
     ) -> Result<Option<Vec<traffic_policy_value::RuleBinding>>> {
+        if let Some(bindings) = reviewed_requests::bindings(&self.reviewed_requests, exchange)? {
+            return Ok(Some(bindings));
+        }
         match self.compiled.as_deref() {
             Some(policy) => redis_eval_time::bindings(policy, exchange),
             None => Ok(None),
@@ -138,6 +153,31 @@ impl ValueRuleHost for RequestContracts {
             Some(policy) => redis_key_identity::bindings(policy, source),
             None => Ok(Vec::new()),
         }
+    }
+    fn reviewed_http_query_bindings(
+        &self,
+        exchange: &traffic_protocol::connection::RecordedExchange,
+    ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
+        reviewed_requests::http_query_bindings(&self.reviewed_requests, exchange)
+    }
+    fn response_time_bindings(
+        &self,
+        source: &dyn ProtocolMessage,
+        clock: Option<DateTime<Utc>>,
+    ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
+        let Some(mysql) = self
+            .compiled
+            .as_ref()
+            .and_then(|compiled| compiled.mysql.as_ref())
+        else {
+            return Ok(Vec::new());
+        };
+        traffic_protocol_mysql::native::response_time_bindings(
+            source,
+            clock,
+            self.metadata(),
+            |origin| mysql.field(&origin.table, &origin.column),
+        )
     }
     fn native_request_auth(&self) -> Option<traffic_policy_value::auth::Matcher> {
         self.global_json()

@@ -4,8 +4,12 @@ use anyhow::Result;
 use clap::Subcommand;
 use traffic_e2e::session;
 
+mod admission;
+mod background;
 mod evidence;
 pub(super) mod policy_review;
+pub(crate) mod pre_final;
+mod progress_delivery;
 mod rule;
 mod status;
 mod target;
@@ -14,11 +18,16 @@ mod workflow;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum SourceCommand {
-    /// Replay all events and publish API counts after successful verification.
+    /// Start Replay in the background and return a JSON receipt pointing to status.
     Run {
         /// Confirm that the user approved starting a new regression from pr_base.
         #[arg(long)]
         user_confirm: bool,
+        /// Wait for the final report and return the Replay verdict as the exit status.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, hide = true, conflicts_with = "wait")]
+        run_worker: bool,
         /// Name the runtime scope when starting a round.
         #[arg(long)]
         run_key: Option<String>,
@@ -40,7 +49,15 @@ pub(super) enum SourceCommand {
         /// Expand the worktree assignments, integration inputs and reported evidence.
         #[arg(long)]
         with_assignments: bool,
+        /// Wait for a new coordinator action after this cursor.
+        #[arg(long, conflicts_with_all = ["attempt_id", "run_key", "with_assignments"])]
+        after: Option<String>,
+        /// Maximum long-poll duration in seconds (default 30s).
+        #[arg(long, requires = "after", value_parser = status::watch_timeout)]
+        wait: Option<std::time::Duration>,
     },
+    /// Read the full inputs and delivery instructions for one issued task.
+    Task { task_id: String },
     /// List recorded APIs or locate a request for one catalog case pattern.
     Apis {
         /// Show only recorded labels without a case pattern and group.
@@ -119,6 +136,13 @@ pub(super) enum SourceCommand {
         #[command(subcommand)]
         command: rule::Command,
     },
+    /// Check the final Target candidate for its assigned delivery task.
+    Review {
+        #[command(subcommand)]
+        command: pre_final::Command,
+    },
+    /// Recover publication of the latest verified Target's progress.
+    PublishProgress,
     /// Register agent dispatches, worker states, or deliveries.
     Report {
         /// JSON registration or delivery receipt.
@@ -138,7 +162,26 @@ pub(super) async fn run(
         SourceCommand::Run {
             user_confirm,
             run_key,
-        } => workflow::replay(&target_root, id, user_confirm, run_key, pretty).await,
+            wait,
+            run_worker,
+        } => {
+            if !wait && !run_worker {
+                return background::launch(pretty).await;
+            }
+            let outcome = workflow::replay(
+                &target_root,
+                id,
+                user_confirm,
+                run_key,
+                pretty && wait,
+                run_worker,
+            )
+            .await;
+            if run_worker && let Err(error) = &outcome {
+                super::print_json(&background::rejected(error), false)?;
+            }
+            outcome
+        }
         SourceCommand::SwitchRecordingId { recording_id } => {
             workflow::switch_recording(&target_root, &recording_id, pretty)
         }
@@ -146,14 +189,22 @@ pub(super) async fn run(
             run_key,
             attempt_id,
             with_assignments,
-        } => status::show(
-            &target_root,
-            id,
-            run_key.as_deref(),
-            attempt_id,
-            with_assignments,
-            pretty,
-        ),
+            after,
+            wait,
+        } => {
+            status::show(
+                &target_root,
+                id,
+                run_key.as_deref(),
+                attempt_id,
+                with_assignments,
+                pretty,
+                after.as_deref(),
+                wait.unwrap_or(std::time::Duration::from_secs(30)),
+            )
+            .await
+        }
+        SourceCommand::Task { task_id } => status::task_detail(&target_root, id, &task_id, pretty),
         SourceCommand::Apis {
             ungrouped,
             case_pattern,
@@ -196,6 +247,8 @@ pub(super) async fn run(
             max_implementers,
         } => workflow::plan(&target_root, id, &findings, max_implementers, pretty),
         SourceCommand::Rule { command } => rule::run(&target_root, id, command, pretty),
+        SourceCommand::Review { command } => pre_final::run(&target_root, id, command, pretty),
+        SourceCommand::PublishProgress => progress_delivery::publish(&target_root, id, pretty),
         SourceCommand::Report { file } => workflow::report(&target_root, id, &file, pretty),
         SourceCommand::Events {
             from_seq,

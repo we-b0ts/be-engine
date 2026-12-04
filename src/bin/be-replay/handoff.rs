@@ -15,13 +15,16 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 mod api_backlog;
+mod api_cases;
 mod api_grouping;
 mod confirmation;
+pub(crate) mod coordinator;
 mod coordinator_status;
 mod delegation;
 mod groups;
 mod lookahead;
 mod policy_findings;
+mod replay_retry;
 pub(crate) mod rule_plans;
 mod sequences;
 #[cfg(test)]
@@ -37,6 +40,7 @@ pub(super) use lookahead::WindowFinding;
 use lookahead::{Claim, Window, api_scope_path};
 use policy_findings::PolicyFindings;
 pub(crate) use policy_findings::{PolicyDisposition, PolicyFinding, PolicyOwner};
+use replay_retry::{ReplayRetry, RetryReport};
 use rule_plans::RulePlans;
 pub(super) use sequences::read_receipt;
 pub(crate) use sequences::read_sequence_file;
@@ -46,12 +50,18 @@ const DEFAULT_IMPLEMENTERS: usize = 16;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Workflow {
+    #[serde(default)]
+    pub(crate) coordinator: coordinator::Coordinator,
     groups: Groups,
     max_implementers: usize,
     window: Option<Window>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_cases: Option<api_cases::ApiCases>,
     failure: Option<Failure>,
     owners: BTreeMap<String, Ownership>,
     candidate: Option<Candidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_retry: Option<ReplayRetry>,
     #[serde(skip_serializing_if = "RulePlans::is_empty")]
     rule_plans: RulePlans,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,21 +70,27 @@ pub(super) struct Workflow {
     policy_findings: PolicyFindings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) timer_review: Option<crate::event_session::timer_review::Checkpoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pre_final: Option<crate::event_session::pre_final::Review>,
 }
 
 impl Default for Workflow {
     fn default() -> Self {
         Self {
+            coordinator: Default::default(),
             groups: Groups::default(),
             max_implementers: DEFAULT_IMPLEMENTERS,
             window: None,
+            api_cases: None,
             failure: None,
             owners: BTreeMap::new(),
             candidate: None,
+            replay_retry: None,
             rule_plans: RulePlans::default(),
             task_registration: None,
             policy_findings: PolicyFindings::default(),
             timer_review: None,
+            pre_final: None,
         }
     }
 }
@@ -147,15 +163,34 @@ struct Candidate {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Receipt {
+    PreFinal(crate::event_session::pre_final::Delivery),
+    SetupResolved {
+        attempt_id: Uuid,
+        target_commit: String,
+    },
     TaskDispatch {
         task_id: String,
         agent_handle: String,
         state: DispatchState,
     },
+    TaskStatus {
+        task_id: String,
+        agent_handle: String,
+        state: coordinator::AgentState,
+        artifact: Option<String>,
+    },
+    AssignmentNotified {
+        group: String,
+        assignment_id: Uuid,
+        agent_handle: String,
+        revision: Uuid,
+    },
     Implementers {
         workers: Vec<ImplementerUpdate>,
     },
+    #[serde(rename = "sequence_ownership", alias = "claim")]
     Claim(Claim),
+    OwnershipDispute(lookahead::OwnershipDispute),
     OwnershipRejected {
         group: String,
         assignment_id: Uuid,
@@ -168,6 +203,8 @@ pub(super) enum Receipt {
         assignment_id: Uuid,
         sequences: BTreeSet<u64>,
         format: FormatConclusion,
+        #[serde(default)]
+        request_matching: BTreeMap<String, ReviewedRequest>,
     },
     Fixes {
         fixes: Vec<Fix>,
@@ -178,6 +215,14 @@ pub(super) enum Receipt {
         findings: BTreeSet<String>,
         checks: Vec<String>,
     },
+    TimerPlanFix {
+        group: String,
+        assignment_id: Uuid,
+        attempt_id: Uuid,
+        finding_id: String,
+        checks: Vec<String>,
+    },
+    ReplayRetry(RetryReport),
     Review {
         group: String,
         assignment_id: Uuid,
@@ -205,6 +250,13 @@ pub(super) enum Receipt {
     },
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReviewedRequest {
+    pub seq: u64,
+    pub policy: traffic_e2e::config::reviewed_requests::RequestPolicy,
+}
+
 impl Receipt {
     pub fn is_candidate(&self) -> bool {
         matches!(self, Self::Candidate { .. })
@@ -229,6 +281,11 @@ impl Workflow {
 
     pub fn require_task_delivery(&self, task: &Task, binding: &Registration) -> Result<()> {
         task.require_delivery(self.registration(task), binding)
+    }
+
+    pub fn task_registered(&self, task: &Task) -> bool {
+        self.registration(task)
+            .is_some_and(|registration| registration.task_id == task.id())
     }
 
     fn registration(&self, task: &Task) -> Option<&Registration> {
@@ -269,6 +326,11 @@ impl Workflow {
                     .as_ref()
                     .is_some_and(|window| window.coverage.is_some())
         })
+    }
+
+    pub fn active_failure_attempt(&self) -> Option<Uuid> {
+        self.window.as_ref()?;
+        Some(self.failure.as_ref()?.attempt_id)
     }
 
     pub fn observe_failure(
@@ -357,6 +419,7 @@ impl Workflow {
     }
 
     pub fn clear_runtime_handles(&mut self) {
+        self.coordinator.clear_handles();
         self.groups.clear_worker_handles();
         self.task_registration = None;
         if let Some(window) = self.window.as_mut() {
@@ -411,10 +474,10 @@ impl Workflow {
         self.groups.consume_lookahead(group, sequences);
     }
 
-    pub fn ready_integration(&self, owner: Option<&Ownership>) -> Option<usize> {
+    pub fn ready_integration(&self, failed: Option<&E2eEventSessionResult>) -> Option<usize> {
         let ready = self.groups.ready_fixes().count() + self.rule_plans.pending().count();
         (ready > 0
-            && (owner.is_none() || self.window_ready())
+            && failed.is_none_or(|attempt| self.window_ready_for_candidate(attempt))
             && !self.policy_checks_pending()
             && self
                 .policy_findings
@@ -433,7 +496,7 @@ impl Workflow {
             .as_ref()
             .is_some_and(|failure| Some(failure.attempt_id) == attempt_uuid(attempt).ok())
             && self.window.is_some()
-            && (!self.window_ready() || self.window_changes_ready())
+            && (!self.window_ready_for_candidate(attempt) || self.window_changes_ready())
         {
             return None;
         }
@@ -462,6 +525,34 @@ impl Workflow {
         receipt: Receipt,
     ) -> Result<Vec<ApiConfirmation>> {
         match receipt {
+            Receipt::PreFinal(delivery) => {
+                let task = current_task.filter(|task| task.is_pre_final());
+                let review = self
+                    .pre_final
+                    .as_ref()
+                    .context("run review check for the pre-final task")?;
+                if review.accepted(&delivery) {
+                    return Ok(Vec::new());
+                }
+                let task = task.context("read status for the current pre-final task")?;
+                self.require_task_delivery(task, &delivery.binding())?;
+                let review = self.pre_final.as_mut().expect("pre-final review loaded");
+                review.accept(root, head, &delivery)?;
+                self.task_registration = None;
+                Ok(Vec::new())
+            }
+            Receipt::SetupResolved {
+                attempt_id,
+                target_commit,
+            } => {
+                ensure!(
+                    attempt.is_some_and(|a| attempt_uuid(a).ok() == Some(attempt_id))
+                        && target_commit == head,
+                    "setup resolution must match the failed attempt and current Target commit"
+                );
+                self.coordinator.resolve_setup(attempt_id, target_commit);
+                Ok(Vec::new())
+            }
             Receipt::TaskDispatch {
                 task_id,
                 agent_handle,
@@ -478,14 +569,47 @@ impl Workflow {
                 } else {
                     &mut self.task_registration
                 };
+                let existing = registration.as_ref()
+                    == Some(&Registration {
+                        task_id: task_id.clone(),
+                        agent_handle: agent_handle.clone(),
+                    });
                 task.register(
                     registration,
                     Registration {
-                        task_id,
-                        agent_handle,
+                        task_id: task_id.clone(),
+                        agent_handle: agent_handle.clone(),
                     },
                     state,
                 )?;
+                if !existing || matches!(state, DispatchState::Exited) {
+                    self.coordinator.dispatched(task_id, agent_handle, state);
+                }
+                Ok(Vec::new())
+            }
+            Receipt::TaskStatus {
+                task_id,
+                agent_handle,
+                state,
+                artifact,
+            } => {
+                let task = current_task.context("no matching delegated task")?;
+                let binding = Registration {
+                    task_id,
+                    agent_handle,
+                };
+                self.require_task_delivery(task, &binding)?;
+                self.coordinator.observed(&binding, state, artifact)?;
+                Ok(Vec::new())
+            }
+            Receipt::AssignmentNotified {
+                group,
+                assignment_id,
+                agent_handle,
+                revision,
+            } => {
+                self.groups
+                    .notified(&group, assignment_id, &agent_handle, revision)?;
                 Ok(Vec::new())
             }
             Receipt::Implementers { workers } => {
@@ -506,7 +630,17 @@ impl Workflow {
                 Ok(Vec::new())
             }
             Receipt::Claim(claim) => {
-                self.claim(claim)?;
+                self.claim(claim, head)?;
+                Ok(Vec::new())
+            }
+            Receipt::OwnershipDispute(dispute) => {
+                ensure!(
+                    seq.is_some()
+                        && attempt
+                            .is_some_and(|a| attempt_uuid(a).ok() == Some(dispute.attempt_id)),
+                    "ownership dispute requires the current failed attempt"
+                );
+                self.dispute(dispute)?;
                 Ok(Vec::new())
             }
             Receipt::OwnershipRejected {
@@ -528,6 +662,7 @@ impl Workflow {
                 assignment_id,
                 sequences,
                 format,
+                ..
             } => {
                 self.policy_findings.require_finding_delivery(&sequences)?;
                 self.confirm(Confirmation {
@@ -554,6 +689,36 @@ impl Workflow {
                 checks,
             } => {
                 self.complete_policy_checks(&group, assignment_id, findings, &checks, seq)?;
+                Ok(Vec::new())
+            }
+            Receipt::TimerPlanFix {
+                group,
+                assignment_id,
+                attempt_id,
+                finding_id,
+                checks,
+            } => {
+                let attempt = attempt.context("report a timer plan fix for a finished Replay")?;
+                ensure!(
+                    self.failure_observed(attempt, seq.context("missing failed sequence")?)
+                        && attempt_uuid(attempt)? == attempt_id,
+                    "timer plan fix must belong to the current failed attempt"
+                );
+                validate_checks(&checks)?;
+                self.accept_timer_plan_fix(
+                    root,
+                    attempt,
+                    &group,
+                    assignment_id,
+                    &finding_id,
+                    checks,
+                )?;
+                Ok(Vec::new())
+            }
+            Receipt::ReplayRetry(delivery) => {
+                let attempt = attempt.context("report a retry for a finished Replay")?;
+                let seq = seq.context("diagnostic retry requires a failed Source sequence")?;
+                self.accept_replay_retry(root, attempt, seq, delivery)?;
                 Ok(Vec::new())
             }
             Receipt::Review {
@@ -674,7 +839,7 @@ impl Workflow {
             "candidate must advance the Target revision {previous}"
         );
         if seq.is_some() {
-            self.require_window_candidate(&candidate)?;
+            self.require_window_candidate(&candidate, attempt)?;
         }
         let ready: Vec<_> = self
             .groups
@@ -752,9 +917,12 @@ fn validate_scope(scope: &str) -> Result<()> {
     let is_job = scope
         .strip_prefix("job:")
         .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace));
+    let is_component = scope
+        .strip_prefix("component:")
+        .is_some_and(|name| api_catalog::validate_group(name).is_ok());
     ensure!(
-        is_api || is_job || matches!(scope, "startup" | "shutdown"),
-        "scope must be api:/case/pattern, job:NAME, startup, or shutdown"
+        is_api || is_job || is_component || matches!(scope, "startup" | "shutdown"),
+        "scope must be api:/case/pattern, job:NAME, component:NAME, startup, or shutdown"
     );
     Ok(())
 }
@@ -785,7 +953,7 @@ fn validate_commit(root: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_ancestor(root: &Path, base: &str, commit: &str) -> Result<bool> {
+pub(crate) fn is_ancestor(root: &Path, base: &str, commit: &str) -> Result<bool> {
     Ok(Command::new("git")
         .arg("-C")
         .arg(root)
