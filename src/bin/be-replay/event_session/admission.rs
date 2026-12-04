@@ -6,7 +6,9 @@ use traffic_e2e::{
     status_e2e_event_session,
 };
 
-use super::status::{AttemptAction, attempt_action, candidate_action, execution_failure};
+use super::status::{
+    AttemptAction, DIAGNOSTIC_RETRY_REASON, attempt_action, candidate_action, execution_failure,
+};
 use crate::round::{Recording, Repository, Round};
 
 pub(super) struct CurrentAttempt {
@@ -137,6 +139,11 @@ impl CurrentAttempt {
             return Ok(json!({"kind":"setup_required","role":"coordinator",
                 "summary":"Resolve the uncommitted Target changes before verifying this commit.",
                 "details":{"reason":"uncommitted_target_changes","target_commit":repo.head}}));
+        }
+        // The retry still needs the diagnostic's frozen timer inputs after
+        // an attempt that failed before playback.
+        if action["details"]["reason"] == DIAGNOSTIC_RETRY_REASON {
+            return Ok(action);
         }
         let mut details = json!({"reason":"retry_after_setup_repair","target_commit":repo.head});
         if let Some(candidate) = candidate {

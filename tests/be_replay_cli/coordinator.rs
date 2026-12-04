@@ -403,3 +403,89 @@ fn check_build_recovery(root: &Path, candidate: &str, mut build: Value) {
     assert_eq!(passed["state"], "passed");
     assert!(passed["handoff"]["policy_findings"].is_null());
 }
+
+#[tokio::test]
+async fn setup_recovery_keeps_the_diagnostic_retry_bound_to_its_frozen_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    let recording = recording_dir(root);
+    seal_events(&recording).await;
+    let mut failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    failed["target_inputs"] =
+        json!(traffic_e2e::execution_identity::repository_fingerprint(root).unwrap());
+    failed["target_image_id"] = json!("fixture-image");
+    publish_mismatch(failed.clone(), 5);
+    let analyst = register_task(root, &bare(root), "fixture-analyst");
+    successful(plan(
+        root,
+        bind_delivery(
+            json!({"ownership":{"seq":5,"scope":"startup","group":"startup"}}),
+            &analyst,
+        ),
+    ));
+    let workers = register_implementers(root);
+    let startup = group(&workers, "startup");
+    successful(report(root, window_confirmation(startup, &[7])));
+
+    let witness_id = uuid::Uuid::new_v4().simple().to_string();
+    let report_path = Path::new(failed["report"].as_str().unwrap());
+    let attempts = Path::new(failed["progress"].as_str().unwrap())
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let diagnostic_dir = traffic_e2e::internal_runtime::root(root)
+        .join("diagnostic/event-sessions")
+        .join(attempts.file_name().unwrap())
+        .join(&witness_id);
+    let diagnostic_report = diagnostic_dir.join(report_path.file_name().unwrap());
+    fs::create_dir_all(&diagnostic_dir).unwrap();
+    fs::write(diagnostic_dir.join("attempt.lock"), "").unwrap();
+    fs::write(&diagnostic_report, "{}").unwrap();
+    let mut witness = failed.clone();
+    witness["run_key"] = json!("diagnostic");
+    witness["attempt_id"] = json!(witness_id);
+    witness["report"] = json!(diagnostic_report);
+    witness["progress"] = json!(diagnostic_dir.join("event-progress.json"));
+    run_as_passed(witness, 0);
+    let frozen = diagnostic_report.with_file_name("replay-timer-plan.json");
+    fs::write(&frozen, "{}").unwrap();
+    successful(report(
+        root,
+        json!({
+            "kind":"replay_retry","attempt_id":failed["attempt_id"],
+            "diagnostic_attempt_id":witness_id,"diagnostic_run_key":"diagnostic",
+            "group":"startup","assignment_id":startup["assignment_id"],
+            "checks":["Diagnostic crossed the failed request."]
+        }),
+    ));
+
+    let advance = bare(root);
+    assert_eq!(
+        advance["action"]["details"]["reason"],
+        "diagnostic_prefix_verified"
+    );
+    let setup_failure = run_attempt_with_invalid_source(root, &["run"]);
+    let setup = bare(root);
+    assert_eq!(setup["action"]["kind"], "setup_required");
+    assert_eq!(setup["session"]["attempt_id"], setup_failure["attempt_id"]);
+    assert!(!command(root, &["run"]).status.success());
+    successful(report(root, setup["action"]["next"]["receipt"].clone()));
+    assert_eq!(bare(root)["action"], advance["action"]);
+
+    fs::write(frozen, "{\"inferred\":[]}").unwrap();
+    let output = command(root, &["run", "--wait"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("diagnostic Replay timer plan changed after the retry receipt was accepted")
+    );
+    assert_eq!(
+        bare(root)["session"]["attempt_id"],
+        setup_failure["attempt_id"]
+    );
+}

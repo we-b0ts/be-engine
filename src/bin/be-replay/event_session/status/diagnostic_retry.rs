@@ -6,6 +6,8 @@ use traffic_e2e::{E2eEventSessionResult, E2eEventSessionState, execution_identit
 
 use super::{Repository, Round};
 
+pub(crate) const ADVANCE_REASON: &str = "diagnostic_prefix_verified";
+
 pub(super) fn action(
     repo: &Repository,
     round: &Round,
@@ -27,7 +29,7 @@ pub(super) fn action(
     let action = workflow.policy_engine_revision_blocker().unwrap_or_else(|| json!({
         "kind": "advance_required", "command": ["run"],
         "summary": "Retry the formal Replay after a diagnostic run crossed the failed sequence.",
-        "details": {"reason": "diagnostic_prefix_verified", "seq": seq, "target_commit": repo.head}
+        "details": {"reason": ADVANCE_REASON, "seq": seq, "target_commit": repo.head}
     }));
     Ok(Some(workflow.prioritize_worker_action(
         action,

@@ -22,7 +22,9 @@ use crate::{
 
 use super::admission::{CurrentAttempt, is_execution_setup, replay_allowed};
 use super::policy_review::PendingReview;
-use super::status::{configuration_action, mismatch_sequence, timer_review_sequence};
+use super::status::{
+    DIAGNOSTIC_RETRY_REASON, configuration_action, mismatch_sequence, timer_review_sequence,
+};
 use super::timer_review::delivery as timer_delivery;
 
 pub(super) async fn replay(
@@ -113,7 +115,7 @@ pub(super) async fn replay(
         run_key: Some(round.run_key.clone()),
         expected_target_commit: Some(repo.head.clone()),
     };
-    let pinned_timer_plan = (action.output["details"]["reason"] == "diagnostic_prefix_verified")
+    let pinned_timer_plan = (action.output["details"]["reason"] == DIAGNOSTIC_RETRY_REASON)
         .then(|| {
             round
                 .workflow

@@ -26,6 +26,7 @@ mod recording_retry;
 pub(super) use coordinator_view::{
     coordinator_snapshot, publish_action, show, task_detail, watch_timeout,
 };
+pub(super) use diagnostic_retry::ADVANCE_REASON as DIAGNOSTIC_RETRY_REASON;
 pub(super) struct AttemptAction {
     pub state: Value,
     pub output: Value,
