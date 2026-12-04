@@ -146,7 +146,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
             && request.occurrence != 0,
         "invalid Replay timer registration"
     );
-    let (lease, learned, optimistic, _pending_wait) = {
+    let (lease, learned, optimistic, _pending_wait, managed_session) = {
         let mut state = state.lock().await;
         let sequence = timer_sequence(&state, &request.case_id);
         if sequence.as_ref().is_some_and(|seq| seq.session_stopped()) {
@@ -218,7 +218,13 @@ async fn serve_wait<P: ReplayProtocolSet>(
             }
             bail!(reason);
         };
-        (lease, learned, optimistic, permit)
+        (
+            lease,
+            learned,
+            optimistic,
+            permit,
+            state.session_events.is_some(),
+        )
     };
     drop(handshake);
     if let Some(wait) = learned {
@@ -229,9 +235,16 @@ async fn serve_wait<P: ReplayProtocolSet>(
         return super::optimistic::drive(wait, &request, read, write, state).await;
     };
 
-    let result = match timeout(FAST_CASE_TIMEOUT, drive(&mut lease, read, write, state)).await {
-        Ok(result) => result,
-        Err(_) => Err(anyhow::anyhow!("Replay timer wait timed out")),
+    let wait = drive(&mut lease, read, write, state);
+    // A healthy managed Session can take longer than a single Case to reach
+    // an anchor. Its no-progress watchdog and scope lifetime bound the wait.
+    let result = if managed_session {
+        wait.await
+    } else {
+        match timeout(FAST_CASE_TIMEOUT, wait).await {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::anyhow!("Replay timer wait timed out")),
+        }
     };
     if result.is_err() {
         let mut state = state.lock().await;
