@@ -31,6 +31,8 @@ use crate::{
 };
 use response::{Response, Verification, snapshot_headers};
 
+const SOURCE_TIMESTAMP_HEADER: &str = "x-traffic-e2e-source-timestamp";
+
 pub(super) struct Http<'a> {
     config: &'a ResolvedProjectConfig,
     source: &'a Path,
@@ -81,12 +83,19 @@ impl<'a> Http<'a> {
             sent_at,
         )
         .context("could not prepare recorded primary HTTP request")?;
+        // A captured client header cannot supply Replay's Source clock.
+        outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
         let headers = snapshot_headers(outbound.headers());
         if let Some(sequence) = timer_stream {
             outbound.headers_mut().insert(
                 "x-traffic-e2e-source-sequence",
                 header::HeaderValue::from(sequence),
             );
+            if let Some(timestamp) = source_timestamp_header(request) {
+                outbound
+                    .headers_mut()
+                    .insert(SOURCE_TIMESTAMP_HEADER, timestamp);
+            }
         }
         Ok(PreparedRequest {
             outbound,
@@ -317,6 +326,12 @@ impl<'a> Http<'a> {
     pub(super) fn close_at_stop(&mut self) {
         self.exchanges.clear();
     }
+}
+
+fn source_timestamp_header(request: &Value) -> Option<header::HeaderValue> {
+    let timestamp: DateTime<Utc> = request["timestamp"].as_str()?.parse().ok()?;
+    header::HeaderValue::from_str(&timestamp.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+        .ok()
 }
 
 pub(super) struct PreparedRequest {

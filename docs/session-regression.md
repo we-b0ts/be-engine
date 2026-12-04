@@ -112,6 +112,11 @@ Switching recordings clears delegated-role and implementer registrations.
 The branch retains its catalog and API implementation backlog across recording
 changes. Each new attempt replays from Source launch.
 
+Managed Replay sends the sealed primary request's UTC timestamp in
+`x-traffic-e2e-source-timestamp` when available. A Target with Replay enabled
+can use this timestamp to evaluate the validity of stored state at that
+request's Source time.
+
 `status --recording-run-id ID` previews a different recording and provides
 the command to select it. To inspect a specific earlier attempt, supply
 `status --attempt-id UUID` with its recording ID and run key when needed to

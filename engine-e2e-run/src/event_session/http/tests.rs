@@ -7,6 +7,17 @@ use tokio::{
     net::TcpListener,
 };
 
+#[test]
+fn source_timestamp_is_normalized_for_replay_targets() {
+    let recorded = json!({"timestamp":"2026-12-03T15:34:37.123456+08:00"});
+    assert_eq!(
+        source_timestamp_header(&recorded).unwrap(),
+        "2026-12-03T07:34:37.123456Z"
+    );
+    assert!(source_timestamp_header(&json!({"timestamp":"invalid"})).is_none());
+    assert!(source_timestamp_header(&json!({})).is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn interleaved_sequences_do_not_exhaust_the_shared_response_allowance() {
     let mut budget = ResponseBudget::new(Duration::from_secs(30), false);
