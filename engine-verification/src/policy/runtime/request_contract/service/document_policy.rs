@@ -406,7 +406,11 @@ fn add_sigv4_checks(
     }
     let mut paths = BTreeSet::new();
     for contract in contracts {
-        for pointer in checks.extend_sigv4_expiry(source.json(), contract)? {
+        for pointer in checks.extend_sigv4_expiry(source.json(), contract, |pointer| {
+            selected
+                .iter()
+                .any(|field| field.origin != FieldOrigin::Inferred && field.pointer == pointer)
+        })? {
             ensure!(
                 paths.insert(pointer),
                 "overlapping reviewed SigV4 expiry selections"

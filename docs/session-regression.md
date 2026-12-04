@@ -257,8 +257,9 @@ selects the PUBLISH through its `channel` and stable `when` fields. Set
 `expiry.path` to the timestamp selector and `expiry.url_member` to the
 sibling URL member. Replay checks each timestamp against the signing time
 and lifetime in its own URL at whole-second precision. An empty expiry
-matches another empty expiry. URL comparison still checks the signed
-structure and stable values.
+matches another empty expiry. For this paired contract, the signed URL
+comparison preserves its structure and stable values independently of
+the delay between signing and Redis publication.
 
 For MySQL `COM_QUERY`, use `kind: mysql_query`, the recorded `database`, and
 a `sql` template. Write `?` at literal positions whose values vary across

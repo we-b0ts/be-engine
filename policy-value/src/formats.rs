@@ -48,15 +48,27 @@ impl<'a> FormatChecks<'a> {
         &mut self,
         source: &serde_json::Value,
         contract: &sigv4_expiry::Declaration,
+        has_explicit_field: impl Fn(&str) -> bool,
     ) -> anyhow::Result<Vec<String>> {
-        let paths = contract.source_paths(source)?;
-        for pointer in &paths {
+        let mut paths = Vec::new();
+        for pointer in contract.source_paths(source)? {
+            if let Some(url) = contract.signed_url_pointer(source, &pointer)
+                && !has_explicit_field(&url)
+                && !self.pointers().any(|pointer| pointer == url)
+            {
+                self.checks.push((
+                    url.clone(),
+                    Box::new(|context| compare_aws_sigv4(context, None)),
+                ));
+                paths.push(url);
+            }
             let member = contract.url_member.clone();
             self.captured_bytes += member.capacity();
             self.checks.push((
                 pointer.clone(),
                 Box::new(move |context| sigv4_expiry::compare(context, &member)),
             ));
+            paths.push(pointer);
         }
         Ok(paths)
     }
@@ -220,6 +232,13 @@ pub fn looks_like_jwt(value: &serde_json::Value) -> bool {
 }
 
 pub(crate) fn aws_sigv4(context: LeafContext<'_>) -> Result<LeafObservations, String> {
+    compare_aws_sigv4(context, Some(context.clocks.observation()))
+}
+
+fn compare_aws_sigv4(
+    context: LeafContext<'_>,
+    observation: Option<traffic_contract::time::ClockPair>,
+) -> Result<LeafObservations, String> {
     let compare = || -> anyhow::Result<LeafObservations> {
         use anyhow::{Context, ensure};
         let names =
@@ -239,12 +258,14 @@ pub(crate) fn aws_sigv4(context: LeafContext<'_>) -> Result<LeafObservations, St
         };
         let a = date(&source)?;
         let b = date(&target)?;
-        traffic_contract::time::compare_timestamp_nanos(
-            a,
-            b,
-            traffic_contract::time::TimeMode::PreserveRelative,
-            context.clocks.observation(),
-        )?;
+        if let Some(observation) = observation {
+            traffic_contract::time::compare_timestamp_nanos(
+                a,
+                b,
+                traffic_contract::time::TimeMode::PreserveRelative,
+                observation,
+            )?;
+        }
         let signature = |query: &crate::url_query::SelectedQuery| -> anyhow::Result<()> {
             let value = query.values["X-Amz-Signature"]
                 .as_str()
@@ -275,7 +296,7 @@ pub(crate) fn aws_sigv4(context: LeafContext<'_>) -> Result<LeafObservations, St
             "URL credential scope differs"
         );
         Ok(LeafObservations {
-            time_validations: 1,
+            time_validations: usize::from(observation.is_some()),
             ..Default::default()
         })
     };

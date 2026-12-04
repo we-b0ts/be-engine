@@ -43,8 +43,8 @@ fn reviewed_sigv4_expiry_uses_signing_time_instead_of_publish_time() -> Result<(
         "plugin",
     )?;
     let valid = request(
-        "20261203T232622Z",
-        "2026-12-03T23:36:22.842Z",
+        "20261203T232612Z",
+        "2026-12-03T23:36:12.842Z",
         600,
         "plugin",
     )?;
