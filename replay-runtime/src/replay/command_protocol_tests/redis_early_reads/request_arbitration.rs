@@ -318,6 +318,49 @@ async fn a_later_rpc_with_a_fresh_request_id_waits_for_the_closer_source_slot() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn concurrent_lease_writes_keep_exact_keys_with_fresh_tokens() -> Result<()> {
+    let fixture = Fixture::load(true).await?;
+    let lease = |key, token| {
+        exchange(
+            Uuid::new_v4(),
+            "SET",
+            &[key, token, "NX", "PX", "30000"],
+            b"+OK\r\n",
+            "simple_string",
+        )
+    };
+    fixture
+        .install(vec![
+            lease("lease:first", "00000000000000000000000000000001"),
+            lease("lease:second", "00000000000000000000000000000002"),
+        ])
+        .await?;
+    let write = |key: &str, token: &str| {
+        std::sync::Arc::new(RequestMessage {
+            command: "SET".into(),
+            args: [key, token, "NX", "PX", "30000"]
+                .into_iter()
+                .map(|argument| argument.as_bytes().to_vec().into())
+                .collect(),
+            resp_version: 2,
+            database: 0,
+            username: None,
+        })
+    };
+    let mut head = recorded_request(&fixture, 1).await;
+    let mut later = recorded_request(&fixture, 4).await;
+    head.message = write("lease:first", "88888888888888888888888888888881");
+    later.message = write("lease:second", "88888888888888888888888888888882");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let state = &fixture.runtime.state;
+    let mut early = Box::pin(execute(state, &mut later, deadline));
+    assert!(futures_util::poll!(&mut early).is_pending());
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 1);
+    assert_eq!(execute(state, &mut head, deadline).await?.index, 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn expiry_rechecks_parked_peers_and_cancellation_releases_the_original_match() -> Result<()> {
     let (fixture, mut a, mut b) = publishes().await?;
     let state = &fixture.runtime.state;

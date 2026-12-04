@@ -59,14 +59,26 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         else {
             return Ok(None);
         };
-        // A callback must reach the right call even when both requests carry
-        // new per-call identities. Only compare these nonzero costs for RPCs.
+        // RPC callbacks can identify a request even with fresh per-call values.
         let rank_callbacks = current_cost > 1
             && context.request.replay_has_correlated_callback()
             && head
                 .native
                 .request()
                 .is_some_and(|source| source.replay_has_correlated_callback());
+        // A single-key write may carry a fresh value, such as a lease token.
+        // Preserve the full unchanged key when it identifies a better Source
+        // candidate, even if the token still needs its own correspondence.
+        let distinct_write_key = if context.request.replay_writes_single_cache_key() {
+            context.request.cache_key_slot()?.and_then(|slot| {
+                let source = R::projection(head.request.as_ref()?)?;
+                let original = source.values.get(&slot.location)?;
+                let target = forms.primary.projection.values.get(&slot.location)?;
+                (original.bytes != target.bytes).then_some((slot.location, target))
+            })
+        } else {
+            None
+        };
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
         for next in candidates
             .after(index)
@@ -102,18 +114,34 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             };
             let compared =
                 compare_request(exchange, prepared, form.message, context, clocks, true)?;
-            if R::passed(&compared)
-                && cost(exchange, &compared).is_ok_and(|value| {
-                    value == 0
-                        || rank_callbacks
-                            && value < current_cost
-                            && !R::has_deferred_findings(prepared, &compared)
-                            && exchange
-                                .native
-                                .request()
-                                .is_some_and(|source| source.replay_has_correlated_callback())
-                })
-            {
+            if !R::passed(&compared) {
+                continue;
+            }
+            let Ok(candidate_cost) = cost(exchange, &compared) else {
+                continue;
+            };
+            if candidate_cost == 0 {
+                return Ok(Some(next));
+            }
+            if candidate_cost >= current_cost || R::has_deferred_findings(prepared, &compared) {
+                continue;
+            }
+            let callback = rank_callbacks
+                && exchange
+                    .native
+                    .request()
+                    .is_some_and(|source| source.replay_has_correlated_callback());
+            let write_key = distinct_write_key
+                .as_ref()
+                .is_some_and(|(location, target)| {
+                    R::projection(prepared)
+                        .and_then(|source| source.values.get(location))
+                        .is_some_and(|source| {
+                            source.bytes == target.bytes
+                                && source.scalar_encoding == target.scalar_encoding
+                        })
+                });
+            if callback || write_key {
                 return Ok(Some(next));
             }
         }
