@@ -9,6 +9,7 @@ use traffic_protocol::{
     message::ProtocolMessage,
 };
 
+use tracing::Instrument;
 use traffic_replay::fifo::{FifoConnection, FifoRequest};
 
 mod autocommit;
@@ -631,11 +632,17 @@ impl<P: ReplayProtocolSet> Host<P> {
             diagnostics: Default::default(),
             fifo,
         };
+        let connection = tracing::trace_span!(
+            target: "traffic_replay_runtime::replay::native::request",
+            "native_request",
+            target_connection = %self.session
+        );
         let matched = admission::request::execute(
             &self.state,
             &mut request,
             tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         )
+        .instrument(connection)
         .await;
         let matched = match matched {
             Ok(matched) => matched,

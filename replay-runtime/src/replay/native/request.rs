@@ -130,6 +130,11 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let case = state.active_case_id.as_deref();
         let event = state.native.order.reserve(case);
         let id = Uuid::new_v4();
+        tracing::trace!(
+            protocol = self.protocol.as_str(),
+            target_observation_id = %id,
+            "observed dependency request"
+        );
         let payload = self
             .message
             .evidence(&serde_json::json!({"kind":"request"}))
@@ -423,6 +428,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             tracing::trace!(
                 protocol = self.protocol.as_str(),
                 source_seq = recorded_sequence,
+                source_lane = state.native.core.exchanges[index].native.lane.as_deref(),
                 early_at_seq,
                 target_observation_id = observation.observation_id.map(tracing::field::display),
                 new_mappings = selected.new_mappings,
