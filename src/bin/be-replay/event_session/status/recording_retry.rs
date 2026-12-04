@@ -1,4 +1,4 @@
-//! Reverify the current failure after a change to Target code or a Replay plan.
+//! Reverify the current failure after a change to the engine, Target, or plan.
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -40,6 +40,13 @@ pub(super) fn action(
         (
             "primary_dispatch_plan_changed",
             "Verify the current failure with the changed primary dispatch plan.",
+        )
+    } else if round.workflow.reported_gap_on_attempt(failed, seq)
+        && round.engine_retry_available(repo, failed)?
+    {
+        (
+            "engine_changed",
+            "Verify the observed failure with the updated Replay engine.",
         )
     } else {
         return Ok(None);

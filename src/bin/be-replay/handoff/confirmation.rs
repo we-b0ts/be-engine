@@ -339,6 +339,12 @@ impl Workflow {
         self.failure_observed(attempt, seq) && self.groups.gap_for_sequence(seq).is_some()
     }
 
+    pub fn reported_gap_on_attempt(&self, attempt: &E2eEventSessionResult, seq: u64) -> bool {
+        self.groups
+            .gap_for_sequence(seq)
+            .is_some_and(|gap| gap.was_observed_on(attempt))
+    }
+
     pub fn engine_retry_pending_gaps(
         &self,
         attempt: &traffic_e2e::E2eEventSessionResult,

@@ -152,6 +152,48 @@ fn an_engine_retry_remains_available_until_the_engine_records_an_attempt() {
 }
 
 #[test]
+fn an_observed_http_engine_gap_can_retry_before_the_window_is_confirmed() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some("older-engine".into());
+    failed.events.last_sequence = Some(9);
+    failed.events.deferred_http_header_findings = Some(serde_json::from_value(json!({
+        "first_sequence":8,"count":1,"retained":1,"evidence":"headers.jsonl"
+    }))?);
+    let mut workflow = json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":8},
+        "window":{"from_seq":6,"through_seq":20,"coverage":{
+            "required":[7,8,10,15],"unconfirmed":[7,8,10,15]
+        }},
+        "owners":{"8":{"group":"startup","scope":"startup","seq":8}},
+        "groups":{"gaps":[{"gap":{
+            "group":"startup","assignment_id":Uuid::nil().simple(),
+            "sequences":[8],"evidence":"The matcher claimed another HTTP request's headers.",
+            "engine_revision":failed.engine_revision,
+            "attempt":{"id":Uuid::new_v4().simple()}
+        }}]}
+    });
+    round.workflow = serde_json::from_value(workflow.clone())?;
+    let next = |round: &Round| action(&repo, round, E2eEventSessionState::Failed, &failed).output;
+    assert_ne!(next(&round)["kind"], "advance_required");
+
+    workflow["groups"]["gaps"][0]["gap"]["attempt"]["id"] = json!(failed.attempt_id);
+    round.workflow = serde_json::from_value(workflow)?;
+    let before = serde_json::to_value(&round.workflow)?;
+    let retry = next(&round);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "engine_changed");
+    assert_eq!(retry["details"]["seq"], 8);
+    assert_eq!(serde_json::to_value(&round.workflow)?, before);
+
+    let mut tried = failed.clone();
+    tried.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    assert!(round.note_engine_attempt(&tried));
+    assert_ne!(next(&round)["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
 fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
     let target = tempfile::tempdir().unwrap();
     let (repo, round, mut attempt) = fixture(target.path(), false);
