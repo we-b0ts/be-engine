@@ -294,6 +294,35 @@ impl PolicyFindings {
             finding.candidate = Some(commit.to_owned());
         }
     }
+
+    /// An accepted repair already present on the canonical branch can be
+    /// verified at the current failure while lookahead work stays open.
+    pub(super) fn pin_canonical_repairs<'a>(
+        &mut self,
+        root: &Path,
+        previous: &str,
+        head: &str,
+        seq: u64,
+        fixes: impl Iterator<Item = &'a Fix>,
+    ) -> Result<()> {
+        for fix in
+            fixes.filter(|fix| fix.sequences.contains(&seq) && !fix.policy_findings.is_empty())
+        {
+            if !is_ancestor(root, &fix.commit, head)? || is_ancestor(root, &fix.commit, previous)? {
+                continue;
+            }
+            for id in &fix.policy_findings {
+                if let Some(finding) = self.open.get_mut(id)
+                    && finding.seq == seq
+                    && finding.is_pending_fix()
+                    && finding.covered_by(fix)
+                {
+                    finding.candidate = Some(fix.commit.clone());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Workflow {

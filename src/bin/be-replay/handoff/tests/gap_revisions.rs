@@ -2,6 +2,66 @@ use super::*;
 use std::fs;
 
 #[test]
+fn canonical_policy_repair_can_be_verified_before_lookahead_finishes() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let root = target.path();
+    git(root, &["init", "-qb", "target"]);
+    let base = commit(root, "failed Target");
+    let failed = failed_attempt(1, &base);
+    let mut workflow = workflow_at_failure(&failed, 9);
+    workflow.set_owner(owner(9, "startup", "startup"), &base)?;
+    workflow.record_policy_findings(
+        root,
+        &base,
+        &failed,
+        vec![PolicyFinding::new(
+            "timer-finding".into(),
+            9,
+            json!({"kind":"timer_plan"}),
+            "The Target needs its response deadline registered.".into(),
+            PolicyDisposition::TargetDefect {
+                scope: "startup".into(),
+                group: "startup".into(),
+            },
+        )?],
+    )?;
+    workflow.reserve_worktrees(|| Ok(0))?;
+    let assignment_id = assignment_id(&workflow, "startup");
+    start_worker(&mut workflow, "startup", assignment_id);
+
+    git(root, &["switch", "-qc", "worker"]);
+    let repair = commit(root, "Fix deadline");
+    let receipt = || Receipt::Fixes {
+        fixes: vec![Fix {
+            group: "startup".into(),
+            assignment_id,
+            commit: repair.clone(),
+            sequences: [9].into(),
+            checks: vec!["Deadline regression passed.".into()],
+            policy_findings: ["timer-finding".into()].into(),
+        }],
+    };
+    git(root, &["switch", "-q", "target"]);
+    workflow.report(root, &base, Some(&failed), Some(9), None, receipt())?;
+    assert!(workflow.policy_repairs_pending());
+    git(root, &["merge", "--ff-only", "-q", "worker"]);
+    let canonical = commit(root, "Other verified Target change");
+    workflow.report(root, &canonical, Some(&failed), Some(9), None, receipt())?;
+    assert!(!workflow.policy_repairs_pending());
+    assert!(workflow.has_policy_findings());
+
+    let mut retry = failed_attempt(2, &base);
+    retry.events.last_sequence = Some(10);
+    workflow.check_policy_findings(root, &canonical, &retry, None)?;
+    assert!(workflow.has_policy_findings());
+    retry.attempt_id = Uuid::from_u128(3).simple().to_string();
+    retry.target_commit = Some(canonical.clone());
+    workflow.check_policy_findings(root, &canonical, &retry, None)?;
+    assert!(!workflow.has_policy_findings());
+    Ok(())
+}
+
+#[test]
 fn replay_verifies_a_gap_after_same_commit_execution_inputs_change() -> Result<()> {
     let mut failed = failed_attempt(1, BASE);
     failed.engine_revision = Some("engine".into());

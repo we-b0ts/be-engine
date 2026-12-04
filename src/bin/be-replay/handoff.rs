@@ -680,6 +680,17 @@ impl Workflow {
                     }
                 }
                 self.groups.accept_fixes(root, fixes)?;
+                if let Some(previous) = attempt.and_then(|attempt| attempt.target_commit.as_deref())
+                    && let Some(seq) = seq
+                {
+                    self.policy_findings.pin_canonical_repairs(
+                        root,
+                        previous,
+                        head,
+                        seq,
+                        self.groups.ready_fixes(),
+                    )?;
+                }
                 Ok(Vec::new())
             }
             Receipt::PolicyChecks {
