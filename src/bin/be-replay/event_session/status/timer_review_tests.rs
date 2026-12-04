@@ -174,6 +174,41 @@ fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result
 }
 
 #[test]
+fn published_corrections_do_not_reopen_the_same_frozen_attempt() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut attempt) = fixture(target.path(), false);
+    attempt.timer_plan_fingerprint = Some("frozen-plan".into());
+    set_reports(&attempt, json!({}), &[wake("refresh", 5)])?;
+    let seq = timer_review_sequence(&attempt);
+    let pending = Pending::load(&repo.root, &round, &attempt, seq, false)?.unwrap();
+    submit_timer(
+        &repo,
+        &mut round,
+        &attempt,
+        &pending.details["evidence"],
+        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
+    )?;
+
+    let mut published = json!(round.workflow.timer_review);
+    published["configuration"] = json!("corrected-plan");
+    published["delivery"] = json!({
+        "attempt_id": attempt.attempt_id,
+        "receipt": "accepted-receipt",
+        "edits_digest": "accepted-correction",
+        "corrected": true,
+        "publishing": false
+    });
+    round.workflow.timer_review = serde_json::from_value(published)?;
+
+    assert!(Pending::load(&repo.root, &round, &attempt, seq, false)?.is_none());
+    let mut corrected = retry(&attempt)?;
+    corrected.timer_plan_fingerprint = Some("corrected-plan".into());
+    set_reports(&corrected, json!({}), &[wake("refresh", 5)])?;
+    assert!(Pending::load(&repo.root, &round, &corrected, seq, false)?.is_some());
+    Ok(())
+}
+
+#[test]
 fn successful_replay_reviews_new_timer_decisions_and_skips_empty_or_already_reviewed_ones()
 -> Result<()> {
     let target = tempfile::tempdir()?;

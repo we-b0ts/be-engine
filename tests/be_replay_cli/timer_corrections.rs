@@ -61,7 +61,9 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     let git_state = git(root, &["status", "--porcelain"]);
     let next = successful(plan(root, review.clone()));
     assert_eq!(next["action"]["role"], "api-implementer");
-    assert!(!command(root, &["run"]).status.success());
+    let gated = successful(command(root, &["run"]));
+    assert_eq!(gated["accepted"], false);
+    assert_eq!(gated["next"]["command"], json!(["status"]));
     let active = register_implementers(root);
     let startup = group(&active, "startup");
     let finding = &active["handoff"]["policy_findings"]["items"][0];

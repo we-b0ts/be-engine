@@ -192,16 +192,19 @@ impl Pending {
 }
 
 impl Checkpoint {
+    pub(super) fn corrected_this_attempt(&self, attempt: &E2eEventSessionResult) -> bool {
+        self.delivery
+            .as_ref()
+            .is_some_and(|d| d.corrected && !d.publishing && d.attempt_id == attempt.attempt_id)
+    }
+
     pub(in crate::event_session) fn accepted_corrections(
         &self,
         root: &Path,
         recording_id: &str,
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
-        if !self
-            .delivery
-            .as_ref()
-            .is_some_and(|d| d.corrected && !d.publishing && d.attempt_id == attempt.attempt_id)
+        if !self.corrected_this_attempt(attempt)
             || self.configuration == attempt.timer_plan_fingerprint
         {
             return Ok(false);
