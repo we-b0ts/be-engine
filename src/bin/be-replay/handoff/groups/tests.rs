@@ -151,6 +151,33 @@ fn overlapping_windows_keep_one_assignment_and_can_reopen_a_failed_sequence() {
 }
 
 #[test]
+fn new_policy_work_notifies_the_implementer_of_an_already_queued_sequence() {
+    let mut groups = Groups::default();
+    let scope = "job:refresh";
+    groups.enqueue("things", item(scope, &[11, 13]), "base");
+    groups.reserve(1, None, || Ok(0)).unwrap();
+    let lease = groups.work["things"].assignment.as_ref().unwrap().id;
+    start_worker(&mut groups, "things", lease);
+    groups
+        .update_implementers(vec![ImplementerUpdate {
+            group: "things".into(),
+            assignment_id: lease,
+            agent_handle: "worker-things".into(),
+            state: ImplementerState::Running,
+        }])
+        .unwrap();
+
+    groups.enqueue("things", item(scope, &[13]), "base");
+    assert!(groups.next_worker(&BTreeSet::new()).is_none());
+
+    groups.reopen("things", item(scope, &[13]), "base");
+    let action = groups.next_worker(&[13].into()).unwrap();
+    assert_eq!(action["kind"], "notify_agent");
+    assert_eq!(action["task_id"], lease.simple().to_string());
+    assert_eq!(action["agent_handle"], "worker-things");
+}
+
+#[test]
 fn unchanged_lookahead_cannot_discharge_api_implementation() {
     let mut groups = Groups::default();
     let scope = "api:GET /things";

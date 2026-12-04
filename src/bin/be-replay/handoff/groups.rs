@@ -225,7 +225,15 @@ impl Groups {
         }
     }
 
-    pub(super) fn enqueue(&mut self, group: &str, mut item: WorkItem, base: &str) {
+    pub(super) fn enqueue(&mut self, group: &str, item: WorkItem, base: &str) {
+        self.queue(group, item, base, false);
+    }
+
+    pub(super) fn reopen(&mut self, group: &str, item: WorkItem, base: &str) {
+        self.queue(group, item, base, true);
+    }
+
+    fn queue(&mut self, group: &str, mut item: WorkItem, base: &str, reopen: bool) {
         let work = self.work.entry(group.to_owned()).or_insert_with(|| Group {
             base_commit: base.to_owned(),
             assignment: None,
@@ -233,10 +241,12 @@ impl Groups {
             reviewed: BTreeMap::new(),
             reviews: Vec::new(),
         });
-        if item.apis.is_empty()
-            && let Some(reviewed) = work.reviewed.get(&item.scope)
-        {
-            item.sequences.retain(|seq| !reviewed.contains(seq));
+        if let Some(reviewed) = work.reviewed.get_mut(&item.scope) {
+            if reopen {
+                reviewed.retain(|seq| !item.sequences.contains(seq));
+            } else if item.apis.is_empty() {
+                item.sequences.retain(|seq| !reviewed.contains(seq));
+            }
         }
         if item.sequences.is_empty() {
             return;
@@ -249,7 +259,9 @@ impl Groups {
             .iter_mut()
             .find(|existing| existing.scope == item.scope && existing.apis == item.apis)
         {
-            if item.sequences.is_subset(&existing.sequences) {
+            // A reopened sequence can carry new policy findings even when
+            // it was already queued for this implementer.
+            if !reopen && item.sequences.is_subset(&existing.sequences) {
                 return;
             }
             existing.sequences.extend(item.sequences);
@@ -257,17 +269,6 @@ impl Groups {
             work.items.push(item);
         }
         work.changed_assignment();
-    }
-
-    pub(super) fn reopen(&mut self, group: &str, item: WorkItem, base: &str) {
-        if let Some(reviewed) = self
-            .work
-            .get_mut(group)
-            .and_then(|work| work.reviewed.get_mut(&item.scope))
-        {
-            reviewed.retain(|seq| !item.sequences.contains(seq));
-        }
-        self.enqueue(group, item, base);
     }
 
     pub(super) fn retain_lookahead(&mut self, keep: impl Fn(u64) -> bool) {
