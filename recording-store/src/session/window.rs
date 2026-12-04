@@ -88,6 +88,7 @@ fn open_scanner(root: &Path) -> Result<(WindowScanner, impl BufRead)> {
                 .with_manifest(&manifest, recording::ReadPurpose::Evidence),
             primary_requests: BTreeMap::new(),
             active_admissions: BTreeMap::new(),
+            source_stopped: false,
             unscheduled: summary.unscheduled_admissions.into_iter().collect(),
             cancelled_starts: summary.cancelled_output_starts.into_iter().collect(),
             legacy_starts: (!has_summary).then(BTreeSet::new),
@@ -116,6 +117,7 @@ struct WindowScanner {
     segments: SegmentWindow,
     primary_requests: BTreeMap<u64, RequestRoute>,
     active_admissions: BTreeMap<u64, Option<OwnerLink>>,
+    source_stopped: bool,
     unscheduled: BTreeSet<u64>,
     cancelled_starts: BTreeSet<u64>,
     legacy_starts: Option<BTreeSet<u64>>,
@@ -178,6 +180,7 @@ impl WindowScanner {
                 self.primary_requests
                     .insert(sequence, RequestRoute::Encoded(fields.to_vec()));
             }
+            b"stop" => self.source_stopped = true,
             b"capture_started" if self.target_admission_required(sequence)? => {
                 // Runtime observations without an admitted Case carry no ownership link.
                 let link = if fields.starts_with(b"runtime\t") && fields.ends_with(b"\t-") {
@@ -370,8 +373,10 @@ impl WindowScanner {
         }
         Ok(match phase {
             CapturePhase::Startup => Some(OwnerLink::Startup),
-            CapturePhase::Runtime => None,
-            CapturePhase::Shutdown => Some(OwnerLink::Shutdown),
+            // Capture can enter shutdown while admitted primary requests drain.
+            // The Source Stop event establishes ownership for subsequent teardown.
+            CapturePhase::Shutdown if self.source_stopped => Some(OwnerLink::Shutdown),
+            CapturePhase::Runtime | CapturePhase::Shutdown => None,
         })
     }
 
@@ -606,6 +611,31 @@ mod tests {
                 },
             }).await?;
         }
+        ledger
+            .append_session_event(
+                &mut files,
+                &RecordedEvent {
+                    sequence: 16,
+                    offset_micros: 60_000_062,
+                    event: SessionEvent::Stop,
+                },
+            )
+            .await?;
+        ledger
+            .append_event(
+                &mut files,
+                &RecordedEvent {
+                    sequence: 17,
+                    offset_micros: 60_000_063,
+                    event: CaptureEvent::Started {
+                        dependency_sequence: 17,
+                        phase: CapturePhase::Shutdown,
+                        observed_case: None,
+                        admitted_case: None,
+                    },
+                },
+            )
+            .await?;
         let decisions = vec![session_schedule::SessionDecision {
             sequence: 11,
             step: None,
@@ -645,10 +675,7 @@ mod tests {
         let window = primary_dispatch_window(root, 6, 60_000_000, 0)?;
         assert_eq!(window.through_sequence, 14);
         assert_eq!(window.failure_owner, None);
-        assert_eq!(
-            window.dependencies,
-            [(6, None), (9, Some(WindowFailureOwner::Shutdown))].into(),
-        );
+        assert_eq!(window.dependencies, [(6, None), (9, None)].into());
         assert!(window.dependency_outputs.is_empty());
         assert_eq!(
             window
@@ -665,6 +692,8 @@ mod tests {
             rolled.failure_owner,
             Some(WindowFailureOwner::Request(_))
         ));
+        let stopped = primary_dispatch_window(root, 17, 0, 0)?;
+        assert_eq!(stopped.failure_owner, Some(WindowFailureOwner::Shutdown));
         Ok(())
     }
 
@@ -776,6 +805,7 @@ mod tests {
             segments: SegmentWindow::new_copying(temporary.path().into()),
             primary_requests: BTreeMap::new(),
             active_admissions: BTreeMap::new(),
+            source_stopped: false,
             unscheduled: BTreeSet::new(),
             cancelled_starts: BTreeSet::new(),
             legacy_starts: Some(BTreeSet::new()),
