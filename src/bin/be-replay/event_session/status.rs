@@ -55,7 +55,9 @@ pub(super) fn attempt_action(
     }
     if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
         && let Some(fingerprint) = round.workflow.timer_plan_fix_fingerprint(failed, seq)
-        && round.workflow.frontier_retry_covers_batch(failed, mismatch)
+        && round
+            .workflow
+            .recording_schedule_retry_covers_batch(failed, mismatch)
         && !round.workflow.policy_repairs_pending()
     {
         let output = if failed.target_commit.as_deref() != Some(repo.head.as_str())
@@ -84,7 +86,7 @@ pub(super) fn attempt_action(
         && let Some(review) = &round.workflow.timer_review
         && round
             .workflow
-            .frontier_retry_covers_batch(attempt, mismatch)
+            .recording_schedule_retry_covers_batch(attempt, mismatch)
         && review.accepted_corrections(&repo.root, &round.recording_id, attempt)?
     {
         let output = if let Some(candidate) = round.workflow.candidate_commit(attempt)

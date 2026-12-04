@@ -15,21 +15,22 @@ pub(super) fn action(
     let Some(commit) = failed.target_commit.as_deref() else {
         return Ok(None);
     };
-    if !round.workflow.reported_frontier_gap(failed, seq)
-        || !round
-            .workflow
-            .frontier_retry_covers_batch(failed, Some(seq))
+    let workflow = &round.workflow;
+    if !workflow.timer_plan_retry_frontier(failed, seq)
+        || !workflow.recording_schedule_retry_covers_batch(failed, Some(seq))
     {
         return Ok(None);
     }
-    let (reason, summary) = if timer_plan_changed(repo, round, failed)?
-        && execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
-    {
+    let (reason, summary) = if timer_plan_changed(repo, round, failed)? {
+        if !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)? {
+            return Ok(None);
+        }
         (
             "timer_plan_changed",
             "Verify the reported gap with the changed recording timer plan.",
         )
     } else if commit == repo.head
+        && workflow.reported_frontier_gap(failed, seq)
         && let Some(inputs) = failed.target_inputs.as_deref()
         && execution_identity::only_session_dispatch_changed(&repo.root, &failed.report, inputs)?
     {

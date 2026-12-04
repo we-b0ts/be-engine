@@ -259,6 +259,31 @@ impl Workflow {
         attempt: &E2eEventSessionResult,
         frontier: Option<u64>,
     ) -> bool {
+        self.retry_covers_batch(frontier, |window, frontier, seq| {
+            self.defer_gap(window, attempt, frontier, seq)
+        })
+    }
+
+    pub fn recording_schedule_retry_covers_batch(
+        &self,
+        attempt: &E2eEventSessionResult,
+        frontier: Option<u64>,
+    ) -> bool {
+        self.retry_covers_batch(frontier, |window, frontier, seq| {
+            // A changed recording schedule can be tested before later gaps are resolved.
+            // Keep those gaps pending until Replay actually verifies their sequences.
+            (seq > frontier
+                && !window.is_unowned(seq)
+                && self.groups.gap_for_sequence(seq).is_some())
+                || self.defer_gap(window, attempt, frontier, seq)
+        })
+    }
+
+    fn retry_covers_batch(
+        &self,
+        frontier: Option<u64>,
+        defer: impl Fn(&Window, u64, u64) -> bool,
+    ) -> bool {
         !self.policy_checks_pending()
             && !self.window_changes_ready()
             && self
@@ -267,9 +292,8 @@ impl Workflow {
                 .zip(self.pending_confirmation())
                 .is_none_or(|(window, pending)| {
                     pending.iter().all(|&seq| {
-                        frontier.is_some_and(|frontier| {
-                            seq == frontier || self.defer_gap(window, attempt, frontier, seq)
-                        })
+                        frontier
+                            .is_some_and(|frontier| seq == frontier || defer(window, frontier, seq))
                     })
                 })
     }
@@ -316,6 +340,12 @@ impl Workflow {
         seq: u64,
     ) -> bool {
         self.failure_observed(attempt, seq) && self.groups.gap_for_sequence(seq).is_some()
+    }
+
+    pub fn timer_plan_retry_frontier(&self, attempt: &E2eEventSessionResult, seq: u64) -> bool {
+        // A new failure at a formerly verified gap can still be tested with a
+        // corrected timer plan. Keep the earlier verification in history.
+        self.failure_observed(attempt, seq) && self.groups.has_reported_gap(seq)
     }
 
     pub fn engine_retry_pending_gaps(
