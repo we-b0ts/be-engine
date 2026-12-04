@@ -5,9 +5,12 @@ use std::sync::Mutex;
 use http_body::Body as _;
 use http_body_util::StreamBody;
 use tokio::sync::OwnedSemaphorePermit;
+use tokio::time::{Instant, timeout_at};
 
 use super::*;
 use crate::gateway::http::SESSION_UPGRADE_HEADER;
+
+mod renewal;
 
 #[derive(Clone)]
 pub(super) struct SessionRelay {
@@ -48,10 +51,9 @@ impl<R: Redis + Clone + 'static> Relay<R> {
                     "recording reservation already in use",
                 );
             };
-            if !lease.renew().await {
+            if !lease.confirm().await {
                 return response(StatusCode::NOT_FOUND, "recording reservation unavailable");
             }
-            lease.start_renewal();
             Some(lease)
         } else {
             None
@@ -184,27 +186,34 @@ impl<R: Redis + Clone + 'static> Lease<R> {
         })
     }
 
-    async fn renew(&self) -> bool {
-        matches!(self.provider.renew(&self.ticket).await, Ok(true))
+    async fn confirm(&mut self) -> bool {
+        let started = Instant::now();
+        let deadline = started + self.provider.reservation_ttl();
+        if !matches!(
+            timeout_at(deadline, self.provider.renew(&self.ticket)).await,
+            Ok(Ok(true))
+        ) || Instant::now() >= deadline
+        {
+            return false;
+        }
+        self.start_renewal(started);
+        true
     }
 
-    fn start_renewal(&mut self) {
+    fn start_renewal(&mut self, confirmed_attempt: Instant) {
         let (lost, receiver) = watch::channel(false);
         self.lost = receiver;
         let provider = self.provider.clone();
         let ticket = self.ticket.clone();
         let app = self.session.app.clone();
         self.renewal = Some(tokio::spawn(async move {
-            let mut timer = tokio::time::interval(provider.reservation_ttl() / 3);
-            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            timer.tick().await;
-            loop {
-                timer.tick().await;
-                if !matches!(provider.renew(&ticket).await, Ok(true)) {
-                    app.fail_session_recording("lost admitted session recording reservation");
-                    lost.send_replace(true);
-                    break;
-                }
+            let error =
+                renewal::wait_for_loss(confirmed_attempt, provider.reservation_ttl(), || {
+                    provider.renew(&ticket)
+                })
+                .await;
+            if lost.send(true).is_ok() {
+                app.fail_session_recording(error);
             }
         }));
     }
