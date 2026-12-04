@@ -282,6 +282,15 @@ pub(super) fn attempt_action(
                         return Ok(delegated_action(round, task, state_label));
                     }
                     let mut repair = round.workflow.repair_action(owner);
+                    if repair["details"]["reason"] == "unresolved_window_ownership"
+                        && let Some(task) = round
+                            .workflow
+                            .lookahead_delivery_task(&round.run_key, &last.attempt_id)
+                    {
+                        repair["role"] = json!("issue-analyst");
+                        repair["task_type"] = json!("lookahead-ownership");
+                        repair["query"] = json!(["task", task.id()]);
+                    }
                     let frontier_gap = repair["details"]["reason"] == "reported_engine_gap"
                         && repair["details"]["seq"].as_u64() == Some(seq);
                     if frontier_gap && let Some(revision) = last.engine_revision.as_deref() {

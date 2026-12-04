@@ -892,9 +892,12 @@ fn validate_scope(scope: &str) -> Result<()> {
     let is_job = scope
         .strip_prefix("job:")
         .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace));
+    let is_component = scope
+        .strip_prefix("component:")
+        .is_some_and(|name| api_catalog::validate_group(name).is_ok());
     ensure!(
-        is_api || is_job || matches!(scope, "startup" | "shutdown"),
-        "scope must be api:/case/pattern, job:NAME, startup, or shutdown"
+        is_api || is_job || is_component || matches!(scope, "startup" | "shutdown"),
+        "scope must be api:/case/pattern, job:NAME, component:NAME, startup, or shutdown"
     );
     Ok(())
 }

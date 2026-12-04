@@ -451,7 +451,7 @@ impl Workflow {
         if window.is_unresolved(seq) {
             return Some(json!({
                 "kind":"setup_required",
-                "summary":"Resolve the first unowned window sequence.",
+                "summary":"Ask the issue analyst to establish ownership for the remaining Source exchanges.",
                 "details":{"seq":seq, "reason":"unresolved_window_ownership"}
             }));
         }

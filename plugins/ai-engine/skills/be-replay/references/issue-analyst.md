@@ -37,8 +37,10 @@ Use explicit request links, Source call paths, or lifecycle evidence to
 establish ownership of concurrent traffic. [Evidence commands](session-regression.md#diagnose-the-first-failure)
 
 Return `ownership` with `seq`, `scope`, and `group`. Use `api:/case/pattern`
-and its catalog group for API work, or `job:NAME`, `startup`, or `shutdown`
-with the group that owns the subsystem. [Ownership format](session-regression.md#plan-implement-and-verify)
+and its catalog group for API work. Use `component:NAME` when the Source and
+Target share a component responsible for the recorded behavior. Use
+`job:NAME`, `startup`, or `shutdown` for background and lifecycle work.
+[Ownership format](session-regression.md#plan-implement-and-verify)
 
 ## Review automatically inferred strategies
 
@@ -101,6 +103,8 @@ Group sequences that share an evidence-backed scope and group in one file.
 Return a `lookahead` finding per file with `sequences_file`, `scope`, `group`,
 and a short `evidence` reference. If the available facts cannot establish
 ownership, omit both `scope` and `group` and state the missing evidence. The
-unresolved sequences keep the window open. The engine assigns linked events
+unresolved exchanges remain in the task's sequence export for subsequent
+findings. When several APIs share an exact dependency call path, use the
+component implementing that path as its owner. The engine assigns linked events
 together. The implementer confirms each assigned sequence.
 [Lookahead receipt](session-regression.md#lookahead-ownership)

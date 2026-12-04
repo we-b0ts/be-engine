@@ -27,6 +27,8 @@ Replay progress alone leaves the cursor unchanged.
   and read `status`. Apply proven
   [startup inputs](coordinator-startup-inputs.md) when required. Follow
   `restore_candidate` to restore the registered commit and refresh `status`.
+  For unresolved window ownership, give the issue analyst the supplied task
+  query and submit their supplemental findings with `be-replay plan --findings`.
 - For `engine_update_required`, follow up with the engine owner and use the new
   engine to inspect `status`. A reported gap gives its sequence and the
   Replay revision that produced the evidence. If needed, expand `handoff.engine_gap` with

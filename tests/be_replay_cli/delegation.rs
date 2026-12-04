@@ -826,14 +826,25 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     successful(report(root, confirmation(worker, "checked.seq")));
     let blocked = assignments(root);
     assert_eq!(blocked["action"]["kind"], "setup_required");
+    assert_eq!(blocked["action"]["role"], "issue-analyst");
     assert_eq!(blocked["action"]["details"]["seq"], 5);
+    assert_eq!(blocked["action"]["query"], json!(["task", task["task_id"]]));
+    assert_eq!(read_sequences(&unowned), "5\n");
     assert!(!command(root, &["run"]).status.success());
 
-    fs::write(recording.join("ownership.seq"), "5, 10\n").unwrap();
-    successful(plan(root, findings));
+    fs::write(recording.join("ownership.seq"), "5\n").unwrap();
+    let shared_component = bind_delivery(
+        json!({"lookahead":[{
+            "sequences_file":"ownership.seq", "scope":"component:users-data", "group":"users",
+            "evidence":"Source callers share the same users data adapter."
+        }]}),
+        &analyst,
+    );
+    successful(plan(root, shared_component));
     register_implementers(root);
     let assigned = assignments(root);
     let worker = group(&assigned, "users");
+    assert_eq!(worker["items"][0]["scope"], "component:users-data");
     assert_eq!(worker["items"][0]["sequences"], json!([5, 7]));
     fs::write(recording.join("checked.seq"), "5, 7\n").unwrap();
     let ready = successful(report(root, confirmation(worker, "checked.seq")));

@@ -149,6 +149,7 @@ impl Window {
         let mut seen = BTreeSet::new();
         self.unmatched
             .keys()
+            .chain(self.unresolved.keys())
             .copied()
             .filter(|seq| seen.insert(self.exchanges.get(seq).copied().unwrap_or(*seq)))
             .collect()
