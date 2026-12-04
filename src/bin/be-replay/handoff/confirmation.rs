@@ -264,14 +264,14 @@ impl Workflow {
         })
     }
 
-    pub fn recording_schedule_retry_covers_batch(
+    pub fn verified_prefix_retry_covers_batch(
         &self,
         attempt: &E2eEventSessionResult,
         frontier: Option<u64>,
     ) -> bool {
         self.retry_covers_batch(frontier, |window, frontier, seq| {
-            // Reverify the prefix with the changed schedule before requiring
-            // confirmations for later events. Their coverage stays pending.
+            // Reverify the prefix before requiring confirmations for later
+            // events. Their coverage stays pending.
             seq > frontier || self.defer_gap(window, attempt, frontier, seq)
         })
     }

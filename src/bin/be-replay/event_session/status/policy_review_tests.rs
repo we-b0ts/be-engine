@@ -194,6 +194,42 @@ fn an_observed_http_engine_gap_can_retry_before_the_window_is_confirmed() -> Res
 }
 
 #[test]
+fn a_verified_diagnostic_prefix_can_retry_before_later_confirmations() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, failed) = fixture(target.path(), false);
+    let mut workflow = json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{
+            "required":[10,12,15],"unconfirmed":[10,12,15]
+        }},
+        "replay_retry":{
+            "failed_attempt":failed.attempt_id,
+            "diagnostic_attempt":Uuid::new_v4().simple(),
+            "diagnostic_run_key":"verified-prefix",
+            "target_commit":failed.target_commit,
+            "target_inputs":failed.target_inputs,
+            "target_image":"verified-image",
+            "group":"startup",
+            "seq":10,
+            "checks":["Diagnostic matched the failed sequence with the same inputs."]
+        }
+    });
+    round.workflow = serde_json::from_value(workflow.clone())?;
+    let before = serde_json::to_value(&round.workflow)?;
+    let next = |round: &Round| action(&repo, round, E2eEventSessionState::Failed, &failed).output;
+    let retry = next(&round);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "diagnostic_prefix_verified");
+    assert_eq!(serde_json::to_value(&round.workflow)?, before);
+
+    workflow["window"]["coverage"]["required"] = json!([9, 10, 12, 15]);
+    workflow["window"]["coverage"]["unconfirmed"] = json!([9, 10, 12, 15]);
+    round.workflow = serde_json::from_value(workflow)?;
+    assert_ne!(next(&round)["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
 fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
     let target = tempfile::tempdir().unwrap();
     let (repo, round, mut attempt) = fixture(target.path(), false);
