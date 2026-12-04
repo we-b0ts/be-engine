@@ -171,6 +171,8 @@ fn new_policy_work_notifies_the_implementer_of_an_already_queued_sequence() {
     assert!(groups.next_worker(&BTreeSet::new()).is_none());
 
     groups.reopen("things", item(scope, &[13]), "base");
+    groups.enqueue("other", item("job:scan", &[19]), "base");
+    groups.reserve(2, None, || Ok(1)).unwrap();
     let action = groups.next_worker(&[13].into()).unwrap();
     assert_eq!(action["kind"], "notify_agent");
     assert_eq!(action["task_id"], lease.simple().to_string());

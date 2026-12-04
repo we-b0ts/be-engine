@@ -78,7 +78,11 @@ impl Groups {
                         | WorkerStatus::UpdateRequired
                 )
             })
-            .min_by_key(|row| !matches!(row.3, WorkerStatus::DispatchRequired))?;
+            .min_by_key(|row| match row.3 {
+                WorkerStatus::UpdateRequired => 0,
+                WorkerStatus::DispatchRequired => 1,
+                _ => 2,
+            })?;
         let id = assignment.id.simple().to_string();
         let dispatch = matches!(status, WorkerStatus::DispatchRequired);
         let handle = assignment
