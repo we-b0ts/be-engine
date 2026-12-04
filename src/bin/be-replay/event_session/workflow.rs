@@ -136,6 +136,11 @@ pub(super) async fn replay(
     let round = require_round(&repo)?;
     let current = CurrentAttempt::load(&repo, &round, &recording)?;
     let mut round = sync_round(&repo, &lock, round, &recording, current.observations())?;
+    let progress = if result.passed {
+        session::publish_passed_progress(&repo.root, &recording.root, &apis)
+    } else {
+        Ok(false)
+    };
     let raw = current.action(&repo, &round)?.output;
     let (action, cursor) =
         super::status::publish_action(&repo, &lock, &mut round, &raw, &json!(result.attempt_id))?;
@@ -145,7 +150,7 @@ pub(super) async fn replay(
         .attach_handoff(&mut report, AssignmentDetail::Summary);
     report["action"] = action;
     report["action_cursor"] = json!(cursor);
-    publish_result(&repo, &recording, report, result, apis, pretty)
+    publish_result(&repo, &recording, report, result, apis, progress, pretty)
 }
 
 pub(super) fn switch_recording(root: &Path, id: &str, pretty: bool) -> Result<()> {
@@ -382,7 +387,8 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
     };
     let repo = Repository::load(root)?;
     let publishes_request_policy = matches!(&receipt, Receipt::Confirmed { request_matching, .. } if !request_matching.is_empty());
-    let _run = (receipt.is_candidate() || publishes_request_policy)
+    let pre_final_receipt = matches!(&receipt, Receipt::PreFinal(_));
+    let _run = (receipt.is_candidate() || publishes_request_policy || pre_final_receipt)
         .then(|| repo.lock_replay())
         .transpose()?;
     let lock = repo.lock_round_for_update()?;
@@ -414,6 +420,7 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         Receipt::TaskDispatch { task_id, .. } | Receipt::TaskStatus { task_id, .. } => {
             Some(task_id.as_str())
         }
+        Receipt::PreFinal(delivery) => Some(delivery.task_id.as_str()),
         _ => None,
     };
     if dispatch.is_some() || receipt.is_candidate() {
@@ -481,7 +488,9 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             "group the new APIs before publishing a candidate; inspect status"
         );
     }
-    let current_task = if let Some(id) = dispatch {
+    let current_task = if let Some(id) = dispatch
+        .filter(|_| !pre_final_receipt || attempts.latest.state == E2eEventSessionState::Passed)
+    {
         let lookahead = current
             .attempt
             .as_ref()
@@ -747,13 +756,9 @@ fn publish_result(
     mut report: serde_json::Value,
     result: E2eEventSessionResult,
     apis: BTreeMap<String, session::SessionApiCounts>,
+    progress: Result<bool>,
     pretty: bool,
 ) -> Result<()> {
-    let progress = if result.passed {
-        session::publish_passed_progress(&repo.root, &recording.root, &apis)
-    } else {
-        Ok(false)
-    };
     report["recording_id"] = json!(recording.id);
     report["branch"] = json!(repo.branch);
     report["session"] = json!(result);

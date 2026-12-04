@@ -1,6 +1,7 @@
 //! Durable attempt selection and read-only status for a Source event recording.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
 };
@@ -13,6 +14,7 @@ use traffic_engine_e2e_contract::{
     E2eEventSessionIdentity, E2eEventSessionPhase, E2eEventSessionSequenceProgress,
     E2eEventSessionStatusProgress,
 };
+use traffic_engine_evidence::session::SessionApiCounts;
 use uuid::Uuid;
 
 use super::{
@@ -24,6 +26,7 @@ const LATEST_ATTEMPT: &str = "current-attempt.json";
 const ATTEMPT_LOCK: &str = "attempt.lock";
 const INITIAL_RESULT: &str = "event-attempt.json";
 const FINAL_RESULT: &str = "event-result.json";
+const API_COUNTS: &str = "event-api-counts.json";
 pub(super) const PROGRESS: &str = "event-progress.json";
 
 // A single pointer publishes both the new attempt and its previous baseline.
@@ -158,6 +161,20 @@ fn previous_baseline(
 pub(super) fn finish(directory: &Path, result: &E2eEventSessionResult) -> Result<()> {
     publish_progress(result)?;
     store::write_json(&directory.join(FINAL_RESULT), result)
+}
+
+pub(super) fn publish_api_counts(
+    directory: &Path,
+    counts: &BTreeMap<String, SessionApiCounts>,
+) -> Result<()> {
+    store::write_json(&directory.join(API_COUNTS), counts)
+}
+
+pub fn event_session_api_counts(
+    result: &E2eEventSessionResult,
+) -> Result<Option<BTreeMap<String, SessionApiCounts>>> {
+    let path = result.progress.with_file_name(API_COUNTS);
+    read_optional(&path)
 }
 
 pub(super) fn publish_progress(result: &E2eEventSessionResult) -> Result<()> {

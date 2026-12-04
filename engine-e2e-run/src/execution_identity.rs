@@ -12,7 +12,7 @@ mod engine;
 pub use crate::config::{REVIEWED_POLICY_PATH, project_policy_path as policy_file};
 pub use configuration::{
     ConfigurationChange, cargo_lock_repair_between, configuration_changes,
-    configuration_only_between, reviewed_policy_only_between,
+    configuration_only_between, delivery_records_only_between, reviewed_policy_only_between,
 };
 
 const RUNTIME_PROGRESS_PATHSPECS: &[&str] = &[

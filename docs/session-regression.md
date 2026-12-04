@@ -287,7 +287,9 @@ request_matching:
 | `check_agent` | Observe the named handle and report its runtime state. |
 | `submit_delivery` | Submit the named agent’s artifact with the supplied command. |
 | `advance_required` | Run `action.command` to start a full Replay on the selected revision. |
-| `complete` | The selected revision has passed Replay and required API work is complete. |
+| `publish_progress_required` | Run `action.command` to recover the passing attempt's progress publication. |
+| `progress_commit_required` | Commit the generated file in `action.details.files` and read `status`. |
+| `complete` | The checked revision passed Replay and its progress is committed. |
 
 The engine checks that `.traffic-e2e/project.yaml`, `.traffic-e2e/apis.yaml`,
 and the effective policy are committed before `run`, `plan`, and candidate
@@ -357,7 +359,11 @@ flowchart LR
     engine -->|eligible new revision| replay
     work -->|confirmed sequences and accepted window repairs| integration[Integrator]
     integration -->|candidate with all required window repairs| replay
-    replay -->|full pass with API work complete| complete[Complete]
+    replay -->|full pass with API work complete| preFinal[Integrator checks]
+    preFinal -->|checked candidate changed| replay
+    preFinal -->|checked candidate already passed| progress[Commit progress]
+    replay -->|checked candidate passes| progress
+    progress --> complete[Complete]
 ```
 
 ## Inspect evidence
@@ -501,9 +507,14 @@ the window work. The initial API implementation tasks remain open until the
 engine accepts integration or a review that confirms the existing implementation.
 [Plan and report formats](../plugins/ai-engine/skills/be-replay/references/session-regression.md#plan-implement-and-verify)
 
-The first `complete` on a delivery candidate starts coordinator-owned final
-checks. After they pass, the coordinator runs one final Replay using the same
-commit, inputs, and recording. [Pre-final validation and Replay](../plugins/ai-engine/skills/be-replay/references/coordinator.md#pre-final-validation-and-replay)
+Once Replay passes and API work is complete, the engine dispatches `pre-final`
+to a code integrator. The integrator runs `delivery.quality_check` in the
+Target and reports success through `be-replay review check`. Review checks
+cover Source changes, including the file length limit and Replay isolation.
+The engine requests another Replay when the checked candidate changes.
+A candidate already verified by Replay proceeds to its progress commit.
+Committing `.traffic-e2e/progress.yaml` keeps the verification for that candidate.
+[Pre-final validation and Replay](../plugins/ai-engine/skills/be-replay/references/coordinator.md#pre-final-validation-and-replay)
 
 Session Replay advances recorded I/O on the shared timeline as soon as its
 matching request, delivery receipt, or timer gate allows it. Fast mode dispatches

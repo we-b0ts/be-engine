@@ -189,8 +189,5 @@ pub(super) fn execution_setup(repo: &Repository, failed: &E2eEventSessionResult)
 }
 
 pub(super) fn replay_allowed(action: &Value) -> bool {
-    matches!(
-        action["kind"].as_str(),
-        Some("advance_required" | "complete")
-    )
+    action["kind"] == "advance_required"
 }

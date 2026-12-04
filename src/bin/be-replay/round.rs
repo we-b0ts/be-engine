@@ -36,6 +36,7 @@ pub(super) struct Repository {
     pub root: PathBuf,
     pub branch: Option<String>,
     pub pr_base: String,
+    pub quality_check: String,
     pub head: String,
 }
 
@@ -185,6 +186,7 @@ impl Repository {
             root,
             branch,
             pr_base: config.project.delivery.pr_base,
+            quality_check: config.project.delivery.quality_check,
             head,
         })
     }

@@ -27,6 +27,8 @@ fn exposes_the_flat_source_commands() {
             "target",
             "plan",
             "rule",
+            "review",
+            "publish-progress",
             "report"
         ]
     );
@@ -48,7 +50,6 @@ fn exposes_the_flat_source_commands() {
         "repair",
         "worker",
         "expert",
-        "review",
         "operation",
         "verification",
         "target-quality",

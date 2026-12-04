@@ -131,7 +131,9 @@ list when an item contains only the count.
 | `check_agent` | Observe the named handle and report its runtime state. |
 | `submit_delivery` | Submit the named agent’s artifact with the supplied command. |
 | `advance_required` | Start a full Replay with `action.command`. |
-| `complete` | The candidate passed full Replay and required API work is complete. [Pre-final validation and Replay](coordinator.md#pre-final-validation-and-replay) |
+| `publish_progress_required` | Run `action.command` to publish progress from the passing attempt. |
+| `progress_commit_required` | Commit the generated path in `action.details.files` and read `status`. |
+| `complete` | The checked candidate passed Replay and its progress is committed. [Pre-final validation and Replay](coordinator.md#pre-final-validation-and-replay) |
 
 The engine checks that `.traffic-e2e/project.yaml`, `.traffic-e2e/apis.yaml`,
 the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
@@ -765,8 +767,9 @@ published candidate. Follow `setup_required` for execution blockers and
 
 Full Replay closes outstanding lookahead work. Required API implementation
 tasks remain open until integrated or confirmed by a review of an existing
-implementation. `status` reports `complete`
-once the resulting revision passes and required API work is complete. The `run --wait`
+implementation. The engine dispatches pre-final checks to the code integrator
+once those obligations pass. If the integrator updates the candidate, Replay
+verifies that revision before the progress commit. The `run --wait`
 result reports `session.passed` and requires the complete event sequence and
 strict finalization. Its `apis` field shows recorded and
 verified primary exchanges. A response end or recorded cancellation completes

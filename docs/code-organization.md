@@ -1661,6 +1661,9 @@ files follow the same responsibility and 1000-line requirements as the root
   API grouping coverage and catalog publication, grouped dispatch, runtime
   reports, and candidate admission. `handoff/delegation` owns specialist
   task identities, runtime handle registration, and delivery binding.
+  `event_session/pre_final` binds integrator-owned quality results and shared
+  source review to the reviewed candidate. `event_session/progress_delivery`
+  checks publication and the Git commit of passed Source session progress.
   `handoff/coordinator_status` projects worker actions and on-demand handoff
   details for the coordinator.
   Round persistence owns the branch API backlog, per-recording assignments,

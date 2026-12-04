@@ -333,7 +333,9 @@ pub(super) fn attempt_action(
                 round.workflow.implementation_action()
             } else if let Some(blocker) = round.workflow.policy_engine_revision_blocker() {
                 blocker
-            } else if !same_reviewed_candidate(repo, last)?
+            } else if let Some(task) = super::pre_final::active_task(repo, round, last) {
+                return Ok(delegated_action(round, task, json!("pre_final")));
+            } else if !super::pre_final::same_replay_revision(repo, last)?
                 || timer_plan_changed(repo, round, last)?
                 || !last.target_inputs.as_deref().is_some_and(|inputs| {
                     execution_identity::repository_fingerprint(&repo.root)
@@ -353,7 +355,7 @@ pub(super) fn attempt_action(
             } else if round.workflow.pending_api_work() {
                 round.workflow.implementation_action()
             } else {
-                json!({"kind":"complete", "summary":"Replay passed for this Target and the required API work is complete. Check final delivery readiness for this revision."})
+                return super::pre_final::action(repo, round, last);
             }
         }
         _ => unreachable!("only not_started has no attempt"),
@@ -446,13 +448,6 @@ fn engine_retry_action(target_commit: &str, pending_engine_gaps: Option<usize>) 
         action["details"]["pending_engine_gaps"] = json!(count);
     }
     action
-}
-
-fn same_reviewed_candidate(repo: &Repository, attempt: &E2eEventSessionResult) -> Result<bool> {
-    let Some(commit) = attempt.target_commit.as_deref() else {
-        return Ok(false);
-    };
-    execution_identity::reviewed_policy_only_between(&repo.root, commit, &repo.head)
 }
 
 fn timer_plan_changed(

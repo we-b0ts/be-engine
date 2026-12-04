@@ -41,8 +41,9 @@ Replay progress alone leaves the cursor unchanged.
   `reviewed_request_policy_changed` reason verifies a committed request
   contract against the reviewed Source sample. The default `run` returns
   a JSON start receipt pointing to `status`.
-- The first `complete` on the candidate starts
-  [pre-final validation and Replay](#pre-final-validation-and-replay).
+- Follow `publish_progress_required` to recover progress publication. For
+  `progress_commit_required`, commit the listed generated file and read `status`.
+- At `complete`, report the checked candidate and Replay verdict.
 
 ## Dispatch and accept a delegated task
 
@@ -73,17 +74,11 @@ integrator and product repairs with the implementer.
 
 ## Pre-final validation and Replay
 
-When a full Replay first passes on the current commit and `status` reports
-`complete`, freeze that commit, recording, and Target inputs for delivery.
-The coordinator runs `cargo clippy` for a Rust Target and the engine's final
-`review check` when the active workflow provides it. The standalone
-`review check` entrypoint belongs to the Case workflow.
+After Replay and required API work pass, the engine dispatches `pre-final`
+to the code integrator. Register the handle and submit the returned receipt
+through the usual task actions. [Integrator checks](code-integrator.md#pre-final)
 
-After the checks pass, run `be-replay run` again on the same commit, inputs,
-and recording for final revalidation. Use that attempt's passing result and
-`complete` status for delivery. Record the commit, recording ID, final attempt,
-API counts, and check results together.
-
-Run final checks once per delivery revision. Checking intermediate candidates
-repeats work as fixes arrive. If a check requires a change, route it to the
-responsible implementer and resume progression on the corrected revision.
+When the integrator delivers an updated candidate, follow `advance_required`
+to replay it. A checked candidate that already passed goes to progress
+publication and commit. Record the delivery commit, recording ID, passing
+attempt, API counts and check results at `complete`.

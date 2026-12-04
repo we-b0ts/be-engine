@@ -18,7 +18,7 @@ For `dispatch_agent`, launch the named role with its task query and this skill.
 As soon as the runtime returns the handle, send the supplied receipt and read
 `status` again. Workers continue independently. When `action` is null, watch
 with `status --after CURSOR --wait 30s` and listen for agent deliveries. At
-the first `complete`, follow pre-final validation and Replay.
+`complete`, report the delivery result.
 [Coordinator](references/coordinator.md)
 
 ## Work in your assigned role
@@ -31,7 +31,7 @@ invocation tool.
 | --- | --- | --- |
 | `issue-analyst` | Read-only API grouping, event ownership, and review of newly inferred Replay strategies | [Issue Analyst](references/issue-analyst.md) |
 | `api-implementer` | Window sequence confirmations, Target repairs, rule proposals, and focused tests for assigned work | [Implementer](references/api-implementer.md) |
-| `code-integrator` | Merge accepted fixes, apply selected rule plans, and deliver the exact candidate | [Code integrator](references/code-integrator.md) |
+| `code-integrator` | Integrate candidates and perform assigned pre-final checks | [Code integrator](references/code-integrator.md) |
 
 Use the exact recording, attempt, revision, and worktree supplied with the
 assignment. Preserve sealed recordings, private evidence, and

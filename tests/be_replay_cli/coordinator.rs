@@ -400,7 +400,7 @@ fn check_build_recovery(root: &Path, candidate: &str, mut build: Value) {
     let replayed = run_attempt_with_invalid_source(root, &["run"]);
     run_as_passed(replayed, 1);
     let passed = assignments(root);
-    assert_eq!(passed["state"], "passed");
+    assert_eq!(passed["state"], "pre_final");
     assert!(passed["handoff"]["policy_findings"].is_null());
 }
 

@@ -70,6 +70,8 @@ pub(super) struct Workflow {
     policy_findings: PolicyFindings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) timer_review: Option<crate::event_session::timer_review::Checkpoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pre_final: Option<crate::event_session::pre_final::Review>,
 }
 
 impl Default for Workflow {
@@ -88,6 +90,7 @@ impl Default for Workflow {
             task_registration: None,
             policy_findings: PolicyFindings::default(),
             timer_review: None,
+            pre_final: None,
         }
     }
 }
@@ -160,6 +163,7 @@ struct Candidate {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Receipt {
+    PreFinal(crate::event_session::pre_final::Delivery),
     SetupResolved {
         attempt_id: Uuid,
         target_commit: String,
@@ -277,6 +281,11 @@ impl Workflow {
 
     pub fn require_task_delivery(&self, task: &Task, binding: &Registration) -> Result<()> {
         task.require_delivery(self.registration(task), binding)
+    }
+
+    pub fn task_registered(&self, task: &Task) -> bool {
+        self.registration(task)
+            .is_some_and(|registration| registration.task_id == task.id())
     }
 
     fn registration(&self, task: &Task) -> Option<&Registration> {
@@ -516,6 +525,22 @@ impl Workflow {
         receipt: Receipt,
     ) -> Result<Vec<ApiConfirmation>> {
         match receipt {
+            Receipt::PreFinal(delivery) => {
+                let task = current_task.filter(|task| task.is_pre_final());
+                let review = self
+                    .pre_final
+                    .as_ref()
+                    .context("run review check for the pre-final task")?;
+                if review.accepted(&delivery) {
+                    return Ok(Vec::new());
+                }
+                let task = task.context("read status for the current pre-final task")?;
+                self.require_task_delivery(task, &delivery.binding())?;
+                let review = self.pre_final.as_mut().expect("pre-final review loaded");
+                review.accept(root, head, &delivery)?;
+                self.task_registration = None;
+                Ok(Vec::new())
+            }
             Receipt::SetupResolved {
                 attempt_id,
                 target_commit,

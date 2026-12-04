@@ -43,6 +43,11 @@ enum Requirement {
         ready_fixes: usize,
         seq: Option<u64>,
     },
+    PreFinal {
+        attempt_id: String,
+        verified_commit: Option<String>,
+        quality_check: String,
+    },
 }
 
 pub(crate) struct Task {
@@ -144,6 +149,22 @@ impl Task {
         )
     }
 
+    pub fn pre_final(
+        run_key: &str,
+        attempt_id: &str,
+        verified_commit: Option<&str>,
+        quality_check: &str,
+    ) -> Self {
+        Self::new(
+            json!(["pre_final_required", run_key, attempt_id, quality_check]),
+            Requirement::PreFinal {
+                attempt_id: attempt_id.to_owned(),
+                verified_commit: verified_commit.map(str::to_owned),
+                quality_check: quality_check.to_owned(),
+            },
+        )
+    }
+
     fn new(scope: Value, requirement: Requirement) -> Self {
         Self {
             id: policy_evidence::digest(scope.to_string().as_bytes()),
@@ -169,6 +190,10 @@ impl Task {
 
     pub fn is_lookahead(&self) -> bool {
         matches!(self.requirement, Requirement::Lookahead { .. })
+    }
+
+    pub fn is_pre_final(&self) -> bool {
+        matches!(self.requirement, Requirement::PreFinal { .. })
     }
 
     pub fn action(&self, registration: Option<&Registration>) -> Value {
@@ -232,6 +257,19 @@ impl Task {
                 }
                 ("code-integrator", task)
             }
+            Requirement::PreFinal {
+                attempt_id,
+                verified_commit,
+                quality_check,
+            } => (
+                "code-integrator",
+                json!({
+                    "requirement":"pre_final_required", "attempt_id":attempt_id,
+                    "verified_commit":verified_commit, "quality_check":quality_check,
+                    "review_command":["review","check","--task-id",self.id(),
+                        "--agent-handle","<agent_handle>","--quality-check",quality_check]
+                }),
+            ),
         };
         task["role"] = json!(role);
         task["task_id"] = json!(self.id());

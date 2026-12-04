@@ -37,6 +37,7 @@ fn target(root: &Path) -> Repository {
         root: root.into(),
         branch,
         pr_base: "dev-migration".to_string(),
+        quality_check: "cargo-clippy".into(),
         head,
     }
 }

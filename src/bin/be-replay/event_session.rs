@@ -8,6 +8,8 @@ mod admission;
 mod background;
 mod evidence;
 pub(super) mod policy_review;
+pub(crate) mod pre_final;
+mod progress_delivery;
 mod rule;
 mod status;
 mod target;
@@ -134,6 +136,13 @@ pub(super) enum SourceCommand {
         #[command(subcommand)]
         command: rule::Command,
     },
+    /// Check the final Target candidate for its assigned delivery task.
+    Review {
+        #[command(subcommand)]
+        command: pre_final::Command,
+    },
+    /// Recover publication of the latest verified Target's progress.
+    PublishProgress,
     /// Register agent dispatches, worker states, or deliveries.
     Report {
         /// JSON registration or delivery receipt.
@@ -238,6 +247,8 @@ pub(super) async fn run(
             max_implementers,
         } => workflow::plan(&target_root, id, &findings, max_implementers, pretty),
         SourceCommand::Rule { command } => rule::run(&target_root, id, command, pretty),
+        SourceCommand::Review { command } => pre_final::run(&target_root, id, command, pretty),
+        SourceCommand::PublishProgress => progress_delivery::publish(&target_root, id, pretty),
         SourceCommand::Report { file } => workflow::report(&target_root, id, &file, pretty),
         SourceCommand::Events {
             from_seq,

@@ -23,7 +23,10 @@ pub use dispatch_window::{
     failed_event_owner,
 };
 mod progress;
-pub use progress::{SessionApiCounts, publish_passed_progress};
+pub use progress::{
+    SESSION_PROGRESS_PATH, SessionApiCounts, SessionProgressPublication, publish_passed_progress,
+    session_progress_publication,
+};
 mod request_lookup;
 pub use request_lookup::{ApiRequest, first_api_request};
 mod recorded_apis;

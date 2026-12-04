@@ -30,6 +30,7 @@ fn fixture(root: &Path, passed: bool) -> (Repository, Round, E2eEventSessionResu
         root: root.to_owned(),
         branch: Some("work".into()),
         pr_base: "main".into(),
+        quality_check: "cargo-clippy".into(),
         head,
     };
     let round = serde_json::from_value(json!({
@@ -531,8 +532,8 @@ fn successful_replay_requires_review_and_assigned_check_after_the_ledger_commit(
     assert!(configuration_action(&repo.root).unwrap().is_none());
     check_assigned_policy(&repo, &mut round, &attempt)?;
     assert_eq!(
-        action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["kind"],
-        "complete"
+        action(&repo, &round, E2eEventSessionState::Passed, &attempt).output["details"]["task"]["requirement"],
+        "pre_final_required"
     );
     Ok(())
 }
@@ -569,7 +570,7 @@ fn reviewed_engine_gap_blocks_completion_and_stays_open_when_it_recurs() -> Resu
         (2, &[][..], 6, false, "policy_verification_incomplete"),
         (3, &[][..], 12, true, "policy_verification_incomplete"),
         (4, &["/id"][..], 12, false, "policy_engine_gap"),
-        (5, &[][..], 12, false, "complete"),
+        (5, &[][..], 12, false, "pre_final_required"),
     ] {
         attempt.attempt_id = uuid::Uuid::from_u128(id).simple().to_string();
         let directory = traffic_e2e::internal_runtime::root(&repo.root).join(&attempt.attempt_id);
@@ -599,10 +600,11 @@ fn reviewed_engine_gap_blocks_completion_and_stays_open_when_it_recurs() -> Resu
                 .check_policy_findings(&repo.root, &repo.head, &attempt, None)?
         );
         let result = action(&repo, &round, E2eEventSessionState::Passed, &attempt);
-        assert!(result.task.is_none());
-        if expected == "complete" {
-            assert_eq!(result.output["kind"], expected);
+        if expected == "pre_final_required" {
+            assert!(result.task.unwrap().is_pre_final());
+            assert_eq!(result.output["details"]["task"]["requirement"], expected);
         } else {
+            assert!(result.task.is_none());
             let kind = if expected == "policy_engine_gap" {
                 "engine_update_required"
             } else {

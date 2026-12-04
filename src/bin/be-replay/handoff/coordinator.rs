@@ -215,6 +215,7 @@ fn task_type(task: &Value) -> &'static str {
         Some("api_grouping_required") => "api-grouping",
         Some("lookahead_ownership_required") => "lookahead-ownership",
         Some("integration_required") => "integration",
+        Some("pre_final_required") => "pre-final",
         _ => "event-ownership",
     }
 }

@@ -448,9 +448,9 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
 
     let verified = run_as_passed(run_attempt_with_invalid_source(root, &["run"]), 2);
     let status = successful(command(root, &["status"]));
-    assert_eq!(status["state"], "passed");
+    assert_eq!(status["state"], "pre_final");
     assert_status_attempt(&status, &json!({"session":verified}));
-    assert_eq!(status["action"]["kind"], "complete");
+    assert_eq!(status["action"]["task_type"], "pre-final");
     seal_events_with_apis(
         &recording.with_file_name(OTHER_RECORDING_ID),
         &[(800, "POST", "/new")],

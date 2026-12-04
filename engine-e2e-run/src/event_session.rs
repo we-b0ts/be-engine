@@ -8,7 +8,7 @@ pub(crate) mod primary_dispatch;
 mod state;
 mod target;
 
-pub use state::{event_session_report, status_e2e_event_session};
+pub use state::{event_session_api_counts, event_session_report, status_e2e_event_session};
 
 use std::{
     collections::BTreeMap,
@@ -179,6 +179,7 @@ pub async fn run_registered_event_session_with_timer_plan(
     result.passed = result.error.is_none() && result.events.complete;
     if result.passed {
         result.phase = E2eEventSessionPhase::Complete;
+        state::publish_api_counts(&layout.run_root, &api_counts)?;
     }
     state::finish(&layout.run_root, &result)?;
     Ok((result, api_counts))

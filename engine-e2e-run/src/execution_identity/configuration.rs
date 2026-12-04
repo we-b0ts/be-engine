@@ -80,6 +80,20 @@ pub fn reviewed_policy_only_between(target_root: &Path, from: &str, to: &str) ->
     revisions_match_outside(&target_root, from, to, [REVIEWED_POLICY_PATH])
 }
 
+/// Compare Replay candidates across commits that publish delivery records.
+pub fn delivery_records_only_between(target_root: &Path, from: &str, to: &str) -> Result<bool> {
+    if from == to {
+        return Ok(true);
+    }
+    let target_root = std::fs::canonicalize(target_root)?;
+    revisions_match_outside(
+        &target_root,
+        from,
+        to,
+        [REVIEWED_POLICY_PATH, ".traffic-e2e/progress.yaml"],
+    )
+}
+
 /// A committed, forward-only build repair to the selected Target's Cargo lockfile.
 pub fn cargo_lock_repair_between(target_root: &Path, from: &str, to: &str) -> Result<bool> {
     if from == to {
