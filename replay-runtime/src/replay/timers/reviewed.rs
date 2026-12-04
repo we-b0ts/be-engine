@@ -21,6 +21,8 @@ struct Correction {
     #[serde(default)]
     offset_ms: i64,
     not_before: Option<Boundary>,
+    #[serde(default)]
+    source_clock_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,7 +40,8 @@ impl ReviewedPolicy {
         );
         for (site, rule) in &self.sites {
             ensure!(
-                valid_name(site) && (rule.offset_ms != 0 || rule.not_before.is_some()),
+                valid_name(site)
+                    && (rule.offset_ms != 0 || rule.not_before.is_some() || rule.source_clock_only),
                 "invalid timer correction for site {site:?}"
             );
             ensure!(
@@ -55,7 +58,8 @@ impl Timers {
         self.plan
             .reviewed_policy
             .as_ref()
-            .is_some_and(|policy| policy.sites.contains_key(site))
+            .and_then(|policy| policy.sites.get(site))
+            .is_some_and(|rule| rule.offset_ms != 0 || rule.not_before.is_some())
     }
 
     pub(super) fn allows_stall_wake(&self, site: &str) -> bool {
@@ -63,7 +67,7 @@ impl Timers {
             .reviewed_policy
             .as_ref()
             .and_then(|policy| policy.sites.get(site))
-            .is_none_or(|rule| rule.not_before.is_none())
+            .is_none_or(|rule| rule.not_before.is_none() && !rule.source_clock_only)
     }
 
     pub(in crate::replay) async fn prepare_reviewed(
@@ -127,6 +131,34 @@ impl Timers {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reviewed_cache_expiry_uses_only_the_source_clock_for_every_stream() -> Result<()> {
+        let policy: ReviewedPolicy = serde_json::from_value(json!({
+            "version": 1,
+            "sites": {
+                "cache.expiry": {"source_clock_only": true},
+                "poll.retry": {"offset_ms": 5}
+            }
+        }))?;
+        policy.validate()?;
+        let mut timers = Timers::default();
+        timers.plan.reviewed_policy = Some(policy);
+
+        assert!(!timers.allows_stall_wake("cache.expiry"));
+        assert!(!timers.has_reviewed_delay("cache.expiry"));
+        assert!(timers.allows_stall_wake("poll.retry"));
+        assert!(timers.allows_stall_wake("other"));
+        let request = serde_json::from_value(json!({
+            "version": 1, "case_id": "session", "site": "cache.expiry", "stream": "page-key",
+            "occurrence": 1, "consumed_through": 0, "delay_micros": 30000000
+        }))?;
+        assert_eq!(
+            timers.reviewed_delay(&request, 30_000_000, 100)?,
+            30_000_000
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_reviewed_boundary_uses_each_streams_recorded_completion() -> Result<()> {

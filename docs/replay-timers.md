@@ -38,7 +38,8 @@ wake once the lower bound is reached. The clock starts from the current Source
 event and includes elapsed wall time while that request remains pending. The
 report records the elapsed part as `stalled_request_micros`. Replay verifies
 the actual Target request at the same sequence. A reviewed `not_before` boundary
-always requires the recorded event. Older SDKs supply a Tokio deadline for
+always requires the recorded event. A reviewed `source_clock_only` site advances
+its deadline only with the Source event clock. Older SDKs supply a Tokio deadline for
 unplanned waits and can still reuse an existing recorded wake sequence.
 
 ## Reuse decisions for one recording
@@ -81,7 +82,8 @@ are configured per site as described below.
 
 When the Target analyst establishes a repeatable timing difference, commit
 the correction to `.traffic-e2e/timer-policy.yaml`. A site can adjust the
-Source deadline with a signed millisecond offset. A request-scoped timer
+Source deadline with a signed millisecond offset. Use `source_clock_only`
+for a cache expiration that changes the result of later I/O. A request-scoped timer
 using the injected primary request sequence as its stream may also set a
 lower bound just after that request completes or is cancelled:
 
@@ -89,6 +91,8 @@ lower bound just after that request completes or is cancelled:
 version: 1
 sites:
   cache.expiry:
+    source_clock_only: true
+  poll.retry:
     offset_ms: 20
   cache.cleanup_after_request:
     not_before: primary_completion

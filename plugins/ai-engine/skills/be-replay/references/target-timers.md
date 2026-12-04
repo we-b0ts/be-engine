@@ -59,6 +59,11 @@ The engine saves approved corrections in the same recording directory as
 Both files stay local and out of Git. Submit recording-specific changes through
 the review command. The stable SDK call site remains usable across recordings.
 
+For a passive expiry such as a page cache, a reviewed site can set
+`source_clock_only: true` in the tracked `.traffic-e2e/timer-policy.yaml`.
+The recorded event clock then controls expiry during Replay even when an
+unrelated request stalls. The site applies across recordings.
+
 For an existing SDK checkpoint whose recording plan needs repair, update the
 recording's local plan and deliver a `timer_plan_fix` receipt to the
 coordinator. Provide the assignment, failed attempt, timer finding and your
