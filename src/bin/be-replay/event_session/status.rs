@@ -129,6 +129,7 @@ pub(super) fn attempt_action(
     };
     let recording_retry = if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
         && !matches!(window_retry, Some((_, None)))
+        && !round.workflow.policy_repairs_pending()
     {
         recording_retry::action(repo, round, failed, seq)?
     } else {

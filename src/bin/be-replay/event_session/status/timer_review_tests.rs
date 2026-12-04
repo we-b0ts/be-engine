@@ -279,3 +279,51 @@ fn missing_timer_registration_enters_target_repair_and_requires_a_verified_candi
     assert!(!round.workflow.has_policy_findings());
     Ok(())
 }
+
+#[test]
+fn changed_timer_plan_does_not_hide_a_ready_policy_repair() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, attempt) = fixture(target.path(), false);
+    set_reports(&attempt, json!({}), &[])?;
+    let pending = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    submit_timer(
+        &repo,
+        &mut round,
+        &attempt,
+        &pending.output["details"]["task"]["timer_review"]["evidence"],
+        json!({"kind":"target_defect","scope":"job:refresh","group":"cache"}),
+    )?;
+    let mut saved = json!(round.workflow);
+    let finding_id = saved["policy_findings"]["open"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    saved["failure"] = json!({"attempt_id":attempt.attempt_id,"seq":10});
+    saved["window"] = json!({
+        "from_seq":10,"through_seq":10,"coverage":{"required":[10]}
+    });
+    saved["groups"]["fixes"] = json!([{
+        "fix":{
+            "group":"cache","assignment_id":Uuid::nil().simple(),
+            "commit":repo.head,"sequences":[10],"checks":["verified the replay timer"],
+            "policy_findings":[finding_id]
+        },
+        "integrated":false
+    }]);
+    round.workflow = serde_json::from_value(saved)?;
+    let local = repo.root.join(".traffic-e2e/local");
+    fs::create_dir_all(&local)?;
+    fs::write(local.join("timer-plan-recording.json"), br#"{"cases":{}}"#)?;
+    assert!(timer_plan_changed(&repo, &round, &attempt)?);
+    assert_eq!(round.workflow.ready_integration(Some(&attempt)), Some(1));
+
+    let next = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(
+        next.output["details"]["task"]["requirement"],
+        "integration_required"
+    );
+    Ok(())
+}
