@@ -161,7 +161,9 @@ impl ReadWitnesses {
     }
 }
 
-fn read_result(response: &Arc<dyn MessageEncoder>) -> Result<Option<Arc<dyn MessageEncoder>>> {
+pub(super) fn read_result(
+    response: &Arc<dyn MessageEncoder>,
+) -> Result<Option<Arc<dyn MessageEncoder>>> {
     if let Some(stored) = response.stored() {
         stored.load_read_witness(RESULT_BYTES)
     } else {

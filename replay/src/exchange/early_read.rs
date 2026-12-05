@@ -2,6 +2,12 @@
 use super::request_order::ExactRequestWindow;
 use super::*;
 use crate::{EventKind, SourceEvent, early_reply::ReplyOrder};
+
+#[derive(Debug, Default)]
+pub struct AdmittedRead {
+    pub early: bool,
+    pub after_stall: bool,
+}
 use traffic_protocol::{connection::RecordedInput, message::ReplayReadKeys};
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
@@ -107,42 +113,54 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         &self,
         selected: &SelectedExchange<R::Comparison>,
         context: &MatchContext<'_, R>,
-    ) -> Result<bool> {
+    ) -> Result<AdmittedRead> {
         let exchange = &self.exchanges[selected.index];
         if context.session.is_some()
             || context.lane.is_some()
             || !exchange.source.source.is_run_owned()
             || exchange.native.lane.is_none()
-            || exchange.session_step.is_some()
             || selected.new_mappings != 0
             || R::inferred_identity_count(&selected.comparison) != 0
+            || !matches!(
+                exchange.session_step,
+                None | Some(ReplaySessionStep::ImplicitStart)
+            )
         {
-            return Ok(false);
+            return Ok(AdmittedRead::default());
         }
         let (Some(request), Some(prepared)) = (exchange.native.request(), &exchange.request) else {
-            return Ok(false);
+            return Ok(AdmittedRead::default());
         };
         let Some(source) = R::projection(prepared) else {
-            return Ok(false);
+            return Ok(AdmittedRead::default());
         };
         if R::has_deferred_findings(prepared, &selected.comparison) {
-            return Ok(false);
+            return Ok(AdmittedRead::default());
         }
         if request.replay_read_keys().is_some() {
-            return Ok(context.request_session.is_none()
+            let exact = exchange.session_step.is_none()
+                && context.request_session.is_none()
                 && context.request.replay_read_keys().is_some()
-                && source.exactly_matches(&context.request.project()?));
+                && source.exactly_matches(&context.request.project()?);
+            return Ok(AdmittedRead {
+                early: exact,
+                after_stall: exact,
+            });
         }
-        if !accepts_session(None, context.request_session)
+        if !accepts_session(exchange.session_step.as_ref(), context.request_session)
             || !exchange.is_concurrent_read()
             || !context.request.replay_is_concurrent_read()
         {
-            return Ok(false);
+            return Ok(AdmittedRead::default());
         }
         let forms = RequestForms::new(context.request, context.request_session)?;
-        Ok(forms
+        let exact = forms
             .matching(prepared, exchange)?
-            .is_some_and(|form| source.exactly_matches(&form.projection)))
+            .is_some_and(|form| source.exactly_matches(&form.projection));
+        Ok(AdmittedRead {
+            early: exact && exchange.session_step.is_none(),
+            after_stall: exact,
+        })
     }
 
     pub fn reserve_admitted_read_reply(

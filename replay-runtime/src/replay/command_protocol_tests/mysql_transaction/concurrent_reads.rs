@@ -57,6 +57,10 @@ async fn source(second_column: &str) -> Result<StreamingFixture> {
 }
 
 async fn receive_result(socket: &mut TcpStream, expected_column: &str) {
+    receive_result_in_mode(socket, expected_column, 2).await;
+}
+
+async fn receive_result_in_mode(socket: &mut TcpStream, expected_column: &str, status: u16) {
     assert_eq!(packet(socket).await.unwrap().payload, [1]);
     let meta = packet(socket).await.unwrap().payload;
     let column = traffic_protocol_mysql::semantic::parse_column_definition(&meta).unwrap();
@@ -65,8 +69,83 @@ async fn receive_result(socket: &mut TcpStream, expected_column: &str) {
         let eof = packet(socket).await.unwrap();
         assert_eq!(eof.sequence_id, expected_packet);
         assert_eq!(eof.payload[0], 0xfe);
-        assert_eq!(u16::from_le_bytes(eof.payload[3..5].try_into().unwrap()), 2);
+        assert_eq!(
+            u16::from_le_bytes(eof.payload[3..5].try_into().unwrap()),
+            status
+        );
     }
+}
+
+#[tokio::test]
+async fn stalled_mysql_read_can_open_its_transaction_before_the_duplicate_arrives() -> Result<()> {
+    for equivalent in [true, false] {
+        let fixture = StreamingFixture::new().await?;
+        let second_column = if equivalent { "id" } else { "other_id" };
+        let mut first = read(Uuid::new_v4(), 1, SHARED, "id");
+        let mut second = read(Uuid::new_v4(), 1, SHARED, second_column);
+        for record in [&mut first.0, &mut second.0] {
+            record["server_status_before"] = json!(0);
+            record["response"]["server_status"] = json!(1);
+        }
+        fixture
+            .install_session_schedule(
+                vec![first, second],
+                Some(traffic_protocol::connection::ReplaySessionStep::ImplicitStart),
+                |mut events| {
+                    // Both Source reads arrived before the first header was written.
+                    let order = [1, 7, 8, 9, 10, 6, 11, 12, 13, 14];
+                    for (event, sequence) in events.iter_mut().zip(order) {
+                        event.source.sequence = sequence;
+                        event.source.offset_micros = sequence;
+                        event.receipt_start =
+                            event.receipt_start.map(|start| order[start as usize - 1]);
+                    }
+                    events.sort_by_key(|event| event.source.sequence);
+                    events
+                },
+            )
+            .await?;
+
+        let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+        let (mut second, second_task) = connect_mysql(&fixture.runtime).await;
+        assert_eq!(ok_status(&mut first, "SET autocommit=0").await & 3, 0);
+        assert_eq!(ok_status(&mut second, "SET autocommit=0").await & 3, 0);
+        send_query(&mut first, SHARED).await;
+        if let Some(wait) = fixture.timeline.wait_for_frontier(6) {
+            tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+        }
+        if equivalent {
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                receive_result_in_mode(&mut first, "id", 1),
+            )
+            .await?;
+        } else {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), packet(&mut first))
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
+        send_query(&mut second, SHARED).await;
+        if !equivalent {
+            receive_result_in_mode(&mut first, "id", 1).await;
+        }
+        receive_result_in_mode(&mut second, second_column, 1).await;
+        if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
+            tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+        }
+        assert!(fixture.timeline.complete());
+        assert_eq!(
+            fixture.runtime.state.lock().await.native.snapshot()["mysql"].matched_count,
+            2
+        );
+        drop((first, second));
+        first_task.await??;
+        second_task.await??;
+    }
+    Ok(())
 }
 
 async fn wait_parked(fixture: &StreamingFixture) -> Result<()> {

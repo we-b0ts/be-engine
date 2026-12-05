@@ -61,6 +61,32 @@ impl ResponseMessage {
             source_status_before,
         })
     }
+
+    fn successful_read_result(&self) -> bool {
+        self.response.status == "resultset"
+            && self.response.error_code.is_none()
+            && self.response.error_message.is_none()
+            && self.response.affected_rows.is_none()
+            && self.response.last_insert_id.is_none()
+    }
+
+    fn opens_read_transaction(&self) -> bool {
+        const IN_TRANS: u16 = 0x0001;
+        let mode = |status: u16| status & !crate::types::SERVER_QUERY_INDEX_FLAGS;
+        self.successful_read_result()
+            && self.source_status_before.map(mode) == Some(0)
+            && self.response.server_status.map(mode) == Some(IN_TRANS)
+    }
+
+    fn same_read_result(&self, other: &dyn MessageEncoder) -> bool {
+        other
+            .as_any()
+            .and_then(|other| other.downcast_ref::<Self>())
+            .is_some_and(|other| {
+                self.source_status_before == other.source_status_before
+                    && self.response == other.response
+            })
+    }
 }
 
 impl ProtocolMessage for ResponseMessage {
@@ -81,7 +107,7 @@ impl ProtocolMessage for ResponseMessage {
 
     fn replay_read_witness_bytes(&self) -> Option<usize> {
         let response = &self.response;
-        if !self.replay_is_concurrent_read_result()
+        if !(self.replay_is_concurrent_read_result() || self.opens_read_transaction())
             || response.columns.len() > 128
             || response.rows.len().saturating_mul(response.columns.len()) > 256
         {
@@ -234,23 +260,16 @@ impl MessageEncoder for ResponseMessage {
                     == 0
                     && (before ^ after) & TRANSACTION_FLAGS == 0
             });
-        self.response.status == "resultset"
-            && self.response.error_code.is_none()
-            && self.response.error_message.is_none()
-            && self.response.affected_rows.is_none()
-            && self.response.last_insert_id.is_none()
-            && plain_status
+        self.successful_read_result() && plain_status
     }
 
     fn replay_equivalent_read_result(&self, other: &dyn MessageEncoder) -> bool {
-        other
-            .as_any()
-            .and_then(|other| other.downcast_ref::<Self>())
-            .is_some_and(|other| {
-                self.replay_is_concurrent_read_result()
-                    && self.source_status_before == other.source_status_before
-                    && self.response == other.response
-            })
+        self.replay_is_concurrent_read_result() && self.same_read_result(other)
+    }
+
+    fn replay_equivalent_stalled_read_result(&self, other: &dyn MessageEncoder) -> bool {
+        (self.replay_is_concurrent_read_result() || self.opens_read_transaction())
+            && self.same_read_result(other)
     }
 
     fn encode(&self, values: &BTreeMap<String, Bytes>) -> Result<Bytes> {

@@ -389,7 +389,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                             epoch: state.admission_epoch,
                             run_owned,
                             storage: Default::default(),
-                            early_read: false,
+                            read_reply: Default::default(),
                             fifo: None,
                         };
                         return Ok(Box::new(Delivery {

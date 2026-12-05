@@ -2,6 +2,7 @@
 use super::*;
 use traffic_contract::{compare::Comparison, identity::IdentityDecision};
 use traffic_protocol::message::{MessageEncoder, ProtocolMessage};
+use traffic_replay::exchange::AdmittedRead;
 
 pub struct Request {
     pub protocol: ProtocolId,
@@ -53,7 +54,7 @@ pub struct Matched {
     pub epoch: u64,
     pub run_owned: bool,
     pub storage: super::StorageDelivery,
-    pub early_read: bool,
+    pub read_reply: AdmittedRead,
     pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
 

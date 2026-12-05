@@ -44,6 +44,7 @@ mod fifo_reply;
 mod pending_read;
 mod read_witness;
 use crate::early_reply::EarlyReply;
+pub use early_read::AdmittedRead;
 use read_witness::ReadWitnesses;
 
 #[derive(Debug, Clone)]

@@ -1,7 +1,10 @@
 //! Advance the next read on another Source connection while the head request was in flight.
 use super::request_order::ExactRequestWindow;
 use super::*;
-use crate::{EventKind, SourceEvent, early_reply::ReplyOrder};
+use crate::{
+    EventKind, SourceEvent,
+    early_reply::{ReplyOrder, STALLED_READ_SOURCE_WINDOW_MICROS},
+};
 use traffic_protocol::connection::RecordedInput;
 
 impl<R: RuleRuntime> PreparedExchange<R> {
@@ -152,6 +155,109 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return Ok(false);
         }
         self.read_witnesses.compatible(blocked, candidate)
+    }
+
+    pub fn reserve_stalled_read_reply(
+        &self,
+        index: usize,
+        claim: &crate::SequenceClaim,
+        delivery_ready: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        let Some(reply) = claim.plan_admitted_early_reply(ReplyOrder::StalledRead) else {
+            return Ok(false);
+        };
+        let candidate = &self.exchanges[index];
+        let Some(blocked) = self
+            .exchanges
+            .get(usize::try_from(reply.head.dependency_sequence)?)
+        else {
+            return Ok(false);
+        };
+        if !self.lane_deliveries_complete(index)
+            || !self.equivalent_stalled_reads(candidate, blocked)?
+        {
+            return Ok(false);
+        }
+        for &dependency in &reply.crossed {
+            if dependency == reply.head.dependency_sequence
+                || self.concurrent_read_can_cross(candidate, dependency)
+            {
+                continue;
+            }
+            let Some(other) = self.exchanges.get(usize::try_from(dependency)?) else {
+                return Ok(false);
+            };
+            if !self.equivalent_stalled_reads(candidate, other)? {
+                return Ok(false);
+            }
+        }
+        let head = reply.head.sequence;
+        if !delivery_ready() || !claim.reserve_admitted_early_reply(reply)? {
+            return Ok(false);
+        }
+        tracing::info!(
+            blocked_seq = head,
+            reply_to_seq = candidate
+                .source
+                .capture
+                .as_ref()
+                .map(|capture| capture.sequence),
+            protocol = candidate.protocol.as_str(),
+            "released an equivalent read reply while waiting for a request"
+        );
+        Ok(true)
+    }
+
+    fn equivalent_stalled_reads(
+        &self,
+        candidate: &PreparedExchange<R>,
+        other: &PreparedExchange<R>,
+    ) -> Result<bool> {
+        let (Some(lane), Some(other_lane), Some(capture), Some(other_capture)) = (
+            &candidate.native.lane,
+            &other.native.lane,
+            &candidate.source.capture,
+            &other.source.capture,
+        ) else {
+            return Ok(false);
+        };
+        if lane == other_lane
+            || candidate.protocol != other.protocol
+            || candidate.native.endpoint != other.native.endpoint
+            || capture.process_epoch != other_capture.process_epoch
+            || capture.phase != other_capture.phase
+            || !capture.semantic_required
+            || !other_capture.semantic_required
+            || !other.source.source.is_run_owned()
+            || !matches!(
+                other.session_step,
+                None | Some(ReplaySessionStep::ImplicitStart)
+            )
+            || !other_capture
+                .started_at
+                .signed_duration_since(capture.started_at)
+                .num_microseconds()
+                .is_some_and(|gap| (0..=STALLED_READ_SOURCE_WINDOW_MICROS as i64).contains(&gap))
+            || !self.lane_deliveries_complete(other.index)
+        {
+            return Ok(false);
+        }
+        let (Some(request), Some(other_request)) = (
+            candidate.request.as_ref().and_then(R::projection),
+            other.request.as_ref().and_then(R::projection),
+        ) else {
+            return Ok(false);
+        };
+        if !request.exactly_matches(other_request) {
+            return Ok(false);
+        }
+        let (Some(result), Some(other_result)) = (
+            read_witness::read_result(&candidate.native.response)?,
+            read_witness::read_result(&other.native.response)?,
+        ) else {
+            return Ok(false);
+        };
+        Ok(result.replay_equivalent_stalled_read_result(other_result.as_ref()))
     }
 
     fn lane_deliveries_complete(&self, index: usize) -> bool {

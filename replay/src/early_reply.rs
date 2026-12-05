@@ -7,12 +7,20 @@ use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent
 
 pub(crate) const MAX_EVENTS: usize = 4096;
 pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
+pub(crate) const STALLED_READ_SOURCE_WINDOW_MICROS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplyOrder {
     IndependentRead,
     ConcurrentRead,
+    StalledRead,
     Fifo,
+}
+
+impl ReplyOrder {
+    fn streams_read_result(self) -> bool {
+        matches!(self, Self::ConcurrentRead | Self::StalledRead)
+    }
 }
 
 /// A proof about one immutable buffered span, checked before a wire reservation.
@@ -61,6 +69,10 @@ impl EarlyReply {
         self.prefix.first().map_or(self.start, |&(start, _)| start)
     }
 
+    pub(crate) fn is_stalled_read(&self) -> bool {
+        self.order == ReplyOrder::StalledRead
+    }
+
     fn covers_frontier(&self, sequence: u64) -> bool {
         if self.order != ReplyOrder::Fifo {
             return sequence == self.head.sequence;
@@ -99,14 +111,15 @@ impl SequenceScheduler {
         let slot = self.slot_status(dependency)?;
         let mut admitted = match slot {
             SlotState::Available
-                if (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
+                if order != ReplyOrder::StalledRead
+                    && (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
                     && head.sequence < dependency =>
             {
                 false
             }
             SlotState::Admitted
                 if head.sequence > dependency
-                    && (order != ReplyOrder::ConcurrentRead || head.kind == EventKind::Request) =>
+                    && (!order.streams_read_result() || head.kind == EventKind::Request) =>
             {
                 true
             }
@@ -116,6 +129,11 @@ impl SequenceScheduler {
         let mut prefix = Vec::new();
         let mut crossed = HashSet::new();
         let mut crossed_request = false;
+        let max_gap = if order == ReplyOrder::StalledRead {
+            STALLED_READ_SOURCE_WINDOW_MICROS
+        } else {
+            MAX_SOURCE_GAP_MICROS
+        };
         for offset in 0..MAX_EVENTS {
             let Some(entry) = self.event_at(self.cursor + offset) else {
                 tracing::trace!(
@@ -127,9 +145,7 @@ impl SequenceScheduler {
                 return None;
             };
             let event = entry.source;
-            if event.offset_micros - head.offset_micros > MAX_SOURCE_GAP_MICROS
-                || self.event_is_gated(event)
-            {
+            if event.offset_micros - head.offset_micros > max_gap || self.event_is_gated(event) {
                 tracing::debug!(
                     head = head.sequence,
                     dependency,
@@ -146,7 +162,7 @@ impl SequenceScheduler {
                 };
                 match event.kind {
                     EventKind::Request if !admitted => admitted = true,
-                    kind if order == ReplyOrder::ConcurrentRead
+                    kind if order.streams_read_result()
                         && kind == stream_start
                         && admitted
                         && start.is_none() =>
@@ -154,7 +170,7 @@ impl SequenceScheduler {
                         start = Some(event);
                     }
                     EventKind::ResponseHeaders | EventKind::ResponsePart
-                        if order == ReplyOrder::ConcurrentRead =>
+                        if order.streams_read_result() =>
                     {
                         let started = start.take()?;
                         if started.kind.delivered() != event.kind
