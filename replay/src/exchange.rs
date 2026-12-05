@@ -41,6 +41,7 @@ use crate::{
 mod concurrent_read;
 mod early_read;
 mod fifo_reply;
+mod pending_read;
 mod read_witness;
 use crate::early_reply::EarlyReply;
 use read_witness::ReadWitnesses;

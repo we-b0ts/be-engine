@@ -208,6 +208,74 @@ async fn already_parked_exact_request_wins_without_a_later_source_candidate() ->
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_exact_read_reserves_its_slot_before_the_frontier_and_releases_it_on_cancel()
+-> Result<()> {
+    for cancel in [false, true] {
+        let fixture = Fixture::new().await?;
+        let read_lane = Uuid::new_v4();
+        let mut later = exchange(read_lane, "GET", &["key"], SECOND, "bulk_string");
+        later.0["sequence"] = json!(2);
+        later.1 = ProtocolRef::connection("redis", read_lane, 2);
+        fixture
+            .install(vec![
+                exchange(
+                    Uuid::new_v4(),
+                    "SET",
+                    &["key", "a"],
+                    b"+OK\r\n",
+                    "simple_string",
+                ),
+                exchange(read_lane, "GET", &["key"], FIRST, "bulk_string"),
+                exchange(
+                    Uuid::new_v4(),
+                    "PUBLISH",
+                    &["events", "a"],
+                    b":1\r\n",
+                    "integer",
+                ),
+                later,
+            ])
+            .await?;
+        let mut first = recorded_request(&fixture, 4).await;
+        let mut second = recorded_request(&fixture, 10).await;
+        let state = &fixture.runtime.state;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut parked = Box::pin(execute(state, &mut first, deadline));
+        assert!(futures_util::poll!(&mut parked).is_pending());
+        {
+            let state = state.lock().await;
+            let pending = &state.session_events.as_ref().unwrap().pending_requests;
+            assert!(pending.read_slot_reserved_for_peer(4, None, state.admission_epoch));
+            assert!(!pending.read_slot_reserved_for_peer(10, None, state.admission_epoch));
+        }
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 1);
+
+        let (mut wire, _server) = fixture.connect().await?;
+        wire.write_all(&traffic_protocol_redis::encode_array(&[
+            b"SET", b"key", b"a",
+        ]))
+        .await?;
+        receive(&mut wire, b"+OK\r\n").await?;
+        if let Some(waiter) = fixture.timeline.wait_for_frontier(4) {
+            waiter.changed().await;
+        }
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+
+        let mut newcomer = Box::pin(execute(state, &mut second, deadline));
+        // Poll the new arrival before giving the parked request a chance to retry.
+        assert!(futures_util::poll!(&mut newcomer).is_pending());
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+        if cancel {
+            drop(parked);
+            assert_eq!(newcomer.await?.index, 4);
+        } else {
+            assert_eq!(parked.await?.index, 4);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Result<()> {
     let (fixture, mut a, mut b) = publishes_with_gap(30_000, Some("other-cache.internal")).await?;
     a.request_session = Some(traffic_protocol::connection::RequestSession {

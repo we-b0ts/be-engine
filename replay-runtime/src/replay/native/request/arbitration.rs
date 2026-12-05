@@ -1,5 +1,6 @@
-//! Prefer an eligible Target request before publishing a new ID binding.
+//! Protect exact pending reads and prefer eligible Target requests for new ID bindings.
 use super::*;
+use crate::replay::session::pending_requests::PendingObservation;
 use traffic_contract::compare::Comparison;
 use traffic_replay::exchange::SelectedExchange;
 
@@ -18,6 +19,74 @@ pub(super) fn candidate(
         request_session: request.request_session.clone(),
         owner: request.session_owner.clone(),
     })
+}
+
+pub(super) fn reserve_pending_read<P: ReplayProtocolSet>(
+    state: &RuntimeState<P>,
+    request: &Request,
+    observation: &admission::RequestAdmission,
+    pending: &mut PendingObservation,
+) {
+    if request.admission != RequestAdmission::Required
+        || request
+            .fifo
+            .as_ref()
+            .is_some_and(|position| !position.is_front())
+    {
+        return;
+    }
+    let Some(session) = &state.session_events else {
+        return;
+    };
+    let Some(head) = session.runtime.expected() else {
+        return;
+    };
+    let native = &state.native;
+    let context = match_context(request, native, observation.case.as_deref());
+    let slot = native.core.pending_read_slot(
+        head,
+        &context,
+        |exchange| native.clocks(exchange.index, request.observed, false),
+        |exchange, comparison| {
+            check_request_owner(request.session_owner.as_ref(), exchange)?;
+            preview_request_identity(native, exchange.index, comparison).map(|_| ())
+        },
+    );
+    if let Ok(Some(slot)) = slot
+        && pending.reserve_read_slot(slot, state.admission_epoch, &session.runtime)
+    {
+        tracing::trace!(
+            source_seq = native.recorded_sequence(slot),
+            target_observation_id = observation.observation_id.map(tracing::field::display),
+            "reserved recorded read for a pending dependency request"
+        );
+    }
+}
+
+pub(super) fn check_pending_read_slot<P: ReplayProtocolSet>(
+    state: &RuntimeState<P>,
+    observation: &admission::RequestAdmission,
+    slot: usize,
+) -> Result<(), Rejected> {
+    let own_slot = observation
+        .pending
+        .as_ref()
+        .and_then(PendingObservation::reserved_read_slot);
+    let peer_reserved = state.session_events.as_ref().is_some_and(|session| {
+        session.pending_requests.read_slot_reserved_for_peer(
+            slot,
+            observation.observation_id,
+            state.admission_epoch,
+        )
+    });
+    if own_slot.is_some_and(|reserved| reserved != slot) || peer_reserved {
+        return Err(Rejected {
+            kind: RejectionKind::PreferRequest(None),
+            blocker: None,
+            reason: "waiting for the reserved Source read".into(),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn admit<P: ReplayProtocolSet>(

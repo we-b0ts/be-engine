@@ -43,7 +43,13 @@ struct Grace {
 #[derive(Default)]
 struct Queue {
     entries: BTreeMap<(usize, Uuid), Entry>,
+    read_slots: BTreeMap<usize, ReadSlot>,
     grace: Option<Grace>,
+}
+
+struct ReadSlot {
+    observation: Uuid,
+    epoch: u64,
 }
 
 #[derive(Default)]
@@ -80,7 +86,22 @@ impl PendingRequests {
         PendingObservation {
             queue: self.queue.clone(),
             key,
+            read_slot: None,
         }
+    }
+
+    pub(in crate::replay) fn read_slot_reserved_for_peer(
+        &self,
+        slot: usize,
+        own: Option<Uuid>,
+        epoch: u64,
+    ) -> bool {
+        self.queue
+            .lock()
+            .expect("pending requests")
+            .read_slots
+            .get(&slot)
+            .is_some_and(|holder| holder.epoch == epoch && Some(holder.observation) != own)
     }
 
     pub(in crate::replay) fn first_for(
@@ -153,6 +174,41 @@ impl PendingRequests {
 pub(in crate::replay) struct PendingObservation {
     queue: Arc<Mutex<Queue>>,
     key: (usize, Uuid),
+    read_slot: Option<(usize, Weak<SequenceRuntime>)>,
+}
+
+impl PendingObservation {
+    pub(in crate::replay) fn reserved_read_slot(&self) -> Option<usize> {
+        self.read_slot.as_ref().map(|(slot, _)| *slot)
+    }
+
+    pub(in crate::replay) fn reserve_read_slot(
+        &mut self,
+        slot: usize,
+        epoch: u64,
+        runtime: &Arc<SequenceRuntime>,
+    ) -> bool {
+        if self.read_slot.is_some() {
+            return false;
+        }
+        let mut queue = self.queue.lock().expect("pending requests");
+        if queue
+            .read_slots
+            .get(&slot)
+            .is_some_and(|holder| holder.epoch == epoch)
+        {
+            return false;
+        }
+        queue.read_slots.insert(
+            slot,
+            ReadSlot {
+                observation: self.key.1,
+                epoch,
+            },
+        );
+        self.read_slot = Some((slot, Arc::downgrade(runtime)));
+        true
+    }
 }
 
 impl std::fmt::Debug for PendingObservation {
@@ -167,6 +223,16 @@ impl Drop for PendingObservation {
     fn drop(&mut self) {
         let mut queue = self.queue.lock().expect("pending requests");
         queue.entries.remove(&self.key);
+        let mut wake = None;
+        if let Some((slot, runtime)) = self.read_slot.take()
+            && queue
+                .read_slots
+                .get(&slot)
+                .is_some_and(|holder| holder.observation == self.key.1)
+        {
+            queue.read_slots.remove(&slot);
+            wake = runtime.upgrade();
+        }
         if let Some(grace) = &queue.grace {
             if let Some(runtime) = grace.runtime.upgrade()
                 && runtime
@@ -174,11 +240,14 @@ impl Drop for PendingObservation {
                     .is_some_and(|e| e.sequence == grace.head as u64)
             {
                 // A parked winner may be cancelled without advancing the Source.
-                drop(queue);
-                runtime.wake_requests();
+                wake = Some(runtime);
             } else {
                 queue.grace = None;
             }
+        }
+        drop(queue);
+        if let Some(runtime) = wake {
+            runtime.wake_requests();
         }
     }
 }

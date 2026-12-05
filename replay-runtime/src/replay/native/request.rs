@@ -55,14 +55,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         if let Some(session) = &state.session_events
             && let (Some(index), Some(id)) = (observation.event_index, observation.observation_id)
         {
-            observation.pending = Some(session.pending_requests.track(
+            let mut pending = session.pending_requests.track(
                 index,
                 id,
                 self.protocol,
                 &self.endpoint,
                 observation.observation_retained,
                 arbitration::candidate(self, observation, state.admission_epoch),
-            ));
+            );
+            arbitration::reserve_pending_read(state, self, observation, &mut pending);
+            observation.pending = Some(pending);
         }
         if let Some(position) = &self.fifo {
             position.observed();
@@ -227,17 +229,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             blocker: None,
             kind: RejectionKind::NoMatch,
         };
-        let (mut selected, early) = match selected {
-            Selection::Matched(selected) => {
-                if ranked && selected.new_mappings > 0 {
-                    arbitration::admit(state, self, observation, &selected, None)?;
-                }
-                (*selected, None)
-            }
-            Selection::PreferLater { current, later } => {
-                arbitration::admit(state, self, observation, &current, Some(later))?;
-                (*current, None)
-            }
+        let (mut selected, early, later) = match selected {
+            Selection::Matched(selected) => (*selected, None, None),
+            Selection::PreferLater { current, later } => (*current, None, Some(later)),
             Selection::LaneBlocked { blocker, .. } => {
                 return Err(Rejected {
                     reason: "recorded native connection predecessor has not reached its required barrier"
@@ -311,7 +305,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 let Some((selected, claim)) = found else {
                     return Err(missing());
                 };
-                (selected, Some(claim))
+                (selected, Some(claim), None)
             }
             Selection::SessionUnverified => {
                 return Err(Rejected {
@@ -323,6 +317,10 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             }
         };
         let index = selected.index;
+        arbitration::check_pending_read_slot(state, observation, index)?;
+        if ranked && early.is_none() && (selected.new_mappings > 0 || later.is_some()) {
+            arbitration::admit(state, self, observation, &selected, later)?;
+        }
         let recorded_sequence = native.recorded_sequence(index);
         selected
             .comparison
