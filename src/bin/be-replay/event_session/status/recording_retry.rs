@@ -41,7 +41,10 @@ pub(super) fn action(
             "primary_dispatch_plan_changed",
             "Verify the current failure with the changed primary dispatch plan.",
         )
-    } else if round.workflow.reported_gap_on_attempt(failed, seq)
+    } else if (round.workflow.reported_gap_on_attempt(failed, seq)
+        || round
+            .workflow
+            .engine_retry_covers_prefix_regression(failed, seq))
         && round.engine_retry_available(repo, failed)?
     {
         (

@@ -276,6 +276,17 @@ impl Workflow {
         })
     }
 
+    pub fn engine_retry_covers_prefix_regression(
+        &self,
+        attempt: &E2eEventSessionResult,
+        seq: u64,
+    ) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| seq < window.from_seq)
+            && self.verified_prefix_retry_covers_batch(attempt, Some(seq))
+    }
+
     fn retry_covers_batch(
         &self,
         frontier: Option<u64>,

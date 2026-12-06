@@ -194,6 +194,42 @@ fn an_observed_http_engine_gap_can_retry_before_the_window_is_confirmed() -> Res
 }
 
 #[test]
+fn upgraded_engine_can_retry_a_prefix_regression_without_a_gap_receipt() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some("older-engine".into());
+    failed.events.last_sequence = Some(9);
+    failed.events.failure = Some(json!({
+        "expected":{"sequence":10,"kind":"request","dependency_sequence":10},
+        "reason":"next recorded dependency request timed out"
+    }));
+    write_trace(&policy_inference_path(&failed.report), &["/id"]);
+    round.workflow = serde_json::from_value(json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":15,"through_seq":20,"coverage":{
+            "required":[15,16],"unconfirmed":[15,16]
+        }},
+        "owners":{"10":{"group":"startup","scope":"startup","seq":10}}
+    }))?;
+
+    let next = |round: &Round| action(&repo, round, E2eEventSessionState::Failed, &failed);
+    let before = serde_json::to_value(&round.workflow)?;
+    let retry = next(&round);
+    assert!(retry.task.is_none());
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+    assert_eq!(retry.output["details"]["seq"], 10);
+    assert_eq!(serde_json::to_value(&round.workflow)?, before);
+
+    let mut tried = failed.clone();
+    tried.attempt_id = Uuid::new_v4().simple().to_string();
+    tried.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    assert!(round.note_engine_attempt(&tried));
+    assert_ne!(next(&round).output["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
 fn a_verified_diagnostic_prefix_can_retry_before_later_confirmations() -> Result<()> {
     let target = tempfile::tempdir()?;
     let (repo, mut round, failed) = fixture(target.path(), false);
