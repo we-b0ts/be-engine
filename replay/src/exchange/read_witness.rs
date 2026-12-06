@@ -7,7 +7,7 @@ use traffic_model::recording::CapturePhase;
 use traffic_protocol::{
     ProtocolId,
     connection::{Endpoint, RecordedInput},
-    message::{MessageEncoder, ProjectedMessage, ProtocolMessage},
+    message::{MessageEncoder, ProtocolMessage},
 };
 use uuid::Uuid;
 
@@ -30,7 +30,6 @@ pub(super) struct ReadWitnesses {
 struct LastRequest {
     index: usize,
     phase: CapturePhase,
-    started_micros: i64,
     request: Option<Arc<dyn ProtocolMessage>>,
     response: Option<Arc<dyn MessageEncoder>>,
 }
@@ -68,7 +67,6 @@ impl ReadWitnesses {
             LastRequest {
                 index: exchange.index,
                 phase: capture.phase,
-                started_micros: capture.started_at.timestamp_micros(),
                 request,
                 response,
             }
@@ -161,59 +159,9 @@ impl ReadWitnesses {
         Ok(read_result(previous)?
             .is_some_and(|previous| previous.replay_equivalent_read_result(result.as_ref())))
     }
-
-    /// A completed request can establish equivalence for another Source slot.
-    /// It cannot provide that slot's admission or delivery receipt.
-    pub(super) fn stalled_equivalent<R: RuleRuntime>(
-        &self,
-        candidate: &PreparedExchange<R>,
-        projection: &ProjectedMessage,
-        result: &dyn MessageEncoder,
-    ) -> Result<Option<bool>> {
-        let (Some(lane), Some(capture)) = (&candidate.native.lane, &candidate.source.capture)
-        else {
-            return Ok(None);
-        };
-        let Some(lanes) = self
-            .groups
-            .get(&(capture.process_epoch, candidate.protocol))
-            .and_then(|endpoints| endpoints.get(&candidate.native.endpoint))
-        else {
-            return Ok(None);
-        };
-        let mut equivalent = None;
-        for (prior_lane, prior) in lanes {
-            if prior_lane == lane
-                || prior.index >= candidate.index
-                || prior.phase != capture.phase
-                || !super::stalled_read::nearby_reads(
-                    prior.started_micros,
-                    capture.started_at.timestamp_micros(),
-                )
-            {
-                continue;
-            }
-            if let Some(request) = &prior.request
-                && request.project()?.exactly_matches(projection)
-            {
-                let Some(response) = &prior.response else {
-                    return Ok(Some(false));
-                };
-                if !read_result(response)?.is_some_and(|prior| {
-                    result.replay_equivalent_stalled_read_result(prior.as_ref())
-                }) {
-                    return Ok(Some(false));
-                }
-                equivalent = Some(true);
-            }
-        }
-        Ok(equivalent)
-    }
 }
 
-pub(super) fn read_result(
-    response: &Arc<dyn MessageEncoder>,
-) -> Result<Option<Arc<dyn MessageEncoder>>> {
+fn read_result(response: &Arc<dyn MessageEncoder>) -> Result<Option<Arc<dyn MessageEncoder>>> {
     if let Some(stored) = response.stored() {
         stored.load_read_witness(RESULT_BYTES)
     } else {

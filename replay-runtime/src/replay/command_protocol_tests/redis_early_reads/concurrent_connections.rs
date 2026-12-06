@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn identical_ready_reads_with_distinct_results_wait_for_the_source_head() -> Result<()> {
+async fn stalled_duplicate_reads_each_get_their_own_recorded_reply() -> Result<()> {
     use EventKind::{Request, ResponseEnd, ResponseEndStarted};
     let fixture = Fixture::new().await?;
     let head_reply = b"*2\r\n$-1\r\n$-1\r\n";
@@ -33,17 +33,12 @@ async fn identical_ready_reads_with_distinct_results_wait_for_the_source_head() 
     client
         .write_all(&traffic_protocol_redis::encode_array(&[b"GET", b"grant"]))
         .await?;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), client.peek(&mut [0]))
-            .await
-            .is_err()
-    );
+    receive(&mut client, FIRST).await?;
     assert_eq!(fixture.timeline.expected().unwrap().sequence, 1);
     head.write_all(&traffic_protocol_redis::encode_array(&[
         b"MGET", b"x", b"y",
     ]))
     .await?;
-    receive(&mut client, FIRST).await?;
     request(&mut client, &["GET", "grant"], SECOND).await;
     receive(&mut head, head_reply).await?;
     drop((head, client));
@@ -87,23 +82,83 @@ async fn concurrent_redis_connections_preserve_the_reply_to_an_identical_read() 
         second
             .write_all(&traffic_protocol_redis::encode_array(&[b"GET", b"grant"]))
             .await?;
-        if repeated_reply == FIRST {
-            receive(&mut second, repeated_reply).await?;
+        receive(&mut second, repeated_reply).await?;
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+        request(&mut first, &["MGET", "x", "y"], b"*2\r\n$-1\r\n$-1\r\n").await;
+        drop((first, second));
+        first_task.await??;
+        second_task.await??;
+        assert!(fixture.timeline.complete());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_redis_read_can_use_the_completed_read_on_its_source_connection() -> Result<()> {
+    const KEY: &str = "device:online:17:app-record-42";
+    let cases = [
+        (
+            ["PUBLISH", "socketio", "rpc"],
+            b":0\r\n".as_slice(),
+            "integer",
+            FIRST,
+            KEY,
+        ),
+        (
+            ["PUBLISH", "socketio", "rpc"],
+            b":0\r\n".as_slice(),
+            "integer",
+            SECOND,
+            "another-key",
+        ),
+        (
+            ["SET", KEY, "b"],
+            b"+OK\r\n".as_slice(),
+            "simple_string",
+            SECOND,
+            KEY,
+        ),
+    ];
+    for (head, head_reply, head_kind, second_reply, second_key) in cases {
+        let fixture = Fixture::new().await?;
+        let lane = Uuid::new_v4();
+        let mut second = exchange(lane, "GET", &[second_key], second_reply, "bulk_string");
+        second.0["sequence"] = json!(2);
+        second.1 = ProtocolRef::connection("redis", lane, 2);
+        fixture
+            .install(vec![
+                exchange(lane, "GET", &[KEY], FIRST, "bulk_string"),
+                exchange(Uuid::new_v4(), head[0], &head[1..], head_reply, head_kind),
+                second,
+            ])
+            .await?;
+
+        let (mut first, first_task) = fixture.connect().await?;
+        let (mut pending, pending_task) = fixture.connect().await?;
+        request(&mut first, &["GET", KEY], FIRST).await;
+        pending
+            .write_all(&traffic_protocol_redis::encode_array(&[
+                b"GET",
+                second_key.as_bytes(),
+            ]))
+            .await?;
+        if second_key == KEY {
+            receive(&mut pending, second_reply).await?;
         } else {
             assert!(
-                tokio::time::timeout(Duration::from_millis(30), second.peek(&mut [0]))
+                tokio::time::timeout(Duration::from_millis(30), pending.peek(&mut [0]))
                     .await
                     .is_err()
             );
         }
         assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
-        request(&mut first, &["MGET", "x", "y"], b"*2\r\n$-1\r\n$-1\r\n").await;
-        if repeated_reply != FIRST {
-            receive(&mut second, repeated_reply).await?;
+        request(&mut first, &head, head_reply).await;
+        if second_key != KEY {
+            receive(&mut pending, second_reply).await?;
         }
-        drop((first, second));
+        drop((first, pending));
         first_task.await??;
-        second_task.await??;
+        pending_task.await??;
         assert!(fixture.timeline.complete());
     }
     Ok(())

@@ -225,7 +225,9 @@ impl SequenceRuntime {
         let previous = state.scheduler.previous();
         let was_empty = state.scheduler.expected().is_none();
         let result = state.scheduler.push_stream(batch, finished);
-        if previous != state.scheduler.previous() {
+        if previous != state.scheduler.previous()
+            || state.progressed_at.is_none() && state.scheduler.expected().is_some()
+        {
             state.record_progress();
         }
         let mut notifications = state.notifications(true);

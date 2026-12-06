@@ -83,8 +83,6 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             && error.kind == RejectionKind::NoMatch
             && self.session.is_none()
             && self.lane.is_none()
-            && (self.message.replay_read_keys().is_some()
-                || self.message.replay_is_concurrent_read())
     }
 
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {

@@ -220,12 +220,6 @@ pub trait MessageEncoder: ProtocolMessage {
         false
     }
 
-    /// Equivalent replies for identical, overlapping reads on separate connections.
-    /// Providers may also prove an equal connection-local transition on each wire.
-    fn replay_equivalent_stalled_read_result(&self, other: &dyn MessageEncoder) -> bool {
-        self.replay_equivalent_read_result(other)
-    }
-
     fn stored(&self) -> Option<&dyn StoredMessage> {
         None
     }

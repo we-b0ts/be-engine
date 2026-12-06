@@ -165,11 +165,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             .is_none()
     }
 
-    pub(super) fn concurrent_read_can_cross(
-        &self,
-        candidate: &PreparedExchange<R>,
-        dependency: u64,
-    ) -> bool {
+    fn concurrent_read_can_cross(&self, candidate: &PreparedExchange<R>, dependency: u64) -> bool {
         let Some(other) = usize::try_from(dependency)
             .ok()
             .and_then(|index| self.exchanges.get(index))

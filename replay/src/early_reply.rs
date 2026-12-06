@@ -22,7 +22,7 @@ impl ReplyOrder {
     }
 }
 
-/// A proof about one immutable buffered span, checked before a wire reservation.
+/// The Source events assigned to one early wire reply.
 pub(crate) struct EarlyReply {
     pub(crate) head: SourceEvent,
     pub(crate) start: SourceEvent,
@@ -235,7 +235,10 @@ impl SequenceScheduler {
                 return None;
             }
             crossed_request |= event.kind == EventKind::Request;
-            if order != ReplyOrder::Fifo {
+            if matches!(
+                order,
+                ReplyOrder::IndependentRead | ReplyOrder::ConcurrentRead
+            ) {
                 crossed.insert(event.dependency_sequence);
             }
         }

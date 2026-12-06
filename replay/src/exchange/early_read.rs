@@ -117,14 +117,10 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         let exchange = &self.exchanges[selected.index];
         if context.session.is_some()
             || context.lane.is_some()
-            || !exchange.source.source.is_run_owned()
-            || exchange.native.lane.is_none()
             || selected.new_mappings != 0
             || R::inferred_identity_count(&selected.comparison) != 0
-            || !matches!(
-                exchange.session_step,
-                None | Some(ReplaySessionStep::ImplicitStart)
-            )
+            || !super::stalled_read::eligible(exchange)
+            || !accepts_session(exchange.session_step.as_ref(), context.request_session)
         {
             return Ok(AdmittedRead::default());
         }
@@ -137,28 +133,22 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if R::has_deferred_findings(prepared, &selected.comparison) {
             return Ok(AdmittedRead::default());
         }
-        if request.replay_read_keys().is_some() {
-            let exact = exchange.session_step.is_none()
-                && context.request_session.is_none()
-                && context.request.replay_read_keys().is_some()
-                && source.exactly_matches(&context.request.project()?);
-            return Ok(AdmittedRead {
-                early: exact,
-                after_stall: exact,
-            });
-        }
-        if !accepts_session(exchange.session_step.as_ref(), context.request_session)
-            || !exchange.is_concurrent_read()
-            || !context.request.replay_is_concurrent_read()
-        {
-            return Ok(AdmittedRead::default());
-        }
         let forms = RequestForms::new(context.request, context.request_session)?;
         let exact = forms
             .matching(prepared, exchange)?
             .is_some_and(|form| source.exactly_matches(&form.projection));
+        let early = exact
+            && exchange.native.lane.is_some()
+            && exchange.session_step.is_none()
+            && if request.replay_read_keys().is_some() {
+                context.request_session.is_none()
+                    && context.request.replay_read_keys().is_some()
+                    && source.exactly_matches(&forms.primary.projection)
+            } else {
+                exchange.is_concurrent_read() && context.request.replay_is_concurrent_read()
+            };
         Ok(AdmittedRead {
-            early: exact && exchange.session_step.is_none(),
+            early,
             after_stall: exact,
         })
     }

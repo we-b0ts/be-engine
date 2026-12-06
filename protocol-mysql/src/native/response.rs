@@ -267,11 +267,6 @@ impl MessageEncoder for ResponseMessage {
         self.replay_is_concurrent_read_result() && self.same_read_result(other)
     }
 
-    fn replay_equivalent_stalled_read_result(&self, other: &dyn MessageEncoder) -> bool {
-        (self.replay_is_concurrent_read_result() || self.opens_read_transaction())
-            && self.same_read_result(other)
-    }
-
     fn encode(&self, values: &BTreeMap<String, Bytes>) -> Result<Bytes> {
         let projection = self.project()?;
         ensure!(

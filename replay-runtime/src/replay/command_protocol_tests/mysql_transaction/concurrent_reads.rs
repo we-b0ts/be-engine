@@ -78,9 +78,8 @@ async fn receive_result_in_mode(socket: &mut TcpStream, expected_column: &str, s
 
 #[tokio::test]
 async fn stalled_mysql_read_can_open_its_transaction_before_the_duplicate_arrives() -> Result<()> {
-    for equivalent in [true, false] {
+    for second_column in ["id", "other_id"] {
         let fixture = StreamingFixture::new().await?;
-        let second_column = if equivalent { "id" } else { "other_id" };
         let mut first = read(Uuid::new_v4(), 1, SHARED, "id");
         let mut second = read(Uuid::new_v4(), 1, SHARED, second_column);
         for record in [&mut first.0, &mut second.0] {
@@ -114,24 +113,13 @@ async fn stalled_mysql_read_can_open_its_transaction_before_the_duplicate_arrive
         if let Some(wait) = fixture.timeline.wait_for_frontier(6) {
             tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
         }
-        if equivalent {
-            tokio::time::timeout(
-                Duration::from_secs(1),
-                receive_result_in_mode(&mut first, "id", 1),
-            )
-            .await?;
-        } else {
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), packet(&mut first))
-                    .await
-                    .is_err()
-            );
-        }
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            receive_result_in_mode(&mut first, "id", 1),
+        )
+        .await?;
         assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
         send_query(&mut second, SHARED).await;
-        if !equivalent {
-            receive_result_in_mode(&mut first, "id", 1).await;
-        }
         receive_result_in_mode(&mut second, second_column, 1).await;
         if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
             tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
@@ -149,12 +137,11 @@ async fn stalled_mysql_read_can_open_its_transaction_before_the_duplicate_arrive
 }
 
 #[tokio::test]
-async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lanes() -> Result<()> {
+async fn stalled_workspace_read_unblocks_duplicate_mysql_reads_on_other_lanes() -> Result<()> {
     const JSON_LOOKUP: &str = "SELECT id FROM loop_items WHERE CAST(CASE JSON_EXTRACT(metadata, '$.item') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.item')) END AS SIGNED INTEGER) = 18";
-    for equivalent in [true, false] {
+    for column in ["id", "different_id"] {
         let fixture = StreamingFixture::new().await?;
         let first_lane = Uuid::new_v4();
-        let column = if equivalent { "id" } else { "different_id" };
         let http_id = Uuid::new_v4();
         let http = (
             json!({
@@ -206,27 +193,12 @@ async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lane
         let http = fixture.timeline.admit(6)?;
         send_query(&mut second, SHARED).await;
         send_query(&mut third, SHARED).await;
-        if equivalent {
-            // B only comes after the queries on the other wires get replies.
-            tokio::time::timeout(Duration::from_secs(1), async {
-                receive_result(&mut second, "id").await;
-                receive_result(&mut third, "id").await;
-            })
-            .await?;
-        } else {
-            assert!(
-                tokio::time::timeout(Duration::from_millis(25), async {
-                    let mut second_byte = [0];
-                    let mut third_byte = [0];
-                    tokio::select! {
-                        result = second.peek(&mut second_byte) => result,
-                        result = third.peek(&mut third_byte) => result,
-                    }
-                })
-                .await
-                .is_err()
-            );
-        }
+        // B only comes after the queries on the other wires get replies.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            receive_result(&mut second, column).await;
+            receive_result(&mut third, column).await;
+        })
+        .await?;
         assert_eq!(fixture.timeline.expected().unwrap().sequence, 9);
         assert!(!http.complete());
         send_query(&mut first, B).await;
@@ -236,10 +208,6 @@ async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lane
         http.wait_delivery(tokio::time::Instant::now() + Duration::from_secs(1))
             .await?;
         http.publish()?;
-        if !equivalent {
-            receive_result(&mut second, column).await;
-            receive_result(&mut third, column).await;
-        }
         finish(&fixture, 5).await?;
         drop((first, second, third));
         first_task.await??;
@@ -467,7 +435,7 @@ async fn equivalent_admitted_mysql_read_can_reply_across_a_redis_unlock() -> Res
 }
 
 #[tokio::test]
-async fn admitted_different_mysql_grant_replies_only_after_the_source_head() -> Result<()> {
+async fn admitted_duplicate_mysql_reads_keep_their_own_recorded_replies() -> Result<()> {
     let fixture = admitted_reads("different_id").await?;
     let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
     let (mut right, right_task) = connect_mysql(&fixture.runtime).await;
@@ -481,14 +449,14 @@ async fn admitted_different_mysql_grant_replies_only_after_the_source_head() -> 
         tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
     }
     assert_eq!(fixture.timeline.expected().unwrap().sequence, 11);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(25), right.peek(&mut [0]))
-            .await
-            .is_err()
-    );
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        receive_result(&mut right, "different_id"),
+    )
+    .await?;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 11);
 
     send_query(&mut left, B).await;
-    receive_result(&mut right, "different_id").await;
     send_query(&mut right, C).await;
     receive_result(&mut left, "name").await;
     receive_result(&mut right, "version").await;
@@ -610,22 +578,21 @@ async fn reversed_waiters_get_their_mysql_result_before_the_blocked_successor_ar
 }
 
 #[tokio::test]
-async fn different_mysql_results_for_the_same_prefix_require_the_source_order() -> Result<()> {
+async fn stalled_duplicate_mysql_read_returns_its_own_result() -> Result<()> {
     let fixture = source("other_id").await?;
     let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
     let (mut right, right_task) = connect_mysql(&fixture.runtime).await;
     send_query(&mut left, SHARED).await;
     receive_result(&mut left, "id").await;
     send_query(&mut right, SHARED).await;
-    wait_parked(&fixture).await?;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(25), right.peek(&mut [0]))
-            .await
-            .is_err()
-    );
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        receive_result(&mut right, "other_id"),
+    )
+    .await?;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
     send_query(&mut left, B).await;
     receive_result(&mut left, "name").await;
-    receive_result(&mut right, "other_id").await;
     send_query(&mut right, C).await;
     receive_result(&mut right, "version").await;
     finish(&fixture, 4).await?;

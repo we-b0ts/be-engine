@@ -47,6 +47,7 @@ mod stalled_read;
 use crate::early_reply::EarlyReply;
 pub use early_read::AdmittedRead;
 use read_witness::ReadWitnesses;
+use stalled_read::CompletedRequests;
 
 #[derive(Debug, Clone)]
 pub struct SourceContext {
@@ -133,6 +134,7 @@ pub struct ExchangeInventory<R: RuleRuntime = ExactRules> {
     candidates: CandidateIndex<CandidateKey>,
     lanes: LaneIndex,
     read_witnesses: ReadWitnesses,
+    completed_requests: CompletedRequests,
     lane_ids: HashMap<LaneIdentity, Uuid>,
     cases: CaseMembership,
     references: BTreeMap<String, BTreeMap<ProtocolRef, Option<usize>>>,
@@ -158,6 +160,7 @@ impl<R: RuleRuntime> Default for ExchangeInventory<R> {
             candidates: Default::default(),
             lanes: Default::default(),
             read_witnesses: Default::default(),
+            completed_requests: Default::default(),
             lane_ids: Default::default(),
             cases: Default::default(),
             references: Default::default(),
@@ -802,7 +805,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 blocked_seq,
                 reply_to_seq = claim.index,
                 protocol = exchange.protocol.as_str(),
-                "matched a pending read for early reply while waiting for a request"
+                "matched a pending duplicate request for early reply while the Source was stalled"
             );
         }
         Ok(ticket)
@@ -828,7 +831,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             .lifecycle
             .finish(ticket, &mut self.exchanges[index].status, commit);
         if matches!(result, Finish::Committed(_)) && self.exchanges.is_streaming() {
-            self.read_witnesses.remember(&self.exchanges[index]);
+            let exchange = &self.exchanges[index];
+            self.read_witnesses.remember(exchange);
+            self.completed_requests.remember(exchange);
         }
         result
     }

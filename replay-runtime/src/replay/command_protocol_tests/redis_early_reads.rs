@@ -1,4 +1,5 @@
 mod concurrent_connections;
+mod http_duplicate;
 mod publish_echo;
 
 use super::*;
@@ -109,6 +110,22 @@ impl Fixture {
         resultset_step: Option<ReplaySessionStep>,
         arrange: impl FnOnce(Vec<StreamEvent>) -> Vec<StreamEvent>,
     ) -> Result<()> {
+        self.install_responses(
+            records,
+            resultset_step,
+            |record| record["response"]["status"] == "resultset",
+            arrange,
+        )
+        .await
+    }
+
+    async fn install_responses(
+        &self,
+        records: Vec<(Value, ProtocolRef, EventKind)>,
+        resultset_step: Option<ReplaySessionStep>,
+        has_headers: impl Fn(&Value) -> bool,
+        arrange: impl FnOnce(Vec<StreamEvent>) -> Vec<StreamEvent>,
+    ) -> Result<()> {
         let mut state = self.runtime.state.lock().await;
         state.active_case_id = None;
         state.stream_timing = Some(ReplayStreamTiming::Fast);
@@ -147,7 +164,7 @@ impl Fixture {
                 effect_index: 0,
                 semantic_required: true,
             })?;
-            let streamed = record["response"]["status"] == "resultset";
+            let streamed = has_headers(&record);
             state.native.register_scoped(
                 &record,
                 ReplaySource::Startup,
@@ -204,15 +221,22 @@ impl Fixture {
         &self,
         host: &str,
     ) -> Result<(TcpStream, tokio::task::JoinHandle<Result<()>>)> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let client = TcpStream::connect(listener.local_addr()?).await?;
-        let (server, _) = listener.accept().await?;
         let target = ReplayTarget {
             host: host.into(),
             port: 6379,
             fake_ip: "198.18.0.1".parse()?,
             protocol: ReplayProtocol::new(traffic_protocol::ProtocolId::new("redis")),
         };
+        self.connect_target(target).await
+    }
+
+    async fn connect_target(
+        &self,
+        target: ReplayTarget,
+    ) -> Result<(TcpStream, tokio::task::JoinHandle<Result<()>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = TcpStream::connect(listener.local_addr()?).await?;
+        let (server, _) = listener.accept().await?;
         let serving = tokio::spawn(serve_native(server, target, self.runtime.state.clone()));
         Ok((client, serving))
     }
@@ -406,7 +430,7 @@ async fn a_fifo_prefix_replies_on_its_own_socket_before_the_next_dependent_get()
                     b"+OK\r\n",
                     "simple_string",
                 ),
-                exchange(Uuid::new_v4(), "INCR", &["counter"], b":2\r\n", "integer"),
+                exchange(Uuid::new_v4(), "INCR", &["other"], b":2\r\n", "integer"),
             ],
             |s| {
                 vec![
@@ -432,7 +456,9 @@ async fn a_fifo_prefix_replies_on_its_own_socket_before_the_next_dependent_get()
     let (mut other, other_task) = fixture.connect().await?;
     let (mut pooled, pooled_task) = fixture.connect().await?;
     let incr = traffic_protocol_redis::encode_array(&[b"INCR", b"counter"]);
-    other.write_all(&incr).await?;
+    other
+        .write_all(&traffic_protocol_redis::encode_array(&[b"INCR", b"other"]))
+        .await?;
     let set = traffic_protocol_redis::encode_array(&[b"SET", b"lease", b"target-token"]);
     pooled.write_all(&[incr, set].concat()).await?;
     assert!(
@@ -516,7 +542,7 @@ async fn the_fifo_anchor_can_be_a_write_with_a_later_recorded_reply() -> Result<
 }
 
 #[tokio::test]
-async fn identical_requests_on_two_connections_wait_for_separate_source_slots() -> Result<()> {
+async fn stalled_identical_requests_on_two_connections_use_separate_source_slots() -> Result<()> {
     let fixture = Fixture::new().await?;
     fixture
         .install(vec![
@@ -535,19 +561,6 @@ async fn identical_requests_on_two_connections_wait_for_separate_source_slots() 
     let (mut right, right_task) = fixture.connect().await?;
     let increment = traffic_protocol_redis::encode_array(&[b"INCR", b"counter"]);
     tokio::try_join!(left.write_all(&increment), right.write_all(&increment))?;
-    let peek_either = async {
-        let (mut a, mut b) = ([0], [0]);
-        tokio::select! { result = left.peek(&mut a) => result, result = right.peek(&mut b) => result }
-    };
-    assert!(
-        tokio::time::timeout(Duration::from_millis(30), peek_either)
-            .await
-            .is_err()
-    );
-    assert_eq!(fixture.timeline.progress().matched, 0);
-
-    let (mut writer, writer_task) = fixture.connect().await?;
-    request(&mut writer, &["SET", "counter", "0"], b"+OK\r\n").await;
     let (mut a, mut b) = ([0; 4], [0; 4]);
     tokio::time::timeout(Duration::from_secs(1), async {
         tokio::try_join!(left.read_exact(&mut a), right.read_exact(&mut b))
@@ -556,6 +569,10 @@ async fn identical_requests_on_two_connections_wait_for_separate_source_slots() 
     let mut replies = [a, b];
     replies.sort();
     assert_eq!(replies, [*b":1\r\n", *b":2\r\n"]);
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 1);
+
+    let (mut writer, writer_task) = fixture.connect().await?;
+    request(&mut writer, &["SET", "counter", "0"], b"+OK\r\n").await;
     drop((left, right, writer));
     left_task.await??;
     right_task.await??;
