@@ -155,10 +155,23 @@ async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lane
         let fixture = StreamingFixture::new().await?;
         let first_lane = Uuid::new_v4();
         let column = if equivalent { "id" } else { "different_id" };
+        let http_id = Uuid::new_v4();
+        let http = (
+            json!({
+                "id":http_id, "event_type":"http_exchange", "scheme":"http",
+                "authority":"api.test:80", "method":"POST", "uri":"/messages",
+                "request_headers":{}, "request_body":capture_json(b""),
+                "response_status":200, "response_headers":{},
+                "response_body":capture_json(b"accepted"),
+            }),
+            ProtocolRef::exchange("http", http_id),
+            EventKind::Request,
+        );
         fixture
             .install_session_schedule(
                 vec![
                     read(first_lane, 1, SHARED, "id"),
+                    http,
                     read(first_lane, 2, B, "name"),
                     read(Uuid::new_v4(), 1, JSON_LOOKUP, "item_id"),
                     read(Uuid::new_v4(), 1, SHARED, column),
@@ -166,13 +179,20 @@ async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lane
                 ],
                 None,
                 |mut events| {
-                    // The later duplicates arrive after B's entire Source
-                    // response and outside the former 10 ms stall window.
-                    for event in &mut events {
-                        if event.source.sequence >= 16 {
-                            event.source.offset_micros += 13_000;
-                        }
+                    // HTTP is admitted before B. Its output is interleaved
+                    // between B and the first duplicate's reply.
+                    let order = [
+                        1, 2, 3, 4, 5, 6, 20, 21, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 22,
+                        23, 25, 26, 24, 27, 28, 29, 30,
+                    ];
+                    for (event, sequence) in events.iter_mut().zip(order) {
+                        event.source.sequence = sequence;
+                        event.source.offset_micros =
+                            sequence + if sequence >= 19 { 13_000 } else { 0 };
+                        event.receipt_start =
+                            event.receipt_start.map(|start| order[start as usize - 1]);
                     }
+                    events.sort_by_key(|event| event.source.sequence);
                     events
                 },
             )
@@ -183,6 +203,7 @@ async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lane
 
         send_query(&mut first, SHARED).await;
         receive_result(&mut first, "id").await;
+        let http = fixture.timeline.admit(6)?;
         send_query(&mut second, SHARED).await;
         send_query(&mut third, SHARED).await;
         if equivalent {
@@ -206,11 +227,15 @@ async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lane
                 .is_err()
             );
         }
-        assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 9);
+        assert!(!http.complete());
         send_query(&mut first, B).await;
         receive_result(&mut first, "name").await;
         send_query(&mut first, JSON_LOOKUP).await;
         receive_result(&mut first, "item_id").await;
+        http.wait_delivery(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await?;
+        http.publish()?;
         if !equivalent {
             receive_result(&mut second, column).await;
             receive_result(&mut third, column).await;

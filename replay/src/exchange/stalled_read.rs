@@ -187,12 +187,22 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 equivalent.insert(u64::try_from(index)?);
             }
         }
-        Ok(siblings.next().is_none()
-            && (prior == Some(true) || !equivalent.is_empty())
-            && reply.crossed.iter().all(|&dependency| {
-                equivalent.contains(&dependency)
-                    || self.concurrent_read_can_cross(candidate, dependency)
-            }))
+        if siblings.next().is_some() || (prior != Some(true) && equivalent.is_empty()) {
+            return Ok(false);
+        }
+        if let Some(&dependency) = reply.crossed.iter().find(|&&dependency| {
+            !equivalent.contains(&dependency)
+                && !self.concurrent_read_can_cross(candidate, dependency)
+        }) {
+            tracing::debug!(
+                head = reply.head.sequence,
+                candidate = candidate.index,
+                barrier = dependency,
+                "stalled read reached a dependency barrier"
+            );
+            return Ok(false);
+        }
+        Ok(true)
     }
 }
 

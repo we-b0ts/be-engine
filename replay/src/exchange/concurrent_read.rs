@@ -194,17 +194,18 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                         .native
                         .request()
                         .is_some_and(ProtocolMessage::replay_has_isolated_storage);
-                other.native.lane.is_some()
+                let independent_read = other.is_concurrent_read()
+                    && other.native.lane.is_some()
                     && (other.protocol != candidate.protocol
                         || other.native.endpoint != candidate.native.endpoint
-                        || other.native.lane != candidate.native.lane)
+                        || other.native.lane != candidate.native.lane);
+                (isolated_storage || independent_read)
                     && self.sessions.accepts(
                         other.protocol,
                         &other.native.endpoint,
                         other.native.lane.as_deref(),
                         None,
                     )
-                    && (other.is_concurrent_read() || isolated_storage)
             }
         }
     }
