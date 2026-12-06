@@ -3,7 +3,7 @@
 //! requires direct tables and side-effect-free scalar expressions.
 use crate::sql::{self, Token};
 use sqlparser::{
-    ast::{Expr, Query, SetExpr, Statement, TableFactor, visit_expressions},
+    ast::{Expr, ObjectName, Query, SetExpr, Statement, TableFactor, visit_expressions},
     dialect::MySqlDialect,
     parser::Parser,
 };
@@ -49,6 +49,8 @@ fn plain_table_read(query: &Query) -> bool {
             | Expr::Nested(_)
             | Expr::BinaryOp { .. }
             | Expr::UnaryOp { .. }
+            | Expr::Cast { .. }
+            | Expr::Case { .. }
             | Expr::Tuple(_)
             | Expr::IsNull(_)
             | Expr::IsNotNull(_)
@@ -59,9 +61,24 @@ fn plain_table_read(query: &Query) -> bool {
             | Expr::InList { .. }
             | Expr::Between { .. }
             | Expr::Like { .. } => ControlFlow::Continue(()),
+            Expr::Function(function) if pure_json_function(&function.name) => {
+                ControlFlow::Continue(())
+            }
             _ => ControlFlow::Break(()),
         })
         .is_continue()
+}
+
+fn pure_json_function(name: &ObjectName) -> bool {
+    let [part] = name.0.as_slice() else {
+        return false;
+    };
+    part.as_ident().is_some_and(|name| {
+        name.quote_style.is_none()
+            && ["JSON_EXTRACT", "JSON_UNQUOTE"]
+                .iter()
+                .any(|builtin| name.value.eq_ignore_ascii_case(builtin))
+    })
 }
 
 fn classify_with(sql: &str, max_tokens: usize, accepts: impl FnOnce(&Query) -> bool) -> Effect {

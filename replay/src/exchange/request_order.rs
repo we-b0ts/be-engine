@@ -3,7 +3,7 @@ use super::*;
 
 pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 const SOURCE_MATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
-const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
+pub(super) const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(super) enum ExactRequestWindow {

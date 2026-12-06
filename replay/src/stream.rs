@@ -187,16 +187,22 @@ impl SequenceScheduler {
     /// A request can overlap this head only until its recorded terminal.
     pub(crate) fn overlapping_request_window(&self, head: SourceEvent) -> Option<RequestWindow> {
         let stream = self.stream.as_ref()?;
+        let mut window = self.early_read_window(head)?;
+        if let Some(terminal) = stream.slots.get(&head.dependency_sequence)?.terminal {
+            window.end = window.end.min(usize::try_from(terminal).ok()?);
+            window.refilling = false;
+        }
+        Some(window)
+    }
+
+    pub(crate) fn early_read_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+        let stream = self.stream.as_ref()?;
         let time_limit = head
             .offset_micros
             .saturating_add(crate::early_reply::MAX_SOURCE_GAP_MICROS);
         let mut window = self.request_window_end(head.sequence, time_limit)?;
         if let Some(limit) = stream.events.get(crate::early_reply::MAX_EVENTS - 1) {
             window.end = window.end.min(usize::try_from(limit.source.sequence).ok()?);
-            window.refilling = false;
-        }
-        if let Some(terminal) = stream.slots.get(&head.dependency_sequence)?.terminal {
-            window.end = window.end.min(usize::try_from(terminal).ok()?);
             window.refilling = false;
         }
         Some(window)

@@ -43,6 +43,7 @@ mod early_read;
 mod fifo_reply;
 mod pending_read;
 mod read_witness;
+mod stalled_read;
 use crate::early_reply::EarlyReply;
 pub use early_read::AdmittedRead;
 use read_witness::ReadWitnesses;
@@ -782,13 +783,29 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
     /// In that case the request remains unclaimed and can be selected again.
     pub fn claim_early_reply(&mut self, claim: EarlyReplyClaim) -> Result<Option<ClaimTicket>> {
         let exchange = &mut self.exchanges[claim.index];
+        let stalled_at = claim
+            .reply
+            .is_stalled_read()
+            .then_some(claim.reply.head.sequence);
         tracing::debug!(
             head = claim.reply.head.sequence,
             dependency = claim.index,
             "reserve recorded early reply"
         );
-        self.lifecycle
-            .claim_early_reply(claim.index, &mut exchange.status, claim.reply)
+        let ticket =
+            self.lifecycle
+                .claim_early_reply(claim.index, &mut exchange.status, claim.reply)?;
+        if let Some(blocked_seq) = stalled_at
+            && ticket.is_some()
+        {
+            tracing::info!(
+                blocked_seq,
+                reply_to_seq = claim.index,
+                protocol = exchange.protocol.as_str(),
+                "matched a pending read for early reply while waiting for a request"
+            );
+        }
+        Ok(ticket)
     }
 
     pub fn claim(&mut self, index: usize) -> Result<ClaimTicket> {

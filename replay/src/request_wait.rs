@@ -49,6 +49,10 @@ impl RequestWait {
     pub fn failed(&self) -> bool {
         self.scopes.iter().any(|scope| scope.runtime.failed())
     }
+
+    pub(crate) fn stalled_read_retry_at(&self) -> Option<Instant> {
+        self.scopes.first()?.runtime.stalled_read_retry_at()
+    }
     pub fn new(
         scopes: impl IntoIterator<Item = (bool, Arc<SequenceRuntime>)>,
         bytes: usize,

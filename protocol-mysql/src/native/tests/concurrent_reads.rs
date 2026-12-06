@@ -5,6 +5,7 @@ fn concurrent_reads_require_an_ordinary_select_on_named_tables() {
     let ordinary = [
         "SELECT m.id AS mid FROM memberships m WHERE m.type IN ('a', 'b') AND m.id = 18",
         "SELECT * FROM a JOIN b ON a.id=b.id WHERE a.x BETWEEN 1 AND 4 ORDER BY b.id",
+        "SELECT id FROM loop_items WHERE CAST(CASE JSON_EXTRACT(metadata, '$.item') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.item')) END AS SIGNED INTEGER) = 18",
     ];
     let stateful = [
         "SELECT id FROM t FOR UPDATE",
@@ -15,6 +16,8 @@ fn concurrent_reads_require_an_ordinary_select_on_named_tables() {
         "SELECT @a := id FROM t",
         "SELECT change_state(id) FROM t",
         "SELECT id FROM t WHERE app.unknown(id)",
+        "SELECT app.JSON_EXTRACT(metadata, '$.item') FROM t",
+        "SELECT JSON_UNQUOTE(change_state(id)) FROM t",
         "SELECT id FROM t ORDER BY GET_LOCK('test', 1)",
         "SELECT id FROM t; UPDATE t SET id = 3",
         "UPDATE t SET id = 3",

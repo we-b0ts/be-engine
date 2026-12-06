@@ -77,6 +77,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             None
         }
     }
+
+    fn retry_stalled_read(&self, error: &Rejected) -> bool {
+        self.admission == RequestAdmission::Required
+            && error.kind == RejectionKind::NoMatch
+            && self.session.is_none()
+            && self.lane.is_none()
+            && (self.message.replay_read_keys().is_some()
+                || self.message.replay_is_concurrent_read())
+    }
+
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {
         if matches!(error.kind, RejectionKind::PreferRequest(_)) {
             return true;
@@ -293,7 +303,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                         {
                             return Ok(Some(found));
                         }
-                        native.core.select_concurrent_read(
+                        let found = native.core.select_concurrent_read(
+                            head,
+                            match_context(self, native, observation.case.as_deref()),
+                            clocks,
+                            validate,
+                        )?;
+                        if found.is_some() {
+                            return Ok(found);
+                        }
+                        native.core.select_stalled_read(
                             head,
                             match_context(self, native, observation.case.as_deref()),
                             clocks,

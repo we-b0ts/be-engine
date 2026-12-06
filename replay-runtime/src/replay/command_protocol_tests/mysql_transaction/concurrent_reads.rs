@@ -148,6 +148,82 @@ async fn stalled_mysql_read_can_open_its_transaction_before_the_duplicate_arrive
     Ok(())
 }
 
+#[tokio::test]
+async fn stalled_workspace_read_unblocks_equal_pending_mysql_reads_on_other_lanes() -> Result<()> {
+    const JSON_LOOKUP: &str = "SELECT id FROM loop_items WHERE CAST(CASE JSON_EXTRACT(metadata, '$.item') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.item')) END AS SIGNED INTEGER) = 18";
+    for equivalent in [true, false] {
+        let fixture = StreamingFixture::new().await?;
+        let first_lane = Uuid::new_v4();
+        let column = if equivalent { "id" } else { "different_id" };
+        fixture
+            .install_session_schedule(
+                vec![
+                    read(first_lane, 1, SHARED, "id"),
+                    read(first_lane, 2, B, "name"),
+                    read(Uuid::new_v4(), 1, JSON_LOOKUP, "item_id"),
+                    read(Uuid::new_v4(), 1, SHARED, column),
+                    read(Uuid::new_v4(), 1, SHARED, column),
+                ],
+                None,
+                |mut events| {
+                    // The later duplicates arrive after B's entire Source
+                    // response and outside the former 10 ms stall window.
+                    for event in &mut events {
+                        if event.source.sequence >= 16 {
+                            event.source.offset_micros += 13_000;
+                        }
+                    }
+                    events
+                },
+            )
+            .await?;
+        let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+        let (mut second, second_task) = connect_mysql(&fixture.runtime).await;
+        let (mut third, third_task) = connect_mysql(&fixture.runtime).await;
+
+        send_query(&mut first, SHARED).await;
+        receive_result(&mut first, "id").await;
+        send_query(&mut second, SHARED).await;
+        send_query(&mut third, SHARED).await;
+        if equivalent {
+            // B only comes after the queries on the other wires get replies.
+            tokio::time::timeout(Duration::from_secs(1), async {
+                receive_result(&mut second, "id").await;
+                receive_result(&mut third, "id").await;
+            })
+            .await?;
+        } else {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(25), async {
+                    let mut second_byte = [0];
+                    let mut third_byte = [0];
+                    tokio::select! {
+                        result = second.peek(&mut second_byte) => result,
+                        result = third.peek(&mut third_byte) => result,
+                    }
+                })
+                .await
+                .is_err()
+            );
+        }
+        assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
+        send_query(&mut first, B).await;
+        receive_result(&mut first, "name").await;
+        send_query(&mut first, JSON_LOOKUP).await;
+        receive_result(&mut first, "item_id").await;
+        if !equivalent {
+            receive_result(&mut second, column).await;
+            receive_result(&mut third, column).await;
+        }
+        finish(&fixture, 5).await?;
+        drop((first, second, third));
+        first_task.await??;
+        second_task.await??;
+        third_task.await??;
+    }
+    Ok(())
+}
+
 async fn wait_parked(fixture: &StreamingFixture) -> Result<()> {
     let endpoint = Endpoint {
         host: "mysql.test".into(),
@@ -177,13 +253,16 @@ async fn wait_parked(fixture: &StreamingFixture) -> Result<()> {
     Ok(())
 }
 
-async fn finish(fixture: &StreamingFixture) -> Result<()> {
+async fn finish(fixture: &StreamingFixture, expected_matches: usize) -> Result<()> {
     if let Some(wait) = fixture.timeline.wait_for_frontier(u64::MAX) {
         tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
     }
     assert!(fixture.timeline.complete());
     let state = fixture.runtime.state.lock().await;
-    assert_eq!(state.native.snapshot()["mysql"].matched_count, 4);
+    assert_eq!(
+        state.native.snapshot()["mysql"].matched_count,
+        expected_matches
+    );
     Ok(())
 }
 
@@ -282,7 +361,7 @@ async fn admitted_equivalent_mysql_grant_replies_before_the_blocked_successor() 
         send_query(&mut right, C).await;
         receive_result(&mut left, "name").await;
         receive_result(&mut right, "version").await;
-        finish(&fixture).await?;
+        finish(&fixture, 4).await?;
         drop((left, right));
         left_task.await??;
         right_task.await??;
@@ -388,7 +467,7 @@ async fn admitted_different_mysql_grant_replies_only_after_the_source_head() -> 
     send_query(&mut right, C).await;
     receive_result(&mut left, "name").await;
     receive_result(&mut right, "version").await;
-    finish(&fixture).await?;
+    finish(&fixture, 4).await?;
     drop((left, right));
     left_task.await??;
     right_task.await??;
@@ -498,7 +577,7 @@ async fn reversed_waiters_get_their_mysql_result_before_the_blocked_successor_ar
     send_query(&mut left, B).await;
     receive_result(&mut left, "name").await;
     receive_result(&mut right, "version").await;
-    finish(&fixture).await?;
+    finish(&fixture, 4).await?;
     drop((left, right));
     left_task.await??;
     right_task.await??;
@@ -524,7 +603,7 @@ async fn different_mysql_results_for_the_same_prefix_require_the_source_order() 
     receive_result(&mut right, "other_id").await;
     send_query(&mut right, C).await;
     receive_result(&mut right, "version").await;
-    finish(&fixture).await?;
+    finish(&fixture, 4).await?;
     drop((left, right));
     left_task.await??;
     right_task.await??;

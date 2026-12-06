@@ -203,6 +203,9 @@ impl SequenceClaim {
         if progressed && self.0.runtime.tracks_progress() {
             state.record_progress();
         }
+        if terminal && state.stalled_read_in_flight == Some(self.0.dependency) {
+            state.stalled_read_in_flight = None;
+        }
         *delivery = if terminal {
             Delivery::TerminalPublished(self.0.dependency)
         } else {

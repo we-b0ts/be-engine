@@ -7,7 +7,6 @@ use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent
 
 pub(crate) const MAX_EVENTS: usize = 4096;
 pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
-pub(crate) const STALLED_READ_SOURCE_WINDOW_MICROS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplyOrder {
@@ -111,8 +110,7 @@ impl SequenceScheduler {
         let slot = self.slot_status(dependency)?;
         let mut admitted = match slot {
             SlotState::Available
-                if order != ReplyOrder::StalledRead
-                    && (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
+                if (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
                     && head.sequence < dependency =>
             {
                 false
@@ -129,11 +127,6 @@ impl SequenceScheduler {
         let mut prefix = Vec::new();
         let mut crossed = HashSet::new();
         let mut crossed_request = false;
-        let max_gap = if order == ReplyOrder::StalledRead {
-            STALLED_READ_SOURCE_WINDOW_MICROS
-        } else {
-            MAX_SOURCE_GAP_MICROS
-        };
         for offset in 0..MAX_EVENTS {
             let Some(entry) = self.event_at(self.cursor + offset) else {
                 tracing::trace!(
@@ -145,7 +138,9 @@ impl SequenceScheduler {
                 return None;
             };
             let event = entry.source;
-            if event.offset_micros - head.offset_micros > max_gap || self.event_is_gated(event) {
+            if event.offset_micros - head.offset_micros > MAX_SOURCE_GAP_MICROS
+                || self.event_is_gated(event)
+            {
                 tracing::debug!(
                     head = head.sequence,
                     dependency,

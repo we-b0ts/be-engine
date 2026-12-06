@@ -5,6 +5,37 @@ use crate::early_reply::{EarlyReply, MAX_SOURCE_GAP_MICROS, ReplyOrder};
 const STALLED_READ_DELAY: Duration = Duration::from_millis(3);
 
 impl SequenceRuntime {
+    pub fn stalled_read_retry_at(&self) -> Option<Instant> {
+        self.fast_gap_cap.filter(|_| self.streaming)?;
+        self.state
+            .lock()
+            .expect("sequence runtime poisoned")
+            .stalled_read_retry_at()
+    }
+
+    pub(crate) fn stalled_read_window(
+        &self,
+        head: SourceEvent,
+    ) -> Option<crate::stream::RequestWindow> {
+        self.fast_gap_cap.filter(|_| self.streaming)?;
+        let mut state = self.state.lock().expect("sequence runtime poisoned");
+        if state.scheduler.expected() != Some(head)
+            || state.stalled_read_retry_at()? > Instant::now()
+        {
+            return None;
+        }
+        let window = state.scheduler.early_read_window(head)?;
+        if window.refilling {
+            self.extend_buffer(
+                &mut state,
+                head.offset_micros
+                    .saturating_add(MAX_SOURCE_GAP_MICROS)
+                    .saturating_add(1),
+            );
+        }
+        Some(window)
+    }
+
     pub(crate) fn request_early_read_window(&self, head: SourceEvent) {
         if !self.streaming || self.fast_gap_cap.is_none() {
             return;
@@ -51,15 +82,14 @@ impl SequenceRuntime {
 }
 
 impl State {
-    fn stalled_read_retry_at(&self, dependency: u64) -> Option<Instant> {
+    fn stalled_read_retry_at(&self) -> Option<Instant> {
         let head = self.scheduler.expected()?;
         if head.kind != EventKind::Request
-            || head.sequence <= dependency
-            || self.released_stalled_read_at == Some(head.sequence)
-            || self.scheduler.slot_status(dependency) != Some(crate::SlotState::Admitted)
+            || self.stalled_read_in_flight.is_some()
             || self.scheduler.event_is_gated(head)
             || self.scheduler.failed()
             || self.session_stopped
+            || self.target_exited
         {
             return None;
         }
@@ -74,10 +104,10 @@ impl State {
         if self.message_batch_reserved || self.target_exited {
             return Ok(None);
         }
-        let stalled_head = plan.is_stalled_read().then_some(plan.head.sequence);
-        if stalled_head.is_some()
+        let stalled = plan.is_stalled_read();
+        if stalled
             && self
-                .stalled_read_retry_at(plan.receipt.dependency_sequence)
+                .stalled_read_retry_at()
                 .is_none_or(|retry_at| Instant::now() < retry_at)
         {
             return Ok(None);
@@ -89,8 +119,8 @@ impl State {
         let Some(ticket) = self.scheduler.reserve_early_reply(plan)? else {
             return Ok(None);
         };
-        if stalled_head.is_some() {
-            self.released_stalled_read_at = stalled_head;
+        if stalled {
+            self.stalled_read_in_flight = Some(ticket.receipt.dependency_sequence);
         }
         Ok(Some(Delivery::Reserved {
             ticket,
@@ -111,12 +141,15 @@ impl SequenceClaim {
     }
 
     pub fn stalled_read_retry_at(&self) -> Option<Instant> {
-        self.0
-            .runtime
-            .state
-            .lock()
-            .expect("sequence runtime poisoned")
-            .stalled_read_retry_at(self.0.dependency)
+        let runtime = &self.0.runtime;
+        runtime.fast_gap_cap.filter(|_| runtime.streaming)?;
+        let state = runtime.state.lock().expect("sequence runtime poisoned");
+        if state.scheduler.expected()?.sequence <= self.0.dependency
+            || state.scheduler.slot_status(self.0.dependency) != Some(crate::SlotState::Admitted)
+        {
+            return None;
+        }
+        state.stalled_read_retry_at()
     }
 
     pub fn reserve_fifo_reply(&self) -> Result<bool> {
@@ -193,7 +226,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stalled_request_allows_one_read_reply_after_the_delay() -> Result<()> {
+    async fn stalled_request_serializes_read_replies_after_the_delay() -> Result<()> {
         use EventKind::*;
         let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
         runtime.push_stream(
@@ -230,6 +263,16 @@ mod tests {
         assert!(!second.reserve_admitted_early_reply(plan)?);
         assert_eq!(runtime.expected().unwrap().sequence, 3);
         assert!(second.stalled_read_retry_at().is_none());
+
+        first
+            .wait_delivery(Instant::now() + Duration::from_secs(1))
+            .await?;
+        first.publish()?;
+        assert_eq!(runtime.expected().unwrap().sequence, 3);
+        let plan = second
+            .plan_admitted_early_reply(ReplyOrder::StalledRead)
+            .unwrap();
+        assert!(second.reserve_admitted_early_reply(plan)?);
         Ok(())
     }
 
