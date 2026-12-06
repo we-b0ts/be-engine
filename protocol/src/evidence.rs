@@ -62,6 +62,14 @@ pub trait EvidenceAdapter: Send + Sync {
     fn session_scope_facts(&self) -> Option<Box<dyn SessionScopeFacts>> {
         None
     }
+    /// Reprove transactions containing unverified admissions from sealed
+    /// native connection evidence.
+    fn session_transaction_reproof(
+        &self,
+        _unverified: &Arc<BTreeSet<u64>>,
+    ) -> Option<Box<dyn SessionScopeFacts>> {
+        None
+    }
     /// Recheck Source operations after a sealed driver-prelude boundary.
     /// A proof covering a required request must retain the entire operation.
     fn session_prelude_continuation(
@@ -207,6 +215,21 @@ impl EvidenceRegistry {
         self.registrations
             .iter()
             .filter_map(|entry| Some((entry.name.clone(), entry.adapter.session_scope_facts()?)))
+            .collect()
+    }
+
+    pub fn session_transaction_reproof(
+        &self,
+        unverified: &Arc<BTreeSet<u64>>,
+    ) -> BTreeMap<String, Box<dyn SessionScopeFacts>> {
+        self.registrations
+            .iter()
+            .filter_map(|entry| {
+                Some((
+                    entry.name.clone(),
+                    entry.adapter.session_transaction_reproof(unverified)?,
+                ))
+            })
             .collect()
     }
 

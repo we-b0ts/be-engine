@@ -483,6 +483,13 @@ errors outside the bounded single-UPDATE case above, and unproven transaction
 fragments grant no new compatibility exemption and retain required Source
 controls. A failed ROLLBACK itself is always required; the UPDATE exception
 never hides a failed transaction end.
+
+MySQL transaction proof and statement matching accept large recorded literals at
+their captured length. During Replay preparation, the engine rechecks sealed
+`unverified` decisions using complete records on the affected Source connections.
+Any newly proved transaction applies in memory for that attempt. The Source
+schedule and payloads retain their sealed identities.
+
 Successful `SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK [WORK] TO
 [SAVEPOINT]` controls now retain a connection-local lifetime proof. Source
 transactions must contain complete, consecutive exchanges and active before/after

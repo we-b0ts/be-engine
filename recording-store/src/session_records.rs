@@ -38,6 +38,49 @@ pub fn visit_connection_tails_for_replay(
     visit_tails(root, anchors, recording::ReadPurpose::Replay, observe)
 }
 
+/// Visit the full native connection of each supplied admission so the protocol
+/// can recheck both the start and the end of its transaction.
+pub fn visit_connections_for_replay(
+    root: &Path,
+    anchors: &BTreeSet<u64>,
+    mut observe: impl FnMut(&Value) -> Result<()>,
+) -> Result<()> {
+    if anchors.is_empty() {
+        return Ok(());
+    }
+    let paths = sealed_session_paths(root, recording::ReadPurpose::Replay)?;
+    let mut lanes = BTreeMap::<Vec<u8>, BTreeSet<Vec<u8>>>::new();
+    for path in &paths {
+        RecordStream::open_for_replay(path)?.next_filtered_session_value(|cells| {
+            if anchors.contains(&compact_admission(cells)?) {
+                let (protocol, connection) = compact_connection(cells)?;
+                if !matches!(connection, b"-" | b"~") {
+                    lanes
+                        .entry(protocol.to_vec())
+                        .or_default()
+                        .insert(connection.to_vec());
+                }
+            }
+            Ok(false)
+        })?;
+    }
+    if lanes.is_empty() {
+        return Ok(());
+    }
+    for path in paths {
+        let mut records = RecordStream::open_for_replay(&path)?;
+        while let Some(row) = records.next_filtered_session_value(|cells| {
+            let (protocol, connection) = compact_connection(cells)?;
+            Ok(lanes
+                .get(protocol)
+                .is_some_and(|connections| connections.contains(connection)))
+        })? {
+            observe(&row)?;
+        }
+    }
+    Ok(())
+}
+
 fn visit_tails(
     root: &Path,
     mut anchors: BTreeSet<u64>,
@@ -47,22 +90,14 @@ fn visit_tails(
     if anchors.is_empty() {
         return Ok(());
     }
-    let (root, manifest) = recording::manifest(root)?;
-    ensure!(
-        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
-        "expected a sealed Source Session"
-    );
-    recording::authenticate_files(&root, purpose)?;
     let mut lanes = BTreeMap::<Vec<u8>, BTreeMap<Vec<u8>, u64>>::new();
-    for path in [root.join(session::FILE), observation_path(&root)] {
+    for path in sealed_session_paths(root, purpose)? {
         let mut records = RecordStream::open_for_replay(&path)?;
         loop {
             let mut anchor = None;
             let row = records.next_filtered_session_value(|cells| {
                 let seq = compact_admission(cells)?;
-                let mut columns = cells.split(|byte| *byte == b'\t').skip(1);
-                let protocol = columns.next().context("missing dependency protocol")?;
-                let connection = columns.nth(4).context("missing dependency connection")?;
+                let (protocol, connection) = compact_connection(cells)?;
                 if anchors.remove(&seq) {
                     ensure!(
                         !matches!(connection, b"-" | b"~"),
@@ -93,6 +128,23 @@ fn visit_tails(
         "Session schedule references missing connection anchors"
     );
     Ok(())
+}
+
+fn sealed_session_paths(root: &Path, purpose: recording::ReadPurpose) -> Result<[PathBuf; 2]> {
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(
+        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
+        "expected a sealed Source Session"
+    );
+    recording::authenticate_files(&root, purpose)?;
+    Ok([root.join(session::FILE), observation_path(&root)])
+}
+
+fn compact_connection(cells: &[u8]) -> Result<(&[u8], &[u8])> {
+    let mut columns = cells.split(|byte| *byte == b'\t').skip(1);
+    let protocol = columns.next().context("missing dependency protocol")?;
+    let connection = columns.nth(4).context("missing dependency connection")?;
+    Ok((protocol, connection))
 }
 
 pub fn records(root: &Path) -> Result<impl Iterator<Item = Result<Value>> + use<>> {

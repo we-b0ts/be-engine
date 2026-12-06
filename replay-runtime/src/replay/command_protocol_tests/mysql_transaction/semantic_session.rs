@@ -1,7 +1,7 @@
 //! Replay sealed MySQL transaction plans through the streaming runtime and wire driver.
 
 use super::*;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use traffic_model::{
     attribution::DependencyOwner,
     recording::{
@@ -11,7 +11,10 @@ use traffic_model::{
     session::SessionEvent,
     trace::{CaptureEvent, OutputKind, RecordedEvent},
 };
-use traffic_protocol::{DependencyProvider, connection::Endpoint};
+use traffic_protocol::{
+    DependencyProvider,
+    connection::{Endpoint, ReplaySessionStep, SessionDecision},
+};
 use traffic_protocol_mysql::MysqlProvider;
 use traffic_recording_store::writer::{
     JsonlBufferSettings, JsonlWriterPool, LedgerFiles, RecordKind, RowLayout, RowStamp,
@@ -48,8 +51,28 @@ impl SessionFixture {
     }
 
     async fn with_schedule(statements: &[(&str, u16, u16)], legacy: bool) -> Result<Self> {
+        Self::with_sealed_schedule(statements, |decisions| {
+            if legacy {
+                for decision in decisions {
+                    decision.step = match decision.step.take() {
+                        Some(ReplaySessionStep::AutocommitWrite) => Some(ReplaySessionStep::Start),
+                        Some(ReplaySessionStep::AutocommitCommit { after }) => {
+                            Some(ReplaySessionStep::Continue { after, end: true })
+                        }
+                        step => step,
+                    };
+                }
+            }
+        })
+        .await
+    }
+
+    async fn with_sealed_schedule(
+        statements: &[(&str, u16, u16)],
+        edit_decisions: impl FnOnce(&mut Vec<SessionDecision>),
+    ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let stop = seal(directory.path(), statements, legacy).await?;
+        let stop = seal(directory.path(), statements, edit_decisions).await?;
         let address = "127.0.0.1:0".parse().unwrap();
         let runtime = ReplayRuntime::load_session_for_test(MysqlReplayConfig {
             case_dir: directory.path().into(),
@@ -108,7 +131,11 @@ impl SessionFixture {
     }
 }
 
-async fn seal(root: &Path, statements: &[(&str, u16, u16)], legacy: bool) -> Result<u64> {
+async fn seal(
+    root: &Path,
+    statements: &[(&str, u16, u16)],
+    edit_decisions: impl FnOnce(&mut Vec<SessionDecision>),
+) -> Result<u64> {
     let epoch = Uuid::new_v4();
     let connection = Uuid::new_v4();
     let owner = DependencyOwner::Startup {
@@ -221,18 +248,7 @@ async fn seal(root: &Path, statements: &[(&str, u16, u16)], legacy: bool) -> Res
         .append_event(&mut files, &recorded(stop + 2, CaptureEvent::Sealed))
         .await?;
     let mut decisions = facts.finish()?;
-    if legacy {
-        use traffic_protocol::connection::ReplaySessionStep;
-        for decision in &mut decisions {
-            decision.step = match decision.step.take() {
-                Some(ReplaySessionStep::AutocommitWrite) => Some(ReplaySessionStep::Start),
-                Some(ReplaySessionStep::AutocommitCommit { after }) => {
-                    Some(ReplaySessionStep::Continue { after, end: true })
-                }
-                step => step,
-            };
-        }
-    }
+    edit_decisions(&mut decisions);
     let files = ledger.seal_with_schedule(&mut files, decisions).await?;
     let count = statements.len() as u64;
     let manifest = RecordingManifest {
@@ -338,6 +354,51 @@ async fn update_status(client: &mut TcpStream) -> u16 {
     let response = query(client, WRITE).await.unwrap().payload;
     assert_eq!(&response[..3], &[0, 1, 0]);
     u16::from_le_bytes(response[3..5].try_into().unwrap())
+}
+
+#[tokio::test]
+async fn session_reproves_a_large_update_and_commit_in_a_sealed_schedule() -> Result<()> {
+    let update = format!(
+        "UPDATE notes SET payload='{}' WHERE id=7",
+        "x".repeat(8 * 1024 * 1024),
+    );
+    let fixture = SessionFixture::with_sealed_schedule(
+        &[(READ, 0, 1), (&update, 1, 1), ("COMMIT", 1, 0)],
+        |decisions| {
+            assert_eq!(decisions.len(), 2);
+            for decision in decisions {
+                assert!(matches!(
+                    decision.step,
+                    Some(
+                        ReplaySessionStep::AutocommitWrite
+                            | ReplaySessionStep::AutocommitCommit { .. }
+                    )
+                ));
+                decision.step = Some(ReplaySessionStep::Unverified);
+            }
+        },
+    )
+    .await?;
+    let (mut client, task) = connect_mysql(&fixture.runtime).await;
+    assert_eq!(select_status(&mut client, READ).await & 3, 2);
+    assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
+    send_query(&mut client, &update).await;
+    let response = tokio::time::timeout(Duration::from_secs(30), read_packet(&mut client))
+        .await??
+        .context("Replay disconnected before returning the large UPDATE result")?
+        .payload;
+    assert_eq!(&response[..5], &[0, 0, 0, 3, 0]);
+    assert_eq!(ok_status(&mut client, "COMMIT").await & 3, 2);
+    fixture.finish().await;
+    assert!(
+        traffic_recording_store::session_schedule::read(fixture._directory.path())?
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .all(|decision| decision.step == Some(ReplaySessionStep::Unverified))
+    );
+    drop(client);
+    task.await??;
+    Ok(())
 }
 
 #[tokio::test]

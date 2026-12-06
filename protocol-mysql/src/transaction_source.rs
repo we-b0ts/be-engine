@@ -414,9 +414,6 @@ fn status_after<E>(record: &RecordedMysqlExchange<E>) -> Option<u16> {
 /// DML count is a request property; an UPDATE affecting zero rows is still a write.
 fn statement<E>(record: &RecordedMysqlExchange<E>) -> Option<(bool, bool)> {
     let sql = record.sql.as_deref()?;
-    if sql.len() > 1024 * 1024 {
-        return None;
-    }
     if update_outcome(record) == Some("error") {
         return Some((true, false));
     }
@@ -484,8 +481,7 @@ pub fn requires_source_setup<E>(record: &RecordedMysqlExchange<E>) -> bool {
 /// Only ordinary UPDATE outcomes authorize the narrow no-effect rollback exception.
 pub fn update_outcome<E>(record: &RecordedMysqlExchange<E>) -> Option<&'static str> {
     let sql = record.sql.as_deref()?;
-    if sql.len() > 1024 * 1024
-        || !matches!(record.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
+    if !matches!(record.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
         || record.outcome != traffic_model::DependencyExchangeOutcome::Response
         || !record.parse_warnings.is_empty()
         || record.response.rows_truncated

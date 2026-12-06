@@ -44,10 +44,7 @@ pub fn classify(sql: Option<&str>) -> Option<Family> {
 }
 
 pub fn bounded_tokens(sql: &str) -> Option<std::sync::Arc<Vec<Token>>> {
-    if sql.len() > crate::sql::bounds::MAX_STATEMENT_BYTES {
-        return None;
-    }
-    tokens_shared(sql).filter(|tokens| tokens.len() <= crate::sql::bounds::MAX_TOKENS)
+    tokens_shared(sql)
 }
 
 pub fn classify_tokens(tokens: &[Token]) -> Option<Family> {

@@ -1,4 +1,4 @@
-//! Bounded SQL effect classification for session cleanup and concurrent reads.
+//! SQL effect classification for session cleanup and concurrent reads.
 //! Cleanup accepts general read expressions. Cross-connection delivery also
 //! requires direct tables and side-effect-free scalar expressions.
 use crate::sql::{self, Token};
@@ -9,9 +9,6 @@ use sqlparser::{
 };
 use std::ops::ControlFlow;
 
-const MAX_SQL_BYTES: usize = 1024 * 1024;
-const MAX_TOKENS: usize = 64 * 1024;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     ReadOnly,
@@ -20,7 +17,7 @@ pub enum Effect {
 }
 
 pub fn classify(sql: &str) -> Effect {
-    classify_with(sql, MAX_TOKENS, |_| true)
+    classify_with(sql, usize::MAX, |_| true)
 }
 
 /// Restrict speculative Replay to direct table reads with ordinary scalar
@@ -68,14 +65,8 @@ fn plain_table_read(query: &Query) -> bool {
 }
 
 fn classify_with(sql: &str, max_tokens: usize, accepts: impl FnOnce(&Query) -> bool) -> Effect {
-    if sql.len() > MAX_SQL_BYTES {
-        return Effect::Unknown;
-    }
-    // The scanner bounds the input and rejects executable comments/hints.
-    // It separates strings and quoted keywords from executable SQL tokens.
-    // A batched read that inlines a large id set (for example a wide `IN (...)`)
-    // must still be provable as read-only, or its session cleanup can never be
-    // allowed. Both limits remain explicit so classification stays bounded.
+    // The scanner keeps strings and quoted keywords separate from executable
+    // SQL tokens and rejects executable comments and hints.
     let Some((tokens, spans)) =
         sql::tokens_with_spans(sql).filter(|(tokens, _)| tokens.len() <= max_tokens)
     else {
