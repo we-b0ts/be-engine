@@ -13,7 +13,7 @@ use traffic_model::{
 };
 use traffic_protocol::{
     DependencyProvider,
-    connection::{Endpoint, ReplaySessionStep, SessionDecision},
+    connection::{DriverPrelude, Endpoint, ReplaySessionStep, SessionDecision},
 };
 use traffic_protocol_mysql::MysqlProvider;
 use traffic_recording_store::writer::{
@@ -357,14 +357,24 @@ async fn update_status(client: &mut TcpStream) -> u16 {
 }
 
 #[tokio::test]
-async fn session_reproves_a_large_update_and_commit_in_a_sealed_schedule() -> Result<()> {
+async fn session_reproves_a_large_transaction_and_skips_its_idle_rollback() -> Result<()> {
     let update = format!(
         "UPDATE notes SET payload='{}' WHERE id=7",
         "x".repeat(8 * 1024 * 1024),
     );
     let fixture = SessionFixture::with_sealed_schedule(
-        &[(READ, 0, 1), (&update, 1, 1), ("COMMIT", 1, 0)],
+        &[
+            (READ, 0, 1),
+            (&update, 1, 1),
+            ("COMMIT", 1, 0),
+            ("ROLLBACK", 0, 0),
+            (READ_AFTER_WRITE, 0, 0),
+        ],
         |decisions| {
+            assert_eq!(decisions.len(), 3);
+            decisions.retain(|decision| {
+                decision.driver_prelude != Some(DriverPrelude::MysqlPostTransactionIdleRollback)
+            });
             assert_eq!(decisions.len(), 2);
             for decision in decisions {
                 assert!(matches!(
@@ -389,6 +399,13 @@ async fn session_reproves_a_large_update_and_commit_in_a_sealed_schedule() -> Re
         .payload;
     assert_eq!(&response[..5], &[0, 0, 0, 3, 0]);
     assert_eq!(ok_status(&mut client, "COMMIT").await & 3, 2);
+    let refreshed_status = tokio::time::timeout(
+        Duration::from_secs(5),
+        select_status(&mut client, READ_AFTER_WRITE),
+    )
+    .await
+    .context("Replay did not advance past the idle rollback to the next SELECT")?;
+    assert_eq!(refreshed_status & 3, 2);
     fixture.finish().await;
     assert!(
         traffic_recording_store::session_schedule::read(fixture._directory.path())?

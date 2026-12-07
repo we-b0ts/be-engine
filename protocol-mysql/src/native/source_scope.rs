@@ -52,7 +52,8 @@ fn prepare_session_facts(
         reproof,
     )?;
     if !complete_session {
-        return Ok(plan);
+        // Keep the sealed classifications for independent driver setup.
+        driver_prelude.clear();
     }
     let cleanup = idle_cleanup::prove(&mandatory, &plan.steps, &plan.driver_prelude);
     plan.steps
