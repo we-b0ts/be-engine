@@ -49,7 +49,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if !blocked.is_concurrent_read() || !self.lane_deliveries_complete(blocked.index) {
             return Ok(None);
         }
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         let mut need_output = false;
         let mut selected: Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)> = None;
         let ambiguous = self.find_exact_request(

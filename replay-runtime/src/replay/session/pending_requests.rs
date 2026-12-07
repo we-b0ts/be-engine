@@ -10,7 +10,7 @@ use traffic_engine_replay::replay::native::request::SessionOwner;
 use traffic_protocol::{
     ProtocolId,
     connection::{Endpoint, RequestSession},
-    message::ProtocolMessage,
+    message::{ProjectedMessage, ProtocolMessage},
 };
 use traffic_replay::{SequenceRuntime, exchange::REQUEST_MATCH_GRACE};
 use uuid::Uuid;
@@ -18,6 +18,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub(in crate::replay) struct PendingCandidate {
     pub message: Arc<dyn ProtocolMessage>,
+    pub projection: Option<Arc<ProjectedMessage>>,
     pub observed: DateTime<Utc>,
     pub case: Option<String>,
     pub epoch: u64,

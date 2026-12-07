@@ -11,7 +11,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
         validate: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
     ) -> Result<Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)>> {
-        let forms = RequestForms::new(context.request, None)?;
+        let forms = RequestForms::new(context.request, None, context.request_projection)?;
         let candidates = self.request_candidates(&context, ScopePartition::Run, &forms)?;
         let mut best = None;
         let mut best_rank = None;

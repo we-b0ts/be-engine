@@ -239,6 +239,7 @@ fn native_inventory_considers_the_scoped_form_before_selecting_the_exchange() {
                     endpoint: &endpoint,
                     active_case: None,
                     request: target.as_ref(),
+                    request_projection: None,
                     session: None,
                     lane: None,
                     request_session: None,

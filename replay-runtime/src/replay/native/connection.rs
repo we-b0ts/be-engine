@@ -591,8 +591,8 @@ impl<P: ReplayProtocolSet> Host<P> {
         } else {
             message
         };
-        let bytes = message
-            .project()?
+        let projection = message.project()?;
+        let bytes = projection
             .values
             .values()
             .try_fold(0_usize, |size, value| {
@@ -618,17 +618,22 @@ impl<P: ReplayProtocolSet> Host<P> {
             })
             .transpose()?;
         let session_owner = self.session_owner(request_session.as_ref())?;
+        let evidence = (admission != request::RequestAdmission::AutocommitCompletion)
+            .then(|| message.encode_request_evidence(&projection));
+        let pending_bytes = projection.retained_bytes();
         let mut request = request::Request {
             protocol: self.protocol,
             endpoint: self.endpoint.clone(),
             message,
+            projection: Some(Arc::new(projection)),
+            evidence,
             session: binding.is_some().then_some(self.session),
             lane,
             request_session,
             session_owner,
             admission,
             observed,
-            bytes,
+            pending_bytes,
             diagnostics: Default::default(),
             fifo,
         };

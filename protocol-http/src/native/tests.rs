@@ -179,6 +179,7 @@ impl RequestHost for RecordedHost {
                     endpoint: &info().endpoint,
                     active_case: None,
                     request: request.as_ref(),
+                    request_projection: None,
                     session: None,
                     lane: None,
                     request_session: None,

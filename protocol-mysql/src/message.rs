@@ -13,6 +13,8 @@ use traffic_protocol::{
 
 use crate::{model::MysqlValue, sql::Token};
 
+mod request_evidence;
+
 #[derive(Clone)]
 pub struct RequestMessage {
     pub command: String,
@@ -297,12 +299,15 @@ impl ProtocolMessage for RequestMessage {
         let mut evidence =
             json!({"command":self.command, "database":self.database, "values":values});
         if query["kind"] == "request"
-            && let Some(shape) = projection.structure["sql"].as_array()
-            && shape.len() <= 512
+            && let Some(shape) = request_evidence::sql_shape(&projection)
         {
             evidence["sql_shape"] = json!(shape);
         }
         Ok(evidence)
+    }
+
+    fn encode_request_evidence(&self, projected: &ProjectedMessage) -> Result<Vec<u8>> {
+        request_evidence::encode(self, projected)
     }
 }
 

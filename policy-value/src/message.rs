@@ -14,7 +14,7 @@ use traffic_contract::{
     rule::FieldContract,
 };
 use traffic_protocol::message::{
-    ProjectedMessage, ProjectedValue, ProtocolMessage, ScalarEncoding,
+    ProjectedMessage, ProjectedValue, ProtocolMessage, ScalarEncoding, json_heap_bytes,
 };
 use traffic_value::codec::CodecRegistry;
 
@@ -202,21 +202,6 @@ pub struct PreparedMessage {
 }
 
 type RequestValueAlignment = fn(&ProjectedMessage, &mut ProjectedMessage) -> Option<Comparison>;
-
-fn json_heap_bytes(value: &Value) -> usize {
-    match value {
-        Value::String(text) => text.capacity(),
-        Value::Array(items) => {
-            items.capacity() * std::mem::size_of::<Value>()
-                + items.iter().map(json_heap_bytes).sum::<usize>()
-        }
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(name, value)| 128 + name.capacity() + json_heap_bytes(value))
-            .sum(),
-        _ => 0,
-    }
-}
 
 impl std::fmt::Debug for PreparedMessage {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

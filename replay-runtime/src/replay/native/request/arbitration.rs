@@ -11,6 +11,7 @@ pub(super) fn candidate(
 ) -> Option<PendingCandidate> {
     (request.admission == RequestAdmission::Required).then(|| PendingCandidate {
         message: Arc::clone(&request.message),
+        projection: request.projection.clone(),
         observed: request.observed,
         case: observation.case.clone(),
         epoch,
@@ -122,6 +123,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             endpoint: &request.endpoint,
             active_case: peer.case.as_deref(),
             request: peer.message.as_ref(),
+            request_projection: peer.projection.as_deref(),
             session: peer.session,
             lane: peer.lane.as_deref(),
             request_session: peer.request_session.as_ref(),
@@ -177,6 +179,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             };
             let peer = PendingCandidate {
                 message,
+                projection: None,
                 observed: input.observed.into(),
                 epoch: state.admission_epoch,
                 case: observation.case.clone(),

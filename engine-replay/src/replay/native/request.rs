@@ -1,20 +1,22 @@
 //! Native requests enter the common observe/select/wait/commit execution loop.
 use super::*;
 use traffic_contract::{compare::Comparison, identity::IdentityDecision};
-use traffic_protocol::message::{MessageEncoder, ProtocolMessage};
+use traffic_protocol::message::{MessageEncoder, ProjectedMessage, ProtocolMessage};
 use traffic_replay::exchange::AdmittedRead;
 
 pub struct Request {
     pub protocol: ProtocolId,
     pub endpoint: Endpoint,
     pub message: Arc<dyn ProtocolMessage>,
+    pub projection: Option<Arc<ProjectedMessage>>,
+    pub evidence: Option<Result<Vec<u8>>>,
     pub session: Option<Uuid>,
     pub lane: Option<String>,
     pub request_session: Option<traffic_protocol::connection::RequestSession>,
     pub session_owner: Option<SessionOwner>,
     pub admission: RequestAdmission,
     pub observed: DateTime<Utc>,
-    pub bytes: usize,
+    pub pending_bytes: usize,
     pub diagnostics: diagnosis::CandidateDiagnostics,
     pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }

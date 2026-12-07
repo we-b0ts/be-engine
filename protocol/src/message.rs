@@ -5,6 +5,9 @@ use anyhow::Result;
 use bytes::Bytes;
 use serde_json::Value;
 
+mod request_evidence;
+pub use request_evidence::RequestValueEvidence;
+
 /// Native structure contains every invariant outside the projected values.
 /// Slot identities retain the complete shape and multiplicity of those values.
 #[derive(Clone)]
@@ -26,6 +29,32 @@ impl ProjectedMessage {
                         && value.scalar_encoding == other.scalar_encoding
                         && value.bytes == other.bytes
                 })
+    }
+
+    /// Estimate the memory held by a parked request's reusable projection.
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + json_heap_bytes(&self.structure)
+            + self
+                .values
+                .iter()
+                .map(|(location, value)| 128 + location.capacity() + value.retained_bytes())
+                .sum::<usize>()
+    }
+}
+
+pub fn json_heap_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => {
+            items.capacity() * std::mem::size_of::<Value>()
+                + items.iter().map(json_heap_bytes).sum::<usize>()
+        }
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| 128 + name.capacity() + json_heap_bytes(value))
+            .sum(),
+        _ => 0,
     }
 }
 
@@ -207,6 +236,12 @@ pub trait ProtocolMessage: Send + Sync {
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>>;
     fn evidence(&self, query: &Value) -> Result<Value>;
+
+    /// Encode a complete Target request observation from its existing projection.
+    fn encode_request_evidence(&self, _projected: &ProjectedMessage) -> Result<Vec<u8>> {
+        let evidence = self.evidence(&serde_json::json!({"kind":"request"}))?;
+        Ok(serde_json::to_vec(&evidence)?)
+    }
 }
 
 pub trait MessageEncoder: ProtocolMessage {

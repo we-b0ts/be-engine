@@ -58,6 +58,7 @@ impl RequestHost for Host {
                     endpoint: &endpoint(),
                     active_case: None,
                     request: request.as_ref(),
+                    request_projection: None,
                     session: None,
                     lane: None,
                     request_session: Some(&session),

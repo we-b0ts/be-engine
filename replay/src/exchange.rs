@@ -1,5 +1,6 @@
 //! Shared finite inventory for protocol-projected dependency exchanges.
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
@@ -225,6 +226,7 @@ pub struct MatchContext<'a, R: RuleRuntime = ExactRules> {
     pub endpoint: &'a Endpoint,
     pub active_case: Option<&'a str>,
     pub request: &'a dyn ProtocolMessage,
+    pub request_projection: Option<&'a ProjectedMessage>,
     pub session: Option<Uuid>,
     pub lane: Option<&'a str>,
     pub request_session: Option<&'a RequestSession>,
@@ -233,14 +235,14 @@ pub struct MatchContext<'a, R: RuleRuntime = ExactRules> {
 
 struct RequestForm<'a> {
     message: &'a dyn ProtocolMessage,
-    projection: ProjectedMessage,
+    projection: Cow<'a, ProjectedMessage>,
 }
 
 impl<'a> RequestForm<'a> {
     fn new(message: &'a dyn ProtocolMessage) -> Result<Self> {
         Ok(Self {
             message,
-            projection: message.project()?,
+            projection: Cow::Owned(message.project()?),
         })
     }
 
@@ -261,9 +263,19 @@ struct RequestForms<'a> {
 }
 
 impl<'a> RequestForms<'a> {
-    fn new(request: &'a dyn ProtocolMessage, session: Option<&'a RequestSession>) -> Result<Self> {
+    fn new(
+        request: &'a dyn ProtocolMessage,
+        session: Option<&'a RequestSession>,
+        projection: Option<&'a ProjectedMessage>,
+    ) -> Result<Self> {
         Ok(Self {
-            primary: RequestForm::new(request)?,
+            primary: match projection {
+                Some(projected) => RequestForm {
+                    message: request,
+                    projection: Cow::Borrowed(projected),
+                },
+                None => RequestForm::new(request)?,
+            },
             read_only_end_alternative: session
                 .and_then(|session| session.read_only_end_alternative.as_deref())
                 .map(RequestForm::new)
@@ -617,7 +629,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 .expected_in(ReplaySource::Startup)
                 .is_some_and(|expected| expected.is_empty());
         let session_trace = self.lifecycle.sequence.is_session_trace();
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         let candidates = self.request_candidates(context, ScopePartition::Run, &forms)?;
         for (position, index) in candidates.enumerate() {
             if position == PREVIEW_LIMIT {

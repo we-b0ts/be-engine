@@ -32,6 +32,7 @@ fn match_context<'a>(
         endpoint: &request.endpoint,
         active_case,
         request: request.message.as_ref(),
+        request_projection: request.projection.as_deref(),
         session: request.session,
         lane: request.lane.as_deref(),
         request_session: request.request_session.as_ref(),
@@ -45,7 +46,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     type Matched = Matched;
     type Error = Rejected;
     fn sequence_request_bytes(&self) -> Option<usize> {
-        (self.admission != RequestAdmission::LegacyControl).then_some(self.bytes)
+        (self.admission != RequestAdmission::LegacyControl).then_some(self.pending_bytes)
     }
     fn observe_pending(
         &self,
@@ -145,10 +146,11 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             target_observation_id = %id,
             "observed dependency request"
         );
-        let payload = self
-            .message
-            .evidence(&serde_json::json!({"kind":"request"}))
-            .and_then(|value| Ok(serde_json::to_vec(&value)?));
+        let payload = self.evidence.take().unwrap_or_else(|| {
+            self.message
+                .project()
+                .and_then(|projected| self.message.encode_request_evidence(&projected))
+        });
         let retention = payload.and_then(|bytes| {
             state.target_observations.record(
                 id,

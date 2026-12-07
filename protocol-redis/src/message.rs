@@ -12,6 +12,7 @@ use traffic_protocol::message::{
 
 mod response;
 pub use response::ResponseMessage;
+mod request_evidence;
 
 #[derive(Clone)]
 pub struct RequestMessage {
@@ -226,6 +227,10 @@ impl ProtocolMessage for RequestMessage {
             })
             .collect::<Vec<_>>();
         Ok(json!({"command":self.command, "database":self.database, "arguments":arguments}))
+    }
+
+    fn encode_request_evidence(&self, _: &ProjectedMessage) -> Result<Vec<u8>> {
+        request_evidence::encode(self)
     }
 }
 

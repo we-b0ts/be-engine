@@ -65,6 +65,7 @@ fn exclusive_native_sessions_keep_one_source_lane_until_the_physical_owner_relea
                     endpoint: &endpoint(),
                     active_case: Some("case"),
                     request: &Message("second"),
+                    request_projection: None,
                     session: owner,
                     lane: None,
                     request_session: None,

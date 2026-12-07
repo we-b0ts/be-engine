@@ -105,7 +105,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         else {
             return Ok(None);
         };
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         let candidates = self.request_candidates(&context, ScopePartition::Run, &forms)?;
         for index in candidates
             .after(usize::try_from(head.sequence)?)

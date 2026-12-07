@@ -79,6 +79,11 @@ traffic-e2e target exec -- path/to/prebuilt-target
 ## Non-Negotiable Rules
 
 - Keep async code on `tokio`.
+- Model engine-owned data with a known schema as typed Rust structs and enums.
+  Use Serde directly on those types when reading or writing JSON, especially in
+  request matching, replay delivery and evidence collection. Use
+  `serde_json::Value` and other untyped containers for genuinely dynamic
+  documents. Reuse parsed or projected data across consumers of the same request.
 - Do not replace `.cargo/config.toml` registry settings unless explicitly asked.
 - Do not commit generated CA files, traffic recordings, test captures, local
   swap files, `target/`, `data/`, `recordings/`, or `.traffic-e2e/local/`.

@@ -86,7 +86,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         let session_trace = self.lifecycle.sequence.is_session_trace();
         let track_exact = preference == RequestPreference::Ranked
             && self.lifecycle.sequence.allows_stalled_replies();
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         let case = match case {
             Some(expected) => CandidateCursor::new(expected),
             None => self.request_candidates(

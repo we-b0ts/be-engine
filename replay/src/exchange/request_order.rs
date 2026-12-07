@@ -309,7 +309,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if head.protocol != context.protocol || head.native.endpoint != *context.endpoint {
             return Ok(None);
         }
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         if let Some(prepared) = &head.request
             && let Some(form) = forms.matching(prepared, head)?
             && R::projection(prepared)
