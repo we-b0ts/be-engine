@@ -188,24 +188,15 @@ impl PendingDependency {
         terms: &ReadTerms,
         read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
     ) -> Result<Value> {
-        Self::materialize_parts(row, recording_id, terms, read, true)
+        Self::materialize_with_response(row, recording_id, terms, read, |_| true)
     }
 
-    pub(crate) fn materialize_request(
-        row: &[u8],
-        recording_id: Uuid,
-        terms: &ReadTerms,
-        read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
-    ) -> Result<Value> {
-        Self::materialize_parts(row, recording_id, terms, read, false)
-    }
-
-    fn materialize_parts(
+    pub(crate) fn materialize_with_response(
         row: &[u8],
         recording_id: Uuid,
         terms: &ReadTerms,
         mut read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
-        with_response: bool,
+        include_response: impl FnOnce(Option<&str>) -> bool,
     ) -> Result<Value> {
         let DependencyRow {
             prefix,
@@ -219,6 +210,7 @@ impl PendingDependency {
             complete,
             mut native,
         } = RecordProjection::materialize(prefix, extension, recording_id, terms)?;
+        let with_response = include_response(native.get("event_type").and_then(Value::as_str));
         payload::restore_fields(&mut native, &mut read)?;
         let request = payload::decode_cell("request", request, &mut read)?;
         let response = if !with_response {

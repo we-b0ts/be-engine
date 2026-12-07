@@ -76,12 +76,25 @@ pub struct RecordRef {
 
 impl RecordRef {
     pub fn load_request(&self) -> Result<serde_json::Value> {
+        self.load_session_dependency(|_| false)
+    }
+
+    /// Project a Session request and include its response when the event type requires it.
+    pub fn load_session_dependency(
+        &self,
+        include_response: impl FnOnce(Option<&str>) -> bool,
+    ) -> Result<serde_json::Value> {
         self.source.validate()?;
         self.source
             .reader
             .lock()
             .map_err(|_| anyhow::anyhow!("dependency cache lock poisoned"))?
-            .read_request(&self.source.path, &self.source.stamp, &self.location)
+            .read_session_dependency(
+                &self.source.path,
+                &self.source.stamp,
+                &self.location,
+                include_response,
+            )
     }
 
     /// Load the envelope and protocol extension without restoring payload cells.

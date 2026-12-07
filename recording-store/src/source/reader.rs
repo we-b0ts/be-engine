@@ -25,7 +25,7 @@ pub struct RecordReader {
     partitions: Option<(PathBuf, FileStamp, crate::partitions::Reader)>,
     compact: Option<(PathBuf, FileStamp, compact::Reader)>,
     session_file: Option<(PathBuf, FileStamp, File)>,
-    response_cell: Vec<u8>,
+    session_cells: Vec<u8>,
     pub source_bytes: u64,
     pub hits: usize,
 }
@@ -47,7 +47,7 @@ impl RecordReader {
             partitions: None,
             compact: None,
             session_file: None,
-            response_cell: Vec::new(),
+            session_cells: Vec::new(),
             source_bytes: 0,
             hits: 0,
         }
@@ -132,27 +132,33 @@ impl RecordReader {
         if self.verify || !(compact::is_session(path) || crate::partitions::is_directory(path)) {
             return Ok(None);
         }
-        let mut cell = std::mem::take(&mut self.response_cell);
+        let mut cell = std::mem::take(&mut self.session_cells);
         let result = self.read_response_cell(path, stamp, location, &mut cell);
-        self.response_cell = cell;
+        self.session_cells = cell;
         result
     }
 
-    pub(super) fn read_request(
+    pub(super) fn read_session_dependency(
         &mut self,
         path: &Path,
         stamp: &FileStamp,
         location: &RecordLocation,
+        include_response: impl FnOnce(Option<&str>) -> bool,
     ) -> Result<serde_json::Value> {
         ensure!(
             compact::is_session(path),
-            "request projection requires a Session timeline"
+            "dependency projection requires a Session timeline"
         );
-        let mut bytes = Vec::new();
-        let recording_id = self.read_session_cells(path, stamp, location, &mut bytes)?;
-        self.source_bytes += bytes.len() as u64;
-        self.compact_reader(path, stamp, recording_id)?
-            .read_request(&bytes)
+        let mut cells = std::mem::take(&mut self.session_cells);
+        let result = self
+            .read_session_cells(path, stamp, location, &mut cells)
+            .and_then(|recording_id| {
+                self.source_bytes += cells.len() as u64;
+                self.compact_reader(path, stamp, recording_id)?
+                    .read_with_response(&cells, include_response)
+            });
+        self.session_cells = cells;
+        result
     }
 
     pub(super) fn read_bounded_session_value(

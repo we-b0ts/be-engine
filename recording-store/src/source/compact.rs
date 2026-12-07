@@ -173,10 +173,18 @@ impl Reader {
         PendingDependency::materialize_header(row, self.recording_id, &self.terms)
     }
 
-    pub(super) fn read_request(&self, row: &[u8]) -> Result<serde_json::Value> {
-        PendingDependency::materialize_request(row, self.recording_id, &self.terms, |reference| {
-            self.read_payload(reference)
-        })
+    pub(super) fn read_with_response(
+        &self,
+        row: &[u8],
+        include_response: impl FnOnce(Option<&str>) -> bool,
+    ) -> Result<serde_json::Value> {
+        PendingDependency::materialize_with_response(
+            row,
+            self.recording_id,
+            &self.terms,
+            |reference| self.read_payload(reference),
+            include_response,
+        )
     }
 
     pub(super) fn read_response_bytes(&self, cell: &[u8]) -> Result<Option<Bytes>> {

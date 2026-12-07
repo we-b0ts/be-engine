@@ -310,7 +310,11 @@ impl<Kind: Copy + PartialEq> ProviderRegistry<Kind> {
     }
 
     pub fn event_provider(&self, event: &serde_json::Value) -> Option<&RegisteredProtocol<Kind>> {
-        let owner = self.evidence.owner(event)?;
+        self.provider_for_event_type(event["event_type"].as_str()?)
+    }
+
+    pub fn provider_for_event_type(&self, event_type: &str) -> Option<&RegisteredProtocol<Kind>> {
+        let owner = self.evidence.owner_for_event_type(event_type)?;
         self.providers
             .iter()
             .find(|entry| entry.provider.name() == owner)

@@ -58,9 +58,46 @@ struct Admission {
     isolated_start: bool,
 }
 
-struct Entry {
+struct PreparedAdmission {
+    admission: Admission,
+    value: Value,
+    stored_request: bool,
+}
+
+impl Admission {
+    fn prepare(
+        self,
+        providers: &traffic_engine_replay::protocols::DependencyProviders,
+    ) -> Result<PreparedAdmission> {
+        let mut stored_request = false;
+        let value = if self.prelude.is_some() || self.emission {
+            self.reference.load_metadata()?
+        } else {
+            self.reference.load_session_dependency(|event_type| {
+                stored_request = event_type
+                    .and_then(|kind| providers.provider_for_event_type(kind))
+                    .and_then(|entry| entry.provider.native_protocol())
+                    .is_some_and(|protocol| protocol.defers_recorded_response());
+                !stored_request
+            })?
+        };
+        ensure!(
+            value["capture"]["sequence"].as_u64() == Some(self.sequence)
+                && value["capture"]["semantic_required"] == true,
+            "Source dependency descriptor at sequence {} is not mandatory",
+            self.sequence
+        );
+        Ok(PreparedAdmission {
+            admission: self,
+            value,
+            stored_request,
+        })
+    }
+}
+
+struct Entry<A = Admission> {
     event: Option<StreamEvent>,
-    admission: Option<Admission>,
+    admission: Option<A>,
 }
 
 struct Batch {
@@ -608,10 +645,26 @@ async fn produce<P: ReplayProtocolSet>(
                 batch.end = Some(Err((source.at, error)));
                 batch.entries.clear();
             }
-            (source, batch)
+            let mut entries = Vec::with_capacity(batch.entries.len());
+            for Entry { event, admission } in batch.entries {
+                let admission = if let Some(admission) = admission {
+                    let sequence = admission.sequence;
+                    match admission.prepare(&providers) {
+                        Ok(prepared) => Some(prepared),
+                        Err(error) => {
+                            batch.end = Some(Err((Some(sequence), error)));
+                            break;
+                        }
+                    }
+                } else {
+                    None
+                };
+                entries.push(Entry { event, admission });
+            }
+            (source, entries, batch.end)
         })
         .await;
-        let (next, batch) = match result {
+        let (next, entries, mut end) = match result {
             Ok(loaded) => loaded,
             Err(error) => {
                 fail_after_prefix(&runtime, &state, None, error.into()).await;
@@ -619,9 +672,6 @@ async fn produce<P: ReplayProtocolSet>(
             }
         };
         source = next;
-        let Batch {
-            entries, mut end, ..
-        } = batch;
         let mut events = Vec::with_capacity(entries.len());
         let mut responses = Vec::new();
         let released = {
@@ -637,7 +687,7 @@ async fn produce<P: ReplayProtocolSet>(
             if result.is_ok() {
                 for Entry { event, admission } in entries {
                     if let Some(admission) = admission {
-                        let sequence = admission.sequence;
+                        let sequence = admission.admission.sequence;
                         match register(&mut state.native, &root, &mut targets, admission) {
                             Ok(Some(index)) => {
                                 if let Some(response) =
@@ -684,29 +734,28 @@ fn register(
     native: &mut native::Inventory,
     root: &Path,
     targets: &mut BTreeMap<TargetKey, ReplayTarget>,
-    admission: Admission,
+    prepared: PreparedAdmission,
 ) -> Result<Option<usize>> {
+    let PreparedAdmission {
+        admission,
+        value,
+        stored_request,
+    } = prepared;
     let sequence = admission.sequence;
     let reference = admission.reference;
-    let metadata = reference.load_metadata()?;
-    ensure!(
-        metadata["capture"]["sequence"].as_u64() == Some(sequence)
-            && metadata["capture"]["semantic_required"] == true,
-        "Source dependency descriptor at sequence {sequence} is not mandatory"
-    );
     if let Some(proof) = admission.prelude {
         ensure!(
             admission.step.is_none(),
             "Source driver prelude has a business step"
         );
-        native.exclude_driver_prelude(&metadata, proof)?;
+        native.exclude_driver_prelude(&value, proof)?;
         return Ok(None);
     }
     let secrets = traffic_engine_replay::request_headers::SourceSecrets::new(root);
     if admission.emission
         && admission.step.is_none()
         && native.register_stored_emission(
-            &metadata,
+            &value,
             ReplaySource::Startup,
             targets,
             reference.clone(),
@@ -715,9 +764,9 @@ fn register(
     {
         return Ok(Some(usize::try_from(sequence)?));
     }
-    if !admission.emission
-        && native.register_stored_request(
-            &metadata,
+    if stored_request
+        && native.register_loaded_request(
+            &value,
             ReplaySource::Startup,
             targets,
             reference.clone(),
@@ -727,7 +776,11 @@ fn register(
     {
         return Ok(Some(usize::try_from(sequence)?));
     }
-    let event = reference.load_value()?;
+    let event = if admission.emission || stored_request {
+        reference.load_value()?
+    } else {
+        value
+    };
     native.register_scoped(
         &event,
         ReplaySource::Startup,

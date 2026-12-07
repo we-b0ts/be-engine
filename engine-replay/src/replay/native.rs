@@ -262,8 +262,21 @@ impl Inventory {
             return Ok(false);
         }
         let request = reference.load_request()?;
+        self.register_loaded_request(&request, source, targets, reference, secrets, step)
+    }
+
+    /// Register a projected request whose response remains in the Source store.
+    pub fn register_loaded_request(
+        &mut self,
+        request: &Value,
+        source: ReplaySource,
+        targets: &mut BTreeMap<TargetKey, ReplayTarget>,
+        reference: crate::dependency_index::RecordRef,
+        secrets: &dyn traffic_protocol::evidence::EvidenceSecrets,
+        step: Option<ReplaySessionStep>,
+    ) -> Result<bool> {
         self.register_source(
-            &request,
+            request,
             source,
             None,
             reference.location.line,

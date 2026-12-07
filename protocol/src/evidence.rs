@@ -549,7 +549,11 @@ impl EvidenceRegistry {
     }
 
     pub fn owner(&self, event: &Value) -> Option<&str> {
-        let index = self.events.get(event["event_type"].as_str()?)?;
+        self.owner_for_event_type(event["event_type"].as_str()?)
+    }
+
+    pub(crate) fn owner_for_event_type(&self, event_type: &str) -> Option<&str> {
+        let index = self.events.get(event_type)?;
         Some(&self.registrations[*index].name)
     }
 

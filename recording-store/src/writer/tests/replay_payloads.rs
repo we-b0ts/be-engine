@@ -133,6 +133,12 @@ async fn replay_reads_changed_same_size_payloads_while_evidence_detects_the_chan
                 usize::MAX
             ))
         );
+        let metadata = record.load_metadata()?;
+        let projected = record.load_session_dependency(|event_type| {
+            assert_eq!(metadata["event_type"].as_str(), event_type);
+            true
+        })?;
+        assert_eq!(projected, record.load_value()?);
         assert_eq!(
             &record
                 .load_response_bytes()?
