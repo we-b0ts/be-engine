@@ -21,6 +21,7 @@ anyhow = { workspace = true }
 bytes = { workspace = true }
 redis-protocol = { workspace = true, features = ["bytes"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros"] }
+tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "io-util"] }

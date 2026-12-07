@@ -3653,6 +3653,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "brz-ds",
  "bytes",
  "chrono",
  "http",
@@ -3767,6 +3768,7 @@ dependencies = [
  "sha1",
  "sha2",
  "tokio",
+ "tracing",
  "traffic-codec-json",
  "traffic-contract",
  "traffic-model",

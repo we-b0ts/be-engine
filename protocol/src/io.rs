@@ -1,5 +1,6 @@
 //! Framework-owned buffering, bounds and EOF behavior shared by native codecs.
 pub mod delivery;
+pub mod frame_arena;
 use crate::EventHandler;
 use crate::FrameDecoder;
 

@@ -176,6 +176,7 @@ traffic-value = { path = "value" }
 aes-gcm = "0.10"
 anyhow = "1"
 base64 = "0.22"
+brz-ds = { version = "0.0.7", default-features = false }
 # Use the admission SDK without the gateway server's ordered JSON dependency.
 brz-http-gateway = { version = "=0.2.18", default-features = false }
 brz-redis = "=0.0.18"

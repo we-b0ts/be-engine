@@ -316,5 +316,5 @@ fn frame_push(
     if subscription.target.as_slice() == push.subject.as_ref() {
         return Ok(bytes);
     }
-    crate::subject::translate_frame(&push, &subscription.target).map(Bytes::from)
+    crate::subject::translate_frame(&push, &subscription.target)
 }
