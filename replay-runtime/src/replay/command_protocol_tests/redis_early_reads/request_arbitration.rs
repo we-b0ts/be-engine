@@ -301,18 +301,19 @@ async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Resu
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_verified_later_match_waits_for_the_head_past_five_milliseconds() -> Result<()> {
+async fn a_verified_later_match_waits_for_the_head_past_fifty_milliseconds() -> Result<()> {
     let (fixture, mut a, mut b) = publishes_with_gap(40_000, None).await?;
     let start = Instant::now();
     let limit = start + Duration::from_secs(2);
     let state = &fixture.runtime.state;
     let mut early = Box::pin(execute(state, &mut b, limit));
     assert!(futures_util::poll!(&mut early).is_pending());
-    tokio::time::advance(Duration::from_millis(20)).await;
+    let arrival_delay = Duration::from_millis(75);
+    tokio::time::advance(arrival_delay).await;
     assert!(futures_util::poll!(&mut early).is_pending());
     let matched = execute(state, &mut a, limit).await?;
     assert_eq!(matched.index, 1);
-    assert_eq!(Instant::now() - start, Duration::from_millis(20));
+    assert_eq!(Instant::now() - start, arrival_delay);
     Ok(())
 }
 
@@ -441,7 +442,7 @@ async fn expiry_rechecks_parked_peers_and_cancellation_releases_the_original_mat
     };
     let mut early = Box::pin(execute(state, &mut b, start + Duration::from_secs(2)));
     assert!(futures_util::poll!(&mut early).is_pending());
-    for advance_ms in [1, 48, 1] {
+    for advance_ms in [1, 98, 1] {
         tokio::time::advance(Duration::from_millis(advance_ms)).await;
         fixture.timeline.wake_requests();
         assert!(futures_util::poll!(&mut early).is_pending());
@@ -449,7 +450,7 @@ async fn expiry_rechecks_parked_peers_and_cancellation_releases_the_original_mat
     drop(observed.pending.take());
     let matched = early.await?;
     assert_eq!(matched.index, 1);
-    assert_eq!(Instant::now() - start, Duration::from_millis(50));
+    assert_eq!(Instant::now() - start, Duration::from_millis(100));
     Ok(())
 }
 
@@ -464,6 +465,6 @@ async fn a_lone_candidate_retries_once_at_the_shared_deadline() -> Result<()> {
     )
     .await?;
     assert_eq!(matched.index, 1);
-    assert_eq!(Instant::now() - start, Duration::from_millis(50));
+    assert_eq!(Instant::now() - start, Duration::from_millis(100));
     Ok(())
 }

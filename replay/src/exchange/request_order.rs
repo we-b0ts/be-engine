@@ -1,7 +1,7 @@
 //! Keep optimistic comparisons from consuming a different concurrent request.
 use super::*;
 
-pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
 const SOURCE_MATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
 pub(super) const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
 
