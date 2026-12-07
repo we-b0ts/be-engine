@@ -6,14 +6,14 @@ use traffic_replay::exchange::SelectedExchange;
 
 pub(super) fn candidate(
     request: &Request,
-    observation: &admission::RequestAdmission,
+    case: Option<&str>,
     epoch: u64,
 ) -> Option<PendingCandidate> {
     (request.admission == RequestAdmission::Required).then(|| PendingCandidate {
         message: Arc::clone(&request.message),
         projection: request.projection.clone(),
         observed: request.observed,
-        case: observation.case.clone(),
+        case: case.map(str::to_owned),
         epoch,
         session: request.session,
         lane: request.lane.clone(),
@@ -140,12 +140,13 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             },
         )
     };
-    // A real Target peer can already be waiting even if its competitor's
-    // Source request is outside the lookahead window.
+    // Check both parked requests and peers awaiting the matching lock. An
+    // eligible peer published during grace still gets its turn after expiry.
     for peer in pending.candidates(
         request.protocol,
         &request.endpoint,
         observation.observation_id,
+        current.index,
     ) {
         if better(&peer)? {
             // Wake the winner, and retry on cancellation even if no timer was armed.
@@ -153,7 +154,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             tracing::debug!(
                 head = current.index,
                 current_cost = current.new_mappings,
-                "prefer already parked Target request"
+                "prefer already arrived Target request"
             );
             return Err(waiting(None));
         }

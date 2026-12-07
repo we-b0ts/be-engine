@@ -6,6 +6,9 @@ use traffic_model::recording::ProtocolRef;
 use traffic_protocol::{ProtocolId, connection::Endpoint};
 use traffic_replay::{EventKind, SequenceRuntime};
 
+#[path = "request_arbitration.rs"]
+mod request_arbitration;
+
 const SHARED: &str = "SELECT id FROM grants WHERE group_id = 18";
 const B: &str = "SELECT name FROM installations WHERE owner = 1";
 const C: &str = "SELECT version FROM releases WHERE id = 17";
@@ -681,6 +684,49 @@ async fn stalled_duplicate_mysql_read_returns_its_own_result() -> Result<()> {
     drop((left, right));
     left_task.await??;
     right_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_duplicate_mysql_read_replies_before_its_source_lane_predecessor() -> Result<()> {
+    let fixture = StreamingFixture::new().await?;
+    let lane = Uuid::new_v4();
+    fixture
+        .install_session_schedule(
+            vec![
+                read(lane, 1, SHARED, "id"),
+                read(lane, 2, B, "name"),
+                read(lane, 3, SHARED, "repeated_id"),
+                read(lane, 4, SHARED, "next_id"),
+            ],
+            None,
+            |events| events,
+        )
+        .await?;
+
+    let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+    let (mut waiting, waiting_task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut first, SHARED).await;
+    receive_result(&mut first, "id").await;
+
+    send_query(&mut waiting, SHARED).await;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        receive_result(&mut waiting, "repeated_id"),
+    )
+    .await?;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
+
+    // The first query on this handler must return before it can issue B.
+    send_query(&mut waiting, B).await;
+    receive_result(&mut waiting, "name").await;
+    send_query(&mut waiting, SHARED).await;
+    receive_result(&mut waiting, "next_id").await;
+    finish(&fixture, 4).await?;
+
+    drop((first, waiting));
+    first_task.await??;
+    waiting_task.await??;
     Ok(())
 }
 

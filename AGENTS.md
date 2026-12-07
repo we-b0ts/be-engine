@@ -89,10 +89,13 @@ traffic-e2e target exec -- path/to/prebuilt-target
   swap files, `target/`, `data/`, `recordings/`, or `.traffic-e2e/local/`.
 - Use `dependencies.jsonl` for replay-oriented semantic dependency data.
   Use `dependencies-debug.jsonl` only for protocol-level debugging.
-- In Session Replay, match only the first unclaimed request on each recorded
-  connection, including when looking ahead for a better value match. In Fast
-  mode, an exact read on another connection may reply early when the Source
-  requests overlapped and the provider and recorded span establish independence.
+- In ordinary Session Replay, match only the first unclaimed request on each
+  recorded connection, including when looking ahead for a better value match.
+  In Fast mode, an exact read on another connection may reply early when the
+  Source requests overlapped and the provider and recorded span establish
+  independence. For a stalled duplicate with no ready candidate, Fast may use
+  a later matching exchange with no native session step, while an earlier
+  request on its recorded connection is pending.
   For a pipelined FIFO protocol, a match at the Source head also authorizes
   the Target wire's outstanding prefix to reply in wire order. Match every
   predecessor to a distinct eligible exchange. Advance Source events with

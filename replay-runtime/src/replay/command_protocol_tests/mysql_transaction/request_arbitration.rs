@@ -1,0 +1,112 @@
+use super::*;
+use crate::replay::native::request::{Arrivals, execute};
+use std::sync::Arc;
+use tokio::time::{Instant, advance};
+use traffic_engine_replay::replay::native::request::{Request, RequestAdmission};
+use traffic_protocol::{connection::RequestSession, message::ProtocolMessage};
+use traffic_protocol_mysql::message::RequestMessage;
+
+const EXPECTED: &str = concat!(
+    "SELECT kinds.id FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' ",
+    "AND kinds.name = 'design-collab' AND kinds.user_id = 2230 AND kinds.is_active = 1 LIMIT 1"
+);
+const LATER: &str = concat!(
+    "SELECT kinds.id FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' ",
+    "AND kinds.name = 'design-collab' AND kinds.user_id = 296 AND kinds.is_active = 1 LIMIT 1"
+);
+
+fn request(sql: &str) -> Result<Request> {
+    let message = Arc::new(RequestMessage {
+        command: "COM_QUERY".into(),
+        sql: Some(sql.into()),
+        params: None,
+        database: Some("app".into()),
+        username: Some("reader".into()),
+    });
+    let projection = Arc::new(message.project()?);
+    Ok(Request {
+        protocol: ProtocolId::new("mysql"),
+        endpoint: Endpoint {
+            host: "mysql.test".into(),
+            port: 3306,
+        },
+        message,
+        pending_bytes: projection.retained_bytes(),
+        projection: Some(projection),
+        evidence: None,
+        session: None,
+        lane: None,
+        request_session: Some(RequestSession {
+            can_start: true,
+            ..Default::default()
+        }),
+        session_owner: None,
+        admission: RequestAdmission::Required,
+        observed: chrono::Utc::now(),
+        diagnostics: Default::default(),
+        fifo: None,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn exact_mysql_arrival_during_grace_wins_even_if_queued_behind_inferred_match() -> Result<()>
+{
+    for (exact_arrival_micros, cancel) in [(73_507, false), (73_507, true), (101_000, false)] {
+        let fixture = StreamingFixture::load(true).await?;
+        fixture
+            .install_session_schedule(
+                vec![
+                    read(Uuid::new_v4(), 1, EXPECTED, "id"),
+                    read(Uuid::new_v4(), 1, LATER, "id"),
+                ],
+                None,
+                |mut stream| {
+                    // Source sent the second query 1.775 ms after the first.
+                    for event in &mut stream[5..] {
+                        event.source.offset_micros += 1_775;
+                    }
+                    stream
+                },
+            )
+            .await?;
+        let state = &fixture.runtime.state;
+        let arrivals = Arrivals::streaming(&*state.lock().await).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut later = request(LATER)?;
+        let mut exact = request(EXPECTED)?;
+        let mut inferred = Box::pin(execute(state, &mut later, Some(&arrivals), deadline));
+        assert!(futures_util::poll!(&mut inferred).is_pending());
+
+        advance(Duration::from_millis(70)).await;
+        let guard = state.lock().await;
+        fixture.timeline.wake_requests();
+        assert!(futures_util::poll!(&mut inferred).is_pending());
+        advance(Duration::from_micros(exact_arrival_micros - 70_000)).await;
+        let mut exact = Box::pin(execute(state, &mut exact, Some(&arrivals), deadline));
+        assert!(futures_util::poll!(&mut exact).is_pending());
+
+        advance(Duration::from_millis(30)).await;
+        drop(guard);
+        let selected = futures_util::poll!(&mut inferred);
+        if exact_arrival_micros < 100_000 {
+            assert!(
+                selected.is_pending(),
+                "queued exact query must get the Source head"
+            );
+            if cancel {
+                drop(exact);
+                let same_time = Instant::now();
+                assert_eq!(inferred.await?.index, 1);
+                assert_eq!(Instant::now(), same_time);
+            } else {
+                assert_eq!(exact.await?.index, 1);
+            }
+        } else {
+            let std::task::Poll::Ready(matched) = selected else {
+                panic!("an arrival after grace must not defer the fallback");
+            };
+            assert_eq!(matched?.index, 1);
+        }
+    }
+    Ok(())
+}

@@ -102,13 +102,23 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
     adapter: &mut A,
     deadline: Instant,
 ) -> Result<A::Matched, A::Error> {
+    execute_with_observation(shared, adapter, deadline, A::observe_once).await
+}
+
+/// Attach a previously prepared observation to the current matching state.
+pub async fn execute_with_observation<S: ExecutionState, A: RequestAdapter<S>>(
+    shared: &Arc<Mutex<S>>,
+    adapter: &mut A,
+    deadline: Instant,
+    observe: impl FnOnce(&mut A, &mut S) -> S::Observation,
+) -> Result<A::Matched, A::Error> {
     let mut state = shared.lock().await;
     if state.is_finalized() {
         // Sealed reports and evidence are immutable. Do not observe, select or
         // report this terminal rejection through native mutation hooks.
         return Err(adapter.interrupted("Replay session is finalized"));
     }
-    let mut observation = adapter.observe_once(&mut state);
+    let mut observation = observe(adapter, &mut state);
     let mut sequence_wait = adapter
         .sequence_request_bytes()
         .and_then(|bytes| state.sequence_wait(bytes));

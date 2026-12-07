@@ -415,7 +415,7 @@ async fn overlapping_http_requests_keep_the_response_for_their_exact_headers() -
             assert_eq!(session.runtime.expected().unwrap().sequence, first);
             if !session
                 .pending_requests
-                .candidates(ProtocolId::new("http"), &endpoint, None)
+                .candidates(ProtocolId::new("http"), &endpoint, None, first as usize)
                 .is_empty()
             {
                 break;

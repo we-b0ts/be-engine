@@ -1,6 +1,8 @@
 use super::*;
 use crate::replay::session::pending_requests::PendingCandidate;
 mod arbitration;
+mod arrival;
+pub(in crate::replay) use arrival::{Arrivals, execute};
 pub(super) use traffic_engine_replay::replay::native::request::*;
 use traffic_engine_replay::{
     replay::native::{Inventory, diagnosis},
@@ -62,7 +64,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 self.protocol,
                 &self.endpoint,
                 observation.observation_retained,
-                arbitration::candidate(self, observation, state.admission_epoch),
+                arbitration::candidate(self, observation.case.as_deref(), observation.epoch),
             );
             arbitration::reserve_pending_read(state, self, observation, &mut pending);
             observation.pending = Some(pending);
@@ -134,41 +136,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     }
 
     fn observe_once(&mut self, state: &mut RuntimeState<P>) -> admission::RequestAdmission {
-        if self.admission == RequestAdmission::AutocommitCompletion {
-            // Coverage uses the real UPDATE delivery instead of a second Target request.
-            return admission::RequestAdmission::capture(state, None, None, None, false);
-        }
-        let case = state.active_case_id.as_deref();
-        let event = state.native.order.reserve(case);
-        let id = Uuid::new_v4();
-        tracing::trace!(
-            protocol = self.protocol.as_str(),
-            target_observation_id = %id,
-            "observed dependency request"
-        );
-        let payload = self.evidence.take().unwrap_or_else(|| {
-            self.message
-                .project()
-                .and_then(|projected| self.message.encode_request_evidence(&projected))
-        });
-        let retention = payload.and_then(|bytes| {
-            state.target_observations.record(
-                id,
-                case,
-                None,
-                self.protocol.as_str(),
-                self.observed,
-                &bytes,
-            )
-        });
-        let retained = state.target_observations.retained(&retention);
-        admission::RequestAdmission::capture(
-            state,
-            Some(event),
-            Some(self.observed),
-            Some(id),
-            retained,
-        )
+        arrival::observe(self, state, None)
     }
 
     fn try_select(

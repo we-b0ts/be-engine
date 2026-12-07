@@ -13,7 +13,7 @@ pub(crate) struct RequestAdmission {
     pub(crate) observation_id: Option<uuid::Uuid>,
     pub(crate) observation_retained: bool,
     pub(in crate::replay) pending: Option<PendingObservation>,
-    epoch: u64,
+    pub(in crate::replay) epoch: u64,
 }
 impl RequestAdmission {
     pub(crate) fn capture<P: ReplayProtocolSet>(
@@ -71,5 +71,14 @@ impl<P: ReplayProtocolSet> RuntimeState<P> {
             .admission_epoch
             .checked_add(1)
             .expect("dependency admission epoch overflow");
+        self.sync_native_observation_scope();
+    }
+
+    pub(in crate::replay) fn sync_native_observation_scope(&self) {
+        if let Some(session) = &self.session_events {
+            session
+                .pending_requests
+                .set_scope(self.active_case_id.as_deref(), self.admission_epoch);
+        }
     }
 }

@@ -28,7 +28,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         host: target.host,
         port: target.port,
     };
-    let (protocol, session, event_session, fifo, request_projection) = {
+    let (protocol, session, event_session, fifo, request_projection, bindings, arrivals) = {
         let state = state.lock().await;
         let entry = state.providers.connection_provider(connection_protocol)?;
         let session = entry
@@ -51,9 +51,10 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
                 .filter(|s| s.runtime.is_streaming())
                 .map(|s| FifoConnection::new(s.runtime.clone())),
             state.native.event_session_request_projection(),
+            state.native.core.sessions.clone(),
+            request::Arrivals::streaming(&state),
         )
     };
-    let state_bindings = state.lock().await.native.core.sessions.clone();
     let host = Arc::new(Host {
         state,
         protocol,
@@ -61,10 +62,11 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         event_session,
         fifo,
         request_projection,
+        arrivals,
         reported: Arc::new(AtomicBool::new(false)),
         delivered: Default::default(),
         session: Uuid::new_v4(),
-        bindings: state_bindings,
+        bindings,
     });
     let result = session.run(Box::new(stream), host.clone()).await;
     if let Err(error) = &result
@@ -105,6 +107,7 @@ pub(super) struct Host<P: ReplayProtocolSet> {
     event_session: bool,
     fifo: Option<Arc<FifoConnection>>,
     request_projection: Option<Arc<dyn crate::replay::policy::ValueRuleHost>>,
+    arrivals: Option<request::Arrivals>,
     reported: Arc<AtomicBool>,
     delivered: Arc<
         std::sync::Mutex<
@@ -618,15 +621,13 @@ impl<P: ReplayProtocolSet> Host<P> {
             })
             .transpose()?;
         let session_owner = self.session_owner(request_session.as_ref())?;
-        let evidence = (admission != request::RequestAdmission::AutocommitCompletion)
-            .then(|| message.encode_request_evidence(&projection));
         let pending_bytes = projection.retained_bytes();
         let mut request = request::Request {
             protocol: self.protocol,
             endpoint: self.endpoint.clone(),
             message,
             projection: Some(Arc::new(projection)),
-            evidence,
+            evidence: None,
             session: binding.is_some().then_some(self.session),
             lane,
             request_session,
@@ -642,9 +643,10 @@ impl<P: ReplayProtocolSet> Host<P> {
             "native_request",
             target_connection = %self.session
         );
-        let matched = admission::request::execute(
+        let matched = request::execute(
             &self.state,
             &mut request,
+            self.arrivals.as_ref(),
             tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         )
         .instrument(connection)

@@ -579,6 +579,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     let mut session = Session::new(runtime, timeout);
     session.prefetch = Some(super::prefetch::Responses::rolling());
     state.session_events = Some(session);
+    state.sync_native_observation_scope();
     Ok(source)
 }
 
