@@ -221,11 +221,16 @@ impl RecordReader {
             .as_ref()
             .is_none_or(|(prior, verified, _)| prior != path || verified != stamp)
         {
-            ensure!(
-                FileStamp::read_native(path)? == *stamp,
-                "Session event file changed"
-            );
-            self.session_file = Some((path.to_owned(), stamp.clone(), File::open(path)?));
+            let file = if self.verify {
+                ensure!(
+                    FileStamp::read_native(path)? == *stamp,
+                    "Session event file changed"
+                );
+                File::open(path)?
+            } else {
+                crate::session_integrity::open_file(path, stamp.size)?
+            };
+            self.session_file = Some((path.to_owned(), stamp.clone(), file));
         }
         ensure!(
             location
@@ -243,7 +248,7 @@ impl RecordReader {
         bytes.resize(usize::try_from(location.length)?, 0);
         file.read_exact(bytes)?;
         ensure!(
-            digest(bytes) == location.sha256,
+            !self.verify || digest(bytes) == location.sha256,
             "Session dependency checksum mismatch"
         );
         if let Some((prior, verified, compact)) = &self.compact

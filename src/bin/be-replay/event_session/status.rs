@@ -121,7 +121,7 @@ pub(super) fn attempt_action(
             failed,
             build_info::ENGINE_FINGERPRINT,
             needs_frontier_evidence,
-        ) {
+        )? {
         Some((
             pending_gaps,
             round.engine_retry_blocker(repo, failed, pending_gaps, setup_failure)?,
@@ -171,8 +171,17 @@ pub(super) fn attempt_action(
             )?;
             let response_repairs = attempt.events.deferred_findings.as_ref();
             let http_header_repairs = attempt.events.deferred_http_header_findings.as_ref();
-            let ownership_required = round.ungrouped_apis() == 0
-                && seq.is_some_and(|seq| round.workflow.failure_owner(seq).is_none());
+            let ownership_required = if let Some(seq) = seq
+                && round.ungrouped_apis() == 0
+                && (review.is_some()
+                    || timers.is_some()
+                    || response_repairs.is_some()
+                    || http_header_repairs.is_some())
+            {
+                round.workflow.failure_owner(seq)?.is_none()
+            } else {
+                false
+            };
             if review.is_some()
                 || timers.is_some()
                 || ownership_required
@@ -277,7 +286,7 @@ pub(super) fn attempt_action(
                     action
                 } else if let Some(action) = recording_retry {
                     action
-                } else if let Some(owner) = round.workflow.failure_owner(seq) {
+                } else if let Some(owner) = round.workflow.failure_owner(seq)? {
                     if let Some(ready) = round.workflow.ready_integration(Some(last)) {
                         let task =
                             Task::integration(&round.run_key, &last.attempt_id, ready, Some(seq));
@@ -291,7 +300,7 @@ pub(super) fn attempt_action(
                     {
                         return Ok(delegated_action(round, task, state_label));
                     }
-                    let mut repair = round.workflow.repair_action(owner);
+                    let mut repair = round.workflow.repair_action(&owner);
                     if repair["details"]["reason"] == "unresolved_window_ownership"
                         && let Some(task) = round
                             .workflow

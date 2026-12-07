@@ -712,8 +712,9 @@ pub(super) fn evidence_recording(root: &Path, id: Option<&str>) -> Result<Record
         return Recording::load(root, id);
     }
     let repo = Repository::load(root)?;
-    let round = require_round(&repo)?;
-    round_recording(&repo, &round, None)
+    repo.inspect_round_location(None)?
+        .context("start or resume a regression work branch; inspect be-replay status")?
+        .load_recording(&repo)
 }
 
 pub(super) fn require_round(repo: &Repository) -> Result<Round> {

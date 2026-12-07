@@ -361,13 +361,17 @@ impl Workflow {
         attempt: &traffic_e2e::E2eEventSessionResult,
         engine_revision: &str,
         needs_frontier_evidence: bool,
-    ) -> Option<usize> {
-        let failure = self.failure.as_ref()?;
-        if failure.attempt_id != attempt_uuid(attempt).ok()? || self.window_changes_ready() {
-            return None;
+    ) -> Result<Option<usize>> {
+        let (Some(failure), Some(window), Some(pending)) = (
+            self.failure.as_ref(),
+            self.window.as_ref(),
+            self.pending_confirmation(),
+        ) else {
+            return Ok(None);
+        };
+        if attempt_uuid(attempt).ok() != Some(failure.attempt_id) || self.window_changes_ready() {
+            return Ok(None);
         }
-        let window = self.window.as_ref()?;
-        let pending = self.pending_confirmation()?;
         let has_older_gap = |seq| {
             !window.is_unowned(seq)
                 && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
@@ -399,12 +403,12 @@ impl Workflow {
             let replayed_later = frontier_has_gap
                 && seq > failure.seq
                 && !window.has_window_sequence(seq)
-                && self.failure_owner(seq).is_none();
+                && !self.owners.read()?.contains_key(&seq.to_string());
             if !(evidence_only_frontier && seq == failure.seq || replayed_later) {
-                return None;
+                return Ok(None);
             }
         }
-        Some(count)
+        Ok(Some(count))
     }
 
     pub fn window_changes_ready(&self) -> bool {

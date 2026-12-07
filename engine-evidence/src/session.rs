@@ -12,7 +12,7 @@ use traffic_model::{
     session::SessionEvent,
     trace::{CaptureEvent, OutputKind, RecordedEvent},
 };
-pub use traffic_recording_store::session_summary::recording_end_sequence;
+pub use traffic_recording_store::session_summary::recording_end_sequence_for_replay as recording_end_sequence;
 use traffic_recording_store::{session, source::recording};
 
 mod api_cases;
@@ -34,7 +34,7 @@ pub use recorded_apis::{RecordedApi, recorded_apis};
 
 /// Return the recorded non-probe primary request count from the sealed summary.
 pub fn recording_case_total(root: &Path) -> Result<u64> {
-    traffic_recording_store::session_summary::read(root)?
+    traffic_recording_store::session_summary::read_for_replay(root)?
         .routes
         .iter()
         .try_fold(0_u64, |total, route| {
@@ -82,9 +82,14 @@ pub fn events(root: &Path, query: SessionEventQuery) -> Result<SessionEventPage>
     } else {
         from_sequence
     };
-    let mut primary = session::evidence_events_from(root, first_sequence)?;
+    let mut primary = session::query_events_from(root, first_sequence)?;
     let (root, manifest) = recording::manifest(root)?;
-    let mut dependency = recording::events(&root)?;
+    let mut dependency = recording::events_for_replay(&root)?;
+    let includes = |sequence| {
+        sequence >= first_sequence
+            && sequence > after_sequence
+            && (selected.is_empty() || selected.contains(&sequence))
+    };
     let mut next_primary = None;
     let mut next_dependency = None;
     let mut end = None;
@@ -106,7 +111,9 @@ pub fn events(root: &Path, query: SessionEventQuery) -> Result<SessionEventPage>
         };
         let (sequence, offset, value) = if take_primary {
             let event = next_primary.take().expect("primary head exists");
-            let value = Some(primary_value(&event, payload)?);
+            let value = includes(event.sequence)
+                .then(|| primary_value(&event, payload))
+                .transpose()?;
             (event.sequence, event.offset_micros, value)
         } else {
             let event = next_dependency.take().expect("dependency head exists");
@@ -115,7 +122,7 @@ pub fn events(root: &Path, query: SessionEventQuery) -> Result<SessionEventPage>
             let hidden = hidden_pushes
                 .as_mut()
                 .is_some_and(|pushes| is_push_event(pushes, &event.event));
-            let value = (!hidden)
+            let value = (!hidden && includes(event.sequence))
                 .then(|| serde_json::to_value(&event))
                 .transpose()?;
             (event.sequence, event.offset_micros, value)
@@ -136,9 +143,6 @@ pub fn events(root: &Path, query: SessionEventQuery) -> Result<SessionEventPage>
         });
         if end_offset.is_some_and(|end| offset > end) {
             break;
-        }
-        if sequence <= after_sequence || (!selected.is_empty() && !selected.contains(&sequence)) {
-            continue;
         }
         let Some(value) = value else {
             continue;
@@ -212,6 +216,8 @@ fn primary_value(row: &RecordedEvent<SessionEvent>, payload: bool) -> Result<Val
 pub fn dependency(root: &Path, sequence: u64) -> Result<Value> {
     traffic_recording_store::session_records::dependency(root, sequence)
 }
+
+pub use traffic_recording_store::session_records::query_dependency;
 
 /// Read a retained Target observation tied to this recording and Replay attempt.
 pub fn target_observation(root: &Path, report: &Path, observation_id: uuid::Uuid) -> Result<Value> {

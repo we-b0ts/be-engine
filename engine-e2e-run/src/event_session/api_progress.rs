@@ -28,7 +28,7 @@ impl ApiProgress {
         let patterns = ApiCatalog::load(&target_root.join(api_catalog::PATH))?
             .unwrap_or_default()
             .case_paths();
-        let summary = session_summary::read(recording_root)?;
+        let summary = session_summary::read_for_replay(recording_root)?;
         Self::new(summary.routes, &patterns)
     }
 

@@ -536,15 +536,19 @@ impl Round {
     }
 
     pub fn validate_recording(&self, recording: &Recording) -> Result<()> {
-        ensure!(
-            recording.id == self.recording_id && recording.identity == self.recording_identity,
-            "selected Source recording changed since this round was confirmed"
-        );
-        Ok(())
+        recording.validate_identity(&self.recording_id, &self.recording_identity)
     }
 }
 
 impl Recording {
+    fn validate_identity(&self, id: &str, identity: &str) -> Result<()> {
+        ensure!(
+            self.id == id && self.identity == identity,
+            "selected Source recording changed since this round was confirmed"
+        );
+        Ok(())
+    }
+
     pub fn load(root: &Path, id: &str) -> Result<Self> {
         ensure!(
             valid_recording_id(id),

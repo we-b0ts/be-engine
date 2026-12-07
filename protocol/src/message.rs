@@ -7,6 +7,7 @@ use serde_json::Value;
 
 /// Native structure contains every invariant outside the projected values.
 /// Slot identities retain the complete shape and multiplicity of those values.
+#[derive(Clone)]
 pub struct ProjectedMessage {
     pub structure: Value,
     pub values: BTreeMap<String, ProjectedValue>,

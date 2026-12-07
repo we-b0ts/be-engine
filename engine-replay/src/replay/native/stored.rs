@@ -162,7 +162,8 @@ impl ResponsePreparation {
             {
                 let mut clocks = comparison_clocks(frozen.clocks);
                 clocks.observation = Some(clocks.delivery);
-                let mut comparison = message.compare_source(clocks, frozen.contracts.metadata());
+                let mut comparison =
+                    message.compare_source_coverage(clocks, frozen.contracts.metadata());
                 ensure!(
                     comparison.passed(),
                     "Source projected value contract failed: response={:?}",

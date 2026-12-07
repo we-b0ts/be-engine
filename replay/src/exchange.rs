@@ -234,6 +234,15 @@ impl<'a> RequestForm<'a> {
             projection: message.project()?,
         })
     }
+
+    fn compare<R: RuleRuntime>(
+        &self,
+        prepared: &R::Prepared,
+        context: R::Context,
+        metadata: &R::Metadata,
+    ) -> Result<R::Comparison> {
+        R::compare_projected(prepared, self.message, &self.projection, context, metadata)
+    }
 }
 
 struct RequestForms<'a> {
@@ -634,7 +643,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 && R::passed(&compare_request(
                     exchange,
                     prepared,
-                    request.message,
+                    request,
                     context,
                     &clocks,
                     session_trace,

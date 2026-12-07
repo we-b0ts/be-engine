@@ -31,9 +31,9 @@ connection counts. Observations used for protocol diagnosis remain available
 in `observations.tsv`. The Recorder also seals the MySQL driver and transaction
 decisions derived from the facts collected as exchanges were recorded.
 
-Replay authenticates timeline chunks as it reads and fills a rolling window in
-Source sequence order. Notifications carry their payload reference before the
-wire output begins. Ordinary exchanges put their semantic record on the same
+Replay checks the size of sealed local inputs when opening them and fills a
+rolling window in Source sequence order. Notifications carry their payload
+reference before the wire output begins. Ordinary exchanges put their semantic record on the same
 timeline when capture completes. A forward reader can look ahead to that row
 when Replay reaches its admission, using a temporary file for displaced records
 that exceed the in-memory window. Redis notifications and primary HTTP chunks

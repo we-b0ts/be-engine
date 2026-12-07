@@ -246,7 +246,7 @@ impl Workflow {
         // outside the Source match inventory. Replay can close that unassigned
         // failure after passing it. Window matches still require their receipts.
         let exchanges = &window.exchanges;
-        let owners = &self.owners;
+        let owners = self.owners.read()?;
         let coverage = window.coverage.as_mut().expect("active window coverage");
         coverage.mark_replayed_failures(through, |seq| {
             !exchanges.contains_key(&seq) && !owners.contains_key(&seq.to_string())
@@ -400,6 +400,7 @@ impl Workflow {
             })
             .collect();
         let mut work = BTreeMap::<(String, String), BTreeSet<u64>>::new();
+        let owners = self.owners.read()?;
         for (sequence, entry) in dispatch.matches {
             if entry.kind == WindowMatchKind::PrimaryRequest
                 && let Some(owner) = entry.owner.as_ref().filter(|owner| owner.group.is_some())
@@ -409,10 +410,9 @@ impl Workflow {
             if sequence == seq {
                 continue;
             }
-            let owner = self
-                .owners
+            let owner = owners
                 .get(&sequence.to_string())
-                .or_else(|| self.owners.get(&entry.exchange_sequence.to_string()))
+                .or_else(|| owners.get(&entry.exchange_sequence.to_string()))
                 .cloned()
                 .or_else(|| {
                     let owner = entry.owner?;
@@ -472,13 +472,13 @@ impl Workflow {
             seq,
             ownership_rejection: None,
         });
-        if let Some(owner) = self.failure_owner(seq).cloned() {
+        if let Some(owner) = self.owners.read()?.get(&seq.to_string()).cloned() {
             if dismiss_gap {
                 self.groups.dismiss_gap(&owner.group, seq);
             }
             self.groups.refresh_pending_evidence(&owner.group, seq);
             self.enqueue_owner(&owner, base);
-            self.assign_linked(&owner, base);
+            self.assign_linked(&owner, base)?;
         } else if let Some(owner) = owner
             && let Some(group) = owner.group
         {
@@ -567,6 +567,7 @@ impl Workflow {
                 }
                 let accepted = self
                     .owners
+                    .read()?
                     .get(&seq.to_string())
                     .filter(|_| (window.from_seq < seq) && (seq <= window.through_seq));
                 ensure!(
@@ -584,8 +585,9 @@ impl Workflow {
                         request_seq: None,
                         claimed_by: None,
                     });
+                    let owners = self.owners.edit()?;
                     for &seq in &pending {
-                        self.owners.insert(
+                        owners.insert(
                             seq.to_string(),
                             Ownership {
                                 seq,
@@ -673,6 +675,7 @@ impl Workflow {
             );
             if self
                 .owners
+                .read()?
                 .get(&seq.to_string())
                 .is_some_and(|owner| (owner.group == claim.group) && (owner.scope == claim.scope))
                 && window.from_seq < seq
@@ -705,10 +708,11 @@ impl Workflow {
                 request_seq: Some(claim.request_seq),
                 claimed_by: Some(claim.assignment_id),
             });
+            let owners = self.owners.edit()?;
             for &seq in &new {
                 window.unmatched.remove(&seq);
                 window.unresolved.remove(&seq);
-                self.owners.insert(
+                owners.insert(
                     seq.to_string(),
                     Ownership {
                         seq,
@@ -734,18 +738,19 @@ impl Workflow {
         self.groups.assignment_sequences(id, scope)
     }
 
-    pub(super) fn assign_linked(&mut self, owner: &Ownership, base: &str) {
+    pub(super) fn assign_linked(&mut self, owner: &Ownership, base: &str) -> Result<()> {
         let Some(window) = &mut self.window else {
-            return;
+            return Ok(());
         };
         let sequences = window.unowned_linked_to(&[owner.seq].into());
         if sequences.is_empty() {
-            return;
+            return Ok(());
         }
+        let owners = self.owners.edit()?;
         for &seq in &sequences {
             window.unmatched.remove(&seq);
             window.unresolved.remove(&seq);
-            self.owners.insert(
+            owners.insert(
                 seq.to_string(),
                 Ownership {
                     seq,
@@ -762,6 +767,7 @@ impl Workflow {
             },
             base,
         );
+        Ok(())
     }
 
     pub(super) fn reject_ownership(
@@ -781,7 +787,7 @@ impl Workflow {
             !evidence.trim().is_empty(),
             "ownership rejection requires Source evidence"
         );
-        let Some(previous_owner) = self.failure_owner(seq).cloned() else {
+        let Some(previous_owner) = self.owners.read()?.get(&seq.to_string()).cloned() else {
             ensure!(
                 failure.ownership_rejection.as_ref().is_some_and(|prior| {
                     prior.previous_owner.group == group
@@ -810,10 +816,11 @@ impl Workflow {
         let mut affected = BTreeSet::from([seq]);
         let exchange = window.exchanges.get(&seq).copied();
         if let Some(exchange) = exchange {
+            let owners = self.owners.read()?;
             for &sibling in pending.range(exchange..) {
                 if sibling != seq
                     && window.exchanges.get(&sibling) == Some(&exchange)
-                    && self.owners.get(&sibling.to_string()).is_some_and(|owner| {
+                    && owners.get(&sibling.to_string()).is_some_and(|owner| {
                         owner.group == group && owner.scope == previous_owner.scope
                     })
                 {
@@ -846,8 +853,9 @@ impl Workflow {
             }
         }
         self.groups.withdraw_lookahead(group, &affected);
+        let owners = self.owners.edit()?;
         for &seq in &affected {
-            self.owners.remove(&seq.to_string());
+            owners.remove(&seq.to_string());
         }
         window.proofs.retain_mut(|proof| {
             proof.sequences.retain(|seq| !affected.contains(seq));

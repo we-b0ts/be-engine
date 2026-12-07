@@ -99,6 +99,15 @@ impl RuleRuntime for ValueRules {
     ) -> Result<Comparison> {
         prepared.compare(actual, context, metadata)
     }
+    fn compare_projected(
+        prepared: &PreparedMessage,
+        _actual: &dyn ProtocolMessage,
+        projection: &ProjectedMessage,
+        context: AnchorClocks,
+        metadata: &Self::Metadata,
+    ) -> Result<Comparison> {
+        Ok(prepared.compare_projected(projection, context, metadata))
+    }
     fn passed(comparison: &Comparison) -> bool {
         comparison.passed()
     }

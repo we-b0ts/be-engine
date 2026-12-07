@@ -1,4 +1,4 @@
-//! Recompute transaction decisions from authenticated Source connection records.
+//! Recompute transaction decisions from sealed Source connection records.
 use super::*;
 use traffic_engine_replay::protocols::DependencyProviders;
 use traffic_recording_store::session_records;
@@ -8,7 +8,7 @@ pub(super) fn collect(
     providers: &DependencyProviders,
 ) -> Result<BTreeMap<u64, SessionDecision>> {
     let mut unverified = BTreeSet::new();
-    for decision in session_schedule::read(root)? {
+    for decision in session_schedule::read_for_replay(root)? {
         let decision = decision?;
         if decision.step == Some(ReplaySessionStep::Unverified) {
             unverified.insert(decision.sequence);

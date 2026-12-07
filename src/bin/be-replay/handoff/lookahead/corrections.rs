@@ -50,6 +50,7 @@ impl Workflow {
             .coverage
             .as_mut()
             .context("missing window coverage")?;
+        let owners = self.owners.read()?;
         for anchor in &dispute.sequences {
             ensure!(
                 window.exchanges.get(anchor) == Some(anchor)
@@ -57,7 +58,7 @@ impl Workflow {
                 "seq {anchor} must be a dependency request in this window"
             );
             ensure!(
-                self.owners
+                owners
                     .get(&anchor.to_string())
                     .is_none_or(|o| o.group == dispute.group),
                 "seq {anchor} does not have the reported ownership decision"
@@ -91,7 +92,7 @@ impl Workflow {
         );
         ensure!(
             affected.iter().all(|&seq| {
-                self.owners.get(&seq.to_string()).map_or_else(
+                owners.get(&seq.to_string()).map_or_else(
                     || {
                         self.groups.pending(&dispute.group, seq)
                             || coverage.confirmed_for_group(&dispute.group, seq)
@@ -123,10 +124,11 @@ impl Workflow {
         self.policy_findings.require_finding_delivery(&affected)?;
 
         self.groups.withdraw_lookahead(&dispute.group, &affected);
+        let owners = self.owners.edit()?;
         for &seq in &affected {
             coverage.reopen(seq);
             self.groups.dismiss_gap(&dispute.group, seq);
-            self.owners.remove(&seq.to_string());
+            owners.remove(&seq.to_string());
             let kind = if dispute.sequences.contains(&seq) {
                 WindowMatchKind::DependencyRequest
             } else {
@@ -194,7 +196,7 @@ mod tests {
             "group": "shutdown", "assignment_id": assignment_id,
             "sequences": [9], "format": "matches"
         }))?)?;
-        assert!(workflow.owners.is_empty());
+        assert!(workflow.owners.read()?.is_empty());
         let dispute = |assignment_id| OwnershipDispute {
             attempt_id,
             assignment_id,

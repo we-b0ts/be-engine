@@ -628,7 +628,7 @@ impl Inventory {
         let source_clocks = stored::comparison_clocks(clocks);
         let request = prepared_request
             .as_ref()
-            .map(|prepared| prepared.compare_source(source_clocks, contracts.metadata()));
+            .map(|prepared| prepared.compare_source_coverage(source_clocks, contracts.metadata()));
         ensure!(
             request.as_ref().is_none_or(|request| request.passed()),
             "Source projected request contract failed: {:?}",
@@ -670,7 +670,7 @@ impl Inventory {
                 .with_response_time_rebases(time_rebases);
         let mut clocks = stored::comparison_clocks(clocks);
         clocks.observation = Some(clocks.delivery);
-        let comparison = prepared.compare_source(clocks, contracts.metadata());
+        let comparison = prepared.compare_source_coverage(clocks, contracts.metadata());
         ensure!(
             comparison.passed(),
             "Source projected response contract failed: {:?}",

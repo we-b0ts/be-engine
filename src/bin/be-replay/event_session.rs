@@ -276,7 +276,10 @@ pub(super) async fn run(
         }
         SourceCommand::Dependency { sequence } => {
             let recording = workflow::evidence_recording(&target_root, id)?;
-            super::print_json(&session::dependency(&recording.root, sequence)?, pretty)
+            super::print_json(
+                &session::query_dependency(&recording.root, sequence)?,
+                pretty,
+            )
         }
         SourceCommand::Sequences {
             assignment_id,

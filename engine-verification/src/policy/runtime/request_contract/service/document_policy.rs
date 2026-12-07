@@ -304,24 +304,7 @@ impl PreparedDocumentComparison for PreparedFields {
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
         if let Some(json) = &self.json {
-            let base = crate::value_contract::execution_context();
-            let auth =
-                traffic_policy_value::auth::Metadata::for_plan(base.metadata, policy(&self.owner))
-                    .with_empty_string_presence(self.metadata.http_request)
-                    .with_time_precision_tolerance(self.metadata.time_precision_tolerance);
-            let context = traffic_policy_execution::ExecutionContext {
-                metadata: auth.rules(),
-                ..base
-            };
-            return Ok(traffic_policy_execution::global::compare_selected_fields(
-                &context,
-                source,
-                target,
-                fields,
-                &self.fields,
-                &json.checks,
-                clocks,
-            ));
+            return Ok(self.compare_bound_json(json, source, target, fields, clocks, true));
         }
         compare_projected(
             self.metadata,
@@ -335,8 +318,53 @@ impl PreparedDocumentComparison for PreparedFields {
         )
     }
 
+    fn compare_source_coverage(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: &Value,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
+        if let Some(json) = &self.json {
+            return Ok(self.compare_bound_json(json, source, target, fields, clocks, false));
+        }
+        self.compare_projected(source, target, fields, clocks)
+    }
+
     fn retained_bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+impl PreparedFields {
+    fn compare_bound_json(
+        &self,
+        json: &PreparedJson,
+        source: &LogicalProjection<'_>,
+        target: &Value,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+        collect_identities: bool,
+    ) -> Comparison {
+        let base = crate::value_contract::execution_context();
+        let plan = policy(&self.owner);
+        let auth = traffic_policy_value::auth::Metadata::for_plan(base.metadata, plan)
+            .with_empty_string_presence(self.metadata.http_request)
+            .with_time_precision_tolerance(self.metadata.time_precision_tolerance)
+            .with_positional_identities(collect_identities && plan.infers_positional_identities());
+        let context = traffic_policy_execution::ExecutionContext {
+            metadata: auth.rules(),
+            ..base
+        };
+        traffic_policy_execution::global::compare_selected_fields(
+            &context,
+            source,
+            target,
+            fields,
+            &self.fields,
+            &json.checks,
+            clocks,
+        )
     }
 }
 

@@ -59,6 +59,12 @@ impl RecordStream {
                     super::recording::ReadPurpose::Replay
                 };
                 crate::session_integrity::events_with(&root, &manifest, purpose)?
+            } else if !verify {
+                Box::new(crate::session_integrity::open_sized(
+                    &root,
+                    &manifest,
+                    partitions::FILES[partitions::OBSERVATIONS],
+                )?)
             } else {
                 Box::new(File::open(&source.path)?)
             };
@@ -244,6 +250,7 @@ impl RecordStream {
                     &mut self.buffer,
                     &mut self.offset,
                     &mut self.line,
+                    record_digest,
                 )?;
                 if next.is_none() {
                     self.validate_stamp()?;

@@ -313,7 +313,23 @@ pub fn evidence_events_from(
     root: &Path,
     first_sequence: u64,
 ) -> Result<impl Iterator<Item = Result<RecordedEvent<SessionEvent>>> + use<>> {
-    let mut events = open(root, ReadPurpose::Evidence, SegmentWindow::new_copying)?;
+    events_from(root, first_sequence, ReadPurpose::Evidence)
+}
+
+/// Read primary diagnostics from an immutable local recording.
+pub fn query_events_from(
+    root: &Path,
+    first_sequence: u64,
+) -> Result<impl Iterator<Item = Result<RecordedEvent<SessionEvent>>> + use<>> {
+    events_from(root, first_sequence, ReadPurpose::Replay)
+}
+
+fn events_from(
+    root: &Path,
+    first_sequence: u64,
+    purpose: ReadPurpose,
+) -> Result<impl Iterator<Item = Result<RecordedEvent<SessionEvent>>> + use<>> {
+    let mut events = open(root, purpose, SegmentWindow::new_copying)?;
     events.first_sequence = first_sequence;
     Ok(events.map(|event| {
         let RecordedEvent {

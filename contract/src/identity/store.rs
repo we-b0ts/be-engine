@@ -67,6 +67,7 @@ struct PreparedPair {
 
 impl PreparedPair {
     fn prepare(pair: IdentityPair) -> Result<Self> {
+        let exact = pair.source == pair.target;
         if let Some(position) = &pair.position {
             let at_position = |scalar: &str| -> Result<Fingerprint> {
                 ensure!(
@@ -84,21 +85,27 @@ impl PreparedPair {
                 digest.update(scalar);
                 Ok(digest.finalize().into())
             };
+            let source = at_position(&pair.source)?;
+            let target = if exact {
+                source
+            } else {
+                at_position(&pair.target)?
+            };
             return Ok(Self {
-                source: at_position(&pair.source)?,
-                target: at_position(&pair.target)?,
+                source,
+                target,
                 pair,
             });
         }
         let mut representation = None;
-        for encoded in [&pair.source, &pair.target] {
+        for encoded in std::iter::once(&pair.source).chain((!exact).then_some(&pair.target)) {
             ensure!(
                 encoded.len() <= super::MAX_STRING_BYTES * 6 + 2,
                 "identity scalar exceeds its bounded representation"
             );
             let value: Value = serde_json::from_str(encoded)
                 .context("identity scalar requires its complete typed representation")?;
-            if pair.source != pair.target {
+            if !exact {
                 ensure!(
                     value.is_i64()
                         || value.is_u64()
@@ -117,9 +124,15 @@ impl PreparedPair {
                 "identity scalar requires its complete typed representation"
             );
         }
+        let source = Sha256::digest(pair.source.as_bytes()).into();
+        let target = if exact {
+            source
+        } else {
+            Sha256::digest(pair.target.as_bytes()).into()
+        };
         Ok(Self {
-            source: Sha256::digest(pair.source.as_bytes()).into(),
-            target: Sha256::digest(pair.target.as_bytes()).into(),
+            source,
+            target,
             pair,
         })
     }

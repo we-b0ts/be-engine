@@ -151,8 +151,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             {
                 continue;
             }
-            let comparison =
-                R::compare(prepared, form.message, clocks(candidate), context.metadata)?;
+            let comparison = form.compare::<R>(prepared, clocks(candidate), context.metadata)?;
             if !R::passed(&comparison)
                 || R::inferred_identity_count(&comparison) != 0
                 || R::has_deferred_findings(prepared, &comparison)

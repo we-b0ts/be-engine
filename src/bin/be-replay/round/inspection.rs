@@ -11,7 +11,16 @@ pub(crate) struct RoundLocation {
     branch: String,
     pr_base: String,
     pub recording_id: String,
+    recording_identity: String,
     pub run_key: String,
+}
+
+impl RoundLocation {
+    pub(crate) fn load_recording(&self, repo: &Repository) -> Result<Recording> {
+        let recording = Recording::load(&repo.root, &self.recording_id)?;
+        recording.validate_identity(&self.recording_id, &self.recording_identity)?;
+        Ok(recording)
+    }
 }
 
 /// Reuse the parsed active round across one watch. Both files are checked under
@@ -54,6 +63,7 @@ impl<A> StoredRoundView<'_, A> {
                 branch: self.branch.clone(),
                 pr_base: self.pr_base.clone(),
                 recording_id: self.recording_id.clone(),
+                recording_identity: self.recording_identity.clone(),
                 run_key: self.run_key.clone(),
             });
         for (key, raw) in &self.inactive {

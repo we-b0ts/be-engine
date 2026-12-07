@@ -43,8 +43,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let comparison =
-                compare_request(exchange, prepared, form.message, &context, &clocks, true)?;
+            let comparison = compare_request(exchange, prepared, form, &context, &clocks, true)?;
             if !R::passed(&comparison) || validate(exchange, &comparison).is_err() {
                 continue;
             }

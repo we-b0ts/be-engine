@@ -156,7 +156,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 match compare_request(
                     exchange,
                     prepared,
-                    request.message,
+                    request,
                     &context,
                     &clocks,
                     session_trace,

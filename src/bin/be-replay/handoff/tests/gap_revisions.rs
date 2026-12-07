@@ -334,11 +334,15 @@ fn a_late_frontier_receipt_uses_the_attempt_engine_for_retry() -> Result<()> {
         attempt: None,
     })?;
     assert_eq!(
-        workflow.engine_retry_pending_gaps(&attempt, "already-installed", false),
+        workflow
+            .engine_retry_pending_gaps(&attempt, "already-installed", false)
+            .unwrap(),
         Some(1)
     );
     assert_eq!(
-        workflow.engine_retry_pending_gaps(&attempt, "failed-engine", false),
+        workflow
+            .engine_retry_pending_gaps(&attempt, "failed-engine", false)
+            .unwrap(),
         None
     );
     Ok(())
@@ -375,15 +379,21 @@ fn an_engine_retry_can_reach_a_later_unassigned_failure_outside_the_window() -> 
     })?;
 
     assert_eq!(
-        workflow.engine_retry_pending_gaps(&frontier, "new-engine", false),
+        workflow
+            .engine_retry_pending_gaps(&frontier, "new-engine", false)
+            .unwrap(),
         Some(1)
     );
     assert!(workflow.pending_confirmation().unwrap().contains(&18));
     workflow
         .owners
+        .edit()
+        .unwrap()
         .insert("18".into(), owner(18, "startup", "startup"));
     assert_eq!(
-        workflow.engine_retry_pending_gaps(&frontier, "new-engine", false),
+        workflow
+            .engine_retry_pending_gaps(&frontier, "new-engine", false)
+            .unwrap(),
         None
     );
     Ok(())

@@ -89,7 +89,7 @@ impl Source {
         let path = root.join(traffic_recording_store::session::FILE);
         let descriptor_tape = RecordStream::open_for_replay(&path)?;
         let descriptors = RecordSource::new(&path, FileStamp::read_native(&path)?, reader);
-        let decisions = Box::new(session_schedule::read(root)?) as Tape<_>;
+        let decisions = Box::new(session_schedule::read_for_replay(root)?) as Tape<_>;
         let mut source = Self {
             timeline,
             decisions: decisions.peekable(),

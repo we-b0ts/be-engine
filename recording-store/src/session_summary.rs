@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::BufReader,
     path::Path,
 };
 
@@ -12,7 +13,10 @@ use traffic_model::{
     session::SessionEvent,
 };
 
-use crate::source::{FileStamp, digest, recording};
+use crate::source::{
+    FileStamp, digest,
+    recording::{self, ReadPurpose},
+};
 
 pub const FILE: &str = "session-summary.json";
 const LIVE_FILE: &str = "session-summary.live.json";
@@ -126,25 +130,46 @@ impl CaptureSummary {
 
 pub fn read(root: &Path) -> Result<SessionSummary> {
     let (root, manifest) = recording::manifest(root)?;
-    read_summary(&root, &manifest)
+    read_summary(&root, &manifest, ReadPurpose::Evidence)
+}
+
+pub fn read_for_replay(root: &Path) -> Result<SessionSummary> {
+    let (root, manifest) = recording::manifest(root)?;
+    read_summary(&root, &manifest, ReadPurpose::Replay)
 }
 
 /// Return the final physical sequence in the sealed Source timeline.
 pub fn recording_end_sequence(root: &Path) -> Result<Option<u64>> {
+    end_sequence(root, ReadPurpose::Evidence)
+}
+
+pub fn recording_end_sequence_for_replay(root: &Path) -> Result<Option<u64>> {
+    end_sequence(root, ReadPurpose::Replay)
+}
+
+fn end_sequence(root: &Path, purpose: ReadPurpose) -> Result<Option<u64>> {
     let (root, manifest) = recording::manifest(root)?;
     if manifest.schema != SESSION_RECORDING_SCHEMA {
         return Ok(None);
     }
-    if let Some(sequence) = read_summary(&root, &manifest)?.last_sequence {
+    if let Some(sequence) = read_summary(&root, &manifest, purpose)?.last_sequence {
         ensure!(sequence > 0, "sealed Session ends at an invalid sequence");
         return Ok(Some(sequence));
     }
     Ok(Some(crate::session_integrity::last_event_sequence(
-        &root, &manifest,
+        &root, &manifest, purpose,
     )?))
 }
 
-fn read_summary(root: &Path, manifest: &RecordingManifest) -> Result<SessionSummary> {
+fn read_summary(
+    root: &Path,
+    manifest: &RecordingManifest,
+    purpose: ReadPurpose,
+) -> Result<SessionSummary> {
+    if purpose == ReadPurpose::Replay {
+        let input = crate::session_integrity::open_sized(root, manifest, FILE)?;
+        return Ok(serde_json::from_reader(BufReader::new(input))?);
+    }
     let identity = manifest
         .files
         .iter()

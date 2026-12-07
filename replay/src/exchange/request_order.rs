@@ -15,16 +15,16 @@ pub(super) enum ExactRequestWindow {
 pub(super) fn compare_request<R: RuleRuntime>(
     exchange: &PreparedExchange<R>,
     prepared: &R::Prepared,
-    actual: &dyn ProtocolMessage,
+    actual: &RequestForm<'_>,
     context: &MatchContext<'_, R>,
     clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
     session_trace: bool,
 ) -> Result<R::Comparison> {
-    let comparison = R::compare(prepared, actual, clocks(exchange), context.metadata)?;
+    let comparison = actual.compare::<R>(prepared, clocks(exchange), context.metadata)?;
     if session_trace
         && (!R::passed(&comparison) || R::inferred_identity_count(&comparison) > 0)
         && let Some(source) = exchange.native.request()
-        && actual.exact_request_reordering_of(source)
+        && actual.message.exact_request_reordering_of(source)
     {
         // The protocol proved that reordering the Target's unchanged values
         // reconstructs the Source view. Keep physical value-rule locations.
@@ -71,8 +71,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let compared =
-                compare_request(exchange, prepared, form.message, context, clocks, true)?;
+            let compared = compare_request(exchange, prepared, form, context, clocks, true)?;
             if R::passed(&compared)
                 && !R::has_deferred_findings(prepared, &compared)
                 && matches!(cost(exchange, &compared), Ok(0))
@@ -149,8 +148,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let compared =
-                compare_request(exchange, prepared, form.message, context, clocks, true)?;
+            let compared = compare_request(exchange, prepared, form, context, clocks, true)?;
             if !R::passed(&compared) {
                 continue;
             }
@@ -250,7 +248,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let compared = R::compare(prepared, form.message, clocks(exchange), context.metadata)?;
+            let compared = form.compare::<R>(prepared, clocks(exchange), context.metadata)?;
             // No claim or correspondence is committed here. Keep this Target
             // request parked until its better Source candidate reaches the head.
             if R::passed(&compared)
@@ -279,9 +277,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 forms,
                 context,
                 ExactRequestWindow::Nearby,
-                |exchange, prepared, message| {
+                |exchange, prepared, form| {
                     let compared =
-                        R::compare(prepared, message, clocks(exchange), context.metadata)?;
+                        form.compare::<R>(prepared, clocks(exchange), context.metadata)?;
                     Ok((R::passed(&compared) && cost(exchange, &compared).is_ok()).then_some(()))
                 },
             )?
@@ -342,7 +340,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         mut accepts: impl FnMut(
             &PreparedExchange<R>,
             &R::Prepared,
-            &dyn ProtocolMessage,
+            &RequestForm<'_>,
         ) -> Result<Option<T>>,
     ) -> Result<Option<(u64, T)>> {
         let (through, max_candidates, max_source_gap_micros) = match window {
@@ -413,7 +411,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 continue;
             };
             if source.exactly_matches(&form.projection)
-                && let Some(accepted) = accepts(exchange, prepared, form.message)?
+                && let Some(accepted) = accepts(exchange, prepared, form)?
             {
                 return Ok(Some((capture.sequence, accepted)));
             }
