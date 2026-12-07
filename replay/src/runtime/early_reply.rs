@@ -421,11 +421,15 @@ mod tests {
     async fn early_previews_recheck_timers_registered_before_reservation() -> Result<()> {
         let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
         runtime.push_stream(schedule(), true)?;
+        let _pending = runtime.pending(128)?;
+        let mut request_changes = runtime.subscribe_requests();
         let plan = || runtime.plan_early_reply(4, ReplyOrder::Fifo).unwrap();
         let read = plan();
         let gate = runtime.hold_learned_timer(2).unwrap();
         assert!(runtime.claim_early_reply(read)?.is_none());
         drop(gate);
+        assert!(request_changes.has_changed()?);
+        request_changes.borrow_and_update();
 
         let read = plan();
         let wait = runtime
@@ -433,6 +437,7 @@ mod tests {
             .unwrap();
         assert!(runtime.claim_early_reply(read)?.is_none());
         drop(wait);
+        assert!(request_changes.has_changed()?);
 
         let read = plan();
         let _later = runtime.hold_learned_timer(9).unwrap();

@@ -258,7 +258,8 @@ impl SequenceRuntime {
                     let _ = sender.send((head, Some(elapsed)));
                 }
             }
-            if released && state.scheduler.has_waiting_early_stream() {
+            if released {
+                // A removed timer can make a pending request eligible for an early reply.
                 let notifications = state.settle_timer_release();
                 drop(state);
                 runtime.notify(notifications);
@@ -290,13 +291,7 @@ impl Drop for SourceTimerWait {
             .state
             .lock()
             .expect("sequence runtime poisoned");
-        let was_due = state
-            .scheduler
-            .expected()
-            .is_some_and(|event| event.offset_micros >= self.key.0);
-        if state.scheduler.source_timers.remove(self.key).is_some()
-            && (was_due || state.scheduler.has_waiting_early_stream())
-        {
+        if state.scheduler.source_timers.remove(self.key).is_some() {
             let notifications = state.settle_timer_release();
             drop(state);
             self.runtime.notify(notifications);
@@ -353,6 +348,8 @@ mod tests {
                 .is_err()
         );
         runtime.commit_driver(20).unwrap();
+        let _pending = runtime.pending(128).unwrap();
+        let request_changes = runtime.subscribe_requests();
         // The earlier stall cannot shorten this request's measured interval.
         assert!(
             tokio::time::timeout(Duration::from_millis(30), free.reached())
@@ -365,6 +362,7 @@ mod tests {
             .unwrap();
         assert_eq!(event.sequence, 30);
         assert!(free.stalled_for().unwrap() >= Duration::from_millis(40));
+        assert!(request_changes.has_changed().unwrap());
         assert_eq!(runtime.progress().last_sequence, Some(20));
         assert!(
             tokio::time::timeout(Duration::from_secs(1), bounded.reached())

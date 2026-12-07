@@ -89,12 +89,6 @@ impl EarlyReply {
 }
 
 impl SequenceScheduler {
-    pub(crate) fn has_waiting_early_stream(&self) -> bool {
-        self.early_replies
-            .values()
-            .any(|early| !early.remaining.is_empty())
-    }
-
     pub(crate) fn plan_early_reply(
         &self,
         dependency: u64,
