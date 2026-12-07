@@ -4,7 +4,7 @@ use super::*;
 use anyhow::Result;
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::{ProtocolId, connection::Endpoint};
-use traffic_replay::EventKind;
+use traffic_replay::{EventKind, SequenceRuntime};
 
 const SHARED: &str = "SELECT id FROM grants WHERE group_id = 18";
 const B: &str = "SELECT name FROM installations WHERE owner = 1";
@@ -595,6 +595,52 @@ async fn stalled_duplicate_mysql_read_returns_its_own_result() -> Result<()> {
     receive_result(&mut left, "name").await;
     send_query(&mut right, C).await;
     receive_result(&mut right, "version").await;
+    finish(&fixture, 4).await?;
+    drop((left, right));
+    left_task.await??;
+    right_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_duplicate_mysql_reply_unblocks_requests_with_checkpoints() -> Result<()> {
+    let mut fixture = StreamingFixture::new().await?;
+    fixture.timeline = SequenceRuntime::streaming_session(Some(Duration::ZERO), [6, 11]);
+    let left_lane = Uuid::new_v4();
+    fixture
+        .install_session_schedule(
+            vec![
+                read(left_lane, 1, SHARED, "id"),
+                read(left_lane, 2, B, "name"),
+                read(left_lane, 3, C, "version"),
+                read(Uuid::new_v4(), 1, SHARED, "id"),
+            ],
+            None,
+            |events| events,
+        )
+        .await?;
+
+    let (mut left, left_task) = connect_mysql(&fixture.runtime).await;
+    let (mut right, right_task) = connect_mysql(&fixture.runtime).await;
+    // The right handler arrives first and receives the left handler's recorded copy.
+    send_query(&mut right, SHARED).await;
+    receive_result(&mut right, "id").await;
+    send_query(&mut left, SHARED).await;
+    tokio::time::timeout(Duration::from_secs(1), receive_result(&mut left, "id")).await?;
+
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 6);
+    assert!(fixture.timeline.event_is_gated(6));
+    assert!(fixture.timeline.event_is_gated(11));
+    // The left handler can now reach each checkpoint before issuing its next read.
+    fixture.timeline.release_request_gate(6)?;
+    send_query(&mut left, B).await;
+    receive_result(&mut left, "name").await;
+    if let Some(wait) = fixture.timeline.wait_for_frontier(11) {
+        tokio::time::timeout(Duration::from_secs(1), wait.changed()).await?;
+    }
+    fixture.timeline.release_request_gate(11)?;
+    send_query(&mut left, C).await;
+    receive_result(&mut left, "version").await;
     finish(&fixture, 4).await?;
     drop((left, right));
     left_task.await??;

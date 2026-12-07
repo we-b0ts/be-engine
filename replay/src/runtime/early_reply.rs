@@ -84,9 +84,10 @@ impl SequenceRuntime {
 impl State {
     fn stalled_read_retry_at(&self) -> Option<Instant> {
         let head = self.scheduler.expected()?;
+        // A checkpoint before this request can depend on an earlier read's reply.
         if head.kind != EventKind::Request
             || self.stalled_read_in_flight.is_some()
-            || self.scheduler.event_is_gated(head)
+            || self.scheduler.source_timers.gates(head)
             || self.scheduler.failed()
             || self.session_stopped
             || self.target_exited
@@ -176,7 +177,11 @@ impl SequenceClaim {
             && head.kind == EventKind::Request
             && head.sequence > self.0.dependency
         {
-            runtime.request_early_read_window(head);
+            if order == ReplyOrder::StalledRead {
+                let _ = runtime.stalled_read_window(head);
+            } else {
+                runtime.request_early_read_window(head);
+            }
         }
         plan
     }
@@ -273,6 +278,52 @@ mod tests {
             .plan_admitted_early_reply(ReplyOrder::StalledRead)
             .unwrap();
         assert!(second.reserve_admitted_early_reply(plan)?);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_admitted_reply_refills_past_a_request_checkpoint() -> Result<()> {
+        use EventKind::*;
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), [2]);
+        runtime.push_stream(
+            vec![event(1, 1, Request, None), event(2, 2, Request, None)],
+            false,
+        )?;
+        let read = runtime.admit(1)?;
+        tokio::time::advance(STALLED_READ_DELAY).await;
+        assert!(read.stalled_read_retry_at().is_some());
+        assert!(!runtime.needs_stream_refill(0));
+        assert!(
+            read.plan_admitted_early_reply(ReplyOrder::StalledRead)
+                .is_none()
+        );
+        assert!(runtime.needs_stream_refill(0));
+
+        runtime.push_stream(
+            vec![
+                event(3, 1, ResponseEndStarted, None),
+                event(4, 1, ResponseEnd, Some(3)),
+                event(5, 2, ResponseEndStarted, None),
+                event(6, 2, ResponseEnd, Some(5)),
+            ],
+            true,
+        )?;
+        let timer = runtime.hold_learned_timer(3).unwrap();
+        assert!(
+            read.plan_admitted_early_reply(ReplyOrder::StalledRead)
+                .is_none()
+        );
+        drop(timer);
+
+        let plan = read
+            .plan_admitted_early_reply(ReplyOrder::StalledRead)
+            .unwrap();
+        assert!(read.reserve_admitted_early_reply(plan)?);
+        read.wait_delivery(Instant::now() + Duration::from_secs(1))
+            .await?;
+        read.publish()?;
+        assert_eq!(runtime.expected().unwrap().sequence, 2);
+        assert!(runtime.event_is_gated(2));
         Ok(())
     }
 
@@ -455,6 +506,14 @@ mod tests {
         assert!(
             gated
                 .plan_early_reply(4, ReplyOrder::IndependentRead)
+                .is_none()
+        );
+
+        let candidate_gated = SequenceRuntime::streaming_session(fast, [4]);
+        candidate_gated.push_stream(schedule(), true)?;
+        assert!(
+            candidate_gated
+                .plan_early_reply(4, ReplyOrder::StalledRead)
                 .is_none()
         );
 

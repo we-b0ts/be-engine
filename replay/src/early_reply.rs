@@ -138,9 +138,16 @@ impl SequenceScheduler {
                 return None;
             };
             let event = entry.source;
-            if event.offset_micros - head.offset_micros > MAX_SOURCE_GAP_MICROS
-                || self.event_is_gated(event)
+            // The other request may need this reply before it can reach its checkpoint.
+            let gated = if order == ReplyOrder::StalledRead
+                && event.kind == EventKind::Request
+                && event.dependency_sequence != dependency
             {
+                self.source_timers.gates(event)
+            } else {
+                self.event_is_gated(event)
+            };
+            if event.offset_micros - head.offset_micros > MAX_SOURCE_GAP_MICROS || gated {
                 tracing::debug!(
                     head = head.sequence,
                     dependency,
