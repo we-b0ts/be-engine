@@ -688,7 +688,8 @@ async fn stalled_duplicate_mysql_read_returns_its_own_result() -> Result<()> {
 }
 
 #[tokio::test]
-async fn stalled_duplicate_mysql_read_replies_before_its_source_lane_predecessor() -> Result<()> {
+async fn stalled_duplicate_mysql_read_uses_the_first_source_copy_before_its_predecessor()
+-> Result<()> {
     let fixture = StreamingFixture::new().await?;
     let lane = Uuid::new_v4();
     fixture
@@ -697,7 +698,8 @@ async fn stalled_duplicate_mysql_read_replies_before_its_source_lane_predecessor
                 read(lane, 1, SHARED, "id"),
                 read(lane, 2, B, "name"),
                 read(lane, 3, SHARED, "repeated_id"),
-                read(lane, 4, SHARED, "next_id"),
+                // This copy has no predecessor, but comes after the earlier duplicate.
+                read(Uuid::new_v4(), 1, SHARED, "next_id"),
             ],
             None,
             |events| events,

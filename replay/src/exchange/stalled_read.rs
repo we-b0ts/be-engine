@@ -111,7 +111,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             context.request_projection,
         )?;
         let candidates = self.request_candidates(&context, ScopePartition::Run, &forms)?;
-        let mut reply_with_pending_predecessor = None;
         for index in candidates
             .after(usize::try_from(head.sequence)?)
             .take_while(|&index| index <= window.end)
@@ -133,12 +132,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     candidate.native.lane.as_deref(),
                     None,
                 )
-            {
-                continue;
-            }
-            let predecessors_delivered = self.lane_deliveries_complete(index);
-            if !predecessors_delivered
-                && (candidate.session_step.is_some() || reply_with_pending_predecessor.is_some())
+                || (candidate.session_step.is_some() && !self.lane_deliveries_complete(index))
             {
                 continue;
             }
@@ -169,7 +163,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             {
                 continue;
             }
-            let selected = (
+            // This is already the stalled fallback. Claim the first eligible
+            // Source copy so a later ready connection cannot consume its peer.
+            return Ok(Some((
                 SelectedExchange {
                     index,
                     comparison,
@@ -177,15 +173,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     exact_form: ExactRequestForm::None,
                 },
                 EarlyReplyClaim { index, reply },
-            );
-            if predecessors_delivered {
-                return Ok(Some(selected));
-            }
-            // Prefer a reply whose Source predecessors have already delivered.
-            // A stalled duplicate can also use a later standalone exchange.
-            reply_with_pending_predecessor = Some(selected);
+            )));
         }
-        Ok(reply_with_pending_predecessor)
+        Ok(None)
     }
 
     pub fn reserve_stalled_read_reply(
