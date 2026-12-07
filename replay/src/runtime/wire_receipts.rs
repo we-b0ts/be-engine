@@ -1,5 +1,6 @@
 //! Native output reservations and publication after successful wire I/O.
 use super::*;
+use std::collections::VecDeque;
 
 impl SequenceClaim {
     /// Reserve a finite end whose Source flush also acknowledged the headers.
@@ -43,6 +44,26 @@ impl SequenceClaim {
 
     /// Commit headers after the shared write and flush, leaving End to the caller.
     pub(crate) fn publish_coflushed_headers(&self, end: crate::DeliveryTicket) -> Result<()> {
+        self.publish_coflushed_prefix(EventKind::ResponseHeaders, |_| Ok((VecDeque::new(), end)))
+    }
+
+    /// All remaining rows share the flush with End. The caller still publishes
+    /// End together with the semantic delivery under the admission lock.
+    pub(crate) fn publish_coflushed_tail(&self, parts: usize) -> Result<()> {
+        self.publish_coflushed_prefix(EventKind::ResponsePart, |scheduler| {
+            scheduler
+                .early_replies
+                .get_mut(&self.0.dependency)
+                .context("co-flushed response lost its tail reservation")?
+                .take_coflushed_tail(parts)
+        })
+    }
+
+    fn publish_coflushed_prefix(
+        &self,
+        kind: EventKind,
+        tail: impl FnOnce(&mut SequenceScheduler) -> Result<(VecDeque<DeliveryTicket>, DeliveryTicket)>,
+    ) -> Result<()> {
         let runtime = &self.0.runtime;
         let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
         let mut state = runtime.state.lock().expect("sequence runtime poisoned");
@@ -53,16 +74,22 @@ impl SequenceClaim {
             ..
         } = *delivery
         else {
-            anyhow::bail!("co-flushed response lost its header reservation");
+            anyhow::bail!("co-flushed response lost its first output reservation");
         };
         ensure!(
-            source.kind == EventKind::ResponseHeaders
-                && end.receipt.kind == EventKind::ResponseEnd
+            source.kind == kind,
+            "co-flushed response has incompatible output"
+        );
+        let (remaining, end) = tail(&mut state.scheduler)?;
+        ensure!(
+            end.receipt.kind == EventKind::ResponseEnd
                 && end.receipt.dependency_sequence == self.0.dependency,
             "co-flushed response has incompatible boundaries"
         );
         let previous = state.scheduler.previous();
-        state.scheduler.finish_delivery(ticket, true)?;
+        for ticket in std::iter::once(ticket).chain(remaining) {
+            state.scheduler.finish_delivery(ticket, true)?;
+        }
         *delivery = Delivery::Reserved {
             ticket: end,
             source: end.receipt,

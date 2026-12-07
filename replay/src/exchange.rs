@@ -183,6 +183,15 @@ pub struct SelectedExchange<C = bool> {
     pub comparison: C,
     /// Cost used to arbitrate an optimistic head claim. Early delivery bypasses arbitration.
     pub new_mappings: usize,
+    exact_form: ExactRequestForm,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum ExactRequestForm {
+    #[default]
+    None,
+    Primary,
+    Alternate,
 }
 
 pub enum Selection<C = bool> {

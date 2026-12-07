@@ -863,7 +863,22 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     .prepare_output(response)
                     .inspect_err(|_| response_preparation_failed = true)?;
                 let mut output = traffic_protocol::output::FramedOutput::new(response, framer);
-                traffic_replay::output::deliver(io, &mut output, matched.ticket.sequence()).await?;
+                let sequence = matched.ticket.sequence();
+                let reserve_tail = sequence
+                    .filter(|sequence| {
+                        matched.read_reply.after_stall && sequence.can_resume_stalled_reply()
+                    })
+                    .map(|sequence| {
+                        let (delivery, storage) = (&*self, &storage);
+                        move |parts| delivery.reserve_early_reply(sequence, storage, Some(parts))
+                    });
+                traffic_replay::output::deliver_with_stall_recovery(
+                    io,
+                    &mut output,
+                    sequence,
+                    reserve_tail,
+                )
+                .await?;
                 let completed_at = tokio::time::Instant::now();
                 let mut state = self.state.lock().await;
                 ensure!(

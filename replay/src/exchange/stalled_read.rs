@@ -164,6 +164,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     index,
                     comparison,
                     new_mappings: 0,
+                    exact_form: ExactRequestForm::None,
                 },
                 EarlyReplyClaim { index, reply },
             )));
@@ -175,9 +176,13 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         &self,
         index: usize,
         claim: &crate::SequenceClaim,
+        remaining_parts: Option<usize>,
         delivery_ready: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        let Some(reply) = claim.plan_admitted_early_reply(ReplyOrder::StalledRead) else {
+        let order = remaining_parts.map_or(ReplyOrder::StalledRead, |parts| {
+            ReplyOrder::StalledReadTail { parts }
+        });
+        let Some(reply) = claim.plan_admitted_early_reply(order) else {
             return Ok(false);
         };
         let head = reply.head;
@@ -202,6 +207,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             blocked_seq = head.sequence,
             reply_to_seq = index,
             protocol = candidate.protocol.as_str(),
+            remaining_parts,
             "released the reply for a duplicate request while the Source was stalled"
         );
         Ok(true)

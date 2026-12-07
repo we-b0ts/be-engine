@@ -375,21 +375,15 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             (None, Some(owner)) => state.native.core.claim_bound(index, owner)?,
             (None, None) => state.native.core.claim(index)?,
         };
-        let read_reply = if ranked
-            && ticket
-                .sequence()
-                .is_some_and(traffic_replay::SequenceClaim::early_reply_possible)
-        {
-            state
-                .native
-                .core
-                .exact_admitted_read(
+        let read_reply = match ticket.sequence() {
+            Some(sequence) if ranked && at_head && sequence.can_resume_stalled_reply() => {
+                state.native.core.exact_admitted_read(
                     &selected,
                     &match_context(self, &state.native, observation.case.as_deref()),
+                    sequence.early_reply_possible(),
                 )
-                .inspect_err(|_| state.native.core.fail(index, &ticket))?
-        } else {
-            Default::default()
+            }
+            _ => Default::default(),
         };
         // A managed Session can run without an authored replay policy. Its
         // strict native value host commits correspondences but has no audit store.

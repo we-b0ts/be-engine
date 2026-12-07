@@ -84,6 +84,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         let case = self.lifecycle.sequence.expected_in(ReplaySource::Case);
         let run = self.lifecycle.sequence.expected_in(ReplaySource::Startup);
         let session_trace = self.lifecycle.sequence.is_session_trace();
+        let track_exact = preference == RequestPreference::Ranked
+            && self.lifecycle.sequence.allows_stalled_replies();
         let forms = RequestForms::new(context.request, context.request_session)?;
         let case = match case {
             Some(expected) => CandidateCursor::new(expected),
@@ -175,7 +177,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                             }
                             previews
                                 .borrow_mut()
-                                .insert(exchange.index, (comparison, new_mappings));
+                                .insert(exchange.index, (comparison, new_mappings, request));
                             true
                         } else {
                             false
@@ -207,7 +209,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         }
         Ok(match selected {
             PreferredMatch::Matched(index) => {
-                let (comparison, new_mappings) = previews
+                let (comparison, new_mappings, request) = previews
                     .into_inner()
                     .remove(&index)
                     .context("selected native comparison absent")?;
@@ -224,6 +226,30 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 {
                     return Ok(Selection::NotFound);
                 }
+                let selected = || {
+                    let exact_form = if track_exact
+                        && new_mappings == 0
+                        && self.exchanges[index]
+                            .request
+                            .as_ref()
+                            .and_then(R::projection)
+                            .is_some_and(|source| source.exactly_matches(&request.projection))
+                    {
+                        if std::ptr::eq(request, &forms.primary) {
+                            ExactRequestForm::Primary
+                        } else {
+                            ExactRequestForm::Alternate
+                        }
+                    } else {
+                        ExactRequestForm::None
+                    };
+                    Box::new(SelectedExchange {
+                        index,
+                        comparison,
+                        new_mappings,
+                        exact_form,
+                    })
+                };
                 if preference != RequestPreference::Normal
                     && new_mappings > 0
                     && let Some(later) = self.preferred_later_request(
@@ -249,11 +275,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                         return Ok(Selection::NotFound);
                     }
                     return Ok(Selection::PreferLater {
-                        current: Box::new(SelectedExchange {
-                            index,
-                            comparison,
-                            new_mappings,
-                        }),
+                        current: selected(),
                         later,
                     });
                 }
@@ -272,11 +294,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 {
                     Selection::NotFound
                 } else {
-                    Selection::Matched(Box::new(SelectedExchange {
-                        index,
-                        comparison,
-                        new_mappings,
-                    }))
+                    Selection::Matched(selected())
                 }
             }
             PreferredMatch::LaneBlocked { candidate, blocker } => {

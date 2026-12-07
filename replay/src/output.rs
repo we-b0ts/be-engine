@@ -16,6 +16,24 @@ pub async fn deliver(
     output: &mut (impl OutputStream + ?Sized),
     sequence: Option<&SequenceClaim>,
 ) -> Result<()> {
+    deliver_with_stall_recovery(
+        writer,
+        output,
+        sequence,
+        None::<fn(usize) -> std::future::Pending<Result<()>>>,
+    )
+    .await
+}
+
+/// A stalled exact read may reserve the entire remaining result while the
+/// ordinary writer waits for its next row. The callback returns after reserving
+/// that many rows and the normal end.
+pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
+    writer: &mut (impl AsyncWrite + Unpin + Send + ?Sized),
+    output: &mut (impl OutputStream + ?Sized),
+    sequence: Option<&SequenceClaim>,
+    reserve_stalled_tail: Option<impl Fn(usize) -> F>,
+) -> Result<()> {
     let sequence = sequence.filter(|claim| {
         matches!(
             claim.reserved_kind(),
@@ -33,7 +51,9 @@ pub async fn deliver(
             !no_bytes || chunk.bytes.is_empty() && chunk.complete,
             "native termination must be a complete, zero-byte boundary"
         );
-        cursor.begin(chunk.boundary).await?;
+        cursor
+            .begin(chunk.boundary, reserve_stalled_tail.as_ref())
+            .await?;
         if let Some(sequence) = sequence
             && first_chunk
             && chunk.boundary == OutputBoundary::Headers
@@ -104,6 +124,7 @@ struct Cursor<'a> {
     parts: usize,
     part_budget: usize,
     batch_parts: usize,
+    coflushed_tail_parts: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -117,10 +138,15 @@ impl<'a> Cursor<'a> {
             parts: 0,
             part_budget: 0,
             batch_parts: 0,
+            coflushed_tail_parts: 0,
         }
     }
 
-    async fn begin(&mut self, boundary: OutputBoundary) -> Result<()> {
+    async fn begin<F: Future<Output = Result<()>>>(
+        &mut self,
+        boundary: OutputBoundary,
+        reserve_stalled_tail: Option<&impl Fn(usize) -> F>,
+    ) -> Result<()> {
         ensure!(!self.ended, "native response has output after its end");
         if let Some(active) = self.active {
             ensure!(
@@ -171,14 +197,28 @@ impl<'a> Cursor<'a> {
                 );
             }
         }
-        if let Some(sequence) = self.sequence {
-            self.reserve(sequence, boundary).await?;
+        if self.coflushed_tail_parts != 0 {
+            ensure!(
+                matches!(
+                    boundary,
+                    OutputBoundary::Part | OutputBoundary::End | OutputBoundary::FramingEnd
+                ),
+                "co-flushed response requires rows followed by a normal end"
+            );
+        } else if let Some(sequence) = self.sequence {
+            self.reserve(sequence, boundary, reserve_stalled_tail)
+                .await?;
         }
         self.active = Some(boundary);
         Ok(())
     }
 
-    async fn reserve(&mut self, sequence: &SequenceClaim, boundary: OutputBoundary) -> Result<()> {
+    async fn reserve<F: Future<Output = Result<()>>>(
+        &mut self,
+        sequence: &SequenceClaim,
+        boundary: OutputBoundary,
+        reserve_stalled_tail: Option<&impl Fn(usize) -> F>,
+    ) -> Result<()> {
         if boundary == OutputBoundary::Part && self.part_budget != 0 {
             return Ok(());
         }
@@ -190,13 +230,31 @@ impl<'a> Cursor<'a> {
             OutputBoundary::TargetStop => return sequence.wait_target_stop().await,
             OutputBoundary::ClientTermination => return sequence.wait_client_termination().await,
         };
-        sequence.wait_ordered_delivery().await?;
+        let remaining = self.part_count - self.parts;
+        let coflushing = if boundary == OutputBoundary::Part
+            && let Some(reserve) = reserve_stalled_tail
+        {
+            tokio::select! {
+                biased;
+                ordered = sequence.wait_ordered_delivery() => { ordered?; false }
+                recovered = reserve(remaining) => {
+                    recovered?;
+                    sequence.wait_ordered_delivery().await?;
+                    true
+                }
+            }
+        } else {
+            sequence.wait_ordered_delivery().await?;
+            false
+        };
         ensure!(
             sequence.reserved_kind() == Some(expected),
             "native output differs from its recorded boundary"
         );
-        if boundary == OutputBoundary::Part {
-            self.part_budget = sequence.consecutive_parts(self.part_count - self.parts);
+        if coflushing {
+            self.coflushed_tail_parts = remaining;
+        } else if boundary == OutputBoundary::Part {
+            self.part_budget = sequence.consecutive_parts(remaining);
             ensure!(
                 self.part_budget > 0,
                 "native output part has no recorded boundary"
@@ -221,7 +279,9 @@ impl<'a> Cursor<'a> {
             }
             OutputBoundary::Part => {
                 self.parts += 1;
-                if let Some(sequence) = self.sequence {
+                if let Some(sequence) = self.sequence
+                    && self.coflushed_tail_parts == 0
+                {
                     self.part_budget -= 1;
                     self.batch_parts += 1;
                     if self.part_budget == 0 {
@@ -237,6 +297,11 @@ impl<'a> Cursor<'a> {
             | OutputBoundary::ClientTermination => {
                 if matches!(boundary, OutputBoundary::End | OutputBoundary::FramingEnd) {
                     flush(writer, output, boundary).await?;
+                }
+                if self.coflushed_tail_parts != 0 {
+                    self.sequence
+                        .expect("co-flushed response has a sequence claim")
+                        .publish_coflushed_tail(self.coflushed_tail_parts)?;
                 }
                 self.ended = true;
             }

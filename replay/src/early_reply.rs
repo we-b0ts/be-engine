@@ -13,12 +13,17 @@ pub(crate) enum ReplyOrder {
     IndependentRead,
     ConcurrentRead,
     StalledRead,
+    StalledReadTail { parts: usize },
     Fifo,
 }
 
 impl ReplyOrder {
     fn streams_read_result(self) -> bool {
-        matches!(self, Self::ConcurrentRead | Self::StalledRead)
+        self == Self::ConcurrentRead || self.is_stalled_read()
+    }
+
+    pub(crate) fn is_stalled_read(self) -> bool {
+        matches!(self, Self::StalledRead | Self::StalledReadTail { .. })
     }
 }
 
@@ -41,6 +46,23 @@ pub(crate) struct EarlyDelivery {
 }
 
 impl EarlyDelivery {
+    pub(crate) fn take_coflushed_tail(
+        &mut self,
+        parts: usize,
+    ) -> Result<(VecDeque<DeliveryTicket>, DeliveryTicket)> {
+        ensure!(
+            parts > 0
+                && self.remaining.len() == parts
+                && self
+                    .remaining
+                    .back()
+                    .is_some_and(|end| { end.receipt.kind == EventKind::ResponseEnd }),
+            "co-flushed response does not match the reserved rows and end"
+        );
+        let end = self.remaining.pop_back().expect("reserved response end");
+        Ok((std::mem::take(&mut self.remaining), end))
+    }
+
     /// After the initial reservation, a newly registered timer still gates the
     /// next header, row or framing end on this wire.
     pub(crate) fn reserve_next(
@@ -69,7 +91,7 @@ impl EarlyReply {
     }
 
     pub(crate) fn is_stalled_read(&self) -> bool {
-        self.order == ReplyOrder::StalledRead
+        self.order.is_stalled_read()
     }
 
     fn covers_frontier(&self, sequence: u64) -> bool {
@@ -101,16 +123,22 @@ impl SequenceScheduler {
         {
             return None;
         }
+        let tail_parts = match order {
+            ReplyOrder::StalledReadTail { parts } => Some(parts),
+            _ => None,
+        };
         let slot = self.slot_status(dependency)?;
         let mut admitted = match slot {
             SlotState::Available
-                if (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
+                if tail_parts.is_none()
+                    && (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
                     && head.sequence < dependency =>
             {
                 false
             }
-            SlotState::Admitted
-                if head.sequence > dependency
+            SlotState::Admitted | SlotState::Delivering
+                if (slot == SlotState::Admitted || tail_parts.is_some())
+                    && head.sequence > dependency
                     && (!order.streams_read_result() || head.kind == EventKind::Request) =>
             {
                 true
@@ -133,7 +161,7 @@ impl SequenceScheduler {
             };
             let event = entry.source;
             // The other request may need this reply before it can reach its checkpoint.
-            let gated = if order == ReplyOrder::StalledRead
+            let gated = if order.is_stalled_read()
                 && event.kind == EventKind::Request
                 && event.dependency_sequence != dependency
             {
@@ -154,7 +182,25 @@ impl SequenceScheduler {
                 continue;
             }
             if event.dependency_sequence == dependency {
-                let stream_start = if prefix.is_empty() {
+                // Earlier rows may be flushed on the wire while their receipts
+                // still wait on the far side of the blocked Source request.
+                if tail_parts.is_some()
+                    && matches!(
+                        event.kind,
+                        EventKind::ResponseHeaders | EventKind::ResponsePart
+                    )
+                    && entry
+                        .receipt_start
+                        .and_then(|start| self.pending_delivery.get(&start))
+                        .is_some_and(|(ticket, flushed)| {
+                            *flushed
+                                && ticket.receipt.dependency_sequence == dependency
+                                && ticket.receipt.kind == event.kind
+                        })
+                {
+                    continue;
+                }
+                let stream_start = if prefix.is_empty() && tail_parts.is_none() {
                     EventKind::ResponseHeadersStarted
                 } else {
                     EventKind::ResponsePartStarted
@@ -186,6 +232,7 @@ impl SequenceScheduler {
                         let start = start?;
                         return (start.kind == EventKind::ResponseEndStarted
                             && entry.receipt_start == Some(start.sequence)
+                            && tail_parts.is_none_or(|parts| parts > 0 && prefix.len() == parts)
                             && (order == ReplyOrder::Fifo
                                 || slot == SlotState::Available
                                 || crossed_request))

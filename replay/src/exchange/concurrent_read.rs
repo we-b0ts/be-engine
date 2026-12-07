@@ -109,6 +109,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                             index,
                             comparison,
                             new_mappings: 0,
+                            exact_form: ExactRequestForm::None,
                         },
                         EarlyReplyClaim { index, reply },
                     ));

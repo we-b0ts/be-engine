@@ -5,6 +5,10 @@ use crate::early_reply::{EarlyReply, MAX_SOURCE_GAP_MICROS, ReplyOrder};
 const STALLED_READ_DELAY: Duration = Duration::from_millis(3);
 
 impl SequenceRuntime {
+    pub(crate) fn allows_stalled_replies(&self) -> bool {
+        self.streaming && self.fast_gap_cap.is_some()
+    }
+
     pub fn stalled_read_retry_at(&self) -> Option<Instant> {
         self.fast_gap_cap.filter(|_| self.streaming)?;
         self.state
@@ -137,16 +141,29 @@ impl SequenceClaim {
         self.0.early_reply_possible
     }
 
+    pub fn can_resume_stalled_reply(&self) -> bool {
+        self.0.runtime.allows_stalled_replies()
+    }
+
     pub fn early_reply_updates(&self) -> watch::Receiver<u64> {
         self.0.runtime.subscribe()
     }
 
     pub fn stalled_read_retry_at(&self) -> Option<Instant> {
         let runtime = &self.0.runtime;
-        runtime.fast_gap_cap.filter(|_| runtime.streaming)?;
+        if !self.can_resume_stalled_reply() {
+            return None;
+        }
         let state = runtime.state.lock().expect("sequence runtime poisoned");
         if state.scheduler.expected()?.sequence <= self.0.dependency
-            || state.scheduler.slot_status(self.0.dependency) != Some(crate::SlotState::Admitted)
+            || state
+                .scheduler
+                .early_replies
+                .contains_key(&self.0.dependency)
+            || !matches!(
+                state.scheduler.slot_status(self.0.dependency),
+                Some(crate::SlotState::Admitted | crate::SlotState::Delivering)
+            )
         {
             return None;
         }
@@ -166,18 +183,18 @@ impl SequenceClaim {
     }
 
     pub(crate) fn plan_admitted_early_reply(&self, order: ReplyOrder) -> Option<EarlyReply> {
-        if !self.0.early_reply_possible {
+        if !self.0.early_reply_possible && !matches!(order, ReplyOrder::StalledReadTail { .. }) {
             return None;
         }
         let runtime = &self.0.runtime;
         let plan = runtime.plan_early_reply(self.0.dependency, order);
         if plan.is_none()
-            && matches!(order, ReplyOrder::ConcurrentRead | ReplyOrder::StalledRead)
+            && (order == ReplyOrder::ConcurrentRead || order.is_stalled_read())
             && let Some(head) = runtime.expected()
             && head.kind == EventKind::Request
             && head.sequence > self.0.dependency
         {
-            if order == ReplyOrder::StalledRead {
+            if order.is_stalled_read() {
                 let _ = runtime.stalled_read_window(head);
             } else {
                 runtime.request_early_read_window(head);

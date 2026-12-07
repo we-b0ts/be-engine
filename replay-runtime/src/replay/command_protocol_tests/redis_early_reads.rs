@@ -194,6 +194,14 @@ impl Fixture {
                         Some(sequence + 1),
                     ),
                 ]);
+                let rows = record["response"]["rows"].as_array().map_or(0, Vec::len);
+                for _ in 0..rows {
+                    let start = stream.len() as u64 + 1;
+                    stream.extend([
+                        event(start, sequence, EventKind::ResponsePartStarted, None),
+                        event(start + 1, sequence, EventKind::ResponsePart, Some(start)),
+                    ]);
+                }
             }
             let start = stream.len() as u64 + 1;
             stream.extend([

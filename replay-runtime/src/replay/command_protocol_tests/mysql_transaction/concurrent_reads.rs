@@ -61,19 +61,26 @@ async fn receive_result(socket: &mut TcpStream, expected_column: &str) {
 }
 
 async fn receive_result_in_mode(socket: &mut TcpStream, expected_column: &str, status: u16) {
+    receive_result_headers(socket, expected_column, status).await;
+    receive_result_eof(socket, 4, status).await;
+}
+
+async fn receive_result_headers(socket: &mut TcpStream, expected_column: &str, status: u16) {
     assert_eq!(packet(socket).await.unwrap().payload, [1]);
     let meta = packet(socket).await.unwrap().payload;
     let column = traffic_protocol_mysql::semantic::parse_column_definition(&meta).unwrap();
     assert_eq!(column.name, expected_column);
-    for expected_packet in [3, 4] {
-        let eof = packet(socket).await.unwrap();
-        assert_eq!(eof.sequence_id, expected_packet);
-        assert_eq!(eof.payload[0], 0xfe);
-        assert_eq!(
-            u16::from_le_bytes(eof.payload[3..5].try_into().unwrap()),
-            status
-        );
-    }
+    receive_result_eof(socket, 3, status).await;
+}
+
+async fn receive_result_eof(socket: &mut TcpStream, expected_packet: u8, status: u16) {
+    let eof = packet(socket).await.unwrap();
+    assert_eq!(eof.sequence_id, expected_packet);
+    assert_eq!(eof.payload[0], 0xfe);
+    assert_eq!(
+        u16::from_le_bytes(eof.payload[3..5].try_into().unwrap()),
+        status
+    );
 }
 
 #[tokio::test]
@@ -359,6 +366,81 @@ async fn admitted_equivalent_mysql_grant_replies_before_the_blocked_successor() 
         left_task.await??;
         right_task.await??;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_mysql_read_finishes_partial_result_before_the_blocked_request() -> Result<()> {
+    let fixture = StreamingFixture::new().await?;
+    let left = Uuid::new_v4();
+    let right = Uuid::new_v4();
+    let mut first = read(left, 1, SHARED, "id");
+    let mut second = read(right, 1, SHARED, "id");
+    for record in [&mut first.0, &mut second.0] {
+        record["response"]["row_count"] = json!(4);
+        record["response"]["rows"] =
+            json!([1, 2, 3, 4].map(|value| [json!({"kind":"integer", "value":value})]));
+    }
+    fixture
+        .install_session_schedule(
+            vec![first, second, read(left, 2, B, "name")],
+            None,
+            |mut events| {
+                // B is observed after the second row starts, before its receipt.
+                let order = |sequence| match sequence {
+                    20..=26 => sequence + 8,
+                    28.. => sequence + 7,
+                    _ => sequence,
+                };
+                for event in &mut events {
+                    event.source.sequence = order(event.source.sequence);
+                    event.source.offset_micros = event.source.sequence;
+                    event.receipt_start = event.receipt_start.map(order);
+                }
+                events.sort_by_key(|event| event.source.sequence);
+                events
+            },
+        )
+        .await?;
+
+    let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+    let (mut second, second_task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut first, SHARED).await;
+    receive_result_headers(&mut first, "id", 2).await;
+    for value in b'1'..=b'4' {
+        assert_eq!(packet(&mut first).await.unwrap().payload, [1, value]);
+    }
+    receive_result_eof(&mut first, 8, 2).await;
+
+    let gate = fixture.timeline.hold_learned_timer(34).unwrap();
+    send_query(&mut second, SHARED).await;
+    receive_result_headers(&mut second, "id", 2).await;
+    for value in b'1'..=b'2' {
+        assert_eq!(packet(&mut second).await.unwrap().payload, [1, value]);
+    }
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 27);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), second.peek(&mut [0]))
+            .await
+            .is_err()
+    );
+    drop(gate);
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        for value in b'3'..=b'4' {
+            assert_eq!(packet(&mut second).await.unwrap().payload, [1, value]);
+        }
+        receive_result_eof(&mut second, 8, 2).await;
+    })
+    .await?;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 27);
+
+    send_query(&mut second, B).await;
+    receive_result(&mut second, "name").await;
+    finish(&fixture, 3).await?;
+    drop((first, second));
+    first_task.await??;
+    second_task.await??;
     Ok(())
 }
 

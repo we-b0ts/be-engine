@@ -234,6 +234,11 @@ impl SequenceBinding {
         })
     }
 
+    pub(crate) fn allows_stalled_replies(&self) -> bool {
+        self.session_run()
+            .is_some_and(|(_, runtime)| runtime.allows_stalled_replies())
+    }
+
     pub fn claim(&self, index: usize) -> Result<Option<SequenceClaim>> {
         if let Some(runtime) = self
             .runtime
