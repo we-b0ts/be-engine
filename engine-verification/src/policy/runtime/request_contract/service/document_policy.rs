@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, mem::size_of, sync::Arc};
 use anyhow::{Result, ensure};
 use traffic_contract::{
     compare::{AnchorClocks, Comparison, Field, LogicalProjection},
-    rule::{ClockScope, FieldContract},
+    rule::{ClockScope, FieldContract, TimestampFormat},
 };
 use traffic_policy_value::{
     DocumentPolicy, DocumentPolicyPreparation, PreparedDocumentComparison,
@@ -269,6 +269,11 @@ struct PreparedFields {
 impl PreparedDocumentComparison for PreparedFields {
     fn applies_at(&self, clocks: AnchorClocks) -> bool {
         self.clocks.observation().source == clocks.observation().source
+    }
+
+    fn compares_unix_seconds_at_root(&self) -> bool {
+        matches!(self.fields.as_slice(), [field] if field.pointer.is_empty()
+            && matches!(field.contract, FieldContract::Time { format: TimestampFormat::UnixSeconds, .. }))
     }
 
     fn clock_independent(&self) -> bool {

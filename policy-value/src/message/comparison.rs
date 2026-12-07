@@ -122,7 +122,16 @@ impl PreparedMessage {
             let target = if source.bytes == target.bytes {
                 &bound.source
             } else {
-                match decode(&bound.plan, &bound.codec, target) {
+                let decoded = decode(&bound.plan, &bound.codec, target).or_else(|error| {
+                    if !stored
+                        && !exact_value
+                        && let Some(decoded) = decode_native_epoch_alternate(bound, target, clocks)
+                    {
+                        return Ok(decoded);
+                    }
+                    Err(error)
+                });
+                match decoded {
                     Ok(target) => {
                         decoded_target = target;
                         &decoded_target
@@ -298,4 +307,32 @@ impl PreparedMessage {
         }
         result
     }
+}
+
+fn decode_native_epoch_alternate(
+    bound: &BoundValue,
+    target: &ProjectedValue,
+    clocks: AnchorClocks,
+) -> Option<DecodedDocument> {
+    if bound.codec != Codec::Json
+        || bound.scalar_encoding != ScalarEncoding::Utf8
+        || !bound.fields.is_empty()
+        || !matches!(
+            bound.source.value(),
+            traffic_value::Value::Number(traffic_value::Number::Float(_))
+        )
+        || !bound.prepared_comparison.as_ref().is_some_and(|prepared| {
+            prepared.applies_at(clocks) && prepared.compares_unix_seconds_at_root()
+        })
+    {
+        return None;
+    }
+    let number = serde_json::from_slice::<serde_json::Number>(&target.bytes).ok()?;
+    // Rust and the JSON formatter can choose different shortest spellings of
+    // the same f64. Only a known native clock may use the alternate spelling.
+    let native = number.as_f64()?.to_string();
+    if !number.is_f64() || native.as_bytes() != target.bytes.as_ref() {
+        return None;
+    }
+    bound.plan.decode(number.to_string().as_bytes()).ok()
 }

@@ -124,6 +124,11 @@ pub struct DocumentPolicyPreparation {
 pub trait PreparedDocumentComparison: Send + Sync {
     fn applies_at(&self, clocks: AnchorClocks) -> bool;
 
+    /// The whole scalar is covered by a Unix seconds timestamp contract.
+    fn compares_unix_seconds_at_root(&self) -> bool {
+        false
+    }
+
     /// All selected comparison rules are independent of the live Target clocks.
     fn clock_independent(&self) -> bool {
         false
