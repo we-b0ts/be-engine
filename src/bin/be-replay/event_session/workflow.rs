@@ -31,6 +31,7 @@ pub(super) async fn replay(
     root: &Path,
     id: Option<&str>,
     user_confirm: bool,
+    retry_engine: bool,
     run_key: Option<String>,
     pretty: bool,
     background: bool,
@@ -69,13 +70,17 @@ pub(super) async fn replay(
     }
     let recording = round_recording(&repo, &round, id)?;
     let current = CurrentAttempt::load(&repo, &round, &recording)?;
+    if retry_engine {
+        current.require_requested_engine_retry(&repo.head)?;
+    }
     round = sync_round(&repo, &lock, round, &recording, current.observations())?;
     let action = current.action(&repo, &round)?;
     let kind = action.output["kind"].as_str();
-    if action.task.as_ref().is_some_and(|task| task.is_grouping())
-        || matches!(kind, Some("dispatch_required" | "worker_status_required"))
-        || (current.latest.state == E2eEventSessionState::NotStarted
-            && kind != Some("advance_required"))
+    if !retry_engine
+        && (action.task.as_ref().is_some_and(|task| task.is_grouping())
+            || matches!(kind, Some("dispatch_required" | "worker_status_required"))
+            || (current.latest.state == E2eEventSessionState::NotStarted
+                && kind != Some("advance_required")))
     {
         drop(lock);
         if background {
@@ -101,11 +106,11 @@ pub(super) async fn replay(
         "a Replay is already running; inspect status"
     );
     ensure!(
-        action.task.is_none(),
+        retry_engine || action.task.is_none(),
         "complete the current delegated task before Replay; inspect status"
     );
     ensure!(
-        replay_allowed(&action.output),
+        retry_engine || replay_allowed(&action.output),
         "complete the current handoff before Replay; inspect status"
     );
     repo.check_checkout(&lock)?;

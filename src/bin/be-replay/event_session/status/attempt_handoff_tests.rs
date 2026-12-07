@@ -89,14 +89,29 @@ fn a_playback_failure_takes_precedence_over_an_earlier_attempts_gap() -> Result<
         "reported_sequence":13
     }));
     latest.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
-    let blocked = load(&latest)?.action(&repo, &round)?.output;
+    let current = load(&latest)?;
+    assert!(
+        current
+            .require_requested_engine_retry(&repo.head)
+            .unwrap_err()
+            .to_string()
+            .contains("already ran")
+    );
+    let blocked = current.action(&repo, &round)?.output;
     assert_eq!(blocked["kind"], "engine_update_required");
     assert_eq!(blocked["details"]["reason"], "replay_engine_failure");
     assert_eq!(blocked["details"]["seq"], 13);
     assert_eq!(json!(failure_view(&latest))["origin"], "engine");
 
     latest.engine_revision = Some("engine-with-skipped-anchor".into());
-    let retry = load(&latest)?.action(&repo, &round)?.output;
+    let current = load(&latest)?;
+    assert!(
+        current
+            .require_requested_engine_retry("different-head")
+            .is_err()
+    );
+    current.require_requested_engine_retry(&repo.head)?;
+    let retry = current.action(&repo, &round)?.output;
     assert_eq!(retry["kind"], "advance_required");
     assert_eq!(retry["details"]["reason"], "engine_changed");
     assert_eq!(retry["details"]["seq"], 13);
