@@ -179,6 +179,35 @@ impl Source {
         Ok(())
     }
 
+    fn timer_anchor_on_dependency(
+        &self,
+        event: &RecordedEvent<CaptureEvent>,
+    ) -> Option<StreamEvent> {
+        // A timer can retain the Source clock position of an excluded wire event.
+        let anchor = self
+            .timer_anchors
+            .first_key_value()
+            .is_some_and(|(&sequence, _)| sequence == event.sequence);
+        (anchor
+            && matches!(
+                event.event,
+                CaptureEvent::Started { .. }
+                    | CaptureEvent::MessageStarted { .. }
+                    | CaptureEvent::OutputStarted { .. }
+                    | CaptureEvent::Output { .. }
+                    | CaptureEvent::Terminal { .. }
+            ))
+        .then_some(StreamEvent {
+            source: SourceEvent {
+                sequence: event.sequence,
+                offset_micros: event.offset_micros,
+                dependency_sequence: 0,
+                kind: EventKind::TimerAnchor,
+            },
+            receipt_start: None,
+        })
+    }
+
     fn dependency(
         &mut self,
         event: RecordedEvent<CaptureEvent>,
@@ -335,7 +364,18 @@ impl Source {
                 }
                 SessionTimelineEvent::Dependency(event) => {
                     self.at = Some(event.sequence);
-                    self.dependency(event, runtime)?
+                    let timer_anchor = self.timer_anchor_on_dependency(&event);
+                    let mut entry = self.dependency(event, runtime)?;
+                    if let Some(anchor) = timer_anchor {
+                        entry
+                            .get_or_insert(Entry {
+                                event: None,
+                                admission: None,
+                            })
+                            .event
+                            .get_or_insert(anchor);
+                    }
+                    entry
                 }
             };
             if let Some(entry) = entry {

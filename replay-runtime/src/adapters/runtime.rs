@@ -92,7 +92,10 @@ pub async fn run_mysql_replay(config: MysqlReplayConfig) -> Result<()> {
 #[cfg(any(test, feature = "test-support"))]
 impl replay::Runtime<ReplayProtocols> {
     #[cfg(test)]
-    pub(crate) async fn load_session_for_test(config: ReplayConfig) -> Result<Self> {
+    pub(crate) async fn load_session_for_test(
+        config: ReplayConfig,
+        timers: replay::timers::Timers,
+    ) -> Result<Self> {
         let listeners = (config.dns_listen, config.tcp_listen);
         let loader = SourceLoader::new(&config);
         Self::from_source(
@@ -101,7 +104,7 @@ impl replay::Runtime<ReplayProtocols> {
             ReplayLifecycleConfig::default(),
             crate::protocols::default_providers(),
             loader,
-            Default::default(),
+            timers,
             true,
         )
         .await

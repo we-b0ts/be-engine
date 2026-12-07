@@ -22,11 +22,13 @@ use crate::handoff::AssignmentDetail;
 
 mod coordinator_view;
 mod diagnostic_retry;
+mod engine_failure;
 mod recording_retry;
 pub(super) use coordinator_view::{
     coordinator_snapshot, publish_action, show, task_detail, watch_timeout,
 };
 pub(super) use diagnostic_retry::ADVANCE_REASON as DIAGNOSTIC_RETRY_REASON;
+use engine_failure::is_engine_failure;
 pub(super) struct AttemptAction {
     pub state: Value,
     pub output: Value,
@@ -252,14 +254,18 @@ pub(super) fn attempt_action(
             if let Some(commit) = round.workflow.candidate_commit(last) {
                 registered_candidate_action(repo, commit)?
             } else if is_engine_failure(last) {
-                match round.engine_retry_blocker(repo, last, 0, setup_failure)? {
+                let mut action = match round.engine_retry_blocker(repo, last, 0, setup_failure)? {
                     Some(blocker) => blocked_engine_replay(
                         repo,
                         json!({"details":{"reason":"replay_engine_failure"}}),
                         Some(blocker),
                     ),
                     None => engine_retry_action(&repo.head, None),
+                };
+                if let Some(seq) = failure_view(last).and_then(|failure| failure.seq) {
+                    action["details"]["seq"] = json!(seq);
                 }
+                action
             } else if let Some(seq) = mismatch {
                 if let Some((pending_engine_gaps, None)) = window_retry {
                     let mut action = engine_retry_action(&repo.head, Some(pending_engine_gaps));
@@ -722,33 +728,6 @@ pub(super) fn execution_failure(status: &E2eEventSessionStatus) -> Option<&E2eEv
     .then_some(attempt)
 }
 
-fn is_engine_failure(attempt: &E2eEventSessionResult) -> bool {
-    attempt.events.failure.as_ref().is_some_and(|failure| {
-        failure["origin"] == "engine"
-            || failure["reason"].as_str().is_some_and(|reason| {
-                // Older Session writers could expire an output while the
-                // driver was still waiting for other events at the frontier.
-                matches!(
-                    reason,
-                    "recorded output sequence wait timed out"
-                        | "policy inference exceeds its bounded Source inventory"
-                        | "inferred value-field inventory exceeds its bound"
-                        | "response identity constraint bound exceeded"
-                )
-                    // Older Session requests could also expire before their
-                    // turn while Replay still owed an earlier event.
-                    || (reason == "next recorded dependency request timed out"
-                        && failure["expected"]["kind"]
-                            .as_str()
-                            .is_some_and(|kind| kind != "request"))
-                    // Older engines could also exhaust the comparison budget
-                    // while materializing a recorded MySQL response.
-                    || (reason.starts_with("derived response violates its time contracts:")
-                        && reason.contains("contract comparison limit exceeded"))
-            })
-    })
-}
-
 fn legacy_response_without_evidence(attempt: &E2eEventSessionResult) -> bool {
     attempt.events.failure.as_ref().is_some_and(|failure| {
         failure["expected"]["kind"] == "primary_response_end"
@@ -993,5 +972,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod attempt_handoff_tests;
 #[cfg(test)]
 mod policy_review_tests;

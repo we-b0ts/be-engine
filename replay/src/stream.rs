@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Result, ensure};
 
-use crate::{SequenceScheduler, SlotState, SourceEvent};
+use crate::{EventKind, SequenceScheduler, SlotState, SourceEvent};
 
 #[derive(Debug, Clone, Copy)]
 pub struct StreamEvent {
@@ -77,8 +77,8 @@ impl StreamWindow {
             );
         }
         let dependency = source.dependency_sequence;
-        if source.kind.is_session_driver_event() {
-            ensure!(dependency == 0, "driver event owns a dependency");
+        if source.kind.is_session_driver_event() || source.kind == EventKind::TimerAnchor {
+            ensure!(dependency == 0, "Source control event owns a dependency");
         } else if source.kind.is_admission() {
             ensure!(
                 dependency == source.sequence && !self.slots.contains_key(&dependency),
@@ -308,6 +308,34 @@ mod tests {
             },
             receipt_start: None,
         }
+    }
+
+    #[test]
+    fn timer_anchor_holds_the_frontier_without_owning_a_dependency() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(
+            vec![
+                event(1, 0, EventKind::SessionReady),
+                event(2, 0, EventKind::TimerAnchor),
+                event(3, 0, EventKind::SessionStop),
+            ],
+            true,
+        )?;
+        let timer = runtime.hold_learned_timer(2).unwrap();
+        runtime.commit_driver(1)?;
+        assert_eq!(
+            runtime.expected(),
+            Some(event(2, 0, EventKind::TimerAnchor).source)
+        );
+        assert!(runtime.wait_for_frontier(2).is_none());
+        assert!(!runtime.contains(2));
+        assert!(runtime.commit_driver(2).is_err());
+
+        drop(timer);
+        assert_eq!(runtime.progress().last_sequence, Some(2));
+        runtime.commit_driver(3)?;
+        assert!(runtime.complete());
+        Ok(())
     }
 
     #[tokio::test]

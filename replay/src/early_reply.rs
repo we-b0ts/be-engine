@@ -149,6 +149,9 @@ impl SequenceScheduler {
                 );
                 return None;
             }
+            if event.kind == EventKind::TimerAnchor {
+                continue;
+            }
             if event.dependency_sequence == dependency {
                 let stream_start = if prefix.is_empty() {
                     EventKind::ResponseHeadersStarted

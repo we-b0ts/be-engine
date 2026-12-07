@@ -377,6 +377,7 @@ impl SequenceRuntime {
                 | EventKind::ResponseHeadersStarted
                 | EventKind::ResponsePartStarted
                 | EventKind::ResponseEndStarted => crossed_output = true,
+                EventKind::TimerAnchor => {}
                 _ => break,
             }
         }

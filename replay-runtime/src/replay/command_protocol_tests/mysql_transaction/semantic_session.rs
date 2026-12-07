@@ -1,6 +1,7 @@
 //! Replay sealed MySQL transaction plans through the streaming runtime and wire driver.
 
 use super::*;
+use crate::{ReplayTimerConfig, replay::timers::Timers};
 use anyhow::{Context, Result};
 use traffic_model::{
     attribution::DependencyOwner,
@@ -51,7 +52,7 @@ impl SessionFixture {
     }
 
     async fn with_schedule(statements: &[(&str, u16, u16)], legacy: bool) -> Result<Self> {
-        Self::with_sealed_schedule(statements, |decisions| {
+        Self::with_sealed_schedule(statements, None, |decisions| {
             if legacy {
                 for decision in decisions {
                     decision.step = match decision.step.take() {
@@ -69,12 +70,24 @@ impl SessionFixture {
 
     async fn with_sealed_schedule(
         statements: &[(&str, u16, u16)],
+        timer_plan: Option<Value>,
         edit_decisions: impl FnOnce(&mut Vec<SessionDecision>),
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let stop = seal(directory.path(), statements, edit_decisions).await?;
+        let timers = if let Some(plan) = timer_plan {
+            let plan_path = directory.path().join("timer-plan.json");
+            std::fs::write(&plan_path, serde_json::to_vec(&plan)?)?;
+            Timers::load(&ReplayTimerConfig {
+                plan_path: Some(plan_path),
+                socket_path: directory.path().join("timers.sock"),
+            })
+            .await?
+        } else {
+            Timers::default()
+        };
         let address = "127.0.0.1:0".parse().unwrap();
-        let runtime = ReplayRuntime::load_session_for_test(MysqlReplayConfig {
+        let config = MysqlReplayConfig {
             case_dir: directory.path().into(),
             selected_case_ids: Vec::new(),
             dns_listen: address,
@@ -89,8 +102,8 @@ impl SessionFixture {
             http_ignore_query_params: Vec::new(),
             process_owned_dependencies: Vec::new(),
             allowed_unused_http: None,
-        })
-        .await?;
+        };
+        let runtime = ReplayRuntime::load_session_for_test(config, timers).await?;
         let fixture = Self {
             _directory: directory,
             runtime,
@@ -370,6 +383,17 @@ async fn session_reproves_a_large_transaction_and_skips_its_idle_rollback() -> R
             ("ROLLBACK", 0, 0),
             (READ_AFTER_WRITE, 0, 0),
         ],
+        Some(json!({
+            "learned":[{
+                "site":"worker", "stream":"fixture", "occurrence":1,
+                "consumed_through":0, "wake_at":15
+            }],
+            "inferred":[{
+                "site":"worker", "stream":"fixture", "occurrence":2,
+                "consumed_through":0, "wake_at":18,
+                "wake_window":{"earliest_offset_micros":18,"latest_offset_micros":18}
+            }]
+        })),
         |decisions| {
             assert_eq!(decisions.len(), 3);
             decisions.retain(|decision| {

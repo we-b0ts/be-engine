@@ -20,7 +20,7 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-fn fixture(root: &Path, passed: bool) -> (Repository, Round, E2eEventSessionResult) {
+pub(super) fn fixture(root: &Path, passed: bool) -> (Repository, Round, E2eEventSessionResult) {
     git(root, &["init", "-qb", "work"]);
     fs::write(root.join(".gitignore"), "/.traffic-e2e/local/\n").unwrap();
     git(root, &["add", ".gitignore"]);

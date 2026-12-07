@@ -61,6 +61,8 @@ pub enum EventKind {
     ServerTerminationStarted,
     NoResponseStarted,
     TargetStopStarted,
+    /// Source clock position retained for a timer on an excluded dependency event.
+    TimerAnchor,
     SessionSourceStart,
     SessionReady,
     SessionStop,
@@ -175,10 +177,10 @@ impl SequencePlan {
                 "Source event order is not strictly increasing"
             );
             previous = source.sequence;
-            if source.kind.is_session_driver_event() {
+            if source.kind.is_session_driver_event() || source.kind == EventKind::TimerAnchor {
                 ensure!(
                     source.dependency_sequence == 0,
-                    "driver event owns a dependency"
+                    "Source control event owns a dependency"
                 );
                 prepared.push(PreparedEvent {
                     source,
@@ -493,6 +495,10 @@ impl SequenceScheduler {
         while let Some(next) = self.event_at(self.cursor) {
             if self.event_is_gated(next.source) {
                 break;
+            }
+            if next.source.kind == EventKind::TimerAnchor {
+                self.advance();
+                continue;
             }
             let dependency = next.source.dependency_sequence;
             if !self.flushed_framing_ends.is_empty()

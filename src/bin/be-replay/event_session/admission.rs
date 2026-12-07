@@ -22,7 +22,7 @@ impl CurrentAttempt {
             |id| status_e2e_event_session(&repo.root, &recording.root, Some(&round.run_key), id);
         let latest = read(None)?;
         let mut prior = None;
-        if execution_failure(&latest).is_some() {
+        if execution_failure(&latest).is_some_and(E2eEventSessionResult::failed_before_playback) {
             let identity = latest
                 .previous_replay_attempt
                 .as_ref()
