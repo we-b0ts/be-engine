@@ -225,37 +225,15 @@ fn coordinator_snapshot_once(
         let action = attempts.action(repo, &round)?;
         (action.state, action.output)
     };
-    let target_retry = if detail == AssignmentDetail::Summary {
-        match TargetRetryStatus::capture(repo, &round, status, &raw) {
-            Ok(retry) => retry,
-            Err(error) => {
-                tracing::debug!(%error, "could not cache the Target retry decision");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let settled_work = if detail == AssignmentDetail::Summary {
-        SettledWorkStatus::capture(repo, &round, status, &raw).unwrap_or_else(|error| {
-            tracing::debug!(%error, "could not cache the Replay work decision");
-            None
-        })
-    } else {
-        None
-    };
     let mut view = attempt_fields(status, &recording.root);
     let (action, cursor) = publish_round_action(
         repo,
         &lock,
         &mut round,
         &raw,
+        status,
         &view["session"]["attempt_id"],
-        detail == AssignmentDetail::Summary && running_without_findings(status),
-        StatusDecisions {
-            target_retry: target_retry.as_ref(),
-            settled_work: settled_work.as_ref(),
-        },
+        detail == AssignmentDetail::Summary,
     )?;
     view["branch"] = json!(round.branch);
     view["recording_id"] = json!(recording.id);
@@ -349,17 +327,10 @@ pub(in crate::event_session) fn publish_action(
     lock: &RoundLock,
     round: &mut Round,
     raw: &Value,
+    status: &E2eEventSessionStatus,
     attempt_id: &Value,
 ) -> Result<(Value, String)> {
-    publish_round_action(
-        repo,
-        lock,
-        round,
-        raw,
-        attempt_id,
-        false,
-        StatusDecisions::default(),
-    )
+    publish_round_action(repo, lock, round, raw, status, attempt_id, false)
 }
 
 fn publish_round_action(
@@ -367,9 +338,9 @@ fn publish_round_action(
     lock: &RoundLock,
     round: &mut Round,
     raw: &Value,
+    status: &E2eEventSessionStatus,
     attempt_id: &Value,
     refresh_checkpoint: bool,
-    decisions: StatusDecisions<'_>,
 ) -> Result<(Value, String)> {
     let action = round.workflow.coordinator_action(raw);
     let scope = format!("{}/{}", round.recording_id, round.run_key);
@@ -380,9 +351,28 @@ fn publish_round_action(
         action,
         attempt_id,
     )?;
+    if !changed && !refresh_checkpoint {
+        return Ok((action, cursor));
+    }
+    // Publish the summary alongside a new cursor even when the caller
+    // requested the full view or has just finished running the attempt.
+    let target_retry =
+        TargetRetryStatus::capture(repo, round, status, raw).unwrap_or_else(|error| {
+            tracing::debug!(%error, "could not cache the Target retry decision");
+            None
+        });
+    let settled_work =
+        SettledWorkStatus::capture(repo, round, status, raw).unwrap_or_else(|error| {
+            tracing::debug!(%error, "could not cache the Replay work decision");
+            None
+        });
+    let decisions = StatusDecisions {
+        target_retry: target_retry.as_ref(),
+        settled_work: settled_work.as_ref(),
+    };
     if changed {
         repo.publish_actions(lock, round, decisions)?;
-    } else if (refresh_checkpoint || !decisions.is_empty())
+    } else if (running_without_findings(status) || !decisions.is_empty())
         && let Err(error) = repo.publish_actions(lock, round, decisions)
     {
         tracing::debug!(%error, "could not refresh Replay action checkpoint");

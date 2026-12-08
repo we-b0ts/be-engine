@@ -147,8 +147,14 @@ pub(super) async fn replay(
         Ok(false)
     };
     let raw = current.action(&repo, &round)?.output;
-    let (action, cursor) =
-        super::status::publish_action(&repo, &lock, &mut round, &raw, &json!(result.attempt_id))?;
+    let (action, cursor) = super::status::publish_action(
+        &repo,
+        &lock,
+        &mut round,
+        &raw,
+        &current.latest,
+        &json!(result.attempt_id),
+    )?;
     let mut report = json!({"action":raw});
     round
         .workflow
