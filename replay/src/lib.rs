@@ -77,18 +77,25 @@ pub enum EventKind {
 
 impl EventKind {
     pub fn is_session_driver_event(self) -> bool {
+        self.is_primary_response()
+            || matches!(
+                self,
+                Self::SessionSourceStart
+                    | Self::SessionReady
+                    | Self::SessionStop
+                    | Self::SessionSourceExit
+                    | Self::PrimaryRequest
+                    | Self::PrimaryCancel
+            )
+    }
+
+    pub(crate) fn is_primary_response(self) -> bool {
         matches!(
             self,
-            Self::SessionSourceStart
-                | Self::SessionReady
-                | Self::SessionStop
-                | Self::SessionSourceExit
-                | Self::PrimaryRequest
-                | Self::PrimaryResponseHeaders
+            Self::PrimaryResponseHeaders
                 | Self::PrimaryResponsePart
                 | Self::PrimaryResponseTrailers
                 | Self::PrimaryResponseEnd
-                | Self::PrimaryCancel
         )
     }
 

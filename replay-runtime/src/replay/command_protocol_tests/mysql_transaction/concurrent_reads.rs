@@ -4,7 +4,7 @@ use super::*;
 use anyhow::Result;
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::{ProtocolId, connection::Endpoint};
-use traffic_replay::{EventKind, SequenceRuntime};
+use traffic_replay::{EventKind, SequenceRuntime, SourceEvent, StreamEvent};
 
 #[path = "request_arbitration.rs"]
 mod request_arbitration;
@@ -684,6 +684,66 @@ async fn stalled_duplicate_mysql_read_returns_its_own_result() -> Result<()> {
     drop((left, right));
     left_task.await??;
     right_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_mysql_reply_can_unblock_primary_response_headers() -> Result<()> {
+    let fixture = StreamingFixture::new().await?;
+    let http_headers = 7;
+    fixture
+        .install_session_schedule(
+            vec![
+                read(Uuid::new_v4(), 1, SHARED, "id"),
+                read(Uuid::new_v4(), 1, SHARED, "later_id"),
+            ],
+            None,
+            |mut events| {
+                let index = events
+                    .iter()
+                    .position(|event| event.source.sequence == http_headers)
+                    .unwrap();
+                for event in &mut events[index..] {
+                    event.source.sequence += 1;
+                    event.source.offset_micros += 1;
+                    event.receipt_start = event.receipt_start.map(|start| start + 1);
+                }
+                events.insert(
+                    index,
+                    StreamEvent {
+                        source: SourceEvent {
+                            sequence: http_headers,
+                            offset_micros: http_headers,
+                            dependency_sequence: 0,
+                            kind: EventKind::PrimaryResponseHeaders,
+                        },
+                        receipt_start: None,
+                    },
+                );
+                events
+            },
+        )
+        .await?;
+
+    let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+    let (mut waiting, waiting_task) = connect_mysql(&fixture.runtime).await;
+    send_query(&mut first, SHARED).await;
+    receive_result(&mut first, "id").await;
+
+    // The Target HTTP handler needs this copy's result before it can send headers.
+    send_query(&mut waiting, SHARED).await;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        receive_result(&mut waiting, "later_id"),
+    )
+    .await?;
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, http_headers);
+    fixture.timeline.commit_driver(http_headers)?;
+    finish(&fixture, 2).await?;
+
+    drop((first, waiting));
+    first_task.await??;
+    waiting_task.await??;
     Ok(())
 }
 

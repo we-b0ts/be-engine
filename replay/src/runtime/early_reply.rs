@@ -16,10 +16,12 @@ impl SequenceRuntime {
 
     pub fn stalled_read_retry_at(&self) -> Option<Instant> {
         self.fast_gap_cap.filter(|_| self.streaming)?;
-        self.state
-            .lock()
-            .expect("sequence runtime poisoned")
-            .stalled_read_retry_at()
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        state
+            .scheduler
+            .expected()
+            .filter(|event| event.kind == EventKind::Request)?;
+        state.stalled_read_retry_at()
     }
 
     pub(crate) fn stalled_read_window(&self, head: SourceEvent) -> Option<StalledReadWindow> {
@@ -113,8 +115,8 @@ impl SequenceRuntime {
 impl State {
     fn stalled_read_retry_at(&self) -> Option<Instant> {
         let head = self.scheduler.expected()?;
-        // A checkpoint before this request can depend on an earlier read's reply.
-        if head.kind != EventKind::Request
+        // A dependency request or primary response can wait for an earlier reply.
+        if !(head.kind == EventKind::Request || head.kind.is_primary_response())
             || self.stalled_read_in_flight.is_some()
             || self.scheduler.source_timers.gates(head)
             || self.scheduler.failed()
@@ -249,7 +251,8 @@ impl SequenceClaim {
         if plan.is_none()
             && (order == ReplyOrder::ConcurrentRead || order.is_stalled_read())
             && let Some(head) = runtime.expected()
-            && head.kind == EventKind::Request
+            && (head.kind == EventKind::Request
+                || (order.is_stalled_read() && head.kind.is_primary_response()))
             && head.sequence > self.0.dependency
         {
             if order.is_stalled_read() {

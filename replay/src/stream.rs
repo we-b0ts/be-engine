@@ -170,14 +170,23 @@ impl SequenceScheduler {
     }
 
     pub(crate) fn request_window_end(&self, head: u64, last_offset: u64) -> Option<RequestWindow> {
-        let events = &self.stream.as_ref()?.events;
-        let first = events.front()?.source;
-        if first.sequence != head || first.kind != crate::EventKind::Request {
+        let first = self.stream.as_ref()?.events.front()?.source;
+        if first.sequence != head || first.kind != EventKind::Request {
             return None;
         }
+        self.buffered_window_end(last_offset)
+    }
+
+    fn buffered_window_end(&self, last_offset: u64) -> Option<RequestWindow> {
+        let events = &self.stream.as_ref()?.events;
         let end = events.partition_point(|event| event.source.offset_micros <= last_offset);
         Some(RequestWindow {
-            end: events[end - 1].source.sequence.try_into().ok()?,
+            end: events
+                .get(end.checked_sub(1)?)?
+                .source
+                .sequence
+                .try_into()
+                .ok()?,
             refilling: end == events.len()
                 && self.total().is_none()
                 && end < crate::early_reply::MAX_EVENTS,
@@ -186,6 +195,9 @@ impl SequenceScheduler {
 
     /// A request can overlap this head only until its recorded terminal.
     pub(crate) fn overlapping_request_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+        if head.kind != EventKind::Request {
+            return None;
+        }
         let stream = self.stream.as_ref()?;
         let mut window = self.early_read_window(head)?;
         if let Some(terminal) = stream.slots.get(&head.dependency_sequence)?.terminal {
@@ -197,10 +209,13 @@ impl SequenceScheduler {
 
     pub(crate) fn early_read_window(&self, head: SourceEvent) -> Option<RequestWindow> {
         let stream = self.stream.as_ref()?;
+        if stream.events.front()?.source != head {
+            return None;
+        }
         let time_limit = head
             .offset_micros
             .saturating_add(crate::early_reply::MAX_SOURCE_GAP_MICROS);
-        let mut window = self.request_window_end(head.sequence, time_limit)?;
+        let mut window = self.buffered_window_end(time_limit)?;
         if let Some(limit) = stream.events.get(crate::early_reply::MAX_EVENTS - 1) {
             window.end = window.end.min(usize::try_from(limit.source.sequence).ok()?);
             window.refilling = false;

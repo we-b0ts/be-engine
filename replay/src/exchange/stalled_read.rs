@@ -2,7 +2,7 @@
 use super::request_order::MAX_LATER_REQUEST_CANDIDATES;
 use super::*;
 use crate::{
-    SourceEvent,
+    EventKind, SourceEvent,
     early_reply::{MAX_EVENTS, MAX_SOURCE_GAP_MICROS, ReplyOrder},
 };
 use ring::digest::{Context, SHA256};
@@ -105,7 +105,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
         validate: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
     ) -> Result<Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)>> {
-        if context.session.is_some() || context.lane.is_some() {
+        if head.kind != EventKind::Request || context.session.is_some() || context.lane.is_some() {
             return Ok(None);
         }
         let sequence = &self.lifecycle.sequence;

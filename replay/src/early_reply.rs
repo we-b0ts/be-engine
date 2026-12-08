@@ -170,6 +170,7 @@ impl SequenceScheduler {
             ReplyOrder::StalledReadTail { parts } => Some(parts),
             _ => None,
         };
+        let primary_response_wait = order.is_stalled_read() && head.kind.is_primary_response();
         let slot = self.slot_status(dependency)?;
         let mut admitted = match slot {
             SlotState::Available
@@ -182,7 +183,9 @@ impl SequenceScheduler {
             SlotState::Admitted | SlotState::Delivering
                 if (slot == SlotState::Admitted || tail_parts.is_some())
                     && head.sequence > dependency
-                    && (!order.streams_read_result() || head.kind == EventKind::Request) =>
+                    && (!order.streams_read_result()
+                        || head.kind == EventKind::Request
+                        || primary_response_wait) =>
             {
                 true
             }
@@ -278,7 +281,8 @@ impl SequenceScheduler {
                             && tail_parts.is_none_or(|parts| parts > 0 && prefix.len() == parts)
                             && (order == ReplyOrder::Fifo
                                 || slot == SlotState::Available
-                                || crossed_request))
+                                || crossed_request
+                                || primary_response_wait))
                             .then_some(EarlyReply {
                                 head,
                                 start,
@@ -305,14 +309,7 @@ impl SequenceScheduler {
             }
             // The driver still starts these requests and verifies their outputs
             // at the Source frontier. Only the reserved exchange can reply early.
-            if matches!(
-                event.kind,
-                EventKind::PrimaryRequest
-                    | EventKind::PrimaryResponseHeaders
-                    | EventKind::PrimaryResponsePart
-                    | EventKind::PrimaryResponseTrailers
-                    | EventKind::PrimaryResponseEnd
-            ) {
+            if event.kind == EventKind::PrimaryRequest || event.kind.is_primary_response() {
                 continue;
             }
             if !matches!(
