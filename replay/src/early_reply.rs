@@ -14,6 +14,7 @@ pub(crate) enum ReplyOrder {
     ConcurrentRead,
     StalledRead,
     StalledReadTail { parts: usize },
+    ContiguousTail,
     Fifo,
 }
 
@@ -111,6 +112,46 @@ impl EarlyReply {
 }
 
 impl SequenceScheduler {
+    pub(crate) fn plan_contiguous_tail(&self, dependency: u64, parts: usize) -> Option<EarlyReply> {
+        if self.failed
+            || parts == 0
+            || parts >= MAX_EVENTS / 2
+            || self.early_replies.contains_key(&dependency)
+        {
+            return None;
+        }
+        let slot = self.slot_status(dependency)?;
+        if !matches!(slot, SlotState::Admitted | SlotState::Delivering) {
+            return None;
+        }
+        let pair_at = |offset, kind: EventKind| {
+            let start = self.event_at(self.cursor + offset)?;
+            let receipt = self.event_at(self.cursor + offset + 1)?;
+            (start.source.kind == kind
+                && start.source.dependency_sequence == dependency
+                && receipt.source.kind == kind.delivered()
+                && receipt.source.dependency_sequence == dependency
+                && receipt.receipt_start == Some(start.source.sequence)
+                && !self.pending_delivery.contains_key(&start.source.sequence)
+                && !self.event_is_gated(start.source)
+                && !self.event_is_gated(receipt.source))
+            .then_some((start.source, receipt.source))
+        };
+        let (start, receipt) = pair_at(parts * 2, EventKind::ResponseEndStarted)?;
+        let prefix = (0..parts)
+            .map(|index| pair_at(index * 2, EventKind::ResponsePartStarted))
+            .collect::<Option<Vec<_>>>()?;
+        Some(EarlyReply {
+            head: prefix[0].0,
+            start,
+            receipt,
+            crossed: HashSet::new(),
+            prefix,
+            slot,
+            order: ReplyOrder::ContiguousTail,
+        })
+    }
+
     pub(crate) fn plan_early_reply(
         &self,
         dependency: u64,

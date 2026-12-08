@@ -42,6 +42,10 @@ pub trait OutputStream: Send {
     fn complete_end_is_next(&self) -> bool {
         false
     }
+    /// The buffered response has a normal protocol framing end after its parts.
+    fn finishes_with_framing_end(&self) -> bool {
+        false
+    }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         Box::pin(async { anyhow::bail!("native output cannot observe client termination") })
     }
@@ -85,6 +89,11 @@ impl OutputStream for BufferedOutput {
             .front()
             .is_some_and(|chunk| chunk.complete && chunk.boundary == OutputBoundary::End)
     }
+    fn finishes_with_framing_end(&self) -> bool {
+        self.chunks
+            .back()
+            .is_some_and(|chunk| chunk.complete && chunk.boundary == OutputBoundary::FramingEnd)
+    }
 }
 
 /// Apply connection-local native framing while retaining the original logical
@@ -117,6 +126,9 @@ impl OutputStream for FramedOutput<'_> {
     }
     fn complete_end_is_next(&self) -> bool {
         self.output.complete_end_is_next()
+    }
+    fn finishes_with_framing_end(&self) -> bool {
+        self.output.finishes_with_framing_end()
     }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         self.framer.wait_for_client_close()

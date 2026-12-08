@@ -40,7 +40,11 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
             Some(EventKind::ResponseHeaders | EventKind::TargetStop)
         )
     });
-    let mut cursor = Cursor::new(output.part_count(), sequence);
+    let mut cursor = Cursor::new(
+        output.part_count(),
+        output.finishes_with_framing_end(),
+        sequence,
+    );
     while let Some(chunk) = output.next()? {
         let first_chunk = cursor.active.is_none();
         let no_bytes = matches!(
@@ -125,10 +129,11 @@ struct Cursor<'a> {
     part_budget: usize,
     batch_parts: usize,
     coflushed_tail_parts: usize,
+    framing_end: bool,
 }
 
 impl<'a> Cursor<'a> {
-    fn new(part_count: usize, sequence: Option<&'a SequenceClaim>) -> Self {
+    fn new(part_count: usize, framing_end: bool, sequence: Option<&'a SequenceClaim>) -> Self {
         Self {
             sequence,
             active: None,
@@ -139,6 +144,7 @@ impl<'a> Cursor<'a> {
             part_budget: 0,
             batch_parts: 0,
             coflushed_tail_parts: 0,
+            framing_end,
         }
     }
 
@@ -220,6 +226,14 @@ impl<'a> Cursor<'a> {
         reserve_stalled_tail: Option<&impl Fn(usize) -> F>,
     ) -> Result<()> {
         if boundary == OutputBoundary::Part && self.part_budget != 0 {
+            return Ok(());
+        }
+        if boundary == OutputBoundary::Part
+            && self.parts == 0
+            && self.framing_end
+            && sequence.reserve_contiguous_tail(self.part_count)?
+        {
+            self.coflushed_tail_parts = self.part_count;
             return Ok(());
         }
         let expected = match boundary {

@@ -137,6 +137,29 @@ impl State {
 }
 
 impl SequenceClaim {
+    pub(crate) fn reserve_contiguous_tail(&self, parts: usize) -> Result<bool> {
+        let runtime = &self.0.runtime;
+        if !runtime.streaming || runtime.fast_gap_cap != Some(Duration::ZERO) {
+            return Ok(false);
+        }
+        let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
+        if !matches!(*delivery, Delivery::Waiting) {
+            return Ok(false);
+        }
+        let mut state = runtime.state.lock().expect("sequence runtime poisoned");
+        let Some(plan) = state
+            .scheduler
+            .plan_contiguous_tail(self.0.dependency, parts)
+        else {
+            return Ok(false);
+        };
+        let Some(reserved) = state.reserve_early_reply(plan, runtime.fast_gap_cap)? else {
+            return Ok(false);
+        };
+        *delivery = reserved;
+        Ok(true)
+    }
+
     pub fn early_reply_possible(&self) -> bool {
         self.0.early_reply_possible
     }

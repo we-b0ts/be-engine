@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufReadExt, BufStream};
 use traffic_protocol::connection::{
     ConnectionInfo, ConnectionIo, NativeFuture, RejectedCommand, ReplaySessionStep, RequestHost,
     RequestSession, ResponseFramer, ServerSession,
@@ -91,7 +91,8 @@ impl ServerSession for Server {
             let mut predecessor: Option<ProtocolRef> = None;
             let mut implicit_start_pending = false;
             let mut statements = Statements::default();
-            let mut io = tokio::io::BufReader::new(io);
+            // The delivery host flushes at the reserved Source boundaries.
+            let mut io = BufStream::new(io);
             while !io.fill_buf().await?.is_empty() {
                 let _input = host.begin_input().await?;
                 let packet = read(&mut io, self.0.max_frame_bytes)
