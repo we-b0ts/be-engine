@@ -154,8 +154,18 @@ impl SequenceBinding {
     pub(crate) fn stalled_read_window(
         &self,
         head: crate::SourceEvent,
-    ) -> Option<crate::stream::RequestWindow> {
+    ) -> Option<crate::runtime::StalledReadWindow> {
         self.session_run()?.1.stalled_read_window(head)
+    }
+
+    pub(crate) fn plan_stalled_read_reply(
+        &self,
+        dependency: u64,
+        window: &crate::runtime::StalledReadWindow,
+    ) -> Option<crate::early_reply::EarlyReply> {
+        self.session_run()?
+            .1
+            .plan_stalled_read_reply(dependency, window)
     }
 
     pub(crate) fn is_streaming_session(&self) -> bool {

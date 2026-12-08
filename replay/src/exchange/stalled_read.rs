@@ -111,7 +111,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         let sequence = &self.lifecycle.sequence;
         let Some(window) = sequence
             .stalled_read_window(head)
-            .filter(|window| !window.refilling)
+            .filter(|window| !window.requests.refilling)
         else {
             return Ok(None);
         };
@@ -123,7 +123,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         let candidates = self.request_candidates(&context, ScopePartition::Run, &forms)?;
         for index in candidates
             .after(usize::try_from(head.sequence)?)
-            .take_while(|&index| index <= window.end)
+            .take_while(|&index| index <= window.requests.end)
             .take(MAX_LATER_REQUEST_CANDIDATES)
         {
             let candidate = &self.exchanges[index];
@@ -155,13 +155,12 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             if !source.exactly_matches(&form.projection) {
                 continue;
             }
-            let Some(reply) =
-                sequence.plan_early_reply(u64::try_from(index)?, ReplyOrder::StalledRead)
+            let Some(reply) = sequence.plan_stalled_read_reply(u64::try_from(index)?, &window)
             else {
                 continue;
             };
             if reply.head != head
-                || !self.stalled_read_has_duplicate(candidate, head, window.end)?
+                || !self.stalled_read_has_duplicate(candidate, head, window.requests.end)?
             {
                 continue;
             }
@@ -206,14 +205,14 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             .lifecycle
             .sequence
             .stalled_read_window(head)
-            .filter(|window| !window.refilling)
+            .filter(|window| !window.requests.refilling)
         else {
             return Ok(false);
         };
         let candidate = &self.exchanges[index];
         if !eligible(candidate)
             || !self.lane_deliveries_complete(index)
-            || !self.stalled_read_has_duplicate(candidate, head, window.end)?
+            || !self.stalled_read_has_duplicate(candidate, head, window.requests.end)?
             || !delivery_ready()
             || !claim.reserve_admitted_early_reply(reply)?
         {

@@ -10,6 +10,7 @@ use tokio::{
 };
 
 mod early_reply;
+pub(crate) use early_reply::StalledReadWindow;
 mod frontier;
 mod learned_timer;
 pub use frontier::FrontierWait;
@@ -55,6 +56,7 @@ struct State {
     pending_bytes: usize,
     progressed_at: Option<Instant>,
     stalled_read_in_flight: Option<u64>,
+    timer_release_revision: u64,
     session_stopped: bool,
     target_exited: bool,
     frontier_waiters: FrontierWaiters,
@@ -196,6 +198,7 @@ impl SequenceRuntime {
                 pending_bytes: 0,
                 progressed_at: None,
                 stalled_read_in_flight: None,
+                timer_release_revision: 0,
                 session_stopped: false,
                 target_exited: false,
                 frontier_waiters: FrontierWaiters::default(),

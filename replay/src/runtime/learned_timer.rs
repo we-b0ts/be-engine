@@ -34,6 +34,7 @@ impl SequenceRuntime {
 
 impl State {
     pub(super) fn settle_timer_release(&mut self) -> super::Notifications {
+        self.timer_release_revision = self.timer_release_revision.wrapping_add(1);
         let previous = self.scheduler.previous();
         self.scheduler.drain_receipts();
         if previous != self.scheduler.previous() {

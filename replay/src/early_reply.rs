@@ -38,6 +38,7 @@ pub(crate) struct EarlyReply {
     prefix: Vec<(SourceEvent, SourceEvent)>,
     slot: SlotState,
     order: ReplyOrder,
+    pub(crate) timer_release_revision: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -149,6 +150,7 @@ impl SequenceScheduler {
             prefix,
             slot,
             order: ReplyOrder::ContiguousTail,
+            timer_release_revision: None,
         })
     }
 
@@ -285,6 +287,7 @@ impl SequenceScheduler {
                                 prefix,
                                 slot,
                                 order,
+                                timer_release_revision: None,
                             });
                     }
                     _ => return None,

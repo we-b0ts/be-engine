@@ -4,6 +4,11 @@ use crate::early_reply::{EarlyReply, MAX_SOURCE_GAP_MICROS, ReplyOrder};
 
 const STALLED_READ_DELAY: Duration = Duration::from_millis(3);
 
+pub(crate) struct StalledReadWindow {
+    pub(crate) requests: crate::stream::RequestWindow,
+    timer_release_revision: u64,
+}
+
 impl SequenceRuntime {
     pub(crate) fn allows_stalled_replies(&self) -> bool {
         self.streaming && self.fast_gap_cap.is_some()
@@ -17,10 +22,7 @@ impl SequenceRuntime {
             .stalled_read_retry_at()
     }
 
-    pub(crate) fn stalled_read_window(
-        &self,
-        head: SourceEvent,
-    ) -> Option<crate::stream::RequestWindow> {
+    pub(crate) fn stalled_read_window(&self, head: SourceEvent) -> Option<StalledReadWindow> {
         self.fast_gap_cap.filter(|_| self.streaming)?;
         let mut state = self.state.lock().expect("sequence runtime poisoned");
         if state.scheduler.expected() != Some(head)
@@ -37,7 +39,30 @@ impl SequenceRuntime {
                     .saturating_add(1),
             );
         }
-        Some(window)
+        Some(StalledReadWindow {
+            requests: window,
+            timer_release_revision: state.timer_release_revision,
+        })
+    }
+
+    pub(crate) fn plan_stalled_read_reply(
+        &self,
+        dependency: u64,
+        window: &StalledReadWindow,
+    ) -> Option<EarlyReply> {
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        // A released timer may have made an earlier exact match eligible
+        // since the caller tried it. Retry the ordered scan with fresh gates.
+        if state.timer_release_revision != window.timer_release_revision
+            || state.message_batch_reserved
+        {
+            return None;
+        }
+        let mut plan = state
+            .scheduler
+            .plan_early_reply(dependency, ReplyOrder::StalledRead)?;
+        plan.timer_release_revision = Some(window.timer_release_revision);
+        Some(plan)
     }
 
     pub(crate) fn request_early_read_window(&self, head: SourceEvent) {
@@ -106,7 +131,12 @@ impl State {
         plan: EarlyReply,
         cap: Option<Duration>,
     ) -> Result<Option<Delivery>> {
-        if self.message_batch_reserved || self.target_exited {
+        if self.message_batch_reserved
+            || self.target_exited
+            || plan
+                .timer_release_revision
+                .is_some_and(|revision| revision != self.timer_release_revision)
+        {
             return Ok(None);
         }
         let stalled = plan.is_stalled_read();
@@ -273,6 +303,38 @@ mod tests {
             event(5, 4, ResponseEndStarted, None),
             event(6, 4, ResponseEnd, Some(5)),
         ]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timer_release_restarts_stalled_matching_from_the_first_candidate() -> Result<()> {
+        use EventKind::*;
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        let mut events = schedule();
+        events.extend([
+            event(7, 7, Request, None),
+            event(8, 7, ResponseEndStarted, None),
+            event(9, 7, ResponseEnd, Some(8)),
+        ]);
+        runtime.push_stream(events, true)?;
+        let gate = runtime.hold_learned_timer(4).unwrap();
+        tokio::time::advance(STALLED_READ_DELAY).await;
+        let head = runtime.expected().unwrap();
+        let window = runtime.stalled_read_window(head).unwrap();
+        assert!(runtime.plan_stalled_read_reply(4, &window).is_none());
+
+        drop(gate);
+        assert_eq!(runtime.expected(), Some(head));
+        assert!(runtime.plan_stalled_read_reply(7, &window).is_none());
+
+        let window = runtime.stalled_read_window(head).unwrap();
+        let later = runtime.plan_stalled_read_reply(7, &window).unwrap();
+        drop(runtime.hold_learned_timer(4).unwrap());
+        assert!(runtime.claim_early_reply(later)?.is_none());
+
+        let window = runtime.stalled_read_window(head).unwrap();
+        let first = runtime.plan_stalled_read_reply(4, &window).unwrap();
+        assert!(runtime.claim_early_reply(first)?.is_some());
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]
