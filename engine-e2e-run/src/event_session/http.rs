@@ -130,14 +130,12 @@ impl<'a> Http<'a> {
             self.config.target_request_timeout
         };
         let budget = ResponseBudget::new(timeout, probe);
-        let gate = self
-            .primary_dispatch
-            .take(sequence)
-            .map(|before| (control.clone(), before));
+        let dispatch_before = self.primary_dispatch.take(sequence);
         ensure!(
-            gate.is_none() || !probe,
+            dispatch_before.is_none() || !probe,
             "a readiness probe cannot use deferred dispatch"
         );
+        let gate = dispatch_before.map(|before| (control.clone(), before));
         let deadline = budget.dispatch_deadline;
         let task = tokio::spawn(async move {
             if let Some((control, before)) = gate {
@@ -158,6 +156,7 @@ impl<'a> Http<'a> {
                 sent_at,
                 budget,
                 probe,
+                dispatch_before,
                 incoming: Some(task),
                 response: None,
             },
@@ -266,11 +265,11 @@ impl<'a> Http<'a> {
         Ok(())
     }
 
-    pub(super) async fn cancel(&mut self, id: Uuid, reason: &str) -> Result<()> {
+    pub(super) async fn cancel(&mut self, id: Uuid, sequence: u64, reason: &str) -> Result<()> {
         self.exchanges
             .remove(&id)
             .context("cancellation has no primary request")?
-            .cancel(reason, &mut self.detached_requests)
+            .cancel(sequence, reason, &mut self.detached_requests)
             .await
     }
 
@@ -302,22 +301,39 @@ struct Exchange {
     sent_at: DateTime<Utc>,
     budget: ResponseBudget,
     probe: bool,
+    dispatch_before: Option<u64>,
     incoming: Option<JoinHandle<Result<Opened>>>,
     response: Option<Response>,
 }
 
 impl Exchange {
-    async fn cancel(mut self, reason: &str, detached_requests: &mut JoinSet<()>) -> Result<()> {
+    async fn cancel(
+        mut self,
+        sequence: u64,
+        reason: &str,
+        detached_requests: &mut JoinSet<()>,
+    ) -> Result<()> {
         match reason {
             "client_cancelled" | ENGINE_SHUTDOWN_CANCEL_REASON => Ok(()),
             "source_request_failed" => {
-                // Source can keep issuing dependencies after its gateway
-                // loses the client-facing response. Let Target finish its
-                // handler and discard the unrecorded response.
                 let incoming = self
                     .incoming
                     .take()
                     .context("request failure followed response headers")?;
+                if let Some(before) = self.dispatch_before
+                    && sequence < before
+                {
+                    incoming.abort();
+                    tracing::info!(
+                        sequence,
+                        before,
+                        "cancelled primary request before dispatch"
+                    );
+                    return Ok(());
+                }
+                // Source can keep issuing dependencies after its gateway
+                // loses the client-facing response. Let Target finish its
+                // handler and discard the unrecorded response.
                 let incoming = wait_task(incoming);
                 while detached_requests.try_join_next().is_some() {}
                 detached_requests.spawn(async move {

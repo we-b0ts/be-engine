@@ -98,12 +98,13 @@ async fn source_ingress_failure_ends_the_exchange_when_target_returned_headers()
         sent_at: Utc::now(),
         budget: ResponseBudget::new(Duration::from_secs(2), false),
         probe: false,
+        dispatch_before: None,
         incoming: Some(tokio::spawn(async { Ok(opened) })),
         response: None,
     };
     let mut detached_requests = JoinSet::new();
     exchange
-        .cancel("source_request_failed", &mut detached_requests)
+        .cancel(7, "source_request_failed", &mut detached_requests)
         .await
         .unwrap();
     detached_requests.join_next().await.unwrap().unwrap();
@@ -128,12 +129,13 @@ async fn source_ingress_failure_allows_target_to_finish_after_the_cancel() {
         sent_at: Utc::now(),
         budget: ResponseBudget::new(Duration::from_secs(2), false),
         probe: false,
+        dispatch_before: Some(5),
         incoming: Some(incoming),
         response: None,
     };
     let mut detached_requests = JoinSet::new();
     exchange
-        .cancel("source_request_failed", &mut detached_requests)
+        .cancel(7, "source_request_failed", &mut detached_requests)
         .await
         .unwrap();
     release.send(()).unwrap();
@@ -142,6 +144,31 @@ async fn source_ingress_failure_allows_target_to_finish_after_the_cancel() {
         .unwrap()
         .unwrap();
     detached_requests.join_next().await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn source_ingress_failure_cancels_a_request_held_until_a_later_dependency() -> Result<()> {
+    let (mut sender, receiver) = tokio::sync::oneshot::channel::<()>();
+    let exchange = Exchange {
+        request: json!({"method": "GET", "uri": "/stream"}),
+        headers: Default::default(),
+        sent_at: Utc::now(),
+        budget: ResponseBudget::new(Duration::from_secs(2), false),
+        probe: false,
+        dispatch_before: Some(8),
+        incoming: Some(tokio::spawn(async move {
+            receiver.await?;
+            unreachable!("cancelled request must not dispatch");
+        })),
+        response: None,
+    };
+    let mut detached_requests = JoinSet::new();
+    exchange
+        .cancel(7, "source_request_failed", &mut detached_requests)
+        .await?;
+    assert!(detached_requests.is_empty());
+    tokio::time::timeout(Duration::from_secs(2), sender.closed()).await?;
+    Ok(())
 }
 
 #[tokio::test]

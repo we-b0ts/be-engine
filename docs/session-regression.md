@@ -46,9 +46,11 @@ disconnects the corresponding Target request at that event's sequence.
 
 When the recording gateway loses its upstream request before Source headers,
 it records `primary_cancel` with reason `source_request_failed`. That sequence
-ends response verification for the exchange. Replay drains the Target response
-in the background so the handler can finish and its recorded dependencies can
-still match in order.
+ends response verification for the exchange. If a recording-local primary
+dispatch checkpoint follows the cancellation, Replay drops the deferred request
+before it reaches Target. Otherwise Replay drains the Target response in the
+background so the handler can finish and its recorded dependencies can still
+match in order.
 
 `Stop` marks the end of business verification. Replay sends the Target its
 stop request and excludes subsequent requests, writes, notifications and

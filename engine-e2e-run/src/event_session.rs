@@ -678,14 +678,14 @@ async fn apply(
             ) {
                 http.admits_disconnect(exchange)?;
                 control.commit(sequence).await?;
-                http.cancel(exchange, &reason).await?;
+                http.cancel(exchange, sequence, &reason).await?;
                 return live
                     .lock()
                     .expect("Replay driver progress")
                     .apis
                     .finish(exchange, true);
             }
-            http.cancel(exchange, &reason).await?;
+            http.cancel(exchange, sequence, &reason).await?;
             Some(exchange)
         }
     };
