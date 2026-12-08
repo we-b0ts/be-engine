@@ -137,3 +137,72 @@ fn key_format_only_applies_to_matching_physical_slots() {
         );
     }
 }
+
+#[test]
+fn redis_subscription_and_task_payload_share_the_declared_identity() {
+    let policy = traffic_engine_policy::policy::parse_and_compile_policy(
+        r#"format: traffic-policy/v3
+json:
+  fields:
+    /headers/id: {kind: identity, formats: [uuid]}
+redis:
+  keys:
+    'celery-task-meta-*':
+      key_format: {kind: identity, formats: [uuid]}
+"#,
+    )
+    .unwrap();
+    let mut contracts = RequestContracts::default();
+    contracts
+        .configure_compiled(Some(Arc::new(policy)))
+        .unwrap();
+    contracts
+        .configure_session_identities("session", 10)
+        .unwrap();
+    let source_id = "00000000-0000-4000-8000-000000000001";
+    let target_id = "00000000-0000-4000-8000-000000000002";
+    let other_id = "00000000-0000-4000-8000-000000000003";
+    let source = format!("celery-task-meta-{source_id}");
+    let target = format!("celery-task-meta-{target_id}");
+    let other = format!("celery-task-meta-{other_id}");
+    let compare = |expected: &RequestMessage, actual: &RequestMessage| {
+        prepare(&contracts, expected)
+            .compare(actual, Default::default(), &PolicyMetadata)
+            .unwrap()
+    };
+
+    let expected = request("SUBSCRIBE", &[&source]);
+    let accepted = compare(&expected, &request("SUBSCRIBE", &[&target]));
+    assert!(accepted.passed(), "{:?}", accepted.differences);
+    let pairs = accepted.identity_pairs();
+    assert_eq!(pairs.len(), 1);
+    let decision = contracts
+        .preview_run_identity_pairs("session", &pairs)
+        .unwrap();
+    contracts.commit_comparison(accepted, decision).unwrap();
+
+    for (id, channel, allowed) in [(target_id, &target, true), (other_id, &other, false)] {
+        let publish = |id| {
+            let payload = format!(r#"{{"headers":{{"id":"{id}"}}}}"#);
+            request("LPUSH", &["jobs", &payload])
+        };
+        for compared in [
+            compare(&publish(source_id), &publish(id)),
+            compare(
+                &request("UNSUBSCRIBE", &[&source]),
+                &request("UNSUBSCRIBE", &[channel]),
+            ),
+        ] {
+            assert!(compared.passed(), "{:?}", compared.differences);
+            assert_eq!(compared.identity_pairs().len(), 1);
+            assert_eq!(
+                contracts
+                    .preview_run_identity_pairs("session", &compared.identity_pairs())
+                    .is_ok(),
+                allowed
+            );
+        }
+    }
+    let pattern = request("PSUBSCRIBE", &[&source]);
+    assert!(!compare(&pattern, &request("PSUBSCRIBE", &[&target])).passed());
+}

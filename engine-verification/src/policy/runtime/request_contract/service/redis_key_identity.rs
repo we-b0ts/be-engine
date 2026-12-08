@@ -1,4 +1,4 @@
-//! Physical key captures submit complete typed identities alongside Redis values.
+//! Declared keys and subscription channels share typed identities with Redis values.
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -27,9 +27,16 @@ pub(super) fn bindings(
         return Ok(Vec::new());
     };
 
-    let Ok(indices) = key_slots::key_indices(&request.command.to_ascii_uppercase(), &request.args)
-    else {
-        return Ok(Vec::new());
+    let command = request.command.to_ascii_uppercase();
+    let indices = if request.resp_version == 2
+        && request.args.len() == 1
+        && matches!(
+            command.as_str(),
+            "SUBSCRIBE" | "UNSUBSCRIBE" | "SSUBSCRIBE" | "SUNSUBSCRIBE"
+        ) {
+        vec![0]
+    } else {
+        key_slots::key_indices(&command, &request.args).unwrap_or_default()
     };
     let mut bindings = Vec::new();
     for index in indices {
