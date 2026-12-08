@@ -164,12 +164,18 @@ pub(super) fn action(
     if !round.workflow.failure_observed(failed, seq) {
         return Ok(None);
     }
-    let code_changed =
-        !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?
-            && match failed.target_inputs.as_deref() {
-                Some(inputs) => execution_identity::repository_fingerprint(&repo.root)? != inputs,
-                None => true,
-            };
+    let changed_revision =
+        !execution_identity::configuration_only_between(&repo.root, commit, &repo.head)?;
+    // A dirty checkout cannot retry on this revision, regardless of the
+    // previous input fingerprint or any recording-local plan changes.
+    if changed_revision && !execution_identity::matches_revision(&repo.root, &repo.head)? {
+        return Ok(None);
+    }
+    let code_changed = changed_revision
+        && match failed.target_inputs.as_deref() {
+            Some(inputs) => execution_identity::repository_fingerprint(&repo.root)? != inputs,
+            None => true,
+        };
     let (reason, summary) = if code_changed {
         (TARGET_CODE_CHANGED, TARGET_CODE_SUMMARY)
     } else if timer_plan_changed(repo, round, failed)? {
@@ -192,7 +198,7 @@ pub(super) fn action(
     } else {
         return Ok(None);
     };
-    if !execution_identity::matches_revision(&repo.root, &repo.head)? {
+    if !changed_revision && !execution_identity::matches_revision(&repo.root, &repo.head)? {
         return Ok(None);
     }
     Ok(Some(retry_action(repo, seq, reason, summary)))
