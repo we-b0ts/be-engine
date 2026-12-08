@@ -176,21 +176,14 @@ impl MessagePreparation<'_> {
         response: &dyn MessageEncoder,
         contracts: &dyn policy::ValueRuleHost,
     ) -> Result<(PreparedMessage, Comparison)> {
-        let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
-        let rules = self
-            .providers
-            .bindings()
-            .for_protocol(exchange.reference.protocol());
-        let time_bindings = contracts.response_time_bindings(response, clocks.dependency.source)?;
-        let time_rebases = time_bindings
-            .iter()
-            .map(|binding| binding.rule.id.clone())
-            .collect();
-        let mut bindings = rules.response;
-        bindings.extend(time_bindings);
-        let prepared =
-            crate::value_extensions::prepare_message_with_policy(response, &bindings, policy)?
-                .with_response_time_rebases(time_rebases);
+        let prepared = prepare_response(
+            self.providers,
+            exchange.reference.protocol(),
+            clocks,
+            delivered,
+            response,
+            contracts,
+        )?;
         let mut clocks = stored::comparison_clocks(clocks);
         clocks.observation = Some(clocks.delivery);
         let comparison = prepared.compare_source_coverage(clocks, contracts.metadata());
@@ -201,4 +194,27 @@ impl MessagePreparation<'_> {
         );
         Ok((prepared, comparison))
     }
+}
+
+pub(super) fn prepare_response(
+    providers: &DependencyProviders,
+    protocol: &str,
+    clocks: AnchorClocks,
+    delivered: Option<DateTime<Utc>>,
+    response: &dyn MessageEncoder,
+    contracts: &dyn policy::ValueRuleHost,
+) -> Result<PreparedMessage> {
+    let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
+    let rules = providers.bindings().for_protocol(protocol);
+    let time_bindings = contracts.response_time_bindings(response, clocks.dependency.source)?;
+    let time_rebases = time_bindings
+        .iter()
+        .map(|binding| binding.rule.id.clone())
+        .collect();
+    let mut bindings = rules.response;
+    bindings.extend(time_bindings);
+    Ok(
+        crate::value_extensions::prepare_message_with_policy(response, &bindings, policy)?
+            .with_response_time_rebases(time_rebases),
+    )
 }

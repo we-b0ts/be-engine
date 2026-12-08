@@ -62,6 +62,56 @@ impl StoredMessage for TestResponse {
 }
 
 #[test]
+fn stored_request_response_prepares_rules_before_live_delivery() {
+    let mut inventory = Inventory::new(Arc::default());
+    inventory.prepare_event_session();
+    inventory.configure_session_identities(2).unwrap();
+    let response = Arc::new(TestResponse {
+        stored: true,
+        decoded_drops: Arc::default(),
+    });
+    let index = inventory
+        .core
+        .register(
+            ProtocolId::new("mysql"),
+            RecordedExchange {
+                reference: ProtocolRef::connection("mysql", Uuid::nil(), 2),
+                endpoint: Endpoint {
+                    host: "example.invalid".into(),
+                    port: 3306,
+                },
+                lane: None,
+                response_delay: Default::default(),
+                input: RecordedInput::Request(response.clone()),
+                response,
+            },
+            SourceContext {
+                source: ReplaySource::Startup,
+                case_id: None,
+                position: 2,
+                capture: None,
+            },
+            ExchangeRules::default(),
+        )
+        .unwrap();
+    let mut loaded = inventory
+        .stored_response_preparation(index)
+        .unwrap()
+        .load(4096)
+        .unwrap()
+        .unwrap();
+    assert!(loaded.has_source_preparation());
+    let (mut plan, packet) = inventory
+        .render_prefetched_response(index, Utc::now(), &mut loaded, &Default::default())
+        .unwrap();
+    assert!(!packet);
+    assert_eq!(
+        plan.output.next().unwrap().unwrap().bytes,
+        b"frame".as_slice()
+    );
+}
+
+#[test]
 fn compact_response_releases_decoder_before_replay_and_falls_back_for_another_owner() {
     let mut inventory = Inventory::new(Arc::default());
     inventory.prepare_event_session();

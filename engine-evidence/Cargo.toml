@@ -30,6 +30,7 @@ chrono = { workspace = true, features = ["serde"] }
 getrandom = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
+ring = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
 libc = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

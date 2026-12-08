@@ -1,5 +1,5 @@
 //! Comparison-only scalar correspondences. Retain fingerprints, never payloads.
-use sha2::{Digest, Sha256};
+use ring::digest::{self, Context, SHA256};
 use traffic_value::{Number, Value};
 
 use super::IdentityPair;
@@ -51,7 +51,7 @@ impl Position {
         }
     }
 
-    fn frame<'codec>(&self, digest: &mut Sha256, resolve: &impl Fn(&str) -> Option<&'codec str>) {
+    fn frame<'codec>(&self, digest: &mut Context, resolve: &impl Fn(&str) -> Option<&'codec str>) {
         match self {
             Self::Value(pointer) => frame(digest, resolve(pointer).unwrap_or(pointer).as_bytes()),
             Self::Member(member) => {
@@ -69,11 +69,11 @@ impl Position {
 
     fn fingerprint(&self) -> Fingerprint {
         match self {
-            Self::Value(pointer) => Sha256::digest(pointer.as_bytes()).into(),
+            Self::Value(pointer) => fingerprint(digest::digest(&SHA256, pointer.as_bytes())),
             Self::Member(_) => {
-                let mut digest = Sha256::new();
+                let mut digest = Context::new(&SHA256);
                 self.frame(&mut digest, &|_| None);
-                digest.finalize().into()
+                fingerprint(digest.finish())
             }
             Self::Scoped(fingerprint) => *fingerprint,
         }
@@ -141,7 +141,7 @@ impl PositionalIdentities {
         if self.is_empty() {
             return;
         }
-        let mut namespace = Sha256::new();
+        let mut namespace = Context::new(&SHA256);
         namespace.update(b"traffic.replay.identity-position.v1");
         for segment in segments {
             frame(&mut namespace, segment.as_bytes());
@@ -149,7 +149,7 @@ impl PositionalIdentities {
         for pair in &mut self.0 {
             let mut digest = namespace.clone();
             pair.position.frame(&mut digest, &resolve);
-            pair.position = Position::Scoped(digest.finalize().into());
+            pair.position = Position::Scoped(fingerprint(digest.finish()));
         }
     }
 
@@ -170,10 +170,10 @@ impl PositionalIdentities {
 
     pub(crate) fn observe_bytes(&mut self, pointer: &str, source: &[u8], target: &[u8]) {
         let key = |bytes: &[u8]| -> Fingerprint {
-            let mut digest = Sha256::new();
-            digest.update([5]);
+            let mut digest = Context::new(&SHA256);
+            digest.update(&[5]);
             digest.update(bytes);
-            digest.finalize().into()
+            fingerprint(digest.finish())
         };
         let source_key = key(source);
         let target_key = if source == target {
@@ -207,37 +207,44 @@ fn hex_string(fingerprint: &Fingerprint) -> String {
     String::from_utf8(hex_bytes(fingerprint).to_vec()).expect("hex digits are ASCII")
 }
 
-fn frame(digest: &mut Sha256, bytes: &[u8]) {
-    digest.update((bytes.len() as u64).to_le_bytes());
+fn fingerprint(digest: digest::Digest) -> Fingerprint {
+    digest
+        .as_ref()
+        .try_into()
+        .expect("32-byte SHA-256 fingerprint")
+}
+
+fn frame(digest: &mut Context, bytes: &[u8]) {
+    digest.update(&(bytes.len() as u64).to_le_bytes());
     digest.update(bytes);
 }
 
 fn scalar(value: &Value) -> Option<Fingerprint> {
-    let mut digest = Sha256::new();
+    let mut digest = Context::new(&SHA256);
     match value {
-        Value::Bool(value) => digest.update([0, u8::from(*value)]),
+        Value::Bool(value) => digest.update(&[0, u8::from(*value)]),
         Value::Number(Number::Signed(value)) => {
-            digest.update([1]);
-            digest.update(value.to_le_bytes());
+            digest.update(&[1]);
+            digest.update(&value.to_le_bytes());
         }
         Value::Number(Number::Unsigned(value)) => {
-            digest.update([2]);
-            digest.update(value.to_le_bytes());
+            digest.update(&[2]);
+            digest.update(&value.to_le_bytes());
         }
         Value::Number(Number::Float(value)) => {
-            digest.update([3]);
+            digest.update(&[3]);
             let bits = if *value == 0.0 { 0 } else { value.to_bits() };
-            digest.update(bits.to_le_bytes());
+            digest.update(&bits.to_le_bytes());
         }
         Value::String(value) => {
-            digest.update([4]);
+            digest.update(&[4]);
             digest.update(value.as_bytes());
         }
         Value::Bytes(value) => {
-            digest.update([5]);
+            digest.update(&[5]);
             digest.update(value);
         }
         Value::Null | Value::Array(_) | Value::Object(_) => return None,
     }
-    Some(digest.finalize().into())
+    Some(fingerprint(digest.finish()))
 }

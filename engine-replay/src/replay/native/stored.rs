@@ -95,10 +95,7 @@ impl Inventory {
         let response = &exchange.native.response;
         response.stored()?;
         let mut preparation = ResponsePreparation::decode_only(response.clone());
-        if exchange.native.request().is_none()
-            && exchange.source.case_id.is_none()
-            && self.contracts.prefetch_source_response()
-        {
+        if exchange.source.case_id.is_none() && self.contracts.prefetch_source_response() {
             let (clocks, delivered) = recorded_clocks(
                 self.contracts.as_ref(),
                 None,
@@ -112,8 +109,10 @@ impl Inventory {
                 protocol: exchange.protocol,
                 clocks,
                 delivered,
-                packet_scope: (self.event_session && exchange.delivery.is_empty())
-                    .then_some(Inventory::EVENT_SESSION_VALUE_SCOPE),
+                packet_scope: (self.event_session
+                    && exchange.native.request().is_none()
+                    && exchange.delivery.is_empty())
+                .then_some(Inventory::EVENT_SESSION_VALUE_SCOPE),
             });
         }
         Some(preparation)
@@ -143,17 +142,13 @@ impl ResponsePreparation {
         let mut bytes = encoder_bytes;
         let mut source = None;
         if let Some(frozen) = &self.source {
-            let rules = frozen
-                .providers
-                .bindings()
-                .for_protocol(frozen.protocol.as_str());
-            let policy = frozen
-                .contracts
-                .document_policy(response_policy_clocks(frozen.clocks, frozen.delivered));
-            let mut message = crate::value_extensions::prepare_message_with_policy(
+            let mut message = messages::prepare_response(
+                &frozen.providers,
+                frozen.protocol.as_str(),
+                frozen.clocks,
+                frozen.delivered,
                 encoder.as_ref(),
-                &rules.response,
-                policy,
+                frozen.contracts.as_ref(),
             )?;
             message.prepare_delivery()?;
             if let Some(prepared_bytes) = message
