@@ -2,7 +2,7 @@
 use super::*;
 use std::{
     fs,
-    io::{BufRead, Read, Write},
+    io::{Read, Write},
     path::Path,
 };
 
@@ -24,30 +24,12 @@ pub(in crate::policy_evidence) fn stage(
         .context("hypothesis journal artifact is not UTF-8")?;
     let src = crate::policy_evidence::storage::named_path(source, artifact)?;
     let dst = crate::policy_evidence::storage::named_path(destination, artifact)?;
-    let key = if manifest.durable > 0 {
-        let witnesses: crate::policy_evidence::WitnessManifest =
-            serde_json::from_value(report["policy_witnesses"].clone())?;
-        witnesses.load_graph(source)?;
-        let context = report["cases"]
-            .as_array()
-            .and_then(|cases| cases.iter().find_map(|case| case["case_dir"].as_str()))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| source.to_path_buf());
-        Some(
-            witnesses
-                .graph()
-                .context("hypothesis journal lost its authenticated witness graph")?
-                .key(&context)?,
-        )
-    } else {
-        None
-    };
-    verify(&src, &manifest, key.as_deref())?;
+    check_prefix_size(&src, &manifest)?;
     if src == dst {
         return Ok(());
     }
     if dst.exists() {
-        return verify(&dst, &manifest, key.as_deref());
+        return check_prefix_size(&dst, &manifest);
     }
     use std::os::unix::fs::OpenOptionsExt;
     let mut output = fs::OpenOptions::new()
@@ -56,21 +38,28 @@ pub(in crate::policy_evidence) fn stage(
         .mode(0o600)
         .open(&dst)?;
     let mut input = fs::File::open(&src)?.take(manifest.bytes);
-    std::io::copy(&mut input, &mut output)?;
+    ensure!(
+        std::io::copy(&mut input, &mut output)? == manifest.bytes,
+        "hypothesis journal prefix changed during publication"
+    );
     output.flush()?;
-    output.sync_all()?;
-    verify(&dst, &manifest, key.as_deref())
+    Ok(())
 }
 
-pub(super) fn verify(path: &Path, manifest: &JournalManifest, key: Option<&[u8]>) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+fn check_prefix_size(path: &Path, manifest: &JournalManifest) -> Result<()> {
     ensure!(
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.len() >= manifest.bytes
+        crate::policy_evidence::storage::regular_file_len(path)? >= manifest.bytes
             && manifest.bytes <= super::JOURNAL_BYTE_LIMIT,
         "hypothesis journal must retain its bounded durable prefix"
     );
+    Ok(())
+}
+
+#[cfg(test)]
+fn verify(path: &Path, manifest: &JournalManifest, key: Option<&[u8]>) -> Result<()> {
+    use std::io::BufRead;
+
+    check_prefix_size(path, manifest)?;
     let mut reader = std::io::BufReader::new(fs::File::open(path)?.take(manifest.bytes));
     let mut hash = Sha256::new();
     let mut sequence = 0_u64;

@@ -1,8 +1,6 @@
 //! Bounded session-local observation inventory and sealed traffic storage.
 use super::limits::{MAX_ASSOCIATIONS, MAX_OBSERVATIONS};
-use super::v2::{
-    BlobEnvelope, BlobRef, CandidateAssociation, SourceObservation, TargetObservation,
-};
+use super::v2::{BlobRef, CandidateAssociation, SourceObservation, TargetObservation};
 use super::*;
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -137,7 +135,7 @@ impl WitnessStore {
     #[allow(dead_code)]
     /// A compact recovery record for one genuine Target with sealed payload references.
     pub fn hypothesis_checkpoint(&self, id: &str) -> Result<(serde_json::Value, Vec<PathBuf>)> {
-        let state = self
+        let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
@@ -145,6 +143,9 @@ impl WitnessStore {
             .targets
             .get(id)
             .context("hypothesis Target observation is missing")?;
+        if let Some(writer) = &mut state.segmented {
+            writer.flush()?;
+        }
         let target = &state.graph.targets[index];
         let blob = &state.graph.blobs[target.blob];
         ensure!(
@@ -320,6 +321,7 @@ impl WitnessStore {
                     TargetMetadata::from_pair(&metadata),
                     key_context,
                     target,
+                    None,
                 )?
                 else {
                     return Ok(None);
@@ -357,6 +359,7 @@ impl WitnessStore {
         key_context: &Path,
         payload: &[u8],
     ) -> Result<ObservationRetention> {
+        let payload_id = (payload.len() <= MAX_PAYLOAD).then(|| digest(payload));
         let mut state = self
             .state
             .lock()
@@ -365,7 +368,7 @@ impl WitnessStore {
             !state.sealed,
             "policy witness store has already been sealed"
         );
-        let result = state.target(id, metadata, key_context, payload);
+        let result = state.target(id, metadata, key_context, payload, payload_id);
         if !matches!(&result, Ok(Some(_))) {
             state.omitted += 1;
         }
@@ -530,14 +533,7 @@ impl WitnessStore {
             return Ok(manifest.clone());
         }
         if let Some(writer) = &mut state.segmented {
-            writer.seal()?;
-        } else {
-            state.file.sync_all()?;
-            ensure!(
-                digest(&std::fs::read(&state.path)?)
-                    == format!("sha256:{:x}", state.hasher.clone().finalize()),
-                "policy observation artifact changed before sealing"
-            );
+            writer.flush()?;
         }
         for index in 0..state.graph.groups.len() {
             let group = &state.graph.groups[index];
@@ -577,11 +573,16 @@ impl State {
         }
         Ok(())
     }
-    fn blob(&mut self, context: &Path, payload: &[u8]) -> Result<Option<usize>> {
+    fn blob(
+        &mut self,
+        context: &Path,
+        payload: &[u8],
+        id: Option<String>,
+    ) -> Result<Option<usize>> {
         if self.segmented.is_none() && payload.len() > MAX_PAYLOAD {
             return Ok(None);
         }
-        let id = digest(payload);
+        let id = id.unwrap_or_else(|| digest(payload));
         if let Some(index) = self.blobs.get(&id) {
             return Ok(Some(*index));
         }
@@ -606,11 +607,8 @@ impl State {
             return Ok(Some(index));
         }
         self.ensure_key(context)?;
-        let mut bytes = serde_json::to_vec(&BlobEnvelope {
-            id: id.clone(),
-            payload: StoredPayload::capture(payload, 0, &headers, context)?,
-        })?;
-        bytes.push(b'\n');
+        let mut bytes = Vec::new();
+        super::payload::encode_blob(&mut bytes, &id, payload, 0, &headers, context)?;
         let length = u64::try_from(bytes.len())?;
         if self
             .bytes
@@ -708,7 +706,7 @@ impl State {
                 index
             })
         } else {
-            self.blob(context, payload)?
+            self.blob(context, payload, None)?
         };
         let Some(blob) = blob else {
             self.mark_source_unavailable(key);
@@ -777,6 +775,7 @@ impl State {
         metadata: TargetMetadata,
         context: &Path,
         payload: &[u8],
+        payload_id: Option<String>,
     ) -> Result<Option<usize>> {
         metadata.validate()?;
         ensure!(
@@ -796,7 +795,8 @@ impl State {
             let previous = &self.graph.targets[index];
             ensure!(
                 previous.metadata == metadata
-                    && self.graph.blobs[previous.blob].id == digest(payload),
+                    && self.graph.blobs[previous.blob].id
+                        == payload_id.unwrap_or_else(|| digest(payload)),
                 "one genuine Target observation has conflicting metadata or payloads"
             );
             return Ok(Some(index));
@@ -805,7 +805,7 @@ impl State {
         if self.graph.sources.len() + self.graph.targets.len() >= MAX_OBSERVATIONS {
             return Ok(None);
         }
-        let Some(blob) = self.blob(context, payload)? else {
+        let Some(blob) = self.blob(context, payload, payload_id)? else {
             return Ok(None);
         };
         let id = format!("{id}:{:?}:{:?}", metadata.surface, metadata.role);

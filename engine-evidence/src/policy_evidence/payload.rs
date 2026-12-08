@@ -1,4 +1,6 @@
 //! Plaintext traffic bytes with encryption only at configured HTTP header values.
+use std::borrow::Cow;
+
 use super::*;
 use crate::request_headers::evidence::HeaderValueRange;
 
@@ -38,19 +40,10 @@ pub enum Part {
 
 impl Plaintext {
     fn capture(bytes: &[u8]) -> Self {
-        if let Ok(text) = std::str::from_utf8(bytes)
-            // Keep JSON escaping within the same bounded chunk budget as Base64.
-            && serde_json::to_string(text).is_ok_and(|value|
-                value.len() <= bytes.len().div_ceil(3) * 4 + 2)
-        {
-            return Self {
-                encoding: Encoding::Utf8,
-                data: text.into(),
-            };
-        }
+        let (encoding, data) = encode_plaintext(bytes);
         Self {
-            encoding: Encoding::Base64,
-            data: STANDARD.encode(bytes),
+            encoding,
+            data: data.into_owned(),
         }
     }
 
@@ -60,6 +53,66 @@ impl Plaintext {
             Encoding::Base64 => Ok(STANDARD.decode(&self.data)?),
         }
     }
+}
+
+fn encode_plaintext(bytes: &[u8]) -> (Encoding, Cow<'_, str>) {
+    // Keep escaped text within the same chunk budget as Base64.
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let growth: usize = bytes
+            .iter()
+            .map(|&byte| match byte {
+                b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 1,
+                0..=31 => 5,
+                _ => 0,
+            })
+            .sum();
+        if bytes.len() + growth <= bytes.len().div_ceil(3) * 4 {
+            return (Encoding::Utf8, Cow::Borrowed(text));
+        }
+    }
+    (Encoding::Base64, Cow::Owned(STANDARD.encode(bytes)))
+}
+
+#[derive(Serialize)]
+struct PlaintextEnvelope<'a> {
+    id: &'a str,
+    encoding: Encoding,
+    data: &'a str,
+}
+
+pub(super) fn encode_blob(
+    frame: &mut Vec<u8>,
+    id: &str,
+    bytes: &[u8],
+    offset: usize,
+    headers: &[HeaderValueRange],
+    context: &Path,
+) -> Result<()> {
+    frame.clear();
+    if headers
+        .iter()
+        .any(|header| header.range.start.max(offset) < header.range.end.min(offset + bytes.len()))
+    {
+        serde_json::to_writer(
+            &mut *frame,
+            &super::v2::BlobEnvelope {
+                id: id.into(),
+                payload: StoredPayload::capture(bytes, offset, headers, context)?,
+            },
+        )?;
+    } else {
+        let (encoding, data) = encode_plaintext(bytes);
+        serde_json::to_writer(
+            &mut *frame,
+            &PlaintextEnvelope {
+                id,
+                encoding,
+                data: &data,
+            },
+        )?;
+    }
+    frame.push(b'\n');
+    Ok(())
 }
 
 impl StoredPayload {

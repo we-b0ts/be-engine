@@ -224,7 +224,6 @@ fn write_new_ca_file(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     file.write_all(contents)?;
     #[cfg(unix)]
     file.set_permissions(fs::Permissions::from_mode(mode))?;
-    file.sync_all()?;
     Ok(())
 }
 

@@ -99,10 +99,8 @@ pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
         )?;
         file.write_all(&payload)?;
         file.write_all(b"}")?;
-        file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;
-        File::open(parent)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

@@ -1,9 +1,9 @@
 use std::{fs, path::Path};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde_json::Value;
 
-use super::{WitnessManifest, artifact_path, digest};
+use super::{WitnessManifest, artifact_path};
 
 /// Keep the authenticated relative artifact reference valid when publishing Replay.
 pub fn stage(source_report: &Path, destination_report: &Path) -> Result<()> {
@@ -19,33 +19,9 @@ pub fn stage(source_report: &Path, destination_report: &Path) -> Result<()> {
     if let Some(graph) = &manifest.observations
         && !graph.segments.is_empty()
     {
-        return super::storage::stage(source_report, destination_report, graph);
+        return super::storage::stage(source_report, destination_report, &graph.segments);
     }
     let source = artifact_path(source_report, &manifest)?;
     let destination = artifact_path(destination_report, &manifest)?;
-    let metadata = fs::symlink_metadata(&source)?;
-    ensure!(
-        metadata.is_file() && !metadata.file_type().is_symlink(),
-        "policy witness artifact must be regular"
-    );
-    ensure!(
-        digest(&fs::read(&source)?) == manifest.sha256,
-        "policy witness artifact changed before publication"
-    );
-    if source != destination {
-        if destination.exists() {
-            let metadata = fs::symlink_metadata(&destination)?;
-            ensure!(
-                metadata.is_file()
-                    && !metadata.file_type().is_symlink()
-                    && digest(&fs::read(&destination)?) == manifest.sha256,
-                "policy witness publication collides with another artifact"
-            );
-        } else {
-            fs::copy(&source, &destination)?;
-        }
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&destination, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    super::storage::stage_file(&source, &destination, None)
 }

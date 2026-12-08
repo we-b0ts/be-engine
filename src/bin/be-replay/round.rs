@@ -683,11 +683,9 @@ fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         serde_json::to_writer(&mut writer, value)?;
         writer.write_all(b"\n")?;
-        let file = writer.into_inner()?;
-        file.sync_all()?;
-        drop(file);
+        writer.flush()?;
+        drop(writer);
         fs::rename(&temporary, path)?;
-        File::open(directory)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

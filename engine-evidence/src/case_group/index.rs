@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -526,11 +526,9 @@ pub(super) fn write_index(path: &Path, index: &CaseGroupIndex) -> Result<()> {
     let (temporary, mut file) = temporary.context("failed to reserve temporary group index")?;
     let result = (|| -> Result<()> {
         file.write_all(&payload)?;
-        file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)
             .with_context(|| format!("failed to publish group index {}", path.display()))?;
-        File::open(path.parent().context("group index has no parent")?)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

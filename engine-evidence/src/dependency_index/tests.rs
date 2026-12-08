@@ -91,6 +91,13 @@ fn reader_checks_integrity_even_for_cached_records() {
     wrong.sha256 = "bad".into();
     assert!(reader.read(&path, &index.stamp, &wrong).is_err());
     fs::write(&path, http("/two")).unwrap();
+    // Give the same-length replacement a distinct stamp even within one filesystem tick.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
     assert!(reader.read(&path, &index.stamp, record).is_err());
 }
 
@@ -226,6 +233,12 @@ fn same_size_edit_invalidates_cached_fragment() {
     let file = write_case(dir.path(), "case", &http("/old"));
     let first = load_file(&file).unwrap();
     fs::write(&file, http("/new")).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
     let second = load_file(&file).unwrap();
     assert_eq!(first.stamp.size, second.stamp.size);
     assert_ne!(first.records("http")[0].key, second.records("http")[0].key);

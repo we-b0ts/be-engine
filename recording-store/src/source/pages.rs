@@ -141,12 +141,10 @@ impl PageManifest {
                 Ok(()) => {}
                 Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
                     std::fs::copy(&source, &destination)?;
-                    std::fs::File::open(&destination)?.sync_all()?;
                 }
                 Err(error) => return Err(error.into()),
             }
         }
-        std::fs::File::open(directory)?.sync_all()?;
         Ok(Self {
             directory: directory.to_owned(),
             count: self.count,
