@@ -20,6 +20,7 @@ const MAX_ACTIVE_DEPENDENCIES: usize = 16_384;
 
 mod transaction_tail;
 use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
+mod preparation;
 mod schedule_continuation;
 mod transaction_reproof;
 
@@ -32,6 +33,7 @@ pub(in crate::replay) struct Source {
     reproved_transactions: BTreeMap<u64, SessionDecision>,
     descriptor_tape: RecordStream,
     descriptors: Arc<RecordSource>,
+    parallel_descriptors: Option<Arc<RecordSource>>,
     displaced: Locations,
     active: HashMap<u64, Trace>,
     cancelled_starts: BTreeSet<u64>,
@@ -68,12 +70,15 @@ impl Admission {
     fn prepare(
         self,
         providers: &traffic_engine_replay::protocols::DependencyProviders,
+        reader: Option<&Arc<RecordSource>>,
     ) -> Result<PreparedAdmission> {
+        let independent = reader.map(|reader| reader.reference(self.reference.location.clone()));
+        let reference = independent.as_ref().unwrap_or(&self.reference);
         let mut stored_request = false;
         let value = if self.prelude.is_some() || self.emission {
-            self.reference.load_metadata()?
+            reference.load_metadata()?
         } else {
-            self.reference.load_session_dependency(|event_type| {
+            reference.load_session_dependency(|event_type| {
                 stored_request = event_type
                     .and_then(|kind| providers.provider_for_event_type(kind))
                     .and_then(|entry| entry.provider.native_protocol())
@@ -126,6 +131,12 @@ impl Source {
         let path = root.join(traffic_recording_store::session::FILE);
         let descriptor_tape = RecordStream::open_for_replay(&path)?;
         let descriptors = RecordSource::new(&path, FileStamp::read_native(&path)?, reader);
+        let parallel_descriptors =
+            if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+                Some(descriptors.independent_reader()?)
+            } else {
+                None
+            };
         let decisions = Box::new(session_schedule::read_for_replay(root)?) as Tape<_>;
         let mut source = Self {
             timeline,
@@ -134,6 +145,7 @@ impl Source {
             reproved_transactions: BTreeMap::new(),
             descriptor_tape,
             descriptors,
+            parallel_descriptors,
             displaced: Default::default(),
             active: Default::default(),
             cancelled_starts: summary.cancelled_output_starts.into_iter().collect(),
@@ -646,26 +658,15 @@ async fn produce<P: ReplayProtocolSet>(
                 batch.end = Some(Err((source.at, error)));
                 batch.entries.clear();
             }
-            let mut entries = Vec::with_capacity(batch.entries.len());
-            for Entry { event, admission } in batch.entries {
-                let admission = if let Some(admission) = admission {
-                    let sequence = admission.sequence;
-                    match admission.prepare(&providers) {
-                        Ok(prepared) => Some(prepared),
-                        Err(error) => {
-                            batch.end = Some(Err((Some(sequence), error)));
-                            break;
-                        }
-                    }
-                } else {
-                    None
-                };
-                entries.push(Entry { event, admission });
-            }
-            (source, entries, batch.end)
+            let prepared = preparation::Window::start(
+                batch.entries,
+                &providers,
+                source.parallel_descriptors.as_ref(),
+            );
+            (source, prepared, batch.end)
         })
         .await;
-        let (next, entries, mut end) = match result {
+        let (next, prepared, mut end) = match result {
             Ok(loaded) => loaded,
             Err(error) => {
                 fail_after_prefix(&runtime, &state, None, error.into()).await;
@@ -673,6 +674,10 @@ async fn produce<P: ReplayProtocolSet>(
             }
         };
         source = next;
+        let (entries, failure) = prepared.finish().await;
+        if let Some(failure) = failure {
+            end = Some(Err(failure));
+        }
         let mut events = Vec::with_capacity(entries.len());
         let mut responses = Vec::new();
         let released = {

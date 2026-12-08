@@ -66,6 +66,23 @@ impl RecordSource {
             location,
         }
     }
+
+    /// Use an independent decode cursor over the same pinned Source files.
+    pub fn independent_reader(&self) -> Result<Arc<Self>> {
+        let reader = self
+            .reader
+            .lock()
+            .map_err(|_| anyhow::anyhow!("dependency cache lock poisoned"))?
+            .independent();
+        Ok(Arc::new(Self {
+            path: self.path.clone(),
+            stamp: self.stamp.clone(),
+            reader: Arc::new(Mutex::new(reader)),
+            view: self.view.clone(),
+            resolution_error: self.resolution_error.clone(),
+            verify: self.verify,
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]

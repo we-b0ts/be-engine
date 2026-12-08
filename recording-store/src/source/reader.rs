@@ -78,6 +78,14 @@ impl RecordReader {
         self.verify
     }
 
+    pub(super) fn independent(&self) -> Self {
+        Self {
+            verify: self.verify,
+            map_payloads: self.map_payloads,
+            ..Self::new(0)
+        }
+    }
+
     pub(super) fn read_metadata(
         &mut self,
         path: &Path,
