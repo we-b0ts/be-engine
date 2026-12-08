@@ -36,7 +36,9 @@ struct Shared {
     state: Mutex<Window>,
     refill: Notify,
     wait_micros: AtomicU64,
+    unscheduled_takes: AtomicUsize,
     packets_used: AtomicUsize,
+    single_packets: AtomicUsize,
     packet_batches: AtomicUsize,
     packet_batch_frames: AtomicUsize,
     packet_batch_writes: AtomicUsize,
@@ -61,6 +63,7 @@ struct Window {
     packet_prepared_hits: usize,
     compact_packet_hits: usize,
     misses: usize,
+    discarded_prefetched: usize,
     waits: usize,
     producer_finished: bool,
     closed: bool,
@@ -174,6 +177,9 @@ impl Responses {
             self.ordinals.get(&index).copied()
         };
         let Some(ordinal) = ordinal else {
+            self.shared
+                .unscheduled_takes
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         let mut waiting = false;
@@ -228,8 +234,7 @@ impl Responses {
         }
     }
 
-    /// Take an already loaded, consecutive prefix when it contains at least
-    /// two acceptable responses. A shorter prefix stays available to `take`.
+    /// Take the already loaded, consecutive prefix of acceptable responses.
     pub(in crate::replay) fn take_ready_batch<T>(
         &self,
         indices: impl IntoIterator<Item = usize>,
@@ -262,7 +267,7 @@ impl Responses {
                 accepted.push((index, ordinal, value));
                 next = Some(ordinal + 1);
             }
-            if accepted.len() < 2 {
+            if accepted.is_empty() {
                 return Vec::new();
             }
             let batch = accepted
@@ -291,10 +296,21 @@ impl Responses {
         self.shared.packets_used.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(in crate::replay) fn record_packet_batch(&self, frames: usize, writes: usize) {
+    pub(in crate::replay) fn record_packet_batch(
+        &self,
+        batch_size: usize,
+        frames: usize,
+        writes: usize,
+    ) {
         self.shared
             .packets_used
             .fetch_add(frames, Ordering::Relaxed);
+        if batch_size == 1 {
+            self.shared
+                .single_packets
+                .fetch_add(frames, Ordering::Relaxed);
+            return;
+        }
         self.shared.packet_batches.fetch_add(1, Ordering::Relaxed);
         self.shared
             .packet_batch_frames
@@ -359,6 +375,7 @@ impl Window {
                 .completed
                 .pop_first()
                 .expect("stale prefetched response");
+            self.discarded_prefetched += usize::from(response.is_some());
             self.release(response.as_ref());
         }
         let refill = self
@@ -493,6 +510,7 @@ impl Drop for Responses {
             packet_prepared_hits,
             compact_packet_hits,
             misses,
+            discarded_prefetched,
             waits,
             peak_bytes,
         ) = self.shared.close();
@@ -503,10 +521,13 @@ impl Drop for Responses {
             packet_prepared_hits,
             compact_packet_hits,
             packets_used = self.shared.packets_used.load(Ordering::Relaxed),
+            single_packets = self.shared.single_packets.load(Ordering::Relaxed),
             packet_batches = self.shared.packet_batches.load(Ordering::Relaxed),
             packet_batch_frames = self.shared.packet_batch_frames.load(Ordering::Relaxed),
             packet_batch_writes = self.shared.packet_batch_writes.load(Ordering::Relaxed),
             misses,
+            unscheduled_takes = self.shared.unscheduled_takes.load(Ordering::Relaxed),
+            discarded_prefetched,
             waits,
             wait_micros = self.shared.wait_micros.load(Ordering::Relaxed),
             parallel_batches = PARALLEL_BATCHES,
@@ -532,7 +553,19 @@ impl Shared {
         }
     }
 
-    fn close(&self) -> (usize, usize, usize, usize, usize, usize, usize, usize) {
+    fn close(
+        &self,
+    ) -> (
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+    ) {
         let mut state = self.state.lock().expect("response prefetch poisoned");
         state.closed = true;
         state.completed.clear();
@@ -546,6 +579,7 @@ impl Shared {
             state.packet_prepared_hits,
             state.compact_packet_hits,
             state.misses,
+            state.discarded_prefetched,
             state.waits,
             state.peak_bytes,
         );
@@ -650,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn ready_batch_leaves_a_single_candidate_for_normal_delivery() {
+    fn ready_batch_accepts_a_single_candidate_without_skipping_other_ordinals() {
         let shared = Arc::new(Shared::default());
         let queue = Responses {
             ordinals: HashMap::from([(7, 0), (9, 1), (11, 2), (13, 3)]),
@@ -666,15 +700,6 @@ mod tests {
             ],
         );
 
-        let batch = queue.take_ready_batch([7, 9], |index, _| (index == 7).then_some(()));
-        assert!(batch.is_empty());
-        {
-            let state = shared.state.lock().unwrap();
-            assert_eq!(state.first, 0);
-            assert_eq!(state.hits, 0);
-            assert_eq!(state.bytes, 16);
-        }
-
         let batch = queue.take_ready_batch([7, 9, 13], |_, response| {
             Some(response.prefetch_retained_bytes())
         });
@@ -684,12 +709,18 @@ mod tests {
             .collect();
         assert_eq!(entries, [(7, 3), (9, 5)]);
         assert!(queue.take_ready_batch([11, 13], |_, _| Some(())).is_empty());
-        let state = shared.state.lock().unwrap();
-        assert_eq!(state.first, 2);
-        assert_eq!(state.hits, 2);
-        assert_eq!(state.waits, 0);
-        assert_eq!(state.bytes, 8);
-        assert!(state.completed[&3].is_some());
+        {
+            let state = shared.state.lock().unwrap();
+            assert_eq!(state.first, 2);
+            assert_eq!(state.hits, 2);
+            assert_eq!(state.waits, 0);
+            assert_eq!(state.bytes, 8);
+            assert!(state.completed[&3].is_some());
+        }
+        let single = queue.take_ready_batch([13], |_, _| Some(()));
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].0, 13);
+        assert_eq!(shared.state.lock().unwrap().bytes, 0);
     }
 
     #[tokio::test]

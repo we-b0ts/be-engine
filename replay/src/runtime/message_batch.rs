@@ -14,18 +14,14 @@ impl SequenceRuntime {
     /// Return a bounded contiguous run of complete standalone message spans.
     /// The live owner still verifies subscription identity and frame eligibility.
     pub fn message_batch_candidates(&self, limit: usize) -> Vec<u64> {
-        if !self.supports_message_batches() || limit < 2 {
+        if !self.supports_message_batches() || limit == 0 {
             return Vec::new();
         }
         let state = self.state.lock().expect("sequence runtime poisoned");
         if state.message_batch_reserved || state.scheduler.failed() {
             return Vec::new();
         }
-        let mut candidates = state.scheduler.batch_dependencies(limit).peekable();
-        let Some(first) = candidates.next().filter(|_| candidates.peek().is_some()) else {
-            return Vec::new();
-        };
-        std::iter::once(first).chain(candidates).collect()
+        state.scheduler.batch_dependencies(limit).collect()
     }
 
     pub fn reserve_message_batch(self: &Arc<Self>, dependencies: &[u64]) -> Result<MessageBatch> {
@@ -34,7 +30,7 @@ impl SequenceRuntime {
             "sequence does not allow message batches"
         );
         ensure!(
-            (2..=MAX_MESSAGES).contains(&dependencies.len()),
+            (1..=MAX_MESSAGES).contains(&dependencies.len()),
             "message batch exceeds its bounds"
         );
         let mut state = self.state.lock().expect("sequence runtime poisoned");
@@ -254,8 +250,12 @@ mod tests {
         assert!(runtime.reserve_message_batch(&[10, 20, 30]).is_err());
 
         let gated = session(events, [23]);
-        assert!(gated.message_batch_candidates(32).is_empty());
+        assert_eq!(gated.message_batch_candidates(32), [10]);
         assert!(gated.reserve_message_batch(&[10, 20]).is_err());
+        let single = gated.reserve_message_batch(&[10]).unwrap();
+        let receipt = single.publish_prefix(1).unwrap();
+        assert_eq!(receipt.dependencies(), [10]);
+        assert_eq!(gated.expected().unwrap().sequence, 20);
         let realtime = SequenceRuntime::with_session_timing(
             SequencePlan::compile(message(10).into_iter().chain(message(20))).unwrap(),
             None,
