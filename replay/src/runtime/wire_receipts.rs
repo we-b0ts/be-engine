@@ -230,7 +230,9 @@ impl SequenceClaim {
         if progressed && self.0.runtime.tracks_progress() {
             state.record_progress();
         }
-        if terminal && state.stalled_read_in_flight == Some(self.0.dependency) {
+        let finished_stalled_reply =
+            terminal && state.stalled_read_in_flight == Some(self.0.dependency);
+        if finished_stalled_reply {
             state.stalled_read_in_flight = None;
         }
         *delivery = if terminal {
@@ -240,7 +242,9 @@ impl SequenceClaim {
         };
         delivery.refresh(&state.scheduler);
         let failed = state.scheduler.failed();
-        let notifications = state.notifications(progressed);
+        let mut notifications = state.notifications(progressed);
+        // Another read may now reply while the same primary output is pending.
+        notifications.requests |= finished_stalled_reply && state.pending > 0;
         drop(state);
         drop(delivery);
         self.0.runtime.notify(notifications);

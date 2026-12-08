@@ -388,6 +388,55 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn stalled_reply_completion_wakes_pending_reads_during_primary_output() -> Result<()> {
+        use EventKind::*;
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(
+            vec![
+                event(1, 1, Request, None),
+                event(2, 1, ResponseEndStarted, None),
+                event(3, 1, ResponseEnd, Some(2)),
+                event(4, 0, PrimaryResponseHeaders, None),
+                event(5, 5, Request, None),
+                event(6, 5, ResponseEndStarted, None),
+                event(7, 5, ResponseEnd, Some(6)),
+                event(8, 8, Request, None),
+                event(9, 8, ResponseEndStarted, None),
+                event(10, 8, ResponseEnd, Some(9)),
+            ],
+            true,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let normal = runtime.admit(1)?;
+        normal.wait_delivery(deadline).await?;
+        normal.publish()?;
+        let head = runtime.expected().unwrap();
+        assert_eq!(head.kind, PrimaryResponseHeaders);
+        let _pending = runtime.pending(128)?;
+        let mut requests = runtime.subscribe_requests();
+        tokio::time::advance(STALLED_READ_DELAY).await;
+        let window = runtime.stalled_read_window(head).unwrap();
+        let first = runtime.plan_stalled_read_reply(5, &window).unwrap();
+        let first = runtime.claim_early_reply(first)?.unwrap();
+        assert!(runtime.stalled_read_window(head).is_none());
+        requests.borrow_and_update();
+
+        first.wait_delivery(deadline).await?;
+        first.publish()?;
+
+        assert_eq!(runtime.expected(), Some(head));
+        assert!(requests.has_changed()?);
+        let window = runtime.stalled_read_window(head).unwrap();
+        let second = runtime.plan_stalled_read_reply(8, &window).unwrap();
+        let second = runtime.claim_early_reply(second)?.unwrap();
+        second.wait_delivery(deadline).await?;
+        second.publish()?;
+        runtime.commit_driver(head.sequence)?;
+        assert!(runtime.complete());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn stalled_admitted_reply_refills_past_a_request_checkpoint() -> Result<()> {
         use EventKind::*;
         let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), [2]);
