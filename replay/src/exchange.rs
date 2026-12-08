@@ -69,6 +69,8 @@ pub struct IndexedMessages<R: RuleRuntime> {
     request: Option<R::Prepared>,
     response: Option<R::Prepared>,
     structure: Vec<u8>,
+    request_fingerprint: Option<[u8; 32]>,
+    concurrent_read: std::sync::OnceLock<bool>,
 }
 
 impl<R: RuleRuntime> IndexedMessages<R> {
@@ -82,7 +84,35 @@ impl<R: RuleRuntime> IndexedMessages<R> {
             request,
             response,
             structure,
+            request_fingerprint: None,
+            concurrent_read: Default::default(),
         })
+    }
+
+    /// Prepare the duplicate history key off the live inventory lock.
+    pub fn prepare_streaming_request_fingerprint(
+        &mut self,
+        native: &RecordedExchange,
+        step: Option<&ReplaySessionStep>,
+    ) {
+        let Some(request) = self.request.as_ref() else {
+            return;
+        };
+        let eligible = match step {
+            None => true,
+            Some(ReplaySessionStep::ImplicitStart) => *self.concurrent_read.get_or_init(|| {
+                native
+                    .request()
+                    .is_some_and(ProtocolMessage::replay_is_concurrent_read)
+            }),
+            _ => false,
+        };
+        if eligible && let Some(projection) = R::projection(request) {
+            let serialized = std::ptr::eq(&projection.structure, R::indexed_structure(request))
+                .then_some(self.structure.as_slice());
+            self.request_fingerprint =
+                Some(stalled_read::request_fingerprint(projection, serialized));
+        }
     }
 }
 
@@ -99,6 +129,7 @@ pub struct PreparedExchange<R: RuleRuntime = ExactRules> {
     /// Immediately preceding native admission in the sealed Source stream.
     pub previous_stream_input: Option<u64>,
     lane_id: Uuid,
+    request_fingerprint: Option<[u8; 32]>,
     concurrent_read: std::sync::OnceLock<bool>,
 }
 
@@ -402,6 +433,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             request,
             response,
             structure,
+            request_fingerprint,
+            concurrent_read,
         }: IndexedMessages<R>,
     ) -> Result<usize> {
         ensure!(
@@ -479,7 +512,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             session_step: None,
             previous_stream_input: None,
             lane_id,
-            concurrent_read: Default::default(),
+            request_fingerprint,
+            concurrent_read,
         });
         Ok(index)
     }

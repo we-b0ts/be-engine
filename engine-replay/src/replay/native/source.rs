@@ -126,10 +126,18 @@ impl SourcePreparation {
             .bindings()
             .for_protocol(protocol.as_str())
             .rebase_time;
+        let mut messages = IndexedMessages::new(messages)?;
+        if resolved
+            .capture
+            .as_ref()
+            .is_some_and(|capture| capture.semantic_required)
+        {
+            messages.prepare_streaming_request_fingerprint(&resolved.exchange, step);
+        }
         Ok(Some(PreparedSourceExchange {
             resolved,
             prepared: PreparedMatch {
-                messages: IndexedMessages::new(messages)?,
+                messages,
                 observations,
                 delivery,
             },

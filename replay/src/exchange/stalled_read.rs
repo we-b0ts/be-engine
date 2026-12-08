@@ -5,7 +5,7 @@ use crate::{
     SourceEvent,
     early_reply::{MAX_EVENTS, MAX_SOURCE_GAP_MICROS, ReplyOrder},
 };
-use sha2::{Digest, Sha256};
+use ring::digest::{Context, SHA256};
 use std::collections::VecDeque;
 use traffic_model::recording::CapturePhase;
 use traffic_protocol::message::ScalarEncoding;
@@ -40,7 +40,9 @@ impl CompletedRequests {
             self.entries.pop_front();
         }
         self.entries.push_back(CompletedRequest {
-            fingerprint: request_fingerprint(projection),
+            fingerprint: exchange
+                .request_fingerprint
+                .unwrap_or_else(|| request_fingerprint(projection, None)),
             protocol: exchange.protocol,
             endpoint: exchange.native.endpoint.clone(),
             index: exchange.index,
@@ -56,7 +58,9 @@ impl CompletedRequests {
         capture: &CaptureMetadata,
         projection: &ProjectedMessage,
     ) -> bool {
-        let fingerprint = request_fingerprint(projection);
+        let fingerprint = candidate
+            .request_fingerprint
+            .unwrap_or_else(|| request_fingerprint(projection, None));
         self.entries.iter().rev().any(|prior| {
             prior.index != candidate.index
                 && prior.fingerprint == fingerprint
@@ -69,13 +73,19 @@ impl CompletedRequests {
     }
 }
 
-fn request_fingerprint(projection: &ProjectedMessage) -> [u8; 32] {
-    let mut hash = Sha256::new();
+pub(super) fn request_fingerprint(
+    projection: &ProjectedMessage,
+    serialized_structure: Option<&[u8]>,
+) -> [u8; 32] {
+    let mut hash = Context::new(&SHA256);
     let mut field = |bytes: &[u8]| {
-        hash.update(bytes.len().to_le_bytes());
+        hash.update(&bytes.len().to_le_bytes());
         hash.update(bytes);
     };
-    field(projection.structure.to_string().as_bytes());
+    match serialized_structure {
+        Some(bytes) => field(bytes),
+        None => field(projection.structure.to_string().as_bytes()),
+    }
     for (path, value) in &projection.values {
         field(path.as_bytes());
         field(match value.scalar_encoding {
@@ -84,7 +94,7 @@ fn request_fingerprint(projection: &ProjectedMessage) -> [u8; 32] {
         });
         field(&value.bytes);
     }
-    hash.finalize().into()
+    hash.finish().as_ref().try_into().expect("SHA-256 digest")
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
@@ -292,4 +302,29 @@ pub(super) fn eligible<R: RuleRuntime>(exchange: &PreparedExchange<R>) -> bool {
 
 fn nearby_requests(a: i64, b: i64) -> bool {
     a.abs_diff(b) <= MAX_SOURCE_GAP_MICROS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use traffic_protocol::message::ProjectedValue;
+
+    #[test]
+    fn prepared_fingerprint_matches_the_delivery_fallback() -> Result<()> {
+        let projection = ProjectedMessage {
+            structure: serde_json::json!({"query": ["users", "\t\u{00e9}", 1e-12]}),
+            values: [
+                ("/name".to_owned(), ProjectedValue::bytes("example")),
+                ("/value".to_owned(), ProjectedValue::json(b"42".as_slice())),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let structure = serde_json::to_vec(&projection.structure)?;
+        assert_eq!(
+            request_fingerprint(&projection, Some(&structure)),
+            request_fingerprint(&projection, None),
+        );
+        Ok(())
+    }
 }
