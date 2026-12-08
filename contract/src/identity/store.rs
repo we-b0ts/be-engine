@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
+use ring::digest::{self, Context as Sha256Context, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+
+use super::position::fingerprint;
 
 pub const MAX_CASE_ENTITIES: usize = 4096;
 const MAX_RUN_ENTITIES: usize = 32768;
@@ -79,11 +81,11 @@ impl PreparedPair {
                     }),
                     "invalid positional identity fingerprint"
                 );
-                let mut digest = Sha256::new();
+                let mut digest = Sha256Context::new(&SHA256);
                 digest.update(b"traffic.replay.positional-scalar.v1");
-                digest.update(position);
-                digest.update(scalar);
-                Ok(digest.finalize().into())
+                digest.update(position.as_bytes());
+                digest.update(scalar.as_bytes());
+                Ok(fingerprint(digest.finish()))
             };
             let source = at_position(&pair.source)?;
             let target = if exact {
@@ -124,11 +126,11 @@ impl PreparedPair {
                 "identity scalar requires its complete typed representation"
             );
         }
-        let source = Sha256::digest(pair.source.as_bytes()).into();
+        let source = fingerprint(digest::digest(&SHA256, pair.source.as_bytes()));
         let target = if exact {
             source
         } else {
-            Sha256::digest(pair.target.as_bytes()).into()
+            fingerprint(digest::digest(&SHA256, pair.target.as_bytes()))
         };
         Ok(Self {
             source,
@@ -728,9 +730,10 @@ impl PreparedIdentityLookup {
             source.len() <= super::MAX_STRING_BYTES,
             "identity scalar exceeds its bounded representation"
         );
-        Ok(Self(
-            Sha256::digest(serde_json::to_string(source)?.as_bytes()).into(),
-        ))
+        Ok(Self(fingerprint(digest::digest(
+            &SHA256,
+            serde_json::to_string(source)?.as_bytes(),
+        ))))
     }
 }
 
@@ -745,7 +748,7 @@ impl PreparedIdentityDelivery {
         let source =
             super::key(value, "").map_err(|difference| anyhow::anyhow!(difference.reason))?;
         let prepared = Self {
-            source_hash: Sha256::digest(source.as_bytes()).into(),
+            source_hash: fingerprint(digest::digest(&SHA256, source.as_bytes())),
             source,
             policy,
         };

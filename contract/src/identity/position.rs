@@ -207,7 +207,7 @@ fn hex_string(fingerprint: &Fingerprint) -> String {
     String::from_utf8(hex_bytes(fingerprint).to_vec()).expect("hex digits are ASCII")
 }
 
-fn fingerprint(digest: digest::Digest) -> Fingerprint {
+pub(super) fn fingerprint(digest: digest::Digest) -> Fingerprint {
     digest
         .as_ref()
         .try_into()
