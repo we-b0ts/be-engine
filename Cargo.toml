@@ -199,6 +199,7 @@ hyper-util = "0.1"
 jsonwebtoken = { version = "9.3", default-features = false }
 libc = "0.2"
 md-5 = "0.10"
+memchr = "2"
 mimalloc = { version = "0.1.52", default-features = false }
 proc-macro2 = "1"
 rcgen = "0.13"

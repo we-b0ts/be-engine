@@ -7,8 +7,14 @@ use crate::Value;
 
 #[derive(Clone, Default)]
 pub struct CodecRegistry {
-    providers: BTreeMap<String, Arc<dyn CodecProvider>>,
+    providers: BTreeMap<String, InstalledCodec>,
     uses_native_recognition_metadata: bool,
+}
+
+#[derive(Clone)]
+struct InstalledCodec {
+    provider: Arc<dyn CodecProvider>,
+    fallback_limit: Option<u16>,
 }
 
 /// Retain the installed implementation while prepared groups refer to its identity.
@@ -36,7 +42,9 @@ pub struct RecognizedSource {
 
 impl CodecRegistry {
     pub fn installation_identity(&self, id: &str) -> Option<CodecIdentity> {
-        self.providers.get(id).cloned().map(CodecIdentity)
+        self.providers
+            .get(id)
+            .map(|codec| CodecIdentity(codec.provider.clone()))
     }
 
     pub fn field_schema(
@@ -48,6 +56,7 @@ impl CodecRegistry {
         self.providers
             .get(id)
             .with_context(|| format!("codec {id:?} is not installed"))?
+            .provider
             .field_schema(configuration, path)
     }
 
@@ -61,7 +70,13 @@ impl CodecRegistry {
             descriptor.id
         );
         self.uses_native_recognition_metadata |= provider.uses_native_recognition_metadata();
-        self.providers.insert(descriptor.id.into(), provider);
+        self.providers.insert(
+            descriptor.id.into(),
+            InstalledCodec {
+                fallback_limit: provider.fallback_recognition_limit(),
+                provider,
+            },
+        );
         Ok(())
     }
 
@@ -72,14 +87,15 @@ impl CodecRegistry {
     pub fn descriptors(&self) -> impl Iterator<Item = CodecDescriptor> + '_ {
         self.providers
             .values()
-            .map(|provider| provider.descriptor())
+            .map(|codec| codec.provider.descriptor())
     }
 
     pub fn prepare(&self, id: &str, configuration: &Value) -> Result<PreparedCodec> {
-        let provider = self
+        let provider = &self
             .providers
             .get(id)
-            .with_context(|| format!("codec {id:?} is not installed"))?;
+            .with_context(|| format!("codec {id:?} is not installed"))?
+            .provider;
         Ok(PreparedCodec {
             descriptor: provider.descriptor(),
             configuration: configuration.clone(),
@@ -90,6 +106,7 @@ impl CodecRegistry {
         self.providers
             .get(id)
             .with_context(|| format!("codec {id:?} is not installed"))?
+            .provider
             .merge(configurations)
     }
 
@@ -104,6 +121,7 @@ impl CodecRegistry {
         self.providers
             .get(id)
             .with_context(|| format!("codec {id:?} is not installed"))?
+            .provider
             .fields_overlap(
                 left_configuration,
                 left_path,
@@ -143,7 +161,13 @@ impl CodecRegistry {
         );
         let mut best: Option<(u16, _, _, _)> = None;
         let mut ambiguous = false;
-        for provider in self.providers.values() {
+        for codec in self.providers.values() {
+            if let Some(limit) = codec.fallback_limit
+                && best.as_ref().is_some_and(|(highest, ..)| *highest > limit)
+            {
+                continue;
+            }
+            let provider = &codec.provider;
             let (recognition, document) = if retain_document {
                 provider.recognize_source(source, metadata)?
             } else {
@@ -185,10 +209,10 @@ impl CodecRegistry {
         );
         self.providers
             .values()
-            .map(|provider| {
+            .map(|codec| {
                 Ok(CodecProbe {
-                    descriptor: provider.descriptor(),
-                    recognition: provider.recognize(source, metadata)?,
+                    descriptor: codec.provider.descriptor(),
+                    recognition: codec.provider.recognize(source, metadata)?,
                 })
             })
             .collect()

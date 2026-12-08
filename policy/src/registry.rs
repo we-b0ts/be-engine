@@ -11,6 +11,7 @@ use traffic_value::Value;
 #[derive(Clone, Default)]
 pub struct PolicyRegistry {
     providers: BTreeMap<String, Arc<dyn PolicyProvider>>,
+    inferers: Vec<(&'static str, Arc<dyn PolicyProvider>)>,
 }
 
 impl PolicyRegistry {
@@ -42,8 +43,8 @@ impl PolicyRegistry {
     }
     pub fn infer(&self, source: &Value, facts: &Value) -> Result<Option<crate::PolicyInference>> {
         let mut selected = None;
-        for provider in self.providers.values() {
-            let Some(inferred) = self.infer_provider(provider.as_ref(), source, facts)? else {
+        for (id, provider) in &self.inferers {
+            let Some(inferred) = self.infer_provider(id, provider.as_ref(), source, facts)? else {
                 continue;
             };
             ensure!(
@@ -61,27 +62,25 @@ impl PolicyRegistry {
         source: &Value,
         facts: &Value,
     ) -> Result<Option<crate::PolicyInference>> {
-        match self.providers.get(id) {
-            Some(provider) => self.infer_provider(provider.as_ref(), source, facts),
-            None => Ok(None),
-        }
+        let Ok(index) = self.inferers.binary_search_by(|(name, _)| name.cmp(&id)) else {
+            return Ok(None);
+        };
+        let (_, provider) = &self.inferers[index];
+        self.infer_provider(id, provider.as_ref(), source, facts)
     }
 
     fn infer_provider(
         &self,
+        id: &str,
         provider: &dyn PolicyProvider,
         source: &Value,
         facts: &Value,
     ) -> Result<Option<crate::PolicyInference>> {
-        let descriptor = provider.descriptor();
-        if !descriptor.actions.contains(&PolicyAction::Infer) {
-            return Ok(None);
-        }
         let Some(inferred) = provider.infer(source, facts)? else {
             return Ok(None);
         };
         ensure!(
-            inferred.definition.id == descriptor.id,
+            inferred.definition.id == id,
             "policy inference changed its registered identity"
         );
         self.prepare_definition(&inferred.definition)?;
@@ -107,6 +106,11 @@ impl PolicyRegistry {
             "duplicate policy registration {:?}",
             descriptor.id
         );
+        if descriptor.actions.contains(&PolicyAction::Infer) {
+            let index = self.inferers.partition_point(|(id, _)| *id < descriptor.id);
+            self.inferers
+                .insert(index, (descriptor.id, provider.clone()));
+        }
         self.providers.insert(descriptor.id.into(), provider);
         Ok(())
     }

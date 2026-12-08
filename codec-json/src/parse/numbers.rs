@@ -1,54 +1,65 @@
 //! Reject numeric tokens that serde_json would silently round. Decimal spelling
 //! may differ (1.10 == 11e-1), but distinct exact decimal values never collapse.
-pub(super) fn preserves_decimal_tokens(bytes: &[u8]) -> bool {
-    let mut index = 0;
-    let mut string = false;
-    let mut escaped = false;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                string = false;
+pub(super) fn preserves_decimal_tokens(mut bytes: &[u8]) -> bool {
+    while let Some((&byte, rest)) = bytes.split_first() {
+        match byte {
+            b'"' => {
+                // The JSON decoder reports unterminated strings and invalid escapes.
+                let Some(after) = after_string(rest) else {
+                    return true;
+                };
+                bytes = after;
             }
-            index += 1;
-            continue;
+            b'-' | b'0'..=b'9' => {
+                let end = rest
+                    .iter()
+                    .position(|byte| {
+                        !matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                    })
+                    .map_or(bytes.len(), |position| position + 1);
+                let (token, after) = bytes.split_at(end);
+                if !preserves_number(token) {
+                    return false;
+                }
+                bytes = after;
+            }
+            _ => bytes = rest,
         }
-        if byte == b'"' {
-            string = true;
-            index += 1;
-            continue;
-        }
-        if byte == b'-' || byte.is_ascii_digit() {
-            let start = index;
-            while index < bytes.len()
-                && (bytes[index].is_ascii_digit() || b"-+.eE".contains(&bytes[index]))
-            {
-                index += 1;
-            }
-            let Ok(token) = std::str::from_utf8(&bytes[start..index]) else {
-                return false;
-            };
-            if exact_integer(token) {
-                continue;
-            }
-            let Ok(number) = token.parse::<serde_json::Number>() else {
-                return false;
-            };
-            let Some(expected) = decimal(token) else {
-                return false;
-            };
-            if Some(expected) != decimal(&number.to_string()) {
-                return false;
-            }
-            continue;
-        }
-        index += 1;
     }
     true
+}
+
+fn after_string(mut bytes: &[u8]) -> Option<&[u8]> {
+    loop {
+        let end = memchr::memchr2(b'"', b'\\', bytes)?;
+        let after = &bytes[end + 1..];
+        if bytes[end] == b'"' {
+            return Some(after);
+        }
+        bytes = after.get(1..)?;
+    }
+}
+
+fn preserves_number(bytes: &[u8]) -> bool {
+    let digits = bytes.strip_prefix(b"-").unwrap_or(bytes);
+    // Up to 18 decimal digits fit either integer representation.
+    if (1..=18).contains(&digits.len())
+        && (digits.len() == 1 || digits[0] != b'0')
+        && digits.iter().all(u8::is_ascii_digit)
+    {
+        return true;
+    }
+    let token = std::str::from_utf8(bytes).expect("numeric token contains only ASCII");
+    if exact_integer(token) {
+        return true;
+    }
+    let Ok(number) = token.parse::<serde_json::Number>() else {
+        return false;
+    };
+    let Some(expected) = decimal(token) else {
+        return false;
+    };
+    Some(expected) == decimal(&number.to_string())
 }
 
 fn exact_integer(token: &str) -> bool {
@@ -155,5 +166,13 @@ mod tests {
         );
         assert!(crate::parse(b"-9223372036854775809").is_none());
         assert!(crate::parse(b"01").is_none());
+    }
+
+    #[test]
+    fn optimized_string_skip_resumes_numeric_checks_after_escaped_quotes() {
+        let text = br#"["\u0061\\ \"1.10000000000000001\"","tail\\",1.10]"#;
+        assert!(crate::parse(text).is_some());
+        let rounded = br#"["\u0061\\ \"1.10000000000000001\"","tail\\",1.10000000000000001]"#;
+        assert!(crate::parse(rounded).is_none());
     }
 }

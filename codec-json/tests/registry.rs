@@ -63,6 +63,11 @@ fn auto_selection_is_source_bound_and_keeps_independent_candidate_diagnostics() 
         probe.descriptor.id == "protobuf"
             && matches!(&probe.recognition, Recognition::Candidate { reason } if reason.contains("field bindings"))
     }));
+    let probes = registry.inspect(br#"{"id":1}"#, &Value::Null).unwrap();
+    assert!(probes.iter().any(|probe| {
+        probe.descriptor.id == "string"
+            && matches!(probe.recognition, Recognition::Recognized { .. })
+    }));
 }
 
 #[test]
@@ -247,6 +252,10 @@ fn source_recognition_rejects_ties_at_the_highest_confidence() {
     struct MatchAtConfidence(&'static str, u16);
 
     impl CodecProvider for MatchAtConfidence {
+        fn fallback_recognition_limit(&self) -> Option<u16> {
+            Some(self.1)
+        }
+
         fn descriptor(&self) -> CodecDescriptor {
             CodecDescriptor {
                 id: self.0,

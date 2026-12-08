@@ -2938,6 +2938,7 @@ name = "traffic-codec-json"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "memchr",
  "serde",
  "serde_json",
  "traffic-codec-bytes",
