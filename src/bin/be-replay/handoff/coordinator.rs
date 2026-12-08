@@ -220,69 +220,147 @@ fn task_type(task: &Value) -> &'static str {
     }
 }
 
-impl Workflow {
-    /// The internal delegated task remains available to plan/report while workers are launched.
-    pub fn coordinator_action(&self, raw: &Value) -> Value {
+/// A resolved workflow decision before agent observations and time select its
+/// current coordinator action. It carries no sequence sets or evidence body.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct WorkIntent(Intent);
+
+#[derive(Deserialize, Serialize)]
+enum Intent {
+    Workers {
+        allowed: bool,
+    },
+    Dispatch(Specialist),
+    Await {
+        specialist: Specialist,
+        agent_handle: String,
+        submission_ready: bool,
+        allow_workers: bool,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+struct Specialist {
+    id: String,
+    role: String,
+    task_type: String,
+}
+
+impl WorkIntent {
+    pub(crate) fn from_workflow(raw: &Value) -> Option<Self> {
+        let kind = raw["kind"].as_str()?;
         let task = &raw["details"]["task"];
-        let id = &task["task_id"];
-        let role = &task["role"];
-        let kind = raw["kind"].as_str();
-        if kind == Some("dispatch_task") {
-            return json!({"kind":"dispatch_agent","role":role,"task_type":task_type(task),"task_id":id,
+        let allow_workers = task["requirement"] != "api_grouping_required";
+        if matches!(kind, "wait_required" | "implementation_required") {
+            return Some(Self(Intent::Workers {
+                allowed: allow_workers,
+            }));
+        }
+        if !matches!(kind, "dispatch_task" | "await_delivery") {
+            return None;
+        }
+        let specialist = Specialist {
+            id: task["task_id"].as_str()?.to_owned(),
+            role: task["role"].as_str()?.to_owned(),
+            task_type: task_type(task).to_owned(),
+        };
+        Some(Self(if kind == "dispatch_task" {
+            Intent::Dispatch(specialist)
+        } else {
+            Intent::Await {
+                specialist,
+                agent_handle: task["agent_handle"].as_str()?.to_owned(),
+                submission_ready: task["submission_ready"] != false,
+                allow_workers,
+            }
+        }))
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        coordinator: &Coordinator,
+        next_worker: impl FnOnce() -> Option<Value>,
+    ) -> Value {
+        match &self.0 {
+            Intent::Workers { allowed } => allowed.then(next_worker).flatten().unwrap_or_default(),
+            Intent::Dispatch(Specialist {
+                id,
+                role,
+                task_type,
+            }) => json!({
+                "kind":"dispatch_agent","role":role,"task_type":task_type,"task_id":id,
                 "query":["task",id], "next":{"when":"agent_handle_received","command":["report","--file","<receipt.json>"],
-                "receipt":{"kind":"task_dispatch","task_id":id,"state":"started","agent_handle":"<agent_handle>"}}});
-        }
-        let handle = &task["agent_handle"];
-        let observation = id
-            .as_str()
-            .and_then(|id| self.coordinator.observations.get(id))
-            .filter(|obs| handle == &obs.handle);
-        if kind == Some("await_delivery")
-            && let Some(obs) = observation
-            && obs.state == AgentState::Delivered
-            && task["submission_ready"] != false
-        {
-            let command = if role == "code-integrator" {
-                json!(["report", "--file", obs.artifact])
-            } else {
-                json!(["plan", "--findings", obs.artifact])
-            };
-            return json!({"kind":"submit_delivery","role":role,"task_type":task_type(task),"task_id":id,
-                "agent_handle":handle,"command":command});
-        }
-        if matches!(
-            kind,
-            Some(
-                "await_delivery"
-                    | "dispatch_required"
-                    | "worker_status_required"
-                    | "implementation_required"
-                    | "wait_required"
-                    | "engine_update_required"
-                    | "setup_required"
-            )
-        ) && task["requirement"] != "api_grouping_required"
-            && let Some(worker) = self
-                .groups
-                .next_worker(&self.policy_findings.pending_sequences())
-        {
-            return worker;
-        }
-        match kind {
-            Some("await_delivery")
+                "receipt":{"kind":"task_dispatch","task_id":id,"state":"started","agent_handle":"<agent_handle>"}}
+            }),
+            Intent::Await {
+                specialist:
+                    Specialist {
+                        id,
+                        role,
+                        task_type,
+                    },
+                agent_handle,
+                submission_ready,
+                allow_workers,
+            } => {
+                let observation = coordinator
+                    .observations
+                    .get(id)
+                    .filter(|obs| agent_handle == &obs.handle);
+                if let Some(obs) = observation
+                    && obs.state == AgentState::Delivered
+                    && *submission_ready
+                {
+                    let command = if role == "code-integrator" {
+                        json!(["report", "--file", obs.artifact])
+                    } else {
+                        json!(["plan", "--findings", obs.artifact])
+                    };
+                    return json!({"kind":"submit_delivery","role":role,"task_type":task_type,"task_id":id,
+                        "agent_handle":agent_handle,"command":command});
+                }
+                if *allow_workers && let Some(worker) = next_worker() {
+                    return worker;
+                }
                 if observation.is_none_or(|obs| {
                     obs.state == AgentState::Running
                         && Utc::now() - obs.checked >= TimeDelta::minutes(1)
-                }) =>
-            {
-                json!({"kind":"check_agent","role":role,"task_id":id,"agent_handle":handle,"query":["task",id],
-                    "next":{"when":"runtime_state_observed","command":["report","--file","<receipt.json>"],
-                    "on_delivered":{"artifact":"<absolute path to the agent delivery>"},
-                    "receipt":{"kind":"task_status","task_id":id,"agent_handle":handle,"state":"<running|delivered|exited>"}}})
+                }) {
+                    return json!({"kind":"check_agent","role":role,"task_id":id,"agent_handle":agent_handle,"query":["task",id],
+                        "next":{"when":"runtime_state_observed","command":["report","--file","<receipt.json>"],
+                        "on_delivered":{"artifact":"<absolute path to the agent delivery>"},
+                        "receipt":{"kind":"task_status","task_id":id,"agent_handle":agent_handle,"state":"<running|delivered|exited>"}}});
+                }
+                Value::Null
             }
-            Some("await_delivery" | "implementation_required" | "wait_required") => Value::Null,
-            _ => raw.clone(),
         }
+    }
+}
+
+impl Workflow {
+    /// The internal delegated task remains available to plan/report while workers are launched.
+    pub fn coordinator_action(&self, raw: &Value) -> Value {
+        let next_worker = || {
+            self.groups
+                .next_worker(&self.policy_findings.pending_sequences())
+        };
+        if let Some(intent) = WorkIntent::from_workflow(raw) {
+            return intent.resolve(&self.coordinator, next_worker);
+        }
+        if matches!(
+            raw["kind"].as_str(),
+            Some(
+                "dispatch_required"
+                    | "worker_status_required"
+                    | "engine_update_required"
+                    | "setup_required"
+            )
+        ) && raw["details"]["task"]["requirement"] != "api_grouping_required"
+            && let Some(worker) = next_worker()
+        {
+            return worker;
+        }
+        raw.clone()
     }
 
     pub fn assignment_detail(&self, id: &str) -> Option<Value> {

@@ -17,8 +17,8 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::{
-    TargetRetryStatus, attempt_fields, configuration_action, entry_status, execution_failure,
-    historical_status, switch_action,
+    SettledWorkStatus, TargetRetryStatus, attempt_fields, configuration_action, entry_status,
+    execution_failure, historical_status, switch_action,
 };
 use crate::event_session::admission::CurrentAttempt;
 use crate::event_session::workflow::{
@@ -27,7 +27,7 @@ use crate::event_session::workflow::{
 use crate::{
     handoff::{AssignmentDetail, coordinator::Coordinator},
     print_json,
-    round::{Repository, Round, RoundInspectionCache, RoundLock},
+    round::{Repository, Round, RoundInspectionCache, RoundLock, StatusDecisions},
 };
 
 pub(crate) fn watch_timeout(value: &str) -> Result<Duration, String> {
@@ -236,6 +236,14 @@ fn coordinator_snapshot_once(
     } else {
         None
     };
+    let settled_work = if detail == AssignmentDetail::Summary {
+        SettledWorkStatus::capture(repo, &round, status, &raw).unwrap_or_else(|error| {
+            tracing::debug!(%error, "could not cache the Replay work decision");
+            None
+        })
+    } else {
+        None
+    };
     let mut view = attempt_fields(status, &recording.root);
     let (action, cursor) = publish_round_action(
         repo,
@@ -244,7 +252,10 @@ fn coordinator_snapshot_once(
         &raw,
         &view["session"]["attempt_id"],
         detail == AssignmentDetail::Summary && running_without_findings(status),
-        target_retry.as_ref(),
+        StatusDecisions {
+            target_retry: target_retry.as_ref(),
+            settled_work: settled_work.as_ref(),
+        },
     )?;
     view["branch"] = json!(round.branch);
     view["recording_id"] = json!(recording.id);
@@ -292,7 +303,7 @@ fn projected_snapshot(
     let status =
         status_e2e_event_session(&repo.root, &recording.root, Some(&location.run_key), None)?;
     let action = if running_without_findings(&status) {
-        checkpoint.next_action()
+        checkpoint.next_worker().unwrap_or_default()
     } else if status.state == E2eEventSessionState::Running
         || execution_failure(&status).is_some_and(E2eEventSessionResult::failed_before_playback)
     {
@@ -300,6 +311,10 @@ fn projected_snapshot(
     } else if let Some(action) = configuration_action(&repo.root)? {
         // This action overrides workflow decisions, including round sync.
         action
+    } else if let Some(work) = &checkpoint.settled_work
+        && let Ok(Some(intent)) = work.intent(repo, &recording.id, &status)
+    {
+        intent.resolve(&checkpoint.coordinator, || checkpoint.next_worker())
     } else if let Some(retry) = &checkpoint.target_retry
         && let Ok(Some(action)) = retry.action(repo, &recording.id, &status)
     {
@@ -336,7 +351,15 @@ pub(in crate::event_session) fn publish_action(
     raw: &Value,
     attempt_id: &Value,
 ) -> Result<(Value, String)> {
-    publish_round_action(repo, lock, round, raw, attempt_id, false, None)
+    publish_round_action(
+        repo,
+        lock,
+        round,
+        raw,
+        attempt_id,
+        false,
+        StatusDecisions::default(),
+    )
 }
 
 fn publish_round_action(
@@ -346,7 +369,7 @@ fn publish_round_action(
     raw: &Value,
     attempt_id: &Value,
     refresh_checkpoint: bool,
-    target_retry: Option<&TargetRetryStatus>,
+    decisions: StatusDecisions<'_>,
 ) -> Result<(Value, String)> {
     let action = round.workflow.coordinator_action(raw);
     let scope = format!("{}/{}", round.recording_id, round.run_key);
@@ -358,9 +381,9 @@ fn publish_round_action(
         attempt_id,
     )?;
     if changed {
-        repo.publish_actions(lock, round, target_retry)?;
-    } else if (refresh_checkpoint || target_retry.is_some())
-        && let Err(error) = repo.publish_actions(lock, round, target_retry)
+        repo.publish_actions(lock, round, decisions)?;
+    } else if (refresh_checkpoint || !decisions.is_empty())
+        && let Err(error) = repo.publish_actions(lock, round, decisions)
     {
         tracing::debug!(%error, "could not refresh Replay action checkpoint");
     }

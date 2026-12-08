@@ -22,7 +22,7 @@ use crate::{
 };
 
 pub(crate) const FROZEN: &str = "replay-timer-plan.json";
-const JOURNAL: &str = "replay-report-inferred-timers.jsonl";
+pub(super) const JOURNAL: &str = "replay-report-inferred-timers.jsonl";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Checkpoint {

@@ -105,7 +105,7 @@ fn target_failure(status: &E2eEventSessionStatus) -> Option<(&E2eEventSessionRes
     Some((failed, mismatch_sequence(failed)?))
 }
 
-fn result_stamp(failed: &E2eEventSessionResult) -> Result<Option<SnapshotStamp>> {
+pub(super) fn result_stamp(failed: &E2eEventSessionResult) -> Result<Option<SnapshotStamp>> {
     SnapshotStamp::read(&failed.progress.with_file_name("event-result.json"))
 }
 
@@ -141,12 +141,7 @@ pub(super) fn action(
             "primary_dispatch_plan_changed",
             "Verify the current failure with the changed primary dispatch plan.",
         )
-    } else if (round.workflow.reported_gap_on_attempt(failed, seq)
-        || round
-            .workflow
-            .engine_retry_covers_prefix_regression(failed, seq))
-        && round.engine_retry_available(repo, failed)?
-    {
+    } else if engine_change_allows_retry(repo, round, failed, seq)? {
         (
             "engine_changed",
             "Verify the observed failure with the updated Replay engine.",
@@ -158,6 +153,19 @@ pub(super) fn action(
         return Ok(None);
     }
     Ok(Some(retry_action(repo, seq, reason, summary)))
+}
+
+pub(super) fn engine_change_allows_retry(
+    repo: &Repository,
+    round: &Round,
+    failed: &E2eEventSessionResult,
+    seq: u64,
+) -> Result<bool> {
+    Ok((round.workflow.reported_gap_on_attempt(failed, seq)
+        || round
+            .workflow
+            .engine_retry_covers_prefix_regression(failed, seq))
+        && round.engine_retry_available(repo, failed)?)
 }
 
 fn retry_action(repo: &Repository, seq: u64, reason: &str, summary: &str) -> Value {

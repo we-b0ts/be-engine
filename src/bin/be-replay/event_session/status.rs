@@ -24,12 +24,14 @@ mod coordinator_view;
 mod diagnostic_retry;
 mod engine_failure;
 mod recording_retry;
+mod settled_work;
 pub(super) use coordinator_view::{
     coordinator_snapshot, publish_action, show, task_detail, watch_timeout,
 };
 pub(super) use diagnostic_retry::ADVANCE_REASON as DIAGNOSTIC_RETRY_REASON;
 use engine_failure::is_engine_failure;
 pub(crate) use recording_retry::TargetRetryStatus;
+pub(crate) use settled_work::SettledWorkStatus;
 
 pub(super) struct AttemptAction {
     pub state: Value,

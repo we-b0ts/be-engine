@@ -1,5 +1,5 @@
 //! Identities of repository code, startup inputs and actual execution policy.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, io::Read as _};
 
@@ -46,14 +46,26 @@ pub fn only_session_dispatch_changed(
     report: &Path,
     previous_inputs: &str,
 ) -> Result<bool> {
-    use crate::event_session::primary_dispatch;
-    let Some(previous) = primary_dispatch::read_frozen(report)? else {
+    let Some(previous) = changed_session_dispatch(target_root, report)? else {
         return Ok(false);
     };
     let previous = (!previous.is_empty()).then_some(previous.as_slice());
+    Ok(repository_with_dispatch(target_root, previous)? == previous_inputs)
+}
+
+/// Whether the recording-local primary dispatch plan can contribute a retry.
+pub fn session_dispatch_changed(target_root: &Path, report: &Path) -> Result<bool> {
+    Ok(changed_session_dispatch(target_root, report)?.is_some())
+}
+
+fn changed_session_dispatch(target_root: &Path, report: &Path) -> Result<Option<Vec<u8>>> {
+    use crate::event_session::primary_dispatch;
+    let Some(previous) = primary_dispatch::read_frozen(report)? else {
+        return Ok(None);
+    };
+    let old_plan = (!previous.is_empty()).then_some(previous.as_slice());
     let current = primary_dispatch::read(target_root)?;
-    Ok(current.as_deref() != previous
-        && repository_with_dispatch(target_root, previous)? == previous_inputs)
+    Ok((current.as_deref() != old_plan).then_some(previous))
 }
 
 /// Managed Session timer anchors are local to one sealed recording.
@@ -64,6 +76,11 @@ pub fn session_timer_plan_fingerprint(
     Ok(crate::replay_timer::read_plan(target_root, recording_id)?
         .as_deref()
         .map(crate::replay_timer::fingerprint))
+}
+
+/// Files that determine the configured timer input of this Source recording.
+pub fn session_timer_plan_paths(target_root: &Path, recording_id: &str) -> Result<[PathBuf; 3]> {
+    crate::replay_timer::configuration_paths(target_root, recording_id)
 }
 
 /// Review identity excludes traffic policy, while verification retains it.

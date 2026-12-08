@@ -4,6 +4,23 @@ fn bare(root: &Path) -> Value {
     successful(command(root, &["status"]))
 }
 
+fn keep_checkpoint_without_workflow(round: &Path, mut checkpoint: Value) {
+    use std::os::unix::fs::MetadataExt;
+
+    fs::write(round, br#"{"workflow":false}"#).unwrap();
+    let metadata = fs::metadata(round).unwrap();
+    checkpoint["snapshot"] = json!({
+        "device":metadata.dev(), "inode":metadata.ino(), "length":metadata.len(),
+        "modified":[metadata.mtime(),metadata.mtime_nsec()],
+        "changed":[metadata.ctime(),metadata.ctime_nsec()]
+    });
+    fs::write(
+        round.with_extension("actions"),
+        serde_json::to_vec(&checkpoint).unwrap(),
+    )
+    .unwrap();
+}
+
 fn role_input(root: &Path, action: &Value) -> Value {
     let query = action["query"].as_array().unwrap();
     successful(command(
@@ -53,8 +70,6 @@ async fn detached_start_returns_one_receipt_and_publishes_failure_to_status() {
 
 #[tokio::test]
 async fn status_reuses_an_observed_target_code_retry_until_its_inputs_change() {
-    use std::os::unix::fs::MetadataExt;
-
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     configure(root);
@@ -86,21 +101,14 @@ async fn status_reuses_an_observed_target_code_retry_until_its_inputs_change() {
 
     let round = active_round_file(root);
     let actions = round.with_extension("actions");
-    let mut checkpoint: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
+    let checkpoint: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
     assert_eq!(
         checkpoint["target_retry"]["attempt_id"],
         restored["session"]["attempt_id"]
     );
     // A valid stamp paired with a deliberately undecodable workflow proves
     // that the compact query never opens or decodes the round snapshot.
-    fs::write(&round, br#"{"workflow":false}"#).unwrap();
-    let metadata = fs::metadata(&round).unwrap();
-    checkpoint["snapshot"] = json!({
-        "device":metadata.dev(), "inode":metadata.ino(), "length":metadata.len(),
-        "modified":[metadata.mtime(),metadata.mtime_nsec()],
-        "changed":[metadata.ctime(),metadata.ctime_nsec()]
-    });
-    fs::write(&actions, serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+    keep_checkpoint_without_workflow(&round, checkpoint);
     assert_eq!(bare(root), restored);
     assert!(
         !command(root, &["status", "--with-assignments"])
@@ -110,6 +118,85 @@ async fn status_reuses_an_observed_target_code_retry_until_its_inputs_change() {
 
     let timer_plan = root.join(format!(".traffic-e2e/local/timer-plan-{RECORDING_ID}.json"));
     fs::write(timer_plan, b"{}").unwrap();
+    assert!(!command(root, &["status"]).status.success());
+}
+
+#[tokio::test]
+async fn settled_failure_dispatches_workers_without_reopening_the_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    fs::write(root.join(".traffic-e2e/apis.yaml"), "one: [/one]\n").unwrap();
+    commit_catalog(root);
+    seal_events_with_apis(&recording_dir(root), &[(800, "GET", "/one")]).await;
+    let failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(failed.clone(), 5);
+    let replay_report = Path::new(failed["report"].as_str().unwrap());
+    fs::write(replay_report.with_file_name("replay-timer-plan.json"), "{}").unwrap();
+    let analyst = bare(root);
+    assert_eq!(analyst["action"]["task_type"], "timer-review");
+    let mut analyst_receipt = analyst["action"]["next"]["receipt"].clone();
+    analyst_receipt["agent_handle"] = json!("fixture-analyst");
+    successful(report(root, analyst_receipt));
+
+    let worker = bare(root);
+    let action = &worker["action"];
+    assert_eq!(action["kind"], "dispatch_agent");
+    assert_eq!(action["role"], "api-implementer");
+    assert_eq!(action["group"], "one");
+    assert_eq!(
+        action["next"]["receipt"]["action_cursor"],
+        worker["action_cursor"]
+    );
+
+    let round = active_round_file(root);
+    let actions = round.with_extension("actions");
+    let checkpoint: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
+    assert!(checkpoint["settled_work"].is_object());
+    keep_checkpoint_without_workflow(&round, checkpoint);
+    assert_eq!(bare(root), worker);
+    assert!(
+        !command(root, &["status", "--with-assignments"])
+            .status
+            .success()
+    );
+
+    let journal = replay_report.with_file_name("replay-report-inferred-timers.jsonl");
+    fs::write(&journal, b"").unwrap();
+    assert!(!command(root, &["status"]).status.success());
+    fs::remove_file(journal).unwrap();
+    assert_eq!(bare(root), worker);
+
+    let configured = root.join(format!(".traffic-e2e/local/timer-plan-{RECORDING_ID}.json"));
+    fs::write(&configured, b"{}").unwrap();
+    assert!(!command(root, &["status"]).status.success());
+    fs::remove_file(configured).unwrap();
+    assert_eq!(bare(root), worker);
+
+    let progress = Path::new(failed["progress"].as_str().unwrap());
+    let attempt_scope = progress.parent().unwrap().parent().unwrap();
+    let current = attempt_scope.join("current-attempt.json");
+    let prior_pointer = fs::read(&current).unwrap();
+    let next_id = uuid::Uuid::new_v4().simple().to_string();
+    let next_dir = attempt_scope.join(&next_id);
+    fs::create_dir(&next_dir).unwrap();
+    fs::File::create(next_dir.join("attempt.lock")).unwrap();
+    let mut next = failed.clone();
+    next["attempt_id"] = json!(next_id);
+    next["progress"] = json!(next_dir.join("event-progress.json"));
+    next["report"] = json!(next_dir.join("replay-report.json"));
+    publish_mismatch(next, 5);
+    fs::write(&current, json!({"id":next_id}).to_string()).unwrap();
+    assert!(!command(root, &["status"]).status.success());
+    fs::write(current, prior_pointer).unwrap();
+    assert_eq!(bare(root), worker);
+
+    let mut changed: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
+    changed["settled_work"]["engine_revision"] = json!("replaced-engine");
+    fs::write(actions, serde_json::to_vec(&changed).unwrap()).unwrap();
     assert!(!command(root, &["status"]).status.success());
 }
 
@@ -150,7 +237,9 @@ async fn timer_review_dispatch_receipts_and_early_delivery_are_independent() {
     let next = successful(report(root, registration.clone()));
     assert_eq!(next["action"]["role"], "api-implementer");
     assert_ne!(next["action_cursor"], analyst["action_cursor"]);
-    assert_eq!(bare(root)["action_cursor"], next["action_cursor"]);
+    let worker = bare(root);
+    assert_eq!(worker["action_cursor"], next["action_cursor"]);
+    assert_eq!(worker["action"], next["action"]);
     assert_eq!(
         successful(report(root, registration.clone()))["action_cursor"],
         next["action_cursor"]
@@ -164,6 +253,7 @@ async fn timer_review_dispatch_receipts_and_early_delivery_are_independent() {
     let second = successful(report(root, started));
     assert_eq!(second["action"]["role"], "api-implementer");
     assert_ne!(second["action"]["task_id"], next["action"]["task_id"]);
+    assert_eq!(bare(root)["action"], second["action"]);
 
     // A registered analyst's delivery can interrupt dispatch of the next worker.
     let path = root.join("findings.json");
@@ -199,6 +289,21 @@ async fn idle_watch_wakes_for_a_registered_analysts_delivery() {
     ));
     assert_eq!(timeout["action_cursor"], cursor);
     assert_eq!(timeout["timed_out"], true);
+
+    let actions = active_round_file(root).with_extension("actions");
+    let mut checkpoint: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
+    assert!(checkpoint["settled_work"].is_object());
+    let task_id = analyst["action"]["task_id"].as_str().unwrap();
+    checkpoint["coordinator"]["observations"][task_id]["checked"] = json!("2000-01-01T00:00:00Z");
+    fs::write(actions, serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+    let check = bare(root);
+    assert_eq!(check["action"]["kind"], "check_agent");
+    let cursor = check["action_cursor"].as_str().unwrap();
+    let mut delivery = check["action"]["next"]["receipt"].clone();
+    assert_eq!(delivery["action_cursor"], cursor);
+    delivery["state"] = json!("delivered");
+    delivery["artifact"] = json!("/tmp/returned-findings.json");
+
     let child = Command::new(env!("CARGO_BIN_EXE_be-replay"))
         .arg("--target-root")
         .arg(root)
@@ -206,11 +311,7 @@ async fn idle_watch_wakes_for_a_registered_analysts_delivery() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    successful(report(
-        root,
-        json!({"kind":"task_status","task_id":analyst["action"]["task_id"],
-        "agent_handle":"watch-analyst","state":"delivered","artifact":"/tmp/returned-findings.json"}),
-    ));
+    successful(report(root, delivery));
     let changed = successful(child.wait_with_output().unwrap());
     assert_eq!(changed["action"]["kind"], "submit_delivery");
     assert_ne!(changed["action_cursor"], cursor);

@@ -16,7 +16,7 @@ mod target;
 pub(crate) mod timer_review;
 mod workflow;
 
-pub(crate) use status::TargetRetryStatus;
+pub(crate) use status::{SettledWorkStatus, TargetRetryStatus};
 
 #[derive(Debug, Subcommand)]
 pub(super) enum SourceCommand {

@@ -2,7 +2,7 @@
 use std::os::unix::fs::MetadataExt;
 
 use super::*;
-use crate::event_session::TargetRetryStatus;
+use crate::event_session::{SettledWorkStatus, TargetRetryStatus};
 use crate::handoff::{RunningWorkers, coordinator::Coordinator};
 
 #[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
@@ -22,6 +22,21 @@ impl SnapshotStamp {
             Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
         }
     }
+
+    pub(crate) fn read_artifact(path: &Path) -> Result<Option<Self>> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                ensure!(
+                    metadata.is_file(),
+                    "invalid Replay artifact {}",
+                    path.display()
+                );
+                Ok(Some(Self::from(&metadata)))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
+        }
+    }
 }
 
 impl From<&fs::Metadata> for SnapshotStamp {
@@ -37,14 +52,18 @@ impl From<&fs::Metadata> for SnapshotStamp {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(bound(deserialize = "C: Deserialize<'de>, R: Deserialize<'de>, T: Deserialize<'de>"))]
-struct ActionCheckpoint<C, R, T> {
+#[serde(bound(
+    deserialize = "C: Deserialize<'de>, R: Deserialize<'de>, T: Deserialize<'de>, W: Deserialize<'de>"
+))]
+struct ActionCheckpoint<C, R, T, W> {
     snapshot: SnapshotStamp,
     coordinator: C,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running: Option<R>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_retry: Option<T>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settled_work: Option<W>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -58,6 +77,19 @@ pub(crate) struct StatusCheckpoint {
     running: RunningRound,
     pub coordinator: Coordinator,
     pub target_retry: Option<TargetRetryStatus>,
+    pub settled_work: Option<SettledWorkStatus>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StatusDecisions<'a> {
+    pub target_retry: Option<&'a TargetRetryStatus>,
+    pub settled_work: Option<&'a SettledWorkStatus>,
+}
+
+impl StatusDecisions<'_> {
+    pub fn is_empty(self) -> bool {
+        self.target_retry.is_none() && self.settled_work.is_none()
+    }
 }
 
 impl StatusCheckpoint {
@@ -69,8 +101,8 @@ impl StatusCheckpoint {
         self.running.location
     }
 
-    pub fn next_action(&self) -> serde_json::Value {
-        self.running.workers.next_action().unwrap_or_default()
+    pub fn next_worker(&self) -> Option<serde_json::Value> {
+        self.running.workers.next_action()
     }
 }
 
@@ -78,7 +110,8 @@ pub(super) fn path_for(round_path: &Path) -> PathBuf {
     round_path.with_extension("actions")
 }
 
-type StoredCheckpoint = ActionCheckpoint<Coordinator, RunningRound, TargetRetryStatus>;
+type StoredCheckpoint =
+    ActionCheckpoint<Coordinator, RunningRound, TargetRetryStatus, SettledWorkStatus>;
 
 fn read(round_path: &Path) -> Result<Option<StoredCheckpoint>> {
     let path = path_for(round_path);
@@ -102,7 +135,7 @@ pub(super) fn load(round_path: &Path, stamp: &SnapshotStamp, round: &mut Round) 
 pub(super) fn publish_round(
     path: &Path,
     round: &Round,
-    target_retry: Option<&TargetRetryStatus>,
+    decisions: StatusDecisions<'_>,
 ) -> Result<()> {
     let snapshot = SnapshotStamp::from(&fs::metadata(path)?);
     let running = (!round
@@ -120,7 +153,8 @@ pub(super) fn publish_round(
             snapshot,
             coordinator: &round.workflow.coordinator,
             running,
-            target_retry,
+            target_retry: decisions.target_retry,
+            settled_work: decisions.settled_work,
         },
     )
 }
@@ -135,6 +169,7 @@ impl Repository {
             coordinator,
             running: Some(running),
             target_retry,
+            settled_work,
         }) = read(&path)?
         else {
             return Ok(None);
@@ -149,6 +184,7 @@ impl Repository {
             running,
             coordinator,
             target_retry,
+            settled_work,
         }))
     }
 
@@ -168,6 +204,7 @@ impl Repository {
                 coordinator: &status.coordinator,
                 running: Some(&status.running),
                 target_retry: status.target_retry.as_ref(),
+                settled_work: status.settled_work.as_ref(),
             },
         )
     }
@@ -176,9 +213,9 @@ impl Repository {
         &self,
         lock: &RoundLock,
         round: &Round,
-        target_retry: Option<&TargetRetryStatus>,
+        decisions: StatusDecisions<'_>,
     ) -> Result<()> {
         self.check_checkout(lock)?;
-        publish_round(&self.round_path(&round.branch), round, target_retry)
+        publish_round(&self.round_path(&round.branch), round, decisions)
     }
 }

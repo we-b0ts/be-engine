@@ -212,7 +212,7 @@ fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> 
     )?;
     let updated_cursor = updated.workflow.coordinator.cursor(scope);
     assert_ne!(original_cursor, updated_cursor);
-    repo.publish_actions(&lock, &updated, None)?;
+    repo.publish_actions(&lock, &updated, StatusDecisions::default())?;
 
     let (read, _) = repo.inspect_round(None, &mut cache)?;
     let read = read.unwrap();
@@ -254,12 +254,12 @@ fn running_status_checkpoint_publishes_worker_actions_without_reading_workflow()
     // This fixture makes a full workflow read fail. The stamped running
     // projection carries everything the reader needs for the worker action.
     persist(&path, &serde_json::json!({"workflow":null}))?;
-    repo.publish_actions(&lock, &round, None)?;
+    repo.publish_actions(&lock, &round, StatusDecisions::default())?;
     assert!(repo.status_checkpoint(Some("20261125131021"))?.is_none());
     let mut checkpoint = repo.status_checkpoint(None)?.unwrap();
     assert_eq!(checkpoint.location().recording_id, round.recording_id);
     assert_eq!(checkpoint.location().run_key, round.run_key);
-    let action = checkpoint.next_action();
+    let action = checkpoint.next_worker().unwrap();
     assert_eq!(action["kind"], "dispatch_agent");
     assert_eq!(action["task_id"], assignment_id.simple().to_string());
     let raw = serde_json::json!({"kind":"wait_required"});
@@ -273,7 +273,7 @@ fn running_status_checkpoint_publishes_worker_actions_without_reading_workflow()
     );
     repo.publish_checkpoint_actions(&lock, &checkpoint)?;
     let mut reread = repo.status_checkpoint(None)?.unwrap();
-    assert_eq!(reread.next_action(), action);
+    assert_eq!(reread.next_worker().unwrap(), action);
     assert_eq!(
         reread.coordinator.cursor(scope),
         checkpoint.coordinator.cursor(scope)
