@@ -430,21 +430,27 @@ impl PreparedMessage {
             }
         }
         if let Some(policy) = &policy {
+            let uses_native_metadata = codecs.uses_native_recognition_metadata();
             let mut recognition_metadata = None;
             for (location, value) in &projection.values {
                 if !document_slot(location) || values.contains_key(location) {
                     continue;
                 }
-                let metadata: &mut traffic_value::Value = match &mut recognition_metadata {
-                    Some(metadata) => metadata,
-                    slot => slot.insert(serde_json::from_value(serde_json::json!({
-                        "native":{"location":null,"structure":projection.structure},
-                    }))?),
+                let metadata = if uses_native_metadata {
+                    let metadata: &mut traffic_value::Value = match &mut recognition_metadata {
+                        Some(metadata) => metadata,
+                        slot => slot.insert(serde_json::from_value(serde_json::json!({
+                            "native":{"location":null,"structure":projection.structure},
+                        }))?),
+                    };
+                    *metadata
+                        .pointer_mut("/native/location")
+                        .expect("recognition metadata contains a native location") =
+                        traffic_value::Value::String(location.clone());
+                    metadata
+                } else {
+                    &traffic_value::Value::Null
                 };
-                *metadata
-                    .pointer_mut("/native/location")
-                    .expect("recognition metadata contains a native location") =
-                    traffic_value::Value::String(location.clone());
                 let Some((mut plan, decoded)) =
                     CodecPlan::try_recognize_source(&value.bytes, metadata, codecs)?
                 else {

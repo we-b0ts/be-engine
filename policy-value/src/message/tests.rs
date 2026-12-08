@@ -63,6 +63,58 @@ impl DocumentPolicy for CaseDocumentPolicy {
 }
 
 #[test]
+fn implicit_codec_selection_supplies_native_metadata_to_custom_providers() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use traffic_value::{
+        Value as LogicalValue,
+        codec::{CodecDescriptor, CodecProvider, Recognition, ValueCodec},
+    };
+
+    struct NativeMetadataProbe(Arc<AtomicBool>);
+
+    impl CodecProvider for NativeMetadataProbe {
+        fn descriptor(&self) -> CodecDescriptor {
+            CodecDescriptor {
+                id: "fixture-native-metadata",
+                version: 1,
+            }
+        }
+
+        fn recognize(&self, _: &[u8], metadata: &LogicalValue) -> Result<Recognition> {
+            assert_eq!(
+                metadata
+                    .pointer("/native/location")
+                    .and_then(LogicalValue::as_str),
+                Some("value")
+            );
+            assert_eq!(
+                metadata
+                    .pointer("/native/structure/shape")
+                    .and_then(LogicalValue::as_str),
+                Some("raw")
+            );
+            self.0.store(true, Ordering::Relaxed);
+            Ok(Recognition::Unrecognized)
+        }
+
+        fn prepare(&self, _: &LogicalValue) -> Result<Arc<dyn ValueCodec>> {
+            anyhow::bail!("metadata probe cannot be selected")
+        }
+    }
+
+    let probe = Arc::new(AtomicBool::new(false));
+    let mut codecs = traffic_extensions::codecs().clone();
+    assert!(!codecs.uses_native_recognition_metadata());
+    codecs
+        .register(Arc::new(NativeMetadataProbe(probe.clone())))
+        .unwrap();
+    let source = RawDocument(br#""alpha""#);
+    let policy = Arc::new(CaseDocumentPolicy(traffic_policy::PolicyRegistry::default()));
+    PreparedMessage::compile_with_policy(&source, &[], Some(policy), &codecs).unwrap();
+    assert!(probe.load(Ordering::Relaxed));
+}
+
+#[test]
 fn automatic_codec_selection_is_pinned_to_source_for_normal_message_comparison() {
     let mut registry = traffic_policy::PolicyRegistry::default();
     registry.register(Arc::new(CasePolicy)).unwrap();

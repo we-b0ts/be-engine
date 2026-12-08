@@ -8,6 +8,7 @@ use crate::Value;
 #[derive(Clone, Default)]
 pub struct CodecRegistry {
     providers: BTreeMap<String, Arc<dyn CodecProvider>>,
+    uses_native_recognition_metadata: bool,
 }
 
 /// Retain the installed implementation while prepared groups refer to its identity.
@@ -59,8 +60,13 @@ impl CodecRegistry {
             "duplicate codec registration {:?}",
             descriptor.id
         );
+        self.uses_native_recognition_metadata |= provider.uses_native_recognition_metadata();
         self.providers.insert(descriptor.id.into(), provider);
         Ok(())
+    }
+
+    pub fn uses_native_recognition_metadata(&self) -> bool {
+        self.uses_native_recognition_metadata
     }
 
     pub fn descriptors(&self) -> impl Iterator<Item = CodecDescriptor> + '_ {
@@ -135,9 +141,9 @@ impl CodecRegistry {
             source.len() <= crate::MAX_VALUE_BYTES,
             "payload exceeds the 64 MiB codec limit"
         );
-        let mut recognized = Vec::new();
+        let mut best: Option<(u16, _, _, _)> = None;
+        let mut ambiguous = false;
         for provider in self.providers.values() {
-            let id = provider.descriptor().id;
             let (recognition, document) = if retain_document {
                 provider.recognize_source(source, metadata)?
             } else {
@@ -148,20 +154,26 @@ impl CodecRegistry {
                 configuration,
             } = recognition
             {
-                recognized.push((confidence, id, configuration, document));
+                match best.as_ref().map(|(highest, ..)| confidence.cmp(highest)) {
+                    None | Some(std::cmp::Ordering::Greater) => {
+                        best = Some((confidence, provider, configuration, document));
+                        ambiguous = false;
+                    }
+                    Some(std::cmp::Ordering::Equal) => ambiguous = true,
+                    Some(std::cmp::Ordering::Less) => {}
+                }
             }
         }
-        recognized.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-        let mut recognized = recognized.into_iter();
-        let Some((confidence, id, configuration, document)) = recognized.next() else {
+        let Some((_, provider, configuration, document)) = best else {
             return Ok(None);
         };
-        ensure!(
-            recognized.next().is_none_or(|other| other.0 != confidence),
-            "Source value has ambiguous codec recognition"
-        );
+        ensure!(!ambiguous, "Source value has ambiguous codec recognition");
         Ok(Some(RecognizedSource {
-            codec: self.prepare(id, &configuration)?,
+            codec: PreparedCodec {
+                descriptor: provider.descriptor(),
+                codec: provider.prepare(&configuration)?,
+                configuration,
+            },
             document,
         }))
     }

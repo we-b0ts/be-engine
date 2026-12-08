@@ -21,6 +21,11 @@ pub const REMAINDER_KEY: &str = wire_document::INTERNAL_KEY;
 pub struct ProtobufProvider;
 
 impl CodecProvider for ProtobufProvider {
+    fn uses_native_recognition_metadata(&self) -> bool {
+        // Protobuf recognition uses its explicit top-level schema declaration.
+        false
+    }
+
     fn field_schema(
         &self,
         configuration: &Value,

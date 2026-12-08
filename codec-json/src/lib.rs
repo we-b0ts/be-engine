@@ -38,6 +38,10 @@ pub struct JsonCodec;
 pub struct JsonScalarCodec;
 
 impl CodecProvider for JsonScalarCodec {
+    fn uses_native_recognition_metadata(&self) -> bool {
+        false
+    }
+
     fn field_schema(&self, _: &Value, _: &str) -> Result<traffic_value::codec::FieldSchema> {
         Ok(traffic_value::codec::FieldSchema::Scalar)
     }
@@ -74,6 +78,10 @@ impl ValueCodec for JsonScalarCodec {
 }
 
 impl CodecProvider for JsonCodec {
+    fn uses_native_recognition_metadata(&self) -> bool {
+        false
+    }
+
     fn descriptor(&self) -> CodecDescriptor {
         CodecDescriptor {
             id: "json",
