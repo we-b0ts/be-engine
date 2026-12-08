@@ -689,8 +689,22 @@ async fn stalled_duplicate_mysql_read_returns_its_own_result() -> Result<()> {
 
 #[tokio::test]
 async fn stalled_mysql_reply_can_unblock_primary_response_headers() -> Result<()> {
-    let fixture = StreamingFixture::new().await?;
-    let http_headers = 7;
+    primary_response_waits_for_duplicate_read(false).await
+}
+
+#[tokio::test]
+async fn stalled_mysql_request_can_match_before_primary_response_headers() -> Result<()> {
+    primary_response_waits_for_duplicate_read(true).await
+}
+
+async fn primary_response_waits_for_duplicate_read(before_admission: bool) -> Result<()> {
+    let mut fixture = StreamingFixture::new().await?;
+    let http_headers = if before_admission {
+        fixture.primary_response_before_dependency = Some(1);
+        6
+    } else {
+        7
+    };
     fixture
         .install_session_schedule(
             vec![
@@ -699,6 +713,9 @@ async fn stalled_mysql_reply_can_unblock_primary_response_headers() -> Result<()
             ],
             None,
             |mut events| {
+                if before_admission {
+                    return events;
+                }
                 let index = events
                     .iter()
                     .position(|event| event.source.sequence == http_headers)

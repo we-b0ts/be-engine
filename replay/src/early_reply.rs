@@ -175,7 +175,9 @@ impl SequenceScheduler {
         let mut admitted = match slot {
             SlotState::Available
                 if tail_parts.is_none()
-                    && (order == ReplyOrder::Fifo || head.kind == EventKind::Request)
+                    && (order == ReplyOrder::Fifo
+                        || head.kind == EventKind::Request
+                        || primary_response_wait)
                     && head.sequence < dependency =>
             {
                 false

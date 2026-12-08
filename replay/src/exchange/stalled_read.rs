@@ -105,7 +105,10 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
         validate: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
     ) -> Result<Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)>> {
-        if head.kind != EventKind::Request || context.session.is_some() || context.lane.is_some() {
+        if !(head.kind == EventKind::Request || head.kind.is_primary_response())
+            || context.session.is_some()
+            || context.lane.is_some()
+        {
             return Ok(None);
         }
         let sequence = &self.lifecycle.sequence;

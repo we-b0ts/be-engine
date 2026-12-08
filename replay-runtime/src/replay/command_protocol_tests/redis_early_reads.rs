@@ -27,6 +27,7 @@ pub(super) struct Fixture {
     pub(super) directory: tempfile::TempDir,
     pub(super) runtime: ReplayRuntime,
     pub(super) timeline: std::sync::Arc<SequenceRuntime>,
+    pub(super) primary_response_before_dependency: Option<usize>,
 }
 
 impl Fixture {
@@ -88,6 +89,7 @@ impl Fixture {
             directory,
             runtime,
             timeline,
+            primary_response_before_dependency: None,
         })
     }
 
@@ -143,6 +145,10 @@ impl Fixture {
         let secrets = traffic_engine_replay::request_headers::SourceSecrets::new(&local);
         let mut stream = Vec::new();
         for (ordinal, (mut record, reference, kind)) in records.into_iter().enumerate() {
+            if self.primary_response_before_dependency == Some(ordinal) {
+                let sequence = stream.len() as u64 + 1;
+                stream.push(event(sequence, 0, EventKind::PrimaryResponseHeaders, None));
+            }
             let sequence = stream.len() as u64 + 1;
             record["timestamp"] = json!(started_at);
             record["capture"] = serde_json::to_value(CaptureMetadata {

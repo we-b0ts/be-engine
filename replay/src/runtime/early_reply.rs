@@ -17,10 +17,6 @@ impl SequenceRuntime {
     pub fn stalled_read_retry_at(&self) -> Option<Instant> {
         self.fast_gap_cap.filter(|_| self.streaming)?;
         let state = self.state.lock().expect("sequence runtime poisoned");
-        state
-            .scheduler
-            .expected()
-            .filter(|event| event.kind == EventKind::Request)?;
         state.stalled_read_retry_at()
     }
 
