@@ -9,7 +9,7 @@ impl PreparedMessage {
         clocks: AnchorClocks,
         metadata: &dyn RuleMetadata,
         delivered_by_protocol: &BTreeMap<String, StoredValue>,
-        source_coverage: bool,
+        unchanged_source_coverage: bool,
     ) -> Comparison {
         let mut result = Comparison::default();
         let same_projection = std::ptr::eq(actual, &self.projection);
@@ -144,8 +144,9 @@ impl PreparedMessage {
                 }
                 continue;
             };
+            let unchanged = source.bytes == target.bytes;
             let decoded_target;
-            let target = if source.bytes == target.bytes {
+            let target = if unchanged {
                 &bound.source
             } else {
                 let decoded = decode(&bound.plan, &bound.codec, target).or_else(|error| {
@@ -221,12 +222,8 @@ impl PreparedMessage {
                             .as_ref()
                             .filter(|prepared| prepared.applies_at(clocks))
                         {
-                            Some(prepared) if source_coverage => prepared.compare_source_coverage(
-                                &projection,
-                                &target,
-                                &fields,
-                                clocks,
-                            ),
+                            Some(prepared) if unchanged_source_coverage && unchanged => prepared
+                                .compare_source_coverage(&projection, &target, &fields, clocks),
                             Some(prepared) => {
                                 prepared.compare_projected(&projection, &target, &fields, clocks)
                             }

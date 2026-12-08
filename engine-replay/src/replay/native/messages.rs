@@ -179,6 +179,7 @@ impl MessagePreparation<'_> {
         let prepared = prepare_response(
             self.providers,
             exchange.reference.protocol(),
+            self.event_session,
             clocks,
             delivered,
             response,
@@ -199,6 +200,7 @@ impl MessagePreparation<'_> {
 pub(super) fn prepare_response(
     providers: &DependencyProviders,
     protocol: &str,
+    event_session: bool,
     clocks: AnchorClocks,
     delivered: Option<DateTime<Utc>>,
     response: &dyn MessageEncoder,
@@ -215,6 +217,7 @@ pub(super) fn prepare_response(
     bindings.extend(time_bindings);
     Ok(
         crate::value_extensions::prepare_message_with_policy(response, &bindings, policy)?
-            .with_response_time_rebases(time_rebases),
+            .with_response_time_rebases(time_rebases)
+            .with_unchanged_delivery_coverage(event_session),
     )
 }

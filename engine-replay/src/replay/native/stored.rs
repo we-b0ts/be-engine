@@ -29,6 +29,7 @@ struct FrozenSource {
     protocol: ProtocolId,
     clocks: AnchorClocks,
     delivered: Option<DateTime<Utc>>,
+    event_session: bool,
     packet_scope: Option<&'static str>,
 }
 
@@ -109,6 +110,7 @@ impl Inventory {
                 protocol: exchange.protocol,
                 clocks,
                 delivered,
+                event_session: self.event_session,
                 packet_scope: (self.event_session
                     && exchange.native.request().is_none()
                     && exchange.delivery.is_empty())
@@ -145,6 +147,7 @@ impl ResponsePreparation {
             let mut message = messages::prepare_response(
                 &frozen.providers,
                 frozen.protocol.as_str(),
+                frozen.event_session,
                 frozen.clocks,
                 frozen.delivered,
                 encoder.as_ref(),

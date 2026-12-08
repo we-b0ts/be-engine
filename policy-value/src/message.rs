@@ -200,6 +200,7 @@ pub struct PreparedMessage {
     values: BTreeMap<String, BoundValue>,
     policy: Option<Arc<dyn DocumentPolicy>>,
     response_time_rebases: Box<[String]>,
+    unchanged_delivery_coverage: bool,
     request_fallback: Option<Box<dyn NativeRequestFallback>>,
     request_value_alignment: Option<RequestValueAlignment>,
     cache_key: Option<Box<cache_key::PreparedKey>>,
@@ -514,6 +515,7 @@ impl PreparedMessage {
             values,
             policy,
             response_time_rebases: Box::default(),
+            unchanged_delivery_coverage: false,
             request_fallback: None,
             request_value_alignment: None,
             cache_key: None,
@@ -688,8 +690,13 @@ impl PreparedMessage {
             structure: self.projection.structure.clone(),
             values,
         };
-        let comparison =
-            self.compare_projection(&rendered, clocks, metadata, delivered_by_protocol, false);
+        let comparison = self.compare_projection(
+            &rendered,
+            clocks,
+            metadata,
+            delivered_by_protocol,
+            self.unchanged_delivery_coverage,
+        );
         ensure!(
             comparison.passed(),
             "derived native values violate their field contracts"
