@@ -34,6 +34,10 @@ pub struct OutputChunk {
 pub trait OutputStream: Send {
     fn part_count(&self) -> usize;
     fn next(&mut self) -> Result<Option<OutputChunk>>;
+    /// Let the provider's framer take its typed payload before wire encoding.
+    fn native_payload(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
     /// The next chunk can be framed with the current chunk before either write.
     fn complete_end_is_next(&self) -> bool {
         false

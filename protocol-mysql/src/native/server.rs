@@ -514,18 +514,7 @@ impl ResponseFramer for Framer {
         &mut self,
         mut output: Box<dyn OutputStream>,
     ) -> Result<Box<dyn OutputStream>> {
-        use traffic_protocol::output::OutputBoundary;
-        let chunk = output
-            .next()?
-            .context("MySQL response envelope is absent")?;
-        ensure!(
-            output.part_count() == 0
-                && chunk.boundary == OutputBoundary::End
-                && chunk.complete
-                && output.next()?.is_none(),
-            "MySQL response envelope has unexpected output boundaries"
-        );
-        let envelope: ResponseMessage = serde_json::from_slice(&chunk.bytes)?;
+        let envelope = ResponseMessage::read_output(output.as_mut())?;
         let encoding = if let Some(columns) = &self.prepared_columns {
             ensure!(
                 envelope.response.status == "error"

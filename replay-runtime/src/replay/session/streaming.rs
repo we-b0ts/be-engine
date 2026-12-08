@@ -99,9 +99,9 @@ impl Admission {
             None
         } else {
             let payload = if self.emission {
-                Some(SourcePayload::Emission(self.reference.clone()))
+                Some(SourcePayload::Emission(reference.clone()))
             } else if stored_request {
-                Some(SourcePayload::Request(self.reference.clone()))
+                Some(SourcePayload::Request(reference.clone()))
             } else {
                 None
             };

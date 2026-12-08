@@ -306,7 +306,7 @@ impl Inventory {
                 )?;
             }
         }
-        let response = encoder.output(&rendered.values)?;
+        let response = encoder.output_projected(response.projection(), &rendered.values)?;
         Ok(ResponsePlan {
             output: response,
             comparison: rendered.comparison,

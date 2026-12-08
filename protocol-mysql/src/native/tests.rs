@@ -55,13 +55,11 @@ fn projection_retains_sql_order_and_exposes_values_without_policy_implementation
 #[test]
 fn native_result_cells_can_be_selected_and_encoded_through_the_shared_value_port() {
     let exchange = Native.recorded_exchange(&event()).unwrap().unwrap();
-    let mut values: std::collections::BTreeMap<String, Bytes> = exchange
-        .response
-        .project()
-        .unwrap()
+    let projection = exchange.response.project().unwrap();
+    let mut values: std::collections::BTreeMap<String, Bytes> = projection
         .values
-        .into_iter()
-        .map(|(path, value)| (path, value.bytes))
+        .iter()
+        .map(|(path, value)| (path.clone(), value.bytes.clone()))
         .collect();
     assert_eq!(
         exchange
@@ -70,11 +68,36 @@ fn native_result_cells_can_be_selected_and_encoded_through_the_shared_value_port
             .unwrap(),
         ["/rows/0/0"]
     );
+    let source = exchange
+        .response
+        .as_any()
+        .unwrap()
+        .downcast_ref::<response::ResponseMessage>()
+        .unwrap();
+    let mut exact = exchange
+        .response
+        .output_projected(&projection, &values)
+        .unwrap();
+    assert!(exact.native_payload().is_some());
+    let exact = response::ResponseMessage::read_output(exact.as_mut()).unwrap();
+    assert!(Arc::ptr_eq(&exact.response, &source.response));
+
     values.insert("/rows/0/0".into(), Bytes::from_static(b"99"));
     let bytes = exchange.response.encode(&values).unwrap();
     let response: response::ResponseMessage = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(response.response.rows[0][0].value, Some(json!(99)));
     assert_eq!(response.response.columns[0].sql_type, "INT");
+    let mut rewritten = exchange
+        .response
+        .output_projected(&projection, &values)
+        .unwrap();
+    let rewritten = response::ResponseMessage::read_output(rewritten.as_mut()).unwrap();
+    assert_eq!(rewritten.response, response.response);
+    assert_eq!(
+        rewritten.source_status_before,
+        response.source_status_before
+    );
+    assert_ne!(source.response.rows[0][0].value, Some(json!(99)));
 }
 
 #[test]

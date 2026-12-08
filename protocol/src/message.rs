@@ -281,6 +281,15 @@ pub trait MessageEncoder: ProtocolMessage {
             self.encode(values)?,
         )))
     }
+
+    /// Reuse this encoder's Source projection when the host has already prepared it.
+    fn output_projected(
+        &self,
+        _source: &ProjectedMessage,
+        values: &BTreeMap<String, Bytes>,
+    ) -> Result<Box<dyn crate::output::OutputStream>> {
+        self.output(values)
+    }
 }
 
 /// An immutable response whose native payload is read only at delivery.

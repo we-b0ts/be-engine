@@ -93,12 +93,16 @@ impl RecordReader {
         location: &RecordLocation,
     ) -> Result<serde_json::Value> {
         if compact::is_session(path) {
-            let mut bytes = Vec::new();
-            let recording_id = self.read_session_cells(path, stamp, location, &mut bytes)?;
-            self.source_bytes += bytes.len() as u64;
-            return self
-                .compact_reader(path, stamp, recording_id)?
-                .read_header(&bytes);
+            let mut cells = std::mem::take(&mut self.session_cells);
+            let result = self
+                .read_session_cells(path, stamp, location, &mut cells)
+                .and_then(|recording_id| {
+                    self.source_bytes += cells.len() as u64;
+                    self.compact_reader(path, stamp, recording_id)?
+                        .read_header(&cells)
+                });
+            self.session_cells = cells;
+            return result;
         }
         if !crate::partitions::is_directory(path) {
             return Ok(serde_json::from_slice(&self.read(path, stamp, location)?)?);

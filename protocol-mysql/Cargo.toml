@@ -17,7 +17,7 @@ chrono = { workspace = true, features = ["serde"] }
 traffic-model = { workspace = true }
 base64 = { workspace = true }
 serde_json = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 sha2 = { workspace = true }
 sqlparser = { workspace = true, features = ["std", "visitor"] }
 anyhow = { workspace = true }
