@@ -9,13 +9,13 @@ use std::{collections::HashMap, io::ErrorKind, path::Path};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::{Request, body::Incoming, client::conn::http1, header, http};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::{
     net::TcpStream,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{Duration, Instant},
 };
 use traffic_model::session::ENGINE_SHUTDOWN_CANCEL_REASON;
@@ -39,6 +39,7 @@ pub(super) struct Http<'a> {
     rules: RequestRuleRuntime,
     assertions: ResponseAssertionRuntime,
     exchanges: HashMap<Uuid, Exchange>,
+    detached_requests: JoinSet<()>,
     primary_dispatch: PrimaryDispatch,
     ready_probe_seen: bool,
 }
@@ -56,6 +57,7 @@ impl<'a> Http<'a> {
             rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
             assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
             exchanges: HashMap::new(),
+            detached_requests: JoinSet::new(),
             primary_dispatch,
             ready_probe_seen: false,
         })
@@ -268,7 +270,7 @@ impl<'a> Http<'a> {
         self.exchanges
             .remove(&id)
             .context("cancellation has no primary request")?
-            .cancel(reason)
+            .cancel(reason, &mut self.detached_requests)
             .await
     }
 
@@ -278,6 +280,7 @@ impl<'a> Http<'a> {
 
     pub(super) fn close_at_stop(&mut self) {
         self.exchanges.clear();
+        self.detached_requests.abort_all();
     }
 }
 
@@ -304,17 +307,24 @@ struct Exchange {
 }
 
 impl Exchange {
-    async fn cancel(mut self, reason: &str) -> Result<()> {
+    async fn cancel(mut self, reason: &str, detached_requests: &mut JoinSet<()>) -> Result<()> {
         match reason {
             "client_cancelled" | ENGINE_SHUTDOWN_CANCEL_REASON => Ok(()),
             "source_request_failed" => {
-                // The recording gateway lost its upstream request before any
-                // Source headers. Dropping the exchange closes the Target side
-                // at the recorded boundary.
-                ensure!(
-                    self.incoming.is_some(),
-                    "request failure followed response headers"
-                );
+                // Source can keep issuing dependencies after its gateway
+                // loses the client-facing response. Let Target finish its
+                // handler and discard the unrecorded response.
+                let incoming = self
+                    .incoming
+                    .take()
+                    .context("request failure followed response headers")?;
+                let incoming = wait_task(incoming);
+                while detached_requests.try_join_next().is_some() {}
+                detached_requests.spawn(async move {
+                    if let Ok(Ok(mut opened)) = incoming.await {
+                        while let Some(Ok(_)) = opened.response.body_mut().frame().await {}
+                    }
+                });
                 Ok(())
             }
             "source_response_reset" => {
@@ -406,17 +416,19 @@ async fn join(task: JoinHandle<Result<Opened>>, budget: &mut ResponseBudget) -> 
         .context("Target primary HTTP response headers timed out")??
 }
 
-async fn wait_task(task: JoinHandle<Result<Opened>>) -> Result<Result<Opened>> {
-    let abort = task.abort_handle();
+fn wait_task(task: JoinHandle<Result<Opened>>) -> impl Future<Output = Result<Result<Opened>>> {
     struct Abort(tokio::task::AbortHandle);
     impl Drop for Abort {
         fn drop(&mut self) {
             self.0.abort();
         }
     }
-    let _abort = Abort(abort);
-    task.await
-        .context("Target primary HTTP request task failed")
+    let abort = Abort(task.abort_handle());
+    async move {
+        let _abort = abort;
+        task.await
+            .context("Target primary HTTP request task failed")
+    }
 }
 
 async fn request_target(

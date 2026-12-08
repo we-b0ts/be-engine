@@ -101,7 +101,47 @@ async fn source_ingress_failure_ends_the_exchange_when_target_returned_headers()
         incoming: Some(tokio::spawn(async { Ok(opened) })),
         response: None,
     };
-    exchange.cancel("source_request_failed").await.unwrap();
+    let mut detached_requests = JoinSet::new();
+    exchange
+        .cancel("source_request_failed", &mut detached_requests)
+        .await
+        .unwrap();
+    detached_requests.join_next().await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn source_ingress_failure_allows_target_to_finish_after_the_cancel() {
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (finished, completion) = tokio::sync::oneshot::channel();
+    let incoming = tokio::spawn(async move {
+        wait.await?;
+        let opened = opened_target_response(Bytes::from_static(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone",
+        ))
+        .await;
+        let _ = finished.send(());
+        Ok(opened)
+    });
+    let exchange = Exchange {
+        request: json!({"method": "GET", "uri": "/stream"}),
+        headers: Default::default(),
+        sent_at: Utc::now(),
+        budget: ResponseBudget::new(Duration::from_secs(2), false),
+        probe: false,
+        incoming: Some(incoming),
+        response: None,
+    };
+    let mut detached_requests = JoinSet::new();
+    exchange
+        .cancel("source_request_failed", &mut detached_requests)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), completion)
+        .await
+        .unwrap()
+        .unwrap();
+    detached_requests.join_next().await.unwrap().unwrap();
 }
 
 #[tokio::test]
