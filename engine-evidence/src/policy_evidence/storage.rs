@@ -2,8 +2,10 @@
 //! it never drops an observation or truncates a value.
 use super::v2::{BlobEnvelope, BlobRef};
 use super::*;
+use ring::digest::{Context as Sha256Context, SHA256};
 use std::{
     collections::BTreeMap,
+    fmt,
     fs::{File, OpenOptions},
     io::{BufWriter, Read, Seek, SeekFrom, Write},
 };
@@ -27,15 +29,25 @@ pub(super) struct Segment {
     pub length: u64,
     pub sha256: String,
 }
-#[derive(Debug)]
 pub(super) struct Writer {
     path: PathBuf,
     file: BufWriter<File>,
     bytes: u64,
-    hash: Sha256,
+    hash: Sha256Context,
     sealed: Vec<Segment>,
     limit: u64,
     frame: Vec<u8>,
+}
+
+impl fmt::Debug for Writer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Writer")
+            .field("path", &self.path)
+            .field("bytes", &self.bytes)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
 }
 
 fn open(path: &Path) -> Result<File> {
@@ -48,7 +60,7 @@ fn open(path: &Path) -> Result<File> {
 }
 fn file_digest(path: &Path) -> Result<String> {
     let mut input = File::open(path)?;
-    let mut hash = Sha256::new();
+    let mut hash = Sha256Context::new(&SHA256);
     let mut bytes = [0; 64 * 1024];
     loop {
         let n = input.read(&mut bytes)?;
@@ -57,7 +69,7 @@ fn file_digest(path: &Path) -> Result<String> {
         }
         hash.update(&bytes[..n]);
     }
-    Ok(format!("sha256:{:x}", hash.finalize()))
+    Ok(format_digest(hash.finish()))
 }
 impl Writer {
     pub(super) fn new(path: PathBuf, file: File) -> Self {
@@ -65,7 +77,7 @@ impl Writer {
             path,
             file: BufWriter::with_capacity(WRITE_BUFFER_BYTES, file),
             bytes: 0,
-            hash: Sha256::new(),
+            hash: Sha256Context::new(&SHA256),
             sealed: vec![],
             limit: SEGMENT_BYTES,
             frame: Vec::new(),
@@ -86,7 +98,7 @@ impl Writer {
         Segment {
             artifact: self.name(),
             length: self.bytes,
-            sha256: format!("sha256:{:x}", self.hash.clone().finalize()),
+            sha256: format_digest(self.hash.clone().finish()),
         }
     }
     pub(super) fn segments(&self) -> Vec<Segment> {
@@ -137,7 +149,7 @@ impl Writer {
                 let file = open(&self.path.with_file_name(self.name()))?;
                 self.file = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
                 self.bytes = 0;
-                self.hash = Sha256::new();
+                self.hash = Sha256Context::new(&SHA256);
             }
             chunks.push(Chunk {
                 artifact: self.name(),

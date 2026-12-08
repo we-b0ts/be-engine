@@ -12,7 +12,9 @@ impl PreparedMessage {
         source_coverage: bool,
     ) -> Comparison {
         let mut result = Comparison::default();
-        if self.projection.structure != actual.structure
+        let same_projection = std::ptr::eq(actual, &self.projection);
+        if !same_projection
+            && self.projection.structure != actual.structure
             && !self.allows_deferred_structure(&actual.structure)
         {
             result
@@ -27,16 +29,19 @@ impl PreparedMessage {
             .map_or_else(RequestIntegrity::default, |headers| {
                 headers.target_integrity(actual)
             });
-        if let Some(location) = self.deferred_headers.as_ref().and_then(|headers| {
-            headers.changed_protected_location(&self.projection, actual, &integrity)
-        }) {
+        if !same_projection
+            && let Some(location) = self.deferred_headers.as_ref().and_then(|headers| {
+                headers.changed_protected_location(&self.projection, actual, &integrity)
+            })
+        {
             result.differences.push(difference(
                 location,
                 "request integrity requires an unchanged wire value",
             ));
             return result;
         }
-        if !self.projection.values.keys().eq(actual.values.keys())
+        if !same_projection
+            && !self.projection.values.keys().eq(actual.values.keys())
             && self.deferred_headers.as_ref().is_none_or(|headers| {
                 !headers.presence(&self.projection, actual, &mut deferred, &integrity)
             })
@@ -54,7 +59,23 @@ impl PreparedMessage {
             }
         }
         let mut unmatched = Vec::new();
-        for (location, source) in &self.projection.values {
+        let mut projected = self.projection.values.iter();
+        let mut bound_locations = self.values.keys();
+        // The unchanged Source already establishes response shape and every
+        // unbound slot. Only bound values can add inspection or observations.
+        let relevant = std::iter::from_fn(|| {
+            if same_projection {
+                bound_locations.next().map(|location| {
+                    self.projection
+                        .values
+                        .get_key_value(location)
+                        .expect("prepared value belongs to its projection")
+                })
+            } else {
+                projected.next()
+            }
+        });
+        for (location, source) in relevant {
             if self
                 .cache_key
                 .as_ref()
@@ -81,7 +102,12 @@ impl PreparedMessage {
             {
                 continue;
             }
-            let Some(target) = actual.values.get(location) else {
+            let target = if same_projection {
+                Some(source)
+            } else {
+                actual.values.get(location)
+            };
+            let Some(target) = target else {
                 continue;
             };
             if !deferred.is_empty()
