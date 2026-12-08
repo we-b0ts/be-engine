@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{
     SettledWorkStatus, TargetRetryStatus, attempt_fields, configuration_action, entry_status,
-    execution_failure, historical_status, switch_action,
+    execution_failure, historical_status, recording_retry::RetryInputs, switch_action,
 };
 use crate::event_session::admission::CurrentAttempt;
 use crate::event_session::workflow::{
@@ -219,11 +219,15 @@ fn coordinator_snapshot_once(
     if config.is_none() && needs_round_sync(&round, attempts.observations(), &repo.head) {
         round = sync_round(repo, &lock, round, &recording, attempts.observations())?;
     }
-    let (state, raw) = if let Some(action) = config {
-        (json!(status.state), action)
+    let (state, raw, retry_inputs) = if let Some(action) = config {
+        (json!(status.state), action, None)
     } else {
+        let retry_inputs = RetryInputs::observe(repo, &round, status).unwrap_or_else(|error| {
+            tracing::debug!(%error, "could not sample Replay retry inputs");
+            None
+        });
         let action = attempts.action(repo, &round)?;
-        (action.state, action.output)
+        (action.state, action.output, retry_inputs)
     };
     let mut view = attempt_fields(status, &recording.root);
     let (action, cursor) = publish_round_action(
@@ -232,8 +236,8 @@ fn coordinator_snapshot_once(
         &mut round,
         &raw,
         status,
-        &view["session"]["attempt_id"],
         detail == AssignmentDetail::Summary,
+        retry_inputs,
     )?;
     view["branch"] = json!(round.branch);
     view["recording_id"] = json!(recording.id);
@@ -328,9 +332,8 @@ pub(in crate::event_session) fn publish_action(
     round: &mut Round,
     raw: &Value,
     status: &E2eEventSessionStatus,
-    attempt_id: &Value,
 ) -> Result<(Value, String)> {
-    publish_round_action(repo, lock, round, raw, status, attempt_id, false)
+    publish_round_action(repo, lock, round, raw, status, false, None)
 }
 
 fn publish_round_action(
@@ -339,25 +342,26 @@ fn publish_round_action(
     round: &mut Round,
     raw: &Value,
     status: &E2eEventSessionStatus,
-    attempt_id: &Value,
     refresh_checkpoint: bool,
+    retry_inputs: Option<RetryInputs>,
 ) -> Result<(Value, String)> {
     let action = round.workflow.coordinator_action(raw);
     let scope = format!("{}/{}", round.recording_id, round.run_key);
+    let attempt_id = json!(status.attempt.as_ref().map(|attempt| &attempt.attempt_id));
     let (action, cursor, changed) = prepare_action(
         repo,
         &mut round.workflow.coordinator,
         &scope,
         action,
-        attempt_id,
+        &attempt_id,
     )?;
     if !changed && !refresh_checkpoint {
         return Ok((action, cursor));
     }
     // Publish the summary alongside a new cursor even when the caller
     // requested the full view or has just finished running the attempt.
-    let target_retry =
-        TargetRetryStatus::capture(repo, round, status, raw).unwrap_or_else(|error| {
+    let target_retry = TargetRetryStatus::capture(repo, round, status, raw, retry_inputs)
+        .unwrap_or_else(|error| {
             tracing::debug!(%error, "could not cache the Target retry decision");
             None
         });

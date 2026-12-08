@@ -8,7 +8,9 @@ use traffic_e2e::{
     execution_identity,
 };
 
-use super::{Repository, Round, mismatch_sequence, timer_plan_changed};
+use super::{
+    Repository, Round, input_stamps::TimerPlanStamps, mismatch_sequence, timer_plan_changed,
+};
 use crate::round::SnapshotStamp;
 
 const TARGET_CODE_CHANGED: &str = "target_code_changed";
@@ -22,8 +24,44 @@ pub(crate) struct TargetRetryStatus {
     sequence: u64,
     target_commit: String,
     engine_revision: String,
-    target_inputs: String,
-    timer_plan: Option<String>,
+    #[serde(default)]
+    inputs: Option<RetryInputs>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct RetryInputs {
+    repository: execution_identity::RepositoryStatusStamp,
+    timer_plan: TimerPlanStamps,
+}
+
+impl RetryInputs {
+    pub(super) fn observe(
+        repo: &Repository,
+        round: &Round,
+        status: &E2eEventSessionStatus,
+    ) -> Result<Option<Self>> {
+        let Some((failed, _)) = target_failure(status) else {
+            return Ok(None);
+        };
+        if failed
+            .target_commit
+            .as_deref()
+            .is_none_or(|commit| commit == repo.head)
+        {
+            return Ok(None);
+        }
+        Self::read(repo, &round.recording_id)
+    }
+
+    fn read(repo: &Repository, recording_id: &str) -> Result<Option<Self>> {
+        let Some(repository) = execution_identity::repository_status_stamp(&repo.root)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            repository,
+            timer_plan: TimerPlanStamps::read(&repo.root, recording_id)?,
+        }))
+    }
 }
 
 impl TargetRetryStatus {
@@ -32,6 +70,7 @@ impl TargetRetryStatus {
         round: &Round,
         status: &E2eEventSessionStatus,
         action: &Value,
+        observed: Option<RetryInputs>,
     ) -> Result<Option<Self>> {
         if action["kind"] != "advance_required"
             || action["details"]["reason"] != TARGET_CODE_CHANGED
@@ -39,6 +78,9 @@ impl TargetRetryStatus {
             return Ok(None);
         }
         let Some((failed, sequence)) = target_failure(status) else {
+            return Ok(None);
+        };
+        let Some(inputs) = observed else {
             return Ok(None);
         };
         // Keep admission authoritative on the first status after each new
@@ -49,17 +91,18 @@ impl TargetRetryStatus {
         let Some(result) = result_stamp(failed)? else {
             return Ok(None);
         };
+        // An input change during the full check must not stamp its decision
+        // with the later checkout state.
+        if RetryInputs::read(repo, &round.recording_id)?.as_ref() != Some(&inputs) {
+            return Ok(None);
+        }
         Ok(Some(Self {
             attempt_id: failed.attempt_id.clone(),
             result,
             sequence,
             target_commit: repo.head.clone(),
             engine_revision: build_info::ENGINE_FINGERPRINT.to_owned(),
-            target_inputs: execution_identity::repository_fingerprint(&repo.root)?,
-            timer_plan: execution_identity::session_timer_plan_fingerprint(
-                &repo.root,
-                &round.recording_id,
-            )?,
+            inputs: Some(inputs),
         }))
     }
 
@@ -76,15 +119,15 @@ impl TargetRetryStatus {
         let Some((failed, sequence)) = target_failure(status) else {
             return Ok(None);
         };
-        // The round stamp protects workflow gates. Re-read the mutable
-        // checkout and timer inputs that can change retry precedence.
+        let Some(inputs) = &self.inputs else {
+            return Ok(None);
+        };
+        // The authoritative decision checked the Target fingerprint and
+        // cleanliness. Repeat those checks only after the inputs change.
         if failed.attempt_id != self.attempt_id
             || sequence != self.sequence
             || result_stamp(failed)? != Some(self.result)
-            || execution_identity::session_timer_plan_fingerprint(&repo.root, recording_id)?
-                != self.timer_plan
-            || !execution_identity::matches_revision(&repo.root, &repo.head)?
-            || execution_identity::repository_fingerprint(&repo.root)? != self.target_inputs
+            || RetryInputs::read(repo, recording_id)?.as_ref() != Some(inputs)
         {
             return Ok(None);
         }

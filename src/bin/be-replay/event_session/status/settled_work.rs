@@ -1,7 +1,5 @@
 //! Reuse settled delegation without reopening sequence inventories.
 
-use std::path::{Path, PathBuf};
-
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,7 +10,9 @@ use traffic_e2e::{
 };
 
 use super::{
-    Repository, Round, mismatch_sequence,
+    Repository, Round,
+    input_stamps::TimerPlanStamps,
+    mismatch_sequence,
     recording_retry::{engine_change_allows_retry, result_stamp},
 };
 use crate::{
@@ -43,14 +43,6 @@ struct FailureInputs {
     timer_plan: TimerPlanStamps,
     clean_target: Option<bool>,
     evidence: EvidenceStamps,
-}
-
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-struct TimerPlanStamps {
-    plan_path: PathBuf,
-    plan: Option<SnapshotStamp>,
-    corrections: Option<SnapshotStamp>,
-    policy: Option<SnapshotStamp>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -179,18 +171,5 @@ impl FailureInputs {
                 )?,
             },
         }))
-    }
-}
-
-impl TimerPlanStamps {
-    fn read(root: &Path, recording_id: &str) -> Result<Self> {
-        let [plan_path, corrections, policy] =
-            execution_identity::session_timer_plan_paths(root, recording_id)?;
-        Ok(Self {
-            plan: SnapshotStamp::read(&plan_path)?,
-            plan_path,
-            corrections: SnapshotStamp::read(&corrections)?,
-            policy: SnapshotStamp::read(&policy)?,
-        })
     }
 }

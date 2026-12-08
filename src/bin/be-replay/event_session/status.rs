@@ -23,6 +23,7 @@ use crate::handoff::AssignmentDetail;
 mod coordinator_view;
 mod diagnostic_retry;
 mod engine_failure;
+mod input_stamps;
 mod recording_retry;
 mod settled_work;
 pub(super) use coordinator_view::{

@@ -95,12 +95,37 @@ async fn status_reuses_an_observed_target_code_retry_until_its_inputs_change() {
     fs::write(&code, "fn uncommitted() {}\n").unwrap();
     let dirty = bare(root);
     assert_ne!(dirty["action"]["details"]["reason"], "target_code_changed");
+    let events = recording_dir(root).join("events.tsv");
+    let sealed = fs::read(&events).unwrap();
+    fs::write(&events, b"invalid Source fixture\n").unwrap();
+    let blocked_run = command(root, &["run", "--wait"]);
+    fs::write(events, sealed).unwrap();
+    assert!(!blocked_run.status.success());
+    assert_eq!(bare(root)["session"], first["session"]);
     git(root, &["restore", "--", "target.rs"]);
+
+    git(root, &["update-index", "--force-remove", "target.rs"]);
+    assert_eq!(fs::read_to_string(&code).unwrap(), "fn repaired() {}\n");
+    assert_ne!(
+        bare(root)["action"]["details"]["reason"],
+        "target_code_changed"
+    );
+    git(root, &["add", "target.rs"]);
     let restored = bare(root);
     assert_eq!(restored["action"], first["action"]);
+    assert_ne!(restored["action_cursor"], first["action_cursor"]);
 
     let round = active_round_file(root);
     let actions = round.with_extension("actions");
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
+    assert!(legacy["target_retry"]["inputs"].is_object());
+    legacy["target_retry"]
+        .as_object_mut()
+        .unwrap()
+        .remove("inputs");
+    fs::write(&actions, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(bare(root), restored);
+
     let checkpoint: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
     assert_eq!(
         checkpoint["target_retry"]["attempt_id"],
@@ -115,6 +140,12 @@ async fn status_reuses_an_observed_target_code_retry_until_its_inputs_change() {
             .status
             .success()
     );
+
+    let dispatch_plan = root.join(".traffic-e2e/local/session-dispatch.json");
+    fs::write(&dispatch_plan, b"{}").unwrap();
+    assert!(!command(root, &["status"]).status.success());
+    fs::remove_file(dispatch_plan).unwrap();
+    assert_eq!(bare(root), restored);
 
     let timer_plan = root.join(format!(".traffic-e2e/local/timer-plan-{RECORDING_ID}.json"));
     fs::write(timer_plan, b"{}").unwrap();
