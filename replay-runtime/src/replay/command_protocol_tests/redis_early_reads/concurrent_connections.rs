@@ -1,6 +1,62 @@
 use super::*;
 
 #[tokio::test]
+async fn disconnected_redis_read_cannot_claim_a_later_source_request() -> Result<()> {
+    let mut fixture = Fixture::new().await?;
+    fixture.primary_response_before_dependency = Some(0);
+    fixture
+        .install(vec![exchange(
+            Uuid::new_v4(),
+            "GET",
+            &["grant"],
+            FIRST,
+            "bulk_string",
+        )])
+        .await?;
+    let command = traffic_protocol_redis::encode_array(&[b"GET", b"grant"]);
+    let (mut stale, stale_task) = fixture.connect().await?;
+    stale.write_all(&command).await?;
+    let endpoint = traffic_protocol::connection::Endpoint {
+        host: "redis.internal".into(),
+        port: 6379,
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let state = fixture.runtime.state.lock().await;
+            let pending = &state.session_events.as_ref().unwrap().pending_requests;
+            if !pending
+                .candidates(
+                    traffic_protocol::ProtocolId::new("redis"),
+                    &endpoint,
+                    None,
+                    1,
+                )
+                .is_empty()
+            {
+                break;
+            }
+            drop(state);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .context("the first GET was not observed")?;
+    drop(stale);
+    tokio::time::timeout(Duration::from_secs(1), stale_task)
+        .await
+        .context("the disconnected client kept a GET pending")???;
+
+    let (mut live, live_task) = fixture.connect().await?;
+    live.write_all(&command).await?;
+    fixture.timeline.commit_driver(1)?;
+    receive(&mut live, FIRST).await?;
+    drop(live);
+    live_task.await??;
+    assert!(fixture.timeline.complete());
+    Ok(())
+}
+
+#[tokio::test]
 async fn stalled_duplicate_reads_each_get_their_own_recorded_reply() -> Result<()> {
     use EventKind::{Request, ResponseEnd, ResponseEndStarted};
     let fixture = Fixture::new().await?;
