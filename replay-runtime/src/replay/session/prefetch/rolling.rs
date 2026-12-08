@@ -3,6 +3,10 @@ use std::collections::HashSet;
 
 use super::*;
 
+// Source can read past the prepared window while looking for a request match.
+// Keep those inexpensive descriptors until a worker has room for their bytes.
+const MAX_QUEUED_RESPONSES: usize = 4096;
+
 #[derive(Default)]
 pub(super) struct Cache {
     queued: BTreeMap<usize, ResponsePreparation>,
@@ -11,10 +15,6 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    fn len(&self) -> usize {
-        self.queued.len() + self.loading.len() + self.ready.len()
-    }
-
     fn contains(&self, index: usize) -> bool {
         self.queued.contains_key(&index)
             || self.loading.contains(&index)
@@ -22,11 +22,11 @@ impl Cache {
     }
 
     fn take_work(&mut self) -> Vec<ScheduledResponse> {
-        let mut batch = Vec::with_capacity(self.queued.len().min(READ_BATCH));
-        while batch.len() < READ_BATCH {
-            let Some((index, response)) = self.queued.pop_first() else {
-                break;
-            };
+        let slots = WINDOW - self.loading.len() - self.ready.len();
+        let count = self.queued.len().min(READ_BATCH).min(slots);
+        let mut batch = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (index, response) = self.queued.pop_first().expect("queued response");
             self.loading.insert(index);
             batch.push((index, response));
         }
@@ -47,7 +47,7 @@ pub(super) fn submit(shared: &Shared, responses: Vec<ScheduledResponse>) {
         if cache.contains(index) {
             continue;
         }
-        if cache.len() < WINDOW {
+        if cache.queued.len() < MAX_QUEUED_RESPONSES {
             cache.queued.insert(index, response);
         } else {
             shared.skipped_submissions.fetch_add(1, Ordering::Relaxed);
@@ -248,5 +248,33 @@ mod tests {
         assert!(take(&shared, 2).unwrap().is_some());
         assert_eq!(shared.pending_takes.load(Ordering::Relaxed), 1);
         assert_eq!(shared.state.lock().unwrap().bytes, 0);
+    }
+
+    #[test]
+    fn source_lookahead_waits_for_space_in_the_prepared_window() {
+        let shared = Shared::default();
+        let count = WINDOW + READ_BATCH;
+        submit(
+            &shared,
+            (0..count)
+                .map(|index| (index, stored_response(1)))
+                .collect(),
+        );
+        for _ in (0..WINDOW).step_by(READ_BATCH) {
+            let work = shared.state.lock().unwrap().rolling.take_work();
+            load_batch(&shared, work);
+        }
+        {
+            let mut state = shared.state.lock().unwrap();
+            assert_eq!(state.rolling.queued.len(), READ_BATCH);
+            assert!(state.rolling.take_work().is_empty());
+        }
+        assert_eq!(shared.skipped_submissions.load(Ordering::Relaxed), 0);
+        assert!(take(&shared, 0).unwrap().is_some());
+        let work = shared.state.lock().unwrap().rolling.take_work();
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].0, WINDOW);
+        load_batch(&shared, work);
+        assert!(take(&shared, WINDOW).unwrap().is_some());
     }
 }
