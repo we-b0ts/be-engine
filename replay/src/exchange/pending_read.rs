@@ -43,7 +43,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     .lifecycle
                     .live_status(index, exchange.status)
                     .is_available()
-                || !self.source_lane_ready(index)
                 || !self.sessions.accepts(
                     exchange.protocol,
                     &exchange.native.endpoint,
@@ -60,13 +59,14 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             if !R::passed(&comparison) || validate(exchange, &comparison).is_err() {
                 continue;
             }
-            // A rule-dependent earlier match stays eligible for ordinary
-            // admission. It cannot justify a reservation for a later slot.
+            // Protect the first compatible read. A lane predecessor may be
+            // admitted before this read reaches the Source frontier, so a
+            // reservation for a later copy could block the exact head match.
             let exact = R::projection(prepared)
                 .is_some_and(|source| source.exactly_matches(&form.projection))
                 && R::inferred_identity_count(&comparison) == 0
                 && !R::has_deferred_findings(prepared, &comparison);
-            return Ok(exact.then_some(index));
+            return Ok((exact && self.source_lane_ready(index)).then_some(index));
         }
         Ok(None)
     }

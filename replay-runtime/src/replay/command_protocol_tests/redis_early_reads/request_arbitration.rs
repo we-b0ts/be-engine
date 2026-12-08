@@ -278,6 +278,43 @@ async fn an_exact_read_reserves_its_slot_before_the_frontier_and_releases_it_on_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_pending_read_matches_the_first_copy_after_its_lane_opens() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let lane = Uuid::new_v4();
+    let mut first_read = exchange(lane, "GET", &["lease"], FIRST, "bulk_string");
+    first_read.0["sequence"] = json!(2);
+    first_read.1 = ProtocolRef::connection("redis", lane, 2);
+    fixture
+        .install(vec![
+            exchange(lane, "DEL", &["other-lease"], b":1\r\n", "integer"),
+            first_read,
+            exchange(Uuid::new_v4(), "GET", &["lease"], SECOND, "bulk_string"),
+        ])
+        .await?;
+
+    let mut request = recorded_request(&fixture, 4).await;
+    let state = &fixture.runtime.state;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut pending = Box::pin(execute(state, &mut request, deadline));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+
+    let (mut wire, _server) = fixture.connect().await?;
+    wire.write_all(&traffic_protocol_redis::encode_array(&[
+        b"DEL",
+        b"other-lease",
+    ]))
+    .await?;
+    receive(&mut wire, b":1\r\n").await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_millis(25), &mut pending)
+            .await??
+            .index,
+        4
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn exact_bytes_from_an_ineligible_transaction_cannot_hold_a_slot() -> Result<()> {
     let (fixture, mut a, mut b) = publishes_with_gap(30_000, Some("other-cache.internal")).await?;
     a.request_session = Some(traffic_protocol::connection::RequestSession {
