@@ -199,6 +199,7 @@ hyper-util = "0.1"
 jsonwebtoken = { version = "9.3", default-features = false }
 libc = "0.2"
 md-5 = "0.10"
+mimalloc = { version = "0.1.52", default-features = false }
 proc-macro2 = "1"
 rcgen = "0.13"
 redis-protocol = "6"
@@ -247,6 +248,7 @@ chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, features = ["derive", "env"] }
 dotenvy = { workspace = true }
 libc = { workspace = true }
+mimalloc = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
