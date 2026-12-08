@@ -186,7 +186,7 @@ impl SequenceRuntime {
             timers.stall_deadlines.insert((offset, key.1), key);
             if !timers.checking_stalls {
                 timers.checking_stalls = true;
-                tokio::spawn(Self::check_stalled_requests(Arc::downgrade(self)));
+                tokio::spawn(Self::check_stalled_target_events(Arc::downgrade(self)));
             }
         }
         state.notify_source_timers();
@@ -208,10 +208,9 @@ impl SequenceRuntime {
         })
     }
 
-    // One sampler per fast Session with active waits. Ordinary Source progress
-    // doesn't schedule new jobs or wake every timer. A request can depend on a
-    // timer nominally just beyond it, so let a stationary request clock tick.
-    async fn check_stalled_requests(runtime: std::sync::Weak<Self>) {
+    // One sampler per fast Session with active waits. A dependency request or
+    // primary response can depend on a timer nominally beyond the current event.
+    async fn check_stalled_target_events(runtime: std::sync::Weak<Self>) {
         let mut observed = None;
         loop {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -225,7 +224,14 @@ impl SequenceRuntime {
                 return;
             }
             let head = scheduler.expected().filter(|event| {
-                event.kind == EventKind::Request && !scheduler.event_is_gated(*event)
+                matches!(
+                    event.kind,
+                    EventKind::Request
+                        | EventKind::PrimaryResponseHeaders
+                        | EventKind::PrimaryResponsePart
+                        | EventKind::PrimaryResponseTrailers
+                        | EventKind::PrimaryResponseEnd
+                ) && !scheduler.event_is_gated(*event)
             });
             let Some(head) = head else {
                 observed = None;
@@ -341,7 +347,7 @@ mod tests {
             .register_source_timer(false, None, |_| Ok(51_000))
             .unwrap()
             .unwrap();
-        // A slow primary driver or output cannot manufacture a timer wake.
+        // A slow dispatch of a primary request cannot manufacture a timer wake.
         assert!(
             tokio::time::timeout(Duration::from_secs(5), free.reached())
                 .await
@@ -381,6 +387,32 @@ mod tests {
         );
         assert_eq!(next.reached().await.unwrap().sequence, 30);
         assert!(runtime.admit(30).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_primary_response_can_wake_a_timer_before_its_nominal_deadline() {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        let response = driver(20, 1_011_000, EventKind::PrimaryResponseHeaders);
+        runtime
+            .push_stream(
+                vec![driver(10, 1_000_000, EventKind::PrimaryRequest), response],
+                false,
+            )
+            .unwrap();
+        runtime.commit_driver(10).unwrap();
+        let mut timer = runtime
+            .register_source_timer(true, None, |_| Ok(20_000))
+            .unwrap()
+            .unwrap();
+        assert!(timer.deadline_micros() > response.source.offset_micros);
+
+        let event = tokio::time::timeout(Duration::from_millis(100), timer.reached())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event, response.source);
+        assert_eq!(runtime.progress().last_sequence, Some(10));
+        runtime.commit_driver(20).unwrap();
     }
 
     #[tokio::test]
