@@ -1,10 +1,10 @@
-//! Small action publications tied to an immutable round snapshot.
+//! Compact coordinator state for action publication and live status.
 use std::os::unix::fs::MetadataExt;
 
 use super::*;
-use crate::handoff::coordinator::Coordinator;
+use crate::handoff::{RunningWorkers, coordinator::Coordinator};
 
-#[derive(Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
 pub(super) struct SnapshotStamp {
     device: u64,
     inode: u64,
@@ -36,40 +36,130 @@ impl From<&fs::Metadata> for SnapshotStamp {
 }
 
 #[derive(Deserialize, Serialize)]
-struct ActionCheckpoint<C> {
+#[serde(bound(deserialize = "C: Deserialize<'de>, R: Deserialize<'de>"))]
+struct ActionCheckpoint<C, R> {
     snapshot: SnapshotStamp,
     coordinator: C,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    running: Option<R>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RunningRound {
+    location: RoundLocation,
+    workers: RunningWorkers,
+}
+
+pub(crate) struct StatusCheckpoint {
+    snapshot: SnapshotStamp,
+    running: RunningRound,
+    pub coordinator: Coordinator,
+}
+
+impl StatusCheckpoint {
+    pub fn location(&self) -> &RoundLocation {
+        &self.running.location
+    }
+
+    pub fn into_location(self) -> RoundLocation {
+        self.running.location
+    }
+
+    pub fn next_action(&self) -> serde_json::Value {
+        self.running.workers.next_action().unwrap_or_default()
+    }
 }
 
 pub(super) fn path_for(round_path: &Path) -> PathBuf {
     round_path.with_extension("actions")
 }
 
-pub(super) fn load(round_path: &Path, snapshot: &SnapshotStamp, round: &mut Round) -> Result<()> {
+fn read(round_path: &Path) -> Result<Option<ActionCheckpoint<Coordinator, RunningRound>>> {
     let path = path_for(round_path);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
     };
-    let checkpoint: ActionCheckpoint<Coordinator> = parse_round(&bytes, &path)?;
-    if checkpoint.snapshot == *snapshot {
+    parse_round(&bytes, &path).map(Some)
+}
+
+pub(super) fn load(round_path: &Path, stamp: &SnapshotStamp, round: &mut Round) -> Result<()> {
+    if let Some(checkpoint) = read(round_path)?
+        && checkpoint.snapshot == *stamp
+    {
         round.workflow.coordinator = checkpoint.coordinator;
     }
     Ok(())
 }
 
+pub(super) fn publish_round(path: &Path, round: &Round) -> Result<()> {
+    let snapshot = SnapshotStamp::from(&fs::metadata(path)?);
+    let running = (!round
+        .workflow
+        .timer_review
+        .as_ref()
+        .is_some_and(|review| review.publishing()))
+    .then(|| RunningRound {
+        location: round.into(),
+        workers: round.workflow.running_workers(),
+    });
+    persist(
+        &path_for(path),
+        &ActionCheckpoint {
+            snapshot,
+            coordinator: &round.workflow.coordinator,
+            running,
+        },
+    )
+}
+
 impl Repository {
-    pub(crate) fn publish_actions(&self, lock: &RoundLock, round: &Round) -> Result<()> {
+    pub(crate) fn status_checkpoint(&self, id: Option<&str>) -> Result<Option<StatusCheckpoint>> {
+        let Some(path) = self.round_snapshot_path() else {
+            return Ok(None);
+        };
+        let Some(ActionCheckpoint {
+            snapshot,
+            coordinator,
+            running: Some(running),
+        }) = read(&path)?
+        else {
+            return Ok(None);
+        };
+        if !running.location.selected(self, id)
+            || SnapshotStamp::read(&path)?.as_ref() != Some(&snapshot)
+        {
+            return Ok(None);
+        }
+        Ok(Some(StatusCheckpoint {
+            snapshot,
+            running,
+            coordinator,
+        }))
+    }
+
+    pub(crate) fn publish_checkpoint_actions(
+        &self,
+        lock: &RoundLock,
+        status: &StatusCheckpoint,
+    ) -> Result<()> {
         self.check_checkout(lock)?;
-        let path = self.round_path(&round.branch);
-        let snapshot = SnapshotStamp::from(&fs::metadata(&path)?);
+        let path = self
+            .round_snapshot_path()
+            .context("no active round snapshot")?;
         persist(
             &path_for(&path),
             &ActionCheckpoint {
-                snapshot,
-                coordinator: &round.workflow.coordinator,
+                snapshot: status.snapshot,
+                coordinator: &status.coordinator,
+                running: Some(&status.running),
             },
         )
+    }
+
+    pub(crate) fn publish_actions(&self, lock: &RoundLock, round: &Round) -> Result<()> {
+        self.check_checkout(lock)?;
+        publish_round(&self.round_path(&round.branch), round)
     }
 }

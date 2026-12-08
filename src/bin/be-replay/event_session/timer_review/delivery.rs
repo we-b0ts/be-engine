@@ -240,7 +240,7 @@ impl Checkpoint {
         })
     }
 
-    pub(in crate::event_session) fn publishing(&self) -> bool {
+    pub(crate) fn publishing(&self) -> bool {
         self.delivery.as_ref().is_some_and(|d| d.publishing)
     }
 

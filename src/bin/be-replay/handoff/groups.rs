@@ -16,6 +16,7 @@ use super::{ApiBacklog, api_backlog, api_grouping, is_ancestor, validate_checks,
 mod gap;
 mod worker_status;
 pub(super) use gap::Gap;
+pub(crate) use worker_status::RunningWorkers;
 
 const WORKER_STATUS_TTL: TimeDelta = TimeDelta::hours(1);
 pub(super) const INLINE_SEQUENCE_LIMIT: usize = 32;
@@ -41,7 +42,7 @@ struct Group {
     reviews: Vec<Review>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Assignment {
     id: Uuid,
     slot: usize,

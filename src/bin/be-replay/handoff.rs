@@ -39,6 +39,7 @@ pub(super) use api_grouping::CatalogUpdate;
 use confirmation::{Confirmation, FormatConclusion};
 pub(super) use coordinator_status::AssignmentDetail;
 pub(super) use delegation::{DispatchState, Registration, Task};
+pub(crate) use groups::RunningWorkers;
 use groups::{Fix, Gap, Groups, ImplementerUpdate, WorkItem};
 pub(super) use lookahead::WindowFinding;
 use lookahead::{Claim, Window, api_scope_path};

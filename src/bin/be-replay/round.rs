@@ -338,7 +338,7 @@ impl Repository {
         // Publish the binding before switching so an interruption after Git changes HEAD
         // still leaves a resumable round on the new branch.
         self.check_checkout(lock)?;
-        persist(&path, &rounds)?;
+        persist_branch_rounds(&path, &rounds)?;
         let round = rounds.into_active();
         if on_base {
             self.check_checkout(lock)?;
@@ -408,7 +408,7 @@ impl Repository {
         );
         rounds.api_backlog = Some(std::mem::take(&mut round.api_backlog));
         rounds.active = round;
-        persist(&path, &rounds)?;
+        persist_branch_rounds(&path, &rounds)?;
         Ok(rounds.into_active())
     }
 
@@ -668,6 +668,16 @@ fn read_round_bytes(path: &Path) -> Result<Option<(Vec<u8>, action_checkpoint::S
 
 fn parse_round<'a, T: Deserialize<'a>>(bytes: &'a [u8], path: &Path) -> Result<T> {
     serde_json::from_slice(bytes).with_context(|| format!("parse Replay round {}", path.display()))
+}
+
+fn persist_branch_rounds(path: &Path, rounds: &BranchRounds) -> Result<()> {
+    persist(path, rounds)?;
+    if let Err(error) = action_checkpoint::publish_round(path, &rounds.active) {
+        // The checkpoint is derived from the committed snapshot. A later
+        // status call can reconstruct it if this best-effort publication fails.
+        tracing::debug!(%error, "could not refresh Replay action checkpoint");
+    }
+    Ok(())
 }
 
 fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
