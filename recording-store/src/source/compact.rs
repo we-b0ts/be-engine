@@ -13,8 +13,12 @@ use std::{
 };
 use uuid::Uuid;
 
+use super::RecordLocation;
 use super::recording::ReadPurpose;
 use super::segment_window::SegmentWindow;
+
+// The reader is pinned to one file. A replaced slot falls back to reading the row.
+const RESPONSE_LOCATION_SLOTS: usize = 1024;
 
 pub(super) fn is_compact(path: &Path) -> bool {
     is_session(path)
@@ -58,6 +62,14 @@ pub(super) struct Reader {
     payload_dir_opened: Cell<bool>,
     segment: RefCell<Option<Segment>>,
     replay_segments: Option<RefCell<SegmentWindow>>,
+    response_locations: Option<RefCell<Box<[Option<ResponseLocation>]>>>,
+}
+
+#[derive(Debug)]
+struct ResponseLocation {
+    offset: u64,
+    length: u64,
+    body: PayloadRef,
 }
 
 #[derive(Debug)]
@@ -125,6 +137,13 @@ impl Reader {
             payload_dir_opened: Cell::new(false),
             segment: RefCell::new(None),
             replay_segments,
+            response_locations: (session && replay).then(|| {
+                RefCell::new(
+                    std::iter::repeat_with(|| None)
+                        .take(RESPONSE_LOCATION_SLOTS)
+                        .collect(),
+                )
+            }),
         })
     }
 
@@ -169,8 +188,36 @@ impl Reader {
         }
     }
 
-    pub(super) fn read_header(&self, row: &[u8]) -> Result<serde_json::Value> {
-        PendingDependency::materialize_header(row, self.recording_id, &self.terms)
+    pub(super) fn read_header(
+        &self,
+        row: &[u8],
+        location: Option<&RecordLocation>,
+    ) -> Result<serde_json::Value> {
+        let (header, body) =
+            PendingDependency::materialize_header(row, self.recording_id, &self.terms)?;
+        if let (Some(cache), Some(location), Some(body)) =
+            (&self.response_locations, location, body)
+        {
+            cache.borrow_mut()[location.line % RESPONSE_LOCATION_SLOTS] = Some(ResponseLocation {
+                offset: location.offset,
+                length: location.length,
+                body,
+            });
+        }
+        Ok(header)
+    }
+
+    pub(super) fn read_cached_response(&self, location: &RecordLocation) -> Result<Option<Bytes>> {
+        let (Some(cache), Some(window)) = (&self.response_locations, &self.replay_segments) else {
+            return Ok(None);
+        };
+        let cache = cache.borrow();
+        let cached = cache[location.line % RESPONSE_LOCATION_SLOTS]
+            .as_ref()
+            .filter(|entry| entry.offset == location.offset && entry.length == location.length);
+        cached
+            .map(|entry| window.borrow_mut().read(&entry.body))
+            .transpose()
     }
 
     pub(super) fn read_with_response(

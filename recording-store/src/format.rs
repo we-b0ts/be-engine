@@ -240,9 +240,12 @@ impl PendingDependency {
         row: &[u8],
         recording_id: Uuid,
         terms: &ReadTerms,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<PayloadRef>)> {
         let DependencyRow {
-            prefix, extension, ..
+            prefix,
+            extension,
+            response,
+            ..
         } = DependencyRow::parse(row, recording_id)?;
         let RecordProjection {
             capture,
@@ -254,7 +257,7 @@ impl PendingDependency {
         native.insert("capture".into(), Value::Object(capture));
         native.insert("outcome".into(), outcome);
         native.insert("capture_complete".into(), Value::Bool(complete));
-        Ok(Value::Object(native))
+        Ok((Value::Object(native), response.raw_reference()))
     }
 }
 
@@ -281,13 +284,7 @@ fn prepare_cell(
 }
 
 pub(crate) fn response_payload_ref(cell: &[u8]) -> Result<Option<PayloadRef>> {
-    Ok(match PayloadCell::parse(std::str::from_utf8(cell)?)? {
-        PayloadCell::External {
-            kind: row::ExternalKind::Bytes | row::ExternalKind::Text,
-            reference,
-        } => Some(reference),
-        _ => None,
-    })
+    Ok(PayloadCell::parse(std::str::from_utf8(cell)?)?.raw_reference())
 }
 
 #[cfg(test)]

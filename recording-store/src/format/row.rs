@@ -134,6 +134,16 @@ impl ExternalKind {
 }
 
 impl<'a> PayloadCell<'a> {
+    pub(super) fn raw_reference(self) -> Option<PayloadRef> {
+        match self {
+            Self::External {
+                kind: ExternalKind::Bytes | ExternalKind::Text,
+                reference,
+            } => Some(reference),
+            _ => None,
+        }
+    }
+
     pub fn parse(cell: &'a str) -> Result<Self> {
         if cell == "-" {
             return Ok(Self::Absent);

@@ -93,14 +93,19 @@ impl RecordReader {
         stamp: &FileStamp,
         location: &RecordLocation,
     ) -> Result<serde_json::Value> {
-        if compact::is_session(path) {
+        let opened_session = !self.verify
+            && self
+                .session_file
+                .as_ref()
+                .is_some_and(|(prior, verified, _)| prior == path && verified == stamp);
+        if opened_session || compact::is_session(path) {
             let mut cells = std::mem::take(&mut self.session_cells);
             let result = self
                 .read_session_cells(path, stamp, location, &mut cells)
                 .and_then(|recording_id| {
                     self.source_bytes += cells.len() as u64;
                     self.compact_reader(path, stamp, recording_id)?
-                        .read_header(&cells)
+                        .read_header(&cells, Some(location))
                 });
             self.session_cells = cells;
             return result;
@@ -125,7 +130,7 @@ impl RecordReader {
         self.source_bytes += bytes.len() as u64;
         let compact = self.compact_reader(path, stamp, recording_id)?;
         compact.validate()?;
-        let metadata = compact.read_header(&bytes)?;
+        let metadata = compact.read_header(&bytes, None)?;
         if verify {
             compact.validate()?;
             ensure!(
@@ -142,11 +147,24 @@ impl RecordReader {
         stamp: &FileStamp,
         location: &RecordLocation,
     ) -> Result<Option<Bytes>> {
-        if self.verify || !(compact::is_session(path) || crate::partitions::is_directory(path)) {
+        if self.verify {
+            return Ok(None);
+        }
+        if let Some((prior, verified, compact)) = &self.compact
+            && prior == path
+            && verified == stamp
+            && let Some(body) = compact.read_cached_response(location)?
+        {
+            self.source_bytes += body.len() as u64;
+            self.hits += 1;
+            return Ok(Some(body));
+        }
+        let session = compact::is_session(path);
+        if !session && !crate::partitions::is_directory(path) {
             return Ok(None);
         }
         let mut cell = std::mem::take(&mut self.session_cells);
-        let result = self.read_response_cell(path, stamp, location, &mut cell);
+        let result = self.read_response_cell(path, stamp, location, &mut cell, session);
         self.session_cells = cell;
         result
     }
@@ -197,8 +215,9 @@ impl RecordReader {
         stamp: &FileStamp,
         location: &RecordLocation,
         cell: &mut Vec<u8>,
+        session: bool,
     ) -> Result<Option<Bytes>> {
-        let recording_id = if compact::is_session(path) {
+        let (recording_id, response) = if session {
             let recording_id = self.read_session_cells(path, stamp, location, cell)?;
             let end = cell
                 .len()
@@ -207,9 +226,7 @@ impl RecordReader {
                 .iter()
                 .rposition(|&byte| byte == b'\t')
                 .map_or(0, |position| position + 1);
-            cell.copy_within(start..end, 0);
-            cell.truncate(end - start);
-            recording_id
+            (recording_id, &cell[start..end])
         } else {
             let reader = self.partition_reader(path, stamp)?;
             if !reader.read_response_cell(
@@ -219,12 +236,13 @@ impl RecordReader {
             )? {
                 return Ok(None);
             }
-            reader.recording_id
+            (reader.recording_id, cell.as_slice())
         };
         let body = self
             .compact_reader(path, stamp, recording_id)?
-            .read_response_bytes(cell)?;
-        self.source_bytes += cell.len() as u64 + body.as_ref().map_or(0, |body| body.len() as u64);
+            .read_response_bytes(response)?;
+        self.source_bytes +=
+            response.len() as u64 + body.as_ref().map_or(0, |body| body.len() as u64);
         Ok(body)
     }
 
@@ -535,6 +553,27 @@ mod tests {
                 row_stamp(2),
             )
             .await?;
+        let message = vec![0xfb; 5012];
+        let message_location = ledger
+            .append_dependency(
+                &mut files,
+                json!({
+                    "recording_id": recording_id,
+                    "capture": {"sequence":3,"process_epoch":process_epoch},
+                    "outcome": {"kind":"response"},
+                    "capture_complete": true,
+                    "response": traffic_model::capture::capture_body(&message, message.len()),
+                }),
+                &DependencyOwner::Startup {
+                    process_epoch,
+                    initialization_unit: "test".into(),
+                },
+                RecordKind::Message,
+                &RowLayout::default(),
+                Some(row_stamp(3)),
+                row_stamp(4),
+            )
+            .await?;
         let identities = ledger.seal(&mut files).await?;
         crate::writer::tests::write_session_manifest(
             root,
@@ -561,17 +600,23 @@ mod tests {
         };
         assert!(source.reference(bad_digest).load_value().is_err());
 
-        let replay = RecordSource::new(
-            &path,
-            stamp,
-            Arc::new(Mutex::new(RecordReader::for_replay(0))),
-        );
+        let reader = Arc::new(Mutex::new(RecordReader::for_replay(0)));
+        let replay = RecordSource::new(&path, stamp, reader.clone());
         assert_eq!(replay.reference(location.clone()).load_value()?, value);
         let bad_range = RecordLocation {
             length: location.length + 1,
             ..location
         };
         assert!(replay.reference(bad_range).load_value().is_err());
+
+        let reference = replay.reference(message_location);
+        reference.load_metadata()?;
+        let bytes_before = reader.lock().unwrap().source_bytes;
+        let payload = reference.load_response_bytes()?.expect("raw response");
+        assert_eq!(&payload[..], &message);
+        let reader = reader.lock().unwrap();
+        assert_eq!(reader.hits, 1);
+        assert_eq!(reader.source_bytes - bytes_before, message.len() as u64);
         Ok(())
     }
 
