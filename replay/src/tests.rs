@@ -75,6 +75,68 @@ async fn message_watch_only_signals_the_message_frontier_and_abort() {
 }
 
 #[tokio::test]
+async fn streaming_message_watches_follow_the_recorded_connection() -> anyhow::Result<()> {
+    let runtime = SequenceRuntime::streaming_session(Some(std::time::Duration::ZERO), []);
+    let first_connection = uuid::Uuid::from_u128(1);
+    let second_connection = uuid::Uuid::from_u128(2);
+    let mut first = runtime.subscribe_messages_on(Some(first_connection));
+    let mut second = runtime.subscribe_messages_on(Some(second_connection));
+    let mut all = runtime.subscribe_messages();
+    let stream = [
+        event(1, 0, EventKind::SessionSourceStart),
+        event(2, 2, EventKind::Message),
+        event(3, 2, EventKind::ResponseEnd),
+        event(4, 4, EventKind::Message),
+        event(5, 4, EventKind::ResponseEnd),
+        event(6, 6, EventKind::Message),
+        event(7, 6, EventKind::ResponseEnd),
+    ]
+    .into_iter()
+    .map(|source| StreamEvent {
+        source,
+        receipt_start: None,
+    })
+    .collect();
+    runtime.push_stream_with_message_connections(
+        stream,
+        vec![(2, first_connection), (4, second_connection)],
+        true,
+    )?;
+    runtime.commit_driver(1)?;
+    assert!(first.has_changed()?);
+    assert!(!second.has_changed()?);
+    assert!(all.has_changed()?);
+    first.borrow_and_update();
+    all.borrow_and_update();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    let push = runtime.admit(2)?;
+    push.wait_delivery(deadline).await?;
+    push.publish()?;
+    assert!(!first.has_changed()?);
+    assert!(second.has_changed()?);
+    assert!(all.has_changed()?);
+    second.borrow_and_update();
+    all.borrow_and_update();
+
+    let push = runtime.admit(4)?;
+    push.wait_delivery(deadline).await?;
+    push.publish()?;
+    assert!(first.has_changed()?);
+    assert!(second.has_changed()?);
+    assert!(all.has_changed()?);
+    first.borrow_and_update();
+    second.borrow_and_update();
+    all.borrow_and_update();
+
+    runtime.abort();
+    assert!(first.has_changed()?);
+    assert!(second.has_changed()?);
+    assert!(all.has_changed()?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn output_start_allows_a_causally_subsequent_request_before_its_flush_receipt() {
     let runtime = SequenceRuntime::new(
         SequencePlan::compile([

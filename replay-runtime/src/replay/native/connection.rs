@@ -321,6 +321,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                 !anchors.is_empty() && anchors.len() <= 256,
                 "native message anchor budget exceeded"
             );
+            let connection = super::shared_subscription_connection(&anchors);
             let mut messages = None;
             loop {
                 let (changed, mut sequence) = {
@@ -356,7 +357,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                     {
                         let runtime = &session.runtime;
                         if messages.is_none() {
-                            messages = Some(runtime.subscribe_messages());
+                            messages = Some(runtime.subscribe_messages_on(connection));
                             // A wire receipt can advance the sequence without holding
                             // ReplayState. Recheck once the message watch is attached.
                             selected = select();

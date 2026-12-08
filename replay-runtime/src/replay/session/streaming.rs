@@ -4,7 +4,7 @@ use crate::replay::*;
 use std::collections::{HashMap, VecDeque};
 use std::iter::Peekable;
 use traffic_model::trace::{CaptureEvent, OutputKind, RecordedEvent};
-use traffic_protocol::connection::{DriverPrelude, ReplaySessionStep};
+use traffic_protocol::connection::{DriverPrelude, RecordedInput, ReplaySessionStep};
 use traffic_recording_store::{
     session_schedule::{self, SessionDecision},
     session_summary::SessionSummary,
@@ -714,6 +714,7 @@ async fn produce<P: ReplayProtocolSet>(
                 end = Some(Err(failure));
             }
             let mut events = Vec::with_capacity(entries.len());
+            let mut message_connections = Vec::new();
             let mut responses = Vec::new();
             let released = {
                 let Some(state) = state.upgrade() else {
@@ -738,6 +739,16 @@ async fn produce<P: ReplayProtocolSet>(
                             match register(&mut state.native, &inputs.root, &mut targets, admission)
                             {
                                 Ok(Some(index)) => {
+                                    if let Some(event) = event
+                                        && event.source.kind == EventKind::Message
+                                        && let RecordedInput::Emission { after, .. } =
+                                            &state.native.core.exchanges[index].native.input
+                                        && let Some(connection) =
+                                            native::source_subscription_connection(after)
+                                    {
+                                        message_connections
+                                            .push((event.source.sequence, connection));
+                                    }
                                     if let Some(response) =
                                         state.native.stored_response_preparation(index)
                                     {
@@ -767,7 +778,9 @@ async fn produce<P: ReplayProtocolSet>(
             prefetch.submit(responses);
             let last = prepared.is_empty();
             let finished = last && !rejected && matches!(&end, Some(Ok(())));
-            if let Err(error) = runtime.push_stream(events, finished) {
+            if let Err(error) =
+                runtime.push_stream_with_message_connections(events, message_connections, finished)
+            {
                 fail_after_prefix(&runtime, &state, source.at, error).await;
                 return;
             }
