@@ -180,13 +180,22 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             Ok(())
         };
         let ranked = state.session_events.is_some() && self.admission == RequestAdmission::Required;
+        let ranked_identity = std::cell::RefCell::new(None);
         let selected = if ranked {
             native.core.select_ranked_request(
                 context,
                 clocks,
                 |exchange, comparison| {
                     check_request_owner(self.session_owner.as_ref(), exchange)?;
-                    request_mapping_cost(native, exchange.index, comparison)
+                    let (decision, cost) =
+                        rank_request_identity(native, exchange.index, comparison)?;
+                    // The current Source request normally ranks first. Retain its
+                    // decision while checking later alternatives.
+                    let mut identity = ranked_identity.borrow_mut();
+                    if identity.is_none() {
+                        *identity = Some((exchange.index, decision));
+                    }
+                    Ok(cost)
                 },
                 observe,
             )
@@ -318,12 +327,15 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         } else {
             Some(recorded_sequence.context("deferred HTTP headers require a Source sequence")?)
         };
-        let request_identity = identity(
-            native.contracts.as_ref(),
-            native,
-            index,
-            &selected.comparison,
-        )?;
+        let request_identity = match ranked_identity.into_inner() {
+            Some((candidate, decision)) if candidate == index && early.is_none() => decision,
+            _ => identity(
+                native.contracts.as_ref(),
+                native,
+                index,
+                &selected.comparison,
+            )?,
+        };
         let delay = native.core.exchanges[index].native.response_delay;
         let run_owned = native.core.exchanges[index].source.source.is_run_owned();
         let storage = native.prepare_storage_delivery(index, self.message.as_ref());

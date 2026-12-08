@@ -138,6 +138,22 @@ pub fn request_mapping_cost(
     identity(inventory.contracts.as_ref(), inventory, index, comparison).map(|_| 0)
 }
 
+/// Prepare the same decision that determines a candidate's mapping cost.
+pub fn rank_request_identity(
+    inventory: &Inventory,
+    index: usize,
+    comparison: &Comparison,
+) -> Result<(IdentityDecision, usize)> {
+    let contracts = inventory.contracts.as_ref();
+    if inventory.event_session && inventory.core.exchanges[index].source.source.is_run_owned() {
+        return contracts.rank_inferred_request_identities(
+            &inventory.scope(index),
+            &comparison.identity_pairs(),
+        );
+    }
+    identity(contracts, inventory, index, comparison).map(|decision| (decision, 0))
+}
+
 pub struct ResponsePlan {
     pub output: Box<dyn traffic_protocol::output::OutputStream>,
     pub comparison: Comparison,
