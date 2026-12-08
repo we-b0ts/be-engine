@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::time::{self, ClockPair};
+use crate::path::pointer_child;
 use crate::rule::{FieldContract, TimeAnchor};
 mod composition;
 pub mod diagnosis;
@@ -556,22 +557,6 @@ pub fn pointer_observed(root: &Value, pattern: &str) -> bool {
         }
     }
     visit(root, pattern.split('/').skip(1))
-}
-
-fn pointer_child<'a>(root: &'a Value, segment: &str) -> Option<&'a Value> {
-    match root {
-        Value::Object(fields) if segment.contains('~') => {
-            fields.get(&segment.replace("~1", "/").replace("~0", "~"))
-        }
-        Value::Object(fields) => fields.get(segment),
-        Value::Array(values) if !segment.starts_with('+') => {
-            if segment.len() > 1 && segment.starts_with('0') {
-                return None;
-            }
-            values.get(segment.parse::<usize>().ok()?)
-        }
-        _ => None,
-    }
 }
 
 fn pointer_matches(pattern: &str, pointer: &str, root: &Value) -> bool {

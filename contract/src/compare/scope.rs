@@ -64,11 +64,9 @@ pub(super) fn resolve(
                 .ok_or_else(|| difference(target_pointer, "clock scope has no identity sibling"))?;
             let source_root = comparator.source_root;
             let target_root = comparator.target_root;
-            let source = source_root
-                .pointer(&source_key)
+            let source = crate::path::json_pointer(source_root, &source_key)
                 .ok_or_else(|| difference(source_pointer, "entity scope Source value is absent"))?;
-            let target = target_root
-                .pointer(&target_key)
+            let target = crate::path::json_pointer(target_root, &target_key)
                 .ok_or_else(|| difference(target_pointer, "entity scope Target value is absent"))?;
             let source_node = Node {
                 projected: source,

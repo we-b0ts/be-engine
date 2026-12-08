@@ -13,13 +13,9 @@ impl Comparator<'_> {
         decisions: &mut Decisions,
     ) -> Result<(), Difference> {
         for pointer in positions {
-            let source = self
-                .source_root
-                .pointer(pointer)
+            let source = crate::path::json_pointer(self.source_root, pointer)
                 .ok_or_else(|| difference(pointer, "selected delivery Source field is absent"))?;
-            let target = self
-                .target_root
-                .pointer(pointer)
+            let target = crate::path::json_pointer(self.target_root, pointer)
                 .ok_or_else(|| difference(pointer, "selected delivery Target field is absent"))?;
             self.node(
                 Node {

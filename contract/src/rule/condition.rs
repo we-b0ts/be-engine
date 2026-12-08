@@ -1,5 +1,6 @@
 //! Source sibling predicates shared by value fields and native identity captures.
 use super::{FieldCondition, SourceScalar};
+use crate::path::json_pointer;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
@@ -71,9 +72,11 @@ impl FieldCondition {
         let pointer = self
             .peer_pointer(field)
             .context("field condition requires a parent scope")?;
-        let value = root
-            .pointer(&pointer)
-            .context("Source condition sibling is absent")?;
+        let value = json_pointer(root, &pointer).context("Source condition sibling is absent")?;
+        self.active_value(value)
+    }
+
+    fn active_value(&self, value: &Value) -> Result<bool> {
         if let Some(expected) = &self.equals {
             return equal(expected, value);
         }
@@ -112,11 +115,10 @@ impl FieldCondition {
         let right = self
             .peer_pointer(target_field)
             .context("Target condition has no sibling scope")?;
-        ensure!(
-            source.pointer(&left).is_some() && source.pointer(&left) == target.pointer(&right),
-            "field condition discriminator changed or is absent"
-        );
-        self.active(source, source_field)
+        let value = json_pointer(source, &left)
+            .filter(|value| Some(*value) == json_pointer(target, &right))
+            .context("field condition discriminator changed or is absent")?;
+        self.active_value(value)
     }
 
     pub fn disjoint(&self, other: &Self) -> bool {
