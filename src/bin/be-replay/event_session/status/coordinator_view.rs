@@ -11,13 +11,14 @@ use std::{
 };
 use traffic_e2e::{
     E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus, build_info,
-    engine_binary::PinnedReplayCompanion, policy_evidence, status_e2e_event_session,
+    engine_binary::PinnedReplayCompanion, execution_identity, policy_evidence,
+    status_e2e_event_session,
 };
 use uuid::Uuid;
 
 use super::{
-    attempt_fields, configuration_action, entry_status, execution_failure, historical_status,
-    switch_action,
+    TargetRetryStatus, attempt_fields, configuration_action, entry_status, execution_failure,
+    historical_status, switch_action,
 };
 use crate::event_session::admission::CurrentAttempt;
 use crate::event_session::workflow::{
@@ -171,6 +172,15 @@ fn coordinator_snapshot_in_watch(
     detail: AssignmentDetail,
     cache: &mut RoundInspectionCache,
 ) -> Result<Value> {
+    execution_identity::with_repository_cache(|| coordinator_snapshot_once(repo, id, detail, cache))
+}
+
+fn coordinator_snapshot_once(
+    repo: &Repository,
+    id: Option<&str>,
+    detail: AssignmentDetail,
+    cache: &mut RoundInspectionCache,
+) -> Result<Value> {
     // Entry and preview reads must not initialize round storage.
     if !repo.has_round_snapshot()? {
         return Ok(entry_cursor(entry_status(repo, id, false)?));
@@ -215,6 +225,17 @@ fn coordinator_snapshot_in_watch(
         let action = attempts.action(repo, &round)?;
         (action.state, action.output)
     };
+    let target_retry = if detail == AssignmentDetail::Summary {
+        match TargetRetryStatus::capture(repo, &round, status, &raw) {
+            Ok(retry) => retry,
+            Err(error) => {
+                tracing::debug!(%error, "could not cache the Target retry decision");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut view = attempt_fields(status, &recording.root);
     let (action, cursor) = publish_round_action(
         repo,
@@ -223,6 +244,7 @@ fn coordinator_snapshot_in_watch(
         &raw,
         &view["session"]["attempt_id"],
         detail == AssignmentDetail::Summary && running_without_findings(status),
+        target_retry.as_ref(),
     )?;
     view["branch"] = json!(round.branch);
     view["recording_id"] = json!(recording.id);
@@ -271,11 +293,16 @@ fn projected_snapshot(
         status_e2e_event_session(&repo.root, &recording.root, Some(&location.run_key), None)?;
     let action = if running_without_findings(&status) {
         checkpoint.next_action()
-    } else if status.state != E2eEventSessionState::Running
-        && !execution_failure(&status).is_some_and(E2eEventSessionResult::failed_before_playback)
-        && let Some(action) = configuration_action(&repo.root)?
+    } else if status.state == E2eEventSessionState::Running
+        || execution_failure(&status).is_some_and(E2eEventSessionResult::failed_before_playback)
     {
+        return Ok(None);
+    } else if let Some(action) = configuration_action(&repo.root)? {
         // This action overrides workflow decisions, including round sync.
+        action
+    } else if let Some(retry) = &checkpoint.target_retry
+        && let Ok(Some(action)) = retry.action(repo, &recording.id, &status)
+    {
         action
     } else {
         return Ok(None);
@@ -309,7 +336,7 @@ pub(in crate::event_session) fn publish_action(
     raw: &Value,
     attempt_id: &Value,
 ) -> Result<(Value, String)> {
-    publish_round_action(repo, lock, round, raw, attempt_id, false)
+    publish_round_action(repo, lock, round, raw, attempt_id, false, None)
 }
 
 fn publish_round_action(
@@ -319,6 +346,7 @@ fn publish_round_action(
     raw: &Value,
     attempt_id: &Value,
     refresh_checkpoint: bool,
+    target_retry: Option<&TargetRetryStatus>,
 ) -> Result<(Value, String)> {
     let action = round.workflow.coordinator_action(raw);
     let scope = format!("{}/{}", round.recording_id, round.run_key);
@@ -329,8 +357,12 @@ fn publish_round_action(
         action,
         attempt_id,
     )?;
-    if changed || refresh_checkpoint {
-        repo.publish_actions(lock, round)?;
+    if changed {
+        repo.publish_actions(lock, round, target_retry)?;
+    } else if (refresh_checkpoint || target_retry.is_some())
+        && let Err(error) = repo.publish_actions(lock, round, target_retry)
+    {
+        tracing::debug!(%error, "could not refresh Replay action checkpoint");
     }
     Ok((action, cursor))
 }

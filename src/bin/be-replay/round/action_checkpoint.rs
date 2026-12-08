@@ -2,10 +2,11 @@
 use std::os::unix::fs::MetadataExt;
 
 use super::*;
+use crate::event_session::TargetRetryStatus;
 use crate::handoff::{RunningWorkers, coordinator::Coordinator};
 
 #[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
-pub(super) struct SnapshotStamp {
+pub(crate) struct SnapshotStamp {
     device: u64,
     inode: u64,
     modified: (i64, i64),
@@ -14,7 +15,7 @@ pub(super) struct SnapshotStamp {
 }
 
 impl SnapshotStamp {
-    pub(super) fn read(path: &Path) -> Result<Option<Self>> {
+    pub(crate) fn read(path: &Path) -> Result<Option<Self>> {
         match fs::metadata(path) {
             Ok(metadata) => Ok(Some(Self::from(&metadata))),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -36,12 +37,14 @@ impl From<&fs::Metadata> for SnapshotStamp {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(bound(deserialize = "C: Deserialize<'de>, R: Deserialize<'de>"))]
-struct ActionCheckpoint<C, R> {
+#[serde(bound(deserialize = "C: Deserialize<'de>, R: Deserialize<'de>, T: Deserialize<'de>"))]
+struct ActionCheckpoint<C, R, T> {
     snapshot: SnapshotStamp,
     coordinator: C,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running: Option<R>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_retry: Option<T>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -54,6 +57,7 @@ pub(crate) struct StatusCheckpoint {
     snapshot: SnapshotStamp,
     running: RunningRound,
     pub coordinator: Coordinator,
+    pub target_retry: Option<TargetRetryStatus>,
 }
 
 impl StatusCheckpoint {
@@ -74,7 +78,9 @@ pub(super) fn path_for(round_path: &Path) -> PathBuf {
     round_path.with_extension("actions")
 }
 
-fn read(round_path: &Path) -> Result<Option<ActionCheckpoint<Coordinator, RunningRound>>> {
+type StoredCheckpoint = ActionCheckpoint<Coordinator, RunningRound, TargetRetryStatus>;
+
+fn read(round_path: &Path) -> Result<Option<StoredCheckpoint>> {
     let path = path_for(round_path);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -93,7 +99,11 @@ pub(super) fn load(round_path: &Path, stamp: &SnapshotStamp, round: &mut Round) 
     Ok(())
 }
 
-pub(super) fn publish_round(path: &Path, round: &Round) -> Result<()> {
+pub(super) fn publish_round(
+    path: &Path,
+    round: &Round,
+    target_retry: Option<&TargetRetryStatus>,
+) -> Result<()> {
     let snapshot = SnapshotStamp::from(&fs::metadata(path)?);
     let running = (!round
         .workflow
@@ -110,6 +120,7 @@ pub(super) fn publish_round(path: &Path, round: &Round) -> Result<()> {
             snapshot,
             coordinator: &round.workflow.coordinator,
             running,
+            target_retry,
         },
     )
 }
@@ -123,6 +134,7 @@ impl Repository {
             snapshot,
             coordinator,
             running: Some(running),
+            target_retry,
         }) = read(&path)?
         else {
             return Ok(None);
@@ -136,6 +148,7 @@ impl Repository {
             snapshot,
             running,
             coordinator,
+            target_retry,
         }))
     }
 
@@ -154,12 +167,18 @@ impl Repository {
                 snapshot: status.snapshot,
                 coordinator: &status.coordinator,
                 running: Some(&status.running),
+                target_retry: status.target_retry.as_ref(),
             },
         )
     }
 
-    pub(crate) fn publish_actions(&self, lock: &RoundLock, round: &Round) -> Result<()> {
+    pub(crate) fn publish_actions(
+        &self,
+        lock: &RoundLock,
+        round: &Round,
+        target_retry: Option<&TargetRetryStatus>,
+    ) -> Result<()> {
         self.check_checkout(lock)?;
-        publish_round(&self.round_path(&round.branch), round)
+        publish_round(&self.round_path(&round.branch), round, target_retry)
     }
 }

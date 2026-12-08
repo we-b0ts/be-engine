@@ -29,6 +29,7 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::handoff::{ApiBacklog, Workflow};
+pub(crate) use action_checkpoint::SnapshotStamp;
 pub(super) use inspection::{RoundInspectionCache, RoundLocation};
 
 #[derive(Debug)]
@@ -672,7 +673,7 @@ fn parse_round<'a, T: Deserialize<'a>>(bytes: &'a [u8], path: &Path) -> Result<T
 
 fn persist_branch_rounds(path: &Path, rounds: &BranchRounds) -> Result<()> {
     persist(path, rounds)?;
-    if let Err(error) = action_checkpoint::publish_round(path, &rounds.active) {
+    if let Err(error) = action_checkpoint::publish_round(path, &rounds.active, None) {
         // The checkpoint is derived from the committed snapshot. A later
         // status call can reconstruct it if this best-effort publication fails.
         tracing::debug!(%error, "could not refresh Replay action checkpoint");

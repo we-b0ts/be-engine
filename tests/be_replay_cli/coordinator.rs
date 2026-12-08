@@ -52,6 +52,68 @@ async fn detached_start_returns_one_receipt_and_publishes_failure_to_status() {
 }
 
 #[tokio::test]
+async fn status_reuses_an_observed_target_code_retry_until_its_inputs_change() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    seal_events(&recording_dir(root)).await;
+    let mut failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    failed["target_inputs"] =
+        json!(traffic_e2e::execution_identity::repository_fingerprint(root).unwrap());
+    publish_mismatch(failed, 5);
+
+    let code = root.join("target.rs");
+    fs::write(&code, "fn repaired() {}\n").unwrap();
+    git(root, &["add", "target.rs"]);
+    git(root, &["commit", "-qm", "repair Target"]);
+    let first = bare(root);
+    assert_eq!(first["state"], "failed");
+    assert_eq!(first["action"]["kind"], "advance_required");
+    assert_eq!(first["action"]["details"]["reason"], "target_code_changed");
+    assert_eq!(bare(root), first);
+
+    fs::write(&code, "fn uncommitted() {}\n").unwrap();
+    let dirty = bare(root);
+    assert_ne!(dirty["action"]["details"]["reason"], "target_code_changed");
+    git(root, &["restore", "--", "target.rs"]);
+    let restored = bare(root);
+    assert_eq!(restored["action"], first["action"]);
+
+    let round = active_round_file(root);
+    let actions = round.with_extension("actions");
+    let mut checkpoint: Value = serde_json::from_slice(&fs::read(&actions).unwrap()).unwrap();
+    assert_eq!(
+        checkpoint["target_retry"]["attempt_id"],
+        restored["session"]["attempt_id"]
+    );
+    // A valid stamp paired with a deliberately undecodable workflow proves
+    // that the compact query never opens or decodes the round snapshot.
+    fs::write(&round, br#"{"workflow":false}"#).unwrap();
+    let metadata = fs::metadata(&round).unwrap();
+    checkpoint["snapshot"] = json!({
+        "device":metadata.dev(), "inode":metadata.ino(), "length":metadata.len(),
+        "modified":[metadata.mtime(),metadata.mtime_nsec()],
+        "changed":[metadata.ctime(),metadata.ctime_nsec()]
+    });
+    fs::write(&actions, serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+    assert_eq!(bare(root), restored);
+    assert!(
+        !command(root, &["status", "--with-assignments"])
+            .status
+            .success()
+    );
+
+    let timer_plan = root.join(format!(".traffic-e2e/local/timer-plan-{RECORDING_ID}.json"));
+    fs::write(timer_plan, b"{}").unwrap();
+    assert!(!command(root, &["status"]).status.success());
+}
+
+#[tokio::test]
 async fn timer_review_dispatch_receipts_and_early_delivery_are_independent() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

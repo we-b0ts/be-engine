@@ -16,6 +16,8 @@ mod target;
 pub(crate) mod timer_review;
 mod workflow;
 
+pub(crate) use status::TargetRetryStatus;
+
 #[derive(Debug, Subcommand)]
 pub(super) enum SourceCommand {
     /// Start Replay in the background and return a JSON receipt pointing to status.

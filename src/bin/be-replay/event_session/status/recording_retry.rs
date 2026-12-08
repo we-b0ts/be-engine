@@ -1,10 +1,113 @@
 //! Reverify the current failure after a change to the engine, Target, or plan.
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use traffic_e2e::{E2eEventSessionResult, execution_identity};
+use traffic_e2e::{
+    E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus, build_info,
+    execution_identity,
+};
 
-use super::{Repository, Round, timer_plan_changed};
+use super::{Repository, Round, mismatch_sequence, timer_plan_changed};
+use crate::round::SnapshotStamp;
+
+const TARGET_CODE_CHANGED: &str = "target_code_changed";
+const TARGET_CODE_SUMMARY: &str = "Verify the current failure with the updated Target code.";
+
+/// A resolved retry decision for an observed failure in this round.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct TargetRetryStatus {
+    attempt_id: String,
+    result: SnapshotStamp,
+    sequence: u64,
+    target_commit: String,
+    engine_revision: String,
+    target_inputs: String,
+    timer_plan: Option<String>,
+}
+
+impl TargetRetryStatus {
+    pub(super) fn capture(
+        repo: &Repository,
+        round: &Round,
+        status: &E2eEventSessionStatus,
+        action: &Value,
+    ) -> Result<Option<Self>> {
+        if action["kind"] != "advance_required"
+            || action["details"]["reason"] != TARGET_CODE_CHANGED
+        {
+            return Ok(None);
+        }
+        let Some((failed, sequence)) = target_failure(status) else {
+            return Ok(None);
+        };
+        // Keep admission authoritative on the first status after each new
+        // attempt or workflow change. Only reuse an already synced decision.
+        if super::super::workflow::needs_round_sync(round, status, &repo.head) {
+            return Ok(None);
+        }
+        let Some(result) = result_stamp(failed)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            attempt_id: failed.attempt_id.clone(),
+            result,
+            sequence,
+            target_commit: repo.head.clone(),
+            engine_revision: build_info::ENGINE_FINGERPRINT.to_owned(),
+            target_inputs: execution_identity::repository_fingerprint(&repo.root)?,
+            timer_plan: execution_identity::session_timer_plan_fingerprint(
+                &repo.root,
+                &round.recording_id,
+            )?,
+        }))
+    }
+
+    pub(super) fn action(
+        &self,
+        repo: &Repository,
+        recording_id: &str,
+        status: &E2eEventSessionStatus,
+    ) -> Result<Option<Value>> {
+        if self.engine_revision != build_info::ENGINE_FINGERPRINT || self.target_commit != repo.head
+        {
+            return Ok(None);
+        }
+        let Some((failed, sequence)) = target_failure(status) else {
+            return Ok(None);
+        };
+        // The round stamp protects workflow gates. Re-read the mutable
+        // checkout and timer inputs that can change retry precedence.
+        if failed.attempt_id != self.attempt_id
+            || sequence != self.sequence
+            || result_stamp(failed)? != Some(self.result)
+            || execution_identity::session_timer_plan_fingerprint(&repo.root, recording_id)?
+                != self.timer_plan
+            || !execution_identity::matches_revision(&repo.root, &repo.head)?
+            || execution_identity::repository_fingerprint(&repo.root)? != self.target_inputs
+        {
+            return Ok(None);
+        }
+        Ok(Some(retry_action(
+            repo,
+            sequence,
+            TARGET_CODE_CHANGED,
+            TARGET_CODE_SUMMARY,
+        )))
+    }
+}
+
+fn target_failure(status: &E2eEventSessionStatus) -> Option<(&E2eEventSessionResult, u64)> {
+    let failed = status.attempt.as_ref()?;
+    if status.state != E2eEventSessionState::Failed || failed.target_inputs.is_none() {
+        return None;
+    }
+    Some((failed, mismatch_sequence(failed)?))
+}
+
+fn result_stamp(failed: &E2eEventSessionResult) -> Result<Option<SnapshotStamp>> {
+    SnapshotStamp::read(&failed.progress.with_file_name("event-result.json"))
+}
 
 pub(super) fn action(
     repo: &Repository,
@@ -25,10 +128,7 @@ pub(super) fn action(
                 None => true,
             };
     let (reason, summary) = if code_changed {
-        (
-            "target_code_changed",
-            "Verify the current failure with the updated Target code.",
-        )
+        (TARGET_CODE_CHANGED, TARGET_CODE_SUMMARY)
     } else if timer_plan_changed(repo, round, failed)? {
         (
             "timer_plan_changed",
@@ -57,8 +157,12 @@ pub(super) fn action(
     if !execution_identity::matches_revision(&repo.root, &repo.head)? {
         return Ok(None);
     }
-    Ok(Some(json!({
+    Ok(Some(retry_action(repo, seq, reason, summary)))
+}
+
+fn retry_action(repo: &Repository, seq: u64, reason: &str, summary: &str) -> Value {
+    json!({
         "kind":"advance_required", "command":["run"], "summary":summary,
         "details":{"reason":reason,"seq":seq,"target_commit":repo.head}
-    })))
+    })
 }

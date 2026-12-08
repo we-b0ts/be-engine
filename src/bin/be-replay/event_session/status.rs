@@ -29,6 +29,8 @@ pub(super) use coordinator_view::{
 };
 pub(super) use diagnostic_retry::ADVANCE_REASON as DIAGNOSTIC_RETRY_REASON;
 use engine_failure::is_engine_failure;
+pub(crate) use recording_retry::TargetRetryStatus;
+
 pub(super) struct AttemptAction {
     pub state: Value,
     pub output: Value,

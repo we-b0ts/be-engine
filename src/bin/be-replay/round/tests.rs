@@ -212,7 +212,7 @@ fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> 
     )?;
     let updated_cursor = updated.workflow.coordinator.cursor(scope);
     assert_ne!(original_cursor, updated_cursor);
-    repo.publish_actions(&lock, &updated)?;
+    repo.publish_actions(&lock, &updated, None)?;
 
     let (read, _) = repo.inspect_round(None, &mut cache)?;
     let read = read.unwrap();
@@ -254,7 +254,7 @@ fn running_status_checkpoint_publishes_worker_actions_without_reading_workflow()
     // This fixture makes a full workflow read fail. The stamped running
     // projection carries everything the reader needs for the worker action.
     persist(&path, &serde_json::json!({"workflow":null}))?;
-    repo.publish_actions(&lock, &round)?;
+    repo.publish_actions(&lock, &round, None)?;
     assert!(repo.status_checkpoint(Some("20261125131021"))?.is_none());
     let mut checkpoint = repo.status_checkpoint(None)?.unwrap();
     assert_eq!(checkpoint.location().recording_id, round.recording_id);
