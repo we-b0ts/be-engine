@@ -3,13 +3,11 @@ use crate::{
     Admission, DeliveryTicket, EventKind, SequencePlan, SequenceScheduler, SourceEvent, StreamEvent,
 };
 use anyhow::{Context, Result, ensure};
-use smallvec::SmallVec;
 use std::sync::{Arc, Mutex};
 use tokio::{
     sync::{Notify, watch},
     time::{Duration, Instant},
 };
-use uuid::Uuid;
 
 mod early_reply;
 mod frontier;
@@ -21,8 +19,6 @@ mod source_timer;
 pub(crate) use source_timer::SourceTimers;
 pub use source_timer::{SourceTimerWait, SourceWakeWindow};
 mod message_batch;
-mod message_wakeups;
-use message_wakeups::MessageWakeups;
 mod window;
 mod wire_receipts;
 pub use message_batch::{MessageBatch, PublishedMessageBatch};
@@ -63,7 +59,6 @@ struct State {
     target_exited: bool,
     frontier_waiters: FrontierWaiters,
     message_batch_reserved: bool,
-    message_wakeups: MessageWakeups,
     requested_buffer_until: Option<(usize, u64)>,
     refill_threshold: Option<usize>,
 }
@@ -71,7 +66,6 @@ struct State {
 struct Notifications {
     requests: bool,
     messages: bool,
-    scoped_messages: SmallVec<[watch::Sender<()>; 1]>,
     refill: bool,
     frontier: Vec<Arc<tokio::sync::Notify>>,
 }
@@ -81,21 +75,14 @@ impl State {
         self.notify_source_timers();
         let failed = self.scheduler.failed();
         let expected = self.scheduler.expected();
-        let stopped = failed || self.session_stopped;
-        let message = expected
-            .filter(|event| progressed_or_gate_released && event.kind == EventKind::Message);
-        let messages = stopped || message.is_some();
         Notifications {
             requests: failed
                 || self.session_stopped
                 || expected.is_none_or(|event| event.kind == EventKind::Request),
-            messages,
-            scoped_messages: if messages {
-                self.message_wakeups
-                    .senders(message.filter(|_| !stopped).map(|event| event.sequence))
-            } else {
-                SmallVec::new()
-            },
+            messages: failed
+                || self.session_stopped
+                || progressed_or_gate_released
+                    && expected.is_some_and(|event| event.kind == EventKind::Message),
             refill: self.take_stream_refill(),
             frontier: if failed
                 || self.session_stopped
@@ -213,7 +200,6 @@ impl SequenceRuntime {
                 target_exited: false,
                 frontier_waiters: FrontierWaiters::default(),
                 message_batch_reserved: false,
-                message_wakeups: MessageWakeups::default(),
                 requested_buffer_until: None,
                 refill_threshold: None,
             }),
@@ -240,25 +226,11 @@ impl SequenceRuntime {
     }
 
     pub fn push_stream(&self, batch: Vec<StreamEvent>, finished: bool) -> Result<()> {
-        self.push_stream_with_message_connections(batch, Vec::new(), finished)
-    }
-
-    /// Publish message routes together with the corresponding Source window.
-    /// Connections follow the order of their message events in the batch.
-    pub fn push_stream_with_message_connections(
-        &self,
-        batch: Vec<StreamEvent>,
-        message_connections: Vec<(u64, Uuid)>,
-        finished: bool,
-    ) -> Result<()> {
         ensure!(self.streaming, "Session sequence has no streaming schedule");
         let mut state = self.state.lock().expect("sequence runtime poisoned");
         let previous = state.scheduler.previous();
         let was_empty = state.scheduler.expected().is_none();
         let result = state.scheduler.push_stream(batch, finished);
-        if result.is_ok() {
-            state.message_wakeups.extend(message_connections);
-        }
         if previous != state.scheduler.previous()
             || state.progressed_at.is_none() && state.scheduler.expected().is_some()
         {
@@ -493,20 +465,6 @@ impl SequenceRuntime {
         self.messages_changed.subscribe()
     }
 
-    /// Subscribe to messages on one recorded connection, if the writer has one.
-    pub fn subscribe_messages_on(&self, connection: Option<Uuid>) -> watch::Receiver<()> {
-        connection.filter(|_| self.streaming).map_or_else(
-            || self.subscribe_messages(),
-            |connection| {
-                self.state
-                    .lock()
-                    .expect("sequence runtime poisoned")
-                    .message_wakeups
-                    .subscribe(connection)
-            },
-        )
-    }
-
     /// Register only if the frontier has yet to reach the requested sequence.
     /// A `None` result means it has reached or passed the sequence, or failed.
     pub fn wait_for_frontier(&self, sequence: u64) -> Option<FrontierWait<'_>> {
@@ -560,9 +518,6 @@ impl SequenceRuntime {
         }
         if notifications.messages {
             let _ = self.messages_changed.send(());
-        }
-        for sender in notifications.scoped_messages {
-            let _ = sender.send(());
         }
         if notifications.refill {
             self.stream_refill.notify_one();
