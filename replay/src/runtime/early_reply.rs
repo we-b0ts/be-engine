@@ -137,11 +137,16 @@ impl State {
 }
 
 impl SequenceClaim {
-    pub(crate) fn reserve_contiguous_tail(&self, parts: usize) -> Result<bool> {
+    pub(crate) fn uses_unpaced_session(&self) -> bool {
         let runtime = &self.0.runtime;
-        if !runtime.streaming || runtime.fast_gap_cap != Some(Duration::ZERO) {
+        runtime.streaming && runtime.fast_gap_cap == Some(Duration::ZERO)
+    }
+
+    pub(crate) fn reserve_contiguous_tail(&self, parts: usize) -> Result<bool> {
+        if !self.uses_unpaced_session() {
             return Ok(false);
         }
+        let runtime = &self.0.runtime;
         let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
         if !matches!(*delivery, Delivery::Waiting) {
             return Ok(false);

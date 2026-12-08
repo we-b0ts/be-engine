@@ -91,8 +91,8 @@ impl ServerSession for Server {
             let mut predecessor: Option<ProtocolRef> = None;
             let mut implicit_start_pending = false;
             let mut statements = Statements::default();
-            // The delivery host flushes at the reserved Source boundaries.
-            let mut io = BufStream::new(io);
+            // Keep the command read buffer at its default capacity.
+            let mut io = BufStream::with_capacity(8 * 1024, 16 * 1024, io);
             while !io.fill_buf().await?.is_empty() {
                 let _input = host.begin_input().await?;
                 let packet = read(&mut io, self.0.max_frame_bytes)

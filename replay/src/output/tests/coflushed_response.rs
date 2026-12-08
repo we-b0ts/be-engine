@@ -141,18 +141,15 @@ fn mysql_session() -> Result<Arc<SequenceRuntime>> {
 }
 
 #[tokio::test]
-async fn contiguous_mysql_rows_share_the_eof_write_in_fast_session() -> Result<()> {
+async fn contiguous_mysql_headers_and_rows_share_the_eof_flush() -> Result<()> {
     let runtime = mysql_session()?;
     let claim = runtime.admit(1)?;
     claim.wait_ordered_delivery().await?;
     let mut writer = tokio::io::BufWriter::new(Writer::default());
     deliver(&mut writer, &mut mysql_rows(), Some(&claim)).await?;
     let transport = writer.get_ref();
-    assert_eq!(transport.writes, 2);
-    assert_eq!(
-        transport.flushes,
-        [b"header".to_vec(), b"headerrow1row2eof".to_vec()]
-    );
+    assert_eq!(transport.writes, 1);
+    assert_eq!(transport.flushes, [b"headerrow1row2eof".to_vec()]);
     assert_eq!(runtime.expected().unwrap().kind, ResponseEndStarted);
     assert_eq!(claim.reserved_kind(), Some(ResponseEnd));
     claim.publish()?;
@@ -166,7 +163,7 @@ async fn failed_mysql_tail_flush_keeps_its_rows_and_eof_pending() -> Result<()> 
     let claim = runtime.admit(1)?;
     claim.wait_ordered_delivery().await?;
     let mut writer = tokio::io::BufWriter::new(Writer {
-        fail_flush: Some(2),
+        fail_flush: Some(1),
         ..Writer::default()
     });
     assert!(
@@ -180,7 +177,7 @@ async fn failed_mysql_tail_flush_keeps_its_rows_and_eof_pending() -> Result<()> 
 }
 
 #[tokio::test]
-async fn mysql_rows_flush_before_a_later_timer_gate() -> Result<()> {
+async fn mysql_waits_at_a_timer_gate_with_the_prefix_buffered() -> Result<()> {
     let runtime = mysql_session()?;
     let gate = runtime.hold_learned_timer(6).unwrap();
     let claim = runtime.admit(1)?;
@@ -195,15 +192,7 @@ async fn mysql_rows_flush_before_a_later_timer_gate() -> Result<()> {
         drop(gate);
         write.await?;
     }
-    assert_eq!(
-        writer.get_ref().flushes,
-        [
-            b"header".to_vec(),
-            b"headerrow1".to_vec(),
-            b"headerrow1row2".to_vec(),
-            b"headerrow1row2eof".to_vec()
-        ]
-    );
+    assert_eq!(writer.get_ref().flushes, [b"headerrow1row2eof".to_vec()]);
     claim.publish()?;
     assert!(runtime.complete());
     Ok(())

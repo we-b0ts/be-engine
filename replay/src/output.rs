@@ -1,4 +1,4 @@
-//! Deliver finite native output with shared ordering and actual flush receipts.
+//! Deliver finite native output with shared ordering and wire completion receipts.
 use anyhow::{Context, Result, ensure};
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::{
@@ -9,8 +9,10 @@ use traffic_protocol::output::{OutputBoundary, OutputStream};
 
 use crate::{EventKind, SequenceClaim};
 
-/// Publish streamed headers and parts after their actual flush. The caller
-/// retains the terminal receipt and the once-only semantic completion.
+const BUFFERED_OUTPUT_WAIT: Duration = Duration::from_millis(3);
+
+/// Advance streamed headers and parts after their required write or flush.
+/// The caller retains the terminal receipt and the once-only semantic completion.
 pub async fn deliver(
     writer: &mut (impl AsyncWrite + Unpin + Send + ?Sized),
     output: &mut (impl OutputStream + ?Sized),
@@ -42,9 +44,11 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
     });
     let mut cursor = Cursor::new(
         output.part_count(),
-        output.finishes_with_framing_end(),
+        output.finishes_with_framing_end()
+            && sequence.is_some_and(SequenceClaim::uses_unpaced_session),
         sequence,
     );
+    let mut buffered_prefix = None;
     while let Some(chunk) = output.next()? {
         let first_chunk = cursor.active.is_none();
         let no_bytes = matches!(
@@ -55,9 +59,23 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
             !no_bytes || chunk.bytes.is_empty() && chunk.complete,
             "native termination must be a complete, zero-byte boundary"
         );
-        cursor
-            .begin(chunk.boundary, reserve_stalled_tail.as_ref())
-            .await?;
+        let begin = cursor.begin(chunk.boundary, reserve_stalled_tail.as_ref());
+        if let Some(prefix) = buffered_prefix
+            && first_chunk
+        {
+            tokio::pin!(begin);
+            match tokio::time::timeout(BUFFERED_OUTPUT_WAIT, begin.as_mut()).await {
+                Ok(ready) => ready?,
+                Err(_) => {
+                    // A client may need the prefix before the next event can occur.
+                    flush(writer, output, prefix).await?;
+                    buffered_prefix = None;
+                    begin.await?;
+                }
+            }
+        } else {
+            begin.await?;
+        }
         if let Some(sequence) = sequence
             && first_chunk
             && chunk.boundary == OutputBoundary::Headers
@@ -86,6 +104,14 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
             let written = writer.write_all(&chunk.bytes).await;
             output.written(written.is_ok());
             written.context(output.write_context())?;
+            if cursor.buffer_result
+                && matches!(
+                    chunk.boundary,
+                    OutputBoundary::Headers | OutputBoundary::Part
+                )
+            {
+                buffered_prefix = Some(chunk.boundary);
+            }
         }
         if chunk.complete {
             cursor.finish(writer, output, chunk.boundary).await?;
@@ -129,11 +155,11 @@ struct Cursor<'a> {
     part_budget: usize,
     batch_parts: usize,
     coflushed_tail_parts: usize,
-    framing_end: bool,
+    buffer_result: bool,
 }
 
 impl<'a> Cursor<'a> {
-    fn new(part_count: usize, framing_end: bool, sequence: Option<&'a SequenceClaim>) -> Self {
+    fn new(part_count: usize, buffer_result: bool, sequence: Option<&'a SequenceClaim>) -> Self {
         Self {
             sequence,
             active: None,
@@ -144,7 +170,7 @@ impl<'a> Cursor<'a> {
             part_budget: 0,
             batch_parts: 0,
             coflushed_tail_parts: 0,
-            framing_end,
+            buffer_result,
         }
     }
 
@@ -230,7 +256,7 @@ impl<'a> Cursor<'a> {
         }
         if boundary == OutputBoundary::Part
             && self.parts == 0
-            && self.framing_end
+            && self.buffer_result
             && sequence.reserve_contiguous_tail(self.part_count)?
         {
             self.coflushed_tail_parts = self.part_count;
@@ -286,7 +312,9 @@ impl<'a> Cursor<'a> {
         match boundary {
             OutputBoundary::Headers => {
                 if let Some(sequence) = self.sequence {
-                    flush(writer, output, boundary).await?;
+                    if !self.buffer_result {
+                        flush(writer, output, boundary).await?;
+                    }
                     sequence.publish()?;
                 }
                 self.headers = true;
@@ -299,7 +327,9 @@ impl<'a> Cursor<'a> {
                     self.part_budget -= 1;
                     self.batch_parts += 1;
                     if self.part_budget == 0 {
-                        flush(writer, output, boundary).await?;
+                        if !self.buffer_result {
+                            flush(writer, output, boundary).await?;
+                        }
                         sequence.publish_parts(self.batch_parts)?;
                         self.batch_parts = 0;
                     }
