@@ -17,6 +17,7 @@ const LOW_WATER: usize = 256;
 const BATCH_EVENTS: usize = 128;
 const BATCH_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ACTIVE_DEPENDENCIES: usize = 16_384;
+const SOURCE_WORKERS: usize = 4;
 
 mod transaction_tail;
 use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
@@ -33,7 +34,7 @@ pub(in crate::replay) struct Source {
     reproved_transactions: BTreeMap<u64, SessionDecision>,
     descriptor_tape: RecordStream,
     descriptors: Arc<RecordSource>,
-    parallel_descriptors: Option<Arc<RecordSource>>,
+    parallel_descriptors: Vec<Arc<RecordSource>>,
     displaced: Locations,
     active: HashMap<u64, Trace>,
     cancelled_starts: BTreeSet<u64>,
@@ -64,12 +65,13 @@ struct PreparedAdmission {
     admission: Admission,
     value: Value,
     stored_request: bool,
+    exchange: Option<Box<traffic_engine_replay::replay::native::PreparedSourceExchange>>,
 }
 
 impl Admission {
     fn prepare(
         self,
-        providers: &traffic_engine_replay::protocols::DependencyProviders,
+        preparation: &preparation::Inputs,
         reader: Option<&Arc<RecordSource>>,
     ) -> Result<PreparedAdmission> {
         let independent = reader.map(|reader| reader.reference(self.reference.location.clone()));
@@ -80,7 +82,7 @@ impl Admission {
         } else {
             reference.load_session_dependency(|event_type| {
                 stored_request = event_type
-                    .and_then(|kind| providers.provider_for_event_type(kind))
+                    .and_then(|kind| preparation.providers.provider_for_event_type(kind))
                     .and_then(|entry| entry.provider.native_protocol())
                     .is_some_and(|protocol| protocol.defers_recorded_response());
                 !stored_request
@@ -92,10 +94,28 @@ impl Admission {
             "Source dependency descriptor at sequence {} is not mandatory",
             self.sequence
         );
+        use traffic_engine_replay::replay::native::SourcePayload;
+        let exchange = if self.prelude.is_some() || self.emission && self.step.is_some() {
+            None
+        } else {
+            let payload = if self.emission {
+                Some(SourcePayload::Emission(self.reference.clone()))
+            } else if stored_request {
+                Some(SourcePayload::Request(self.reference.clone()))
+            } else {
+                None
+            };
+            let secrets =
+                traffic_engine_replay::request_headers::SourceSecrets::new(&preparation.root);
+            preparation
+                .native
+                .prepare_session(&value, &secrets, payload, self.step.as_ref())?
+        };
         Ok(PreparedAdmission {
             admission: self,
             value,
             stored_request,
+            exchange: exchange.map(Box::new),
         })
     }
 }
@@ -131,12 +151,11 @@ impl Source {
         let path = root.join(traffic_recording_store::session::FILE);
         let descriptor_tape = RecordStream::open_for_replay(&path)?;
         let descriptors = RecordSource::new(&path, FileStamp::read_native(&path)?, reader);
-        let parallel_descriptors =
-            if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
-                Some(descriptors.independent_reader()?)
-            } else {
-                None
-            };
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |threads| threads.get().min(SOURCE_WORKERS));
+        let parallel_descriptors = (1..workers)
+            .map(|_| descriptors.independent_reader())
+            .collect::<Result<Vec<_>>>()?;
         let decisions = Box::new(session_schedule::read_for_replay(root)?) as Tape<_>;
         let mut source = Self {
             timeline,
@@ -614,14 +633,23 @@ pub(in crate::replay) async fn start<P: ReplayProtocolSet>(
             )
         })
         .collect();
-    let providers = locked.providers.clone();
+    let preparation = Arc::new(preparation::Inputs {
+        providers: locked.providers.clone(),
+        native: locked.native.source_preparation(),
+        root: locked.root_dir.clone(),
+    });
     let session = locked.session_events.as_mut().expect("streaming Session");
     let runtime = session.runtime.clone();
     let state = Arc::downgrade(state);
     let prefetch = session.prefetch.clone().expect("rolling prefetch");
     session.stream_task = Some(
         tokio::spawn(produce(
-            source, runtime, state, targets, prefetch, providers,
+            source,
+            runtime,
+            state,
+            targets,
+            prefetch,
+            preparation,
         ))
         .abort_handle(),
     );
@@ -633,8 +661,9 @@ async fn produce<P: ReplayProtocolSet>(
     state: std::sync::Weak<Mutex<RuntimeState<P>>>,
     mut targets: BTreeMap<TargetKey, ReplayTarget>,
     prefetch: Arc<super::prefetch::Responses>,
-    providers: Arc<traffic_engine_replay::protocols::DependencyProviders>,
+    inputs: Arc<preparation::Inputs>,
 ) {
+    let mut timing = preparation::Timing::default();
     let mut changed = runtime.subscribe();
     while runtime.progress().matched == 0 && !runtime.failed() {
         if changed.changed().await.is_err() {
@@ -649,24 +678,28 @@ async fn produce<P: ReplayProtocolSet>(
             continue;
         }
         let prepare = runtime.clone();
-        let providers = providers.clone();
+        let prepare_inputs = inputs.clone();
+        let window_started = std::time::Instant::now();
         let result = tokio::task::spawn_blocking(move || {
             let mut batch = source.read_batch(&prepare);
-            if let Err(error) =
-                transaction_tail::refine(&providers, &mut batch.entries, &batch.possible_commits)
-            {
+            if let Err(error) = transaction_tail::refine(
+                &prepare_inputs.providers,
+                &mut batch.entries,
+                &batch.possible_commits,
+            ) {
                 batch.end = Some(Err((source.at, error)));
                 batch.entries.clear();
             }
             let prepared = preparation::Window::start(
                 batch.entries,
-                &providers,
-                source.parallel_descriptors.as_ref(),
+                &prepare_inputs,
+                &source.parallel_descriptors,
             );
             (source, prepared, batch.end)
         })
         .await;
-        let (next, prepared, mut end) = match result {
+        timing.window(window_started.elapsed());
+        let (next, mut prepared, mut end) = match result {
             Ok(loaded) => loaded,
             Err(error) => {
                 fail_after_prefix(&runtime, &state, None, error.into()).await;
@@ -674,56 +707,79 @@ async fn produce<P: ReplayProtocolSet>(
             }
         };
         source = next;
-        let (entries, failure) = prepared.finish().await;
-        if let Some(failure) = failure {
-            end = Some(Err(failure));
-        }
-        let mut events = Vec::with_capacity(entries.len());
-        let mut responses = Vec::new();
-        let released = {
-            let Some(state) = state.upgrade() else {
-                return;
+        let mut first_chunk = true;
+        loop {
+            let waiting = std::time::Instant::now();
+            let Some((mut entries, failure)) = prepared.next().await else {
+                break;
             };
-            let mut state = state.lock().await;
-            if runtime.failed() || state.finalized_at.is_some() {
-                return;
+            timing.prepared(waiting.elapsed());
+            let mut rejected = failure.is_some();
+            if let Some(failure) = failure {
+                end = Some(Err(failure));
             }
-            let root = state.root_dir.clone();
-            let result = state.native.core.discard_completed(&runtime);
-            if result.is_ok() {
-                for Entry { event, admission } in entries {
-                    if let Some(admission) = admission {
-                        let sequence = admission.admission.sequence;
-                        match register(&mut state.native, &root, &mut targets, admission) {
-                            Ok(Some(index)) => {
-                                if let Some(response) =
-                                    state.native.stored_response_preparation(index)
-                                {
-                                    responses.push((index, response));
+            let mut events = Vec::with_capacity(entries.len());
+            let mut responses = Vec::new();
+            let released = {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let lock_started = std::time::Instant::now();
+                let mut state = state.lock().await;
+                timing.lock_wait(lock_started.elapsed());
+                if runtime.failed() || state.finalized_at.is_some() {
+                    return;
+                }
+                let hold_started = std::time::Instant::now();
+                let result = if first_chunk {
+                    state.native.core.discard_completed(&runtime)
+                } else {
+                    Ok(())
+                };
+                if result.is_ok() {
+                    for Entry { event, admission } in &mut entries {
+                        if let Some(admission) = admission {
+                            let sequence = admission.admission.sequence;
+                            match register(&mut state.native, &inputs.root, &mut targets, admission)
+                            {
+                                Ok(Some(index)) => {
+                                    if let Some(response) =
+                                        state.native.stored_response_preparation(index)
+                                    {
+                                        responses.push((index, response));
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    end = Some(Err((Some(sequence), error)));
+                                    rejected = true;
+                                    break;
                                 }
                             }
-                            Ok(None) => {}
-                            Err(error) => {
-                                end = Some(Err((Some(sequence), error)));
-                                break;
-                            }
                         }
+                        events.extend(event.take());
                     }
-                    events.extend(event);
                 }
+                state.native.core.seal();
+                timing.lock_hold(hold_started.elapsed());
+                result
+            };
+            if let Err(error) = released {
+                fail_after_prefix(&runtime, &state, None, error).await;
+                return;
             }
-            state.native.core.seal();
-            result
-        };
-        if let Err(error) = released {
-            fail_after_prefix(&runtime, &state, None, error).await;
-            return;
-        }
-        prefetch.submit(responses);
-        let finished = matches!(&end, Some(Ok(())));
-        if let Err(error) = runtime.push_stream(events, finished) {
-            fail_after_prefix(&runtime, &state, source.at, error).await;
-            return;
+            drop(entries);
+            prefetch.submit(responses);
+            let last = prepared.is_empty();
+            let finished = last && !rejected && matches!(&end, Some(Ok(())));
+            if let Err(error) = runtime.push_stream(events, finished) {
+                fail_after_prefix(&runtime, &state, source.at, error).await;
+                return;
+            }
+            if rejected || last {
+                break;
+            }
+            first_chunk = false;
         }
         match end {
             Some(Ok(())) => return,
@@ -740,28 +796,43 @@ fn register(
     native: &mut native::Inventory,
     root: &Path,
     targets: &mut BTreeMap<TargetKey, ReplayTarget>,
-    prepared: PreparedAdmission,
+    prepared: &mut PreparedAdmission,
 ) -> Result<Option<usize>> {
     let PreparedAdmission {
         admission,
         value,
         stored_request,
+        exchange,
     } = prepared;
     let sequence = admission.sequence;
-    let reference = admission.reference;
+    let reference = &admission.reference;
     if let Some(proof) = admission.prelude {
         ensure!(
             admission.step.is_none(),
             "Source driver prelude has a business step"
         );
-        native.exclude_driver_prelude(&value, proof)?;
+        native.exclude_driver_prelude(value, proof)?;
         return Ok(None);
+    }
+    if let Some(exchange) = exchange.take() {
+        let registered = native.register_prepared_session(
+            value,
+            reference,
+            targets,
+            admission.step.clone(),
+            *exchange,
+        )?;
+        ensure!(
+            registered,
+            "mandatory Source dependency at sequence {sequence} is unavailable"
+        );
+        return Ok(Some(usize::try_from(sequence)?));
     }
     let secrets = traffic_engine_replay::request_headers::SourceSecrets::new(root);
     if admission.emission
         && admission.step.is_none()
         && native.register_stored_emission(
-            &value,
+            value,
             ReplaySource::Startup,
             targets,
             reference.clone(),
@@ -770,9 +841,9 @@ fn register(
     {
         return Ok(Some(usize::try_from(sequence)?));
     }
-    if stored_request
+    if *stored_request
         && native.register_loaded_request(
-            &value,
+            value,
             ReplaySource::Startup,
             targets,
             reference.clone(),
@@ -782,19 +853,21 @@ fn register(
     {
         return Ok(Some(usize::try_from(sequence)?));
     }
-    let event = if admission.emission || stored_request {
-        reference.load_value()?
+    let loaded;
+    let event = if admission.emission || *stored_request {
+        loaded = reference.load_value()?;
+        &loaded
     } else {
         value
     };
     native.register_scoped(
-        &event,
+        event,
         ReplaySource::Startup,
         None,
         reference.location.line,
         targets,
         &secrets,
-        admission.step,
+        admission.step.clone(),
     )?;
     ensure!(
         native

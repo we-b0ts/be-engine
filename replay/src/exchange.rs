@@ -64,6 +64,28 @@ pub struct ExchangeRules<R: RuleRuntime = ExactRules> {
     pub delivery: R::Delivery,
 }
 
+/// Prepared messages and the immutable key used to index the request.
+pub struct IndexedMessages<R: RuleRuntime> {
+    request: Option<R::Prepared>,
+    response: Option<R::Prepared>,
+    structure: Vec<u8>,
+}
+
+impl<R: RuleRuntime> IndexedMessages<R> {
+    pub fn new((request, response): (Option<R::Prepared>, Option<R::Prepared>)) -> Result<Self> {
+        let structure = request
+            .as_ref()
+            .map(|request| serde_json::to_vec(R::indexed_structure(request)))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            request,
+            response,
+            structure,
+        })
+    }
+}
+
 pub struct PreparedExchange<R: RuleRuntime = ExactRules> {
     pub index: usize,
     pub protocol: ProtocolId,
@@ -357,9 +379,30 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         &mut self,
         protocol: ProtocolId,
         native: RecordedExchange,
+        source: SourceContext,
+        delivery: R::Delivery,
+        messages: (Option<R::Prepared>, Option<R::Prepared>),
+    ) -> Result<usize> {
+        self.register_indexed(
+            protocol,
+            native,
+            source,
+            delivery,
+            IndexedMessages::new(messages)?,
+        )
+    }
+
+    pub fn register_indexed(
+        &mut self,
+        protocol: ProtocolId,
+        native: RecordedExchange,
         mut source: SourceContext,
         delivery: R::Delivery,
-        (request, response): (Option<R::Prepared>, Option<R::Prepared>),
+        IndexedMessages {
+            request,
+            response,
+            structure,
+        }: IndexedMessages<R>,
     ) -> Result<usize> {
         ensure!(
             native.reference.protocol() == protocol.as_str(),
@@ -390,11 +433,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             scope,
             protocol,
             endpoint: native.endpoint.clone(),
-            structure: request
-                .as_ref()
-                .map(|request| serde_json::to_vec(R::indexed_structure(request)))
-                .transpose()?
-                .unwrap_or_default(),
+            structure,
         };
         if native.lane.is_some() && request.is_some() {
             self.lanes.register(

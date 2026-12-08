@@ -1,0 +1,204 @@
+//! Prepare immutable message contracts and collect their Source observations.
+use super::{DateTime, Utc, http_request_auth, http_request_time, policy, stored};
+use crate::protocols::DependencyProviders;
+use anyhow::{Result, ensure};
+use traffic_contract::{compare::AnchorClocks, compare::Comparison};
+use traffic_model::recording::CaptureMetadata;
+use traffic_policy_value::PreparedMessage;
+use traffic_protocol::connection::RecordedExchange;
+use traffic_protocol::message::MessageEncoder;
+
+pub(super) type PreparedPair = (Option<PreparedMessage>, Option<PreparedMessage>);
+
+pub(super) struct MessagePreparation<'a> {
+    pub(super) providers: &'a DependencyProviders,
+    pub(super) event_session: bool,
+}
+
+impl MessagePreparation<'_> {
+    pub(super) fn prepare(
+        &self,
+        exchange: &RecordedExchange,
+        case: Option<&str>,
+        capture: Option<&CaptureMetadata>,
+        contracts: &dyn policy::ValueRuleHost,
+        mut observe: impl FnMut(Comparison),
+    ) -> Result<PreparedPair> {
+        let (clocks, delivered) =
+            stored::recorded_clocks(contracts, case, capture, exchange.response_delay);
+        let rules = self
+            .providers
+            .bindings()
+            .for_protocol(exchange.reference.protocol());
+        let http = matches!(exchange.reference.protocol(), "http" | "https");
+        let managed_http_request = http && self.event_session;
+        let (mut request_bindings, request_policy, infer_unclaimed) =
+            match contracts.native_request_bindings(exchange)? {
+                Some(bindings) => (bindings, None, false),
+                None => {
+                    let mut bindings = rules.request;
+                    if managed_http_request {
+                        bindings.extend(contracts.reviewed_http_query_bindings(exchange)?);
+                    }
+                    if let Some(request) = exchange.request() {
+                        bindings.extend(contracts.additional_request_bindings(request)?);
+                        bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
+                    }
+                    let document = if managed_http_request {
+                        contracts.managed_http_request_document_policy(clocks)
+                    } else if self.event_session {
+                        contracts.native_request_document_policy(
+                            exchange.reference.protocol(),
+                            exchange.request(),
+                            clocks,
+                        )
+                    } else {
+                        contracts.document_policy(clocks)
+                    };
+                    (bindings, document, true)
+                }
+            };
+        let align_callback = if self.event_session
+            && !infer_unclaimed
+            && exchange.reference.protocol() == "redis"
+            && exchange
+                .request()
+                .is_some_and(|request| request.replay_has_correlated_callback())
+            && let Some(binding) = request_bindings.iter_mut().find(|binding| {
+                use traffic_contract::rule::{FieldContract, IdentityFormat};
+                binding.pointer == traffic_protocol_redis::socketio_rpc::CALLBACK_ID_POINTER
+                    && binding.codec == traffic_contract::codec::Codec::Json
+                    && binding.selector == serde_json::json!({"kind":"argument","index":1})
+                    && matches!(&binding.rule.contract, FieldContract::Identity {
+                        prefix,
+                        format: IdentityFormat::Decimal,
+                    } if prefix.is_empty())
+            }) {
+            std::sync::Arc::make_mut(&mut binding.rule).contract =
+                traffic_contract::rule::FieldContract::Exact;
+            true
+        } else {
+            false
+        };
+        let response = exchange
+            .response
+            .stored()
+            .is_none()
+            .then_some(exchange.response.as_ref());
+        let prepared_request = exchange
+            .request()
+            .map(|request| -> Result<_> {
+                let mut prepared = crate::value_extensions::prepare_message_with_policy(
+                    request,
+                    &request_bindings,
+                    request_policy,
+                )?;
+                if managed_http_request {
+                    use traffic_protocol_http::{
+                        headers::deferred_request_header_name,
+                        message::{
+                            align_managed_request, managed_request_candidate_structure,
+                            request_integrity,
+                        },
+                    };
+                    prepared = prepared
+                        .with_position_scope(
+                            request.position_operation(),
+                            format!("[{}]:{}", exchange.endpoint.host, exchange.endpoint.port),
+                        )
+                        .with_deferred_request_headers(
+                            managed_request_candidate_structure,
+                            deferred_request_header_name,
+                        )
+                        .with_request_location_alignment(align_managed_request)
+                        .with_request_integrity(request_integrity);
+                }
+                if !infer_unclaimed {
+                    if align_callback {
+                        prepared = prepared
+                            .with_position_scope(
+                                "redis.socketio.callback",
+                                format!("[{}]:{}", exchange.endpoint.host, exchange.endpoint.port),
+                            )
+                            .with_request_value_alignment(
+                                traffic_protocol_redis::socketio_rpc::align_callback_counter,
+                            );
+                    }
+                    return Ok(prepared);
+                }
+                let prepared = prepared.with_cache_key(request, &exchange.endpoint)?;
+                if http {
+                    let fallback = http_request_auth::Fallback::new(
+                        contracts.native_request_auth().unwrap_or_default(),
+                    );
+                    let fallback = if managed_http_request {
+                        fallback.with_inferred_uri_values(
+                            &exchange.endpoint,
+                            contracts.document_policy(clocks),
+                        )
+                    } else {
+                        fallback
+                    };
+                    Ok(prepared.with_request_fallback(fallback))
+                } else {
+                    Ok(prepared)
+                }
+            })
+            .transpose()?;
+        let source_clocks = stored::comparison_clocks(clocks);
+        let request = prepared_request
+            .as_ref()
+            .map(|prepared| prepared.compare_source_coverage(source_clocks, contracts.metadata()));
+        ensure!(
+            request.as_ref().is_none_or(|request| request.passed()),
+            "Source projected request contract failed: {:?}",
+            request.as_ref().map(|request| &request.differences),
+        );
+        if let Some(request) = request {
+            observe(request);
+        }
+        let prepared_response = response
+            .map(|response| {
+                let (prepared, comparison) =
+                    self.response(exchange, clocks, delivered, response, contracts)?;
+                observe(comparison);
+                Ok::<_, anyhow::Error>(prepared)
+            })
+            .transpose()?;
+        Ok((prepared_request, prepared_response))
+    }
+
+    pub(super) fn response(
+        &self,
+        exchange: &RecordedExchange,
+        clocks: AnchorClocks,
+        delivered: Option<DateTime<Utc>>,
+        response: &dyn MessageEncoder,
+        contracts: &dyn policy::ValueRuleHost,
+    ) -> Result<(PreparedMessage, Comparison)> {
+        let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
+        let rules = self
+            .providers
+            .bindings()
+            .for_protocol(exchange.reference.protocol());
+        let time_bindings = contracts.response_time_bindings(response, clocks.dependency.source)?;
+        let time_rebases = time_bindings
+            .iter()
+            .map(|binding| binding.rule.id.clone())
+            .collect();
+        let mut bindings = rules.response;
+        bindings.extend(time_bindings);
+        let prepared =
+            crate::value_extensions::prepare_message_with_policy(response, &bindings, policy)?
+                .with_response_time_rebases(time_rebases);
+        let mut clocks = stored::comparison_clocks(clocks);
+        clocks.observation = Some(clocks.delivery);
+        let comparison = prepared.compare_source_coverage(clocks, contracts.metadata());
+        ensure!(
+            comparison.passed(),
+            "Source projected response contract failed: {:?}",
+            comparison.differences
+        );
+        Ok((prepared, comparison))
+    }
+}
