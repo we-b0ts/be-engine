@@ -245,6 +245,13 @@ pub trait ProtocolMessage: Send + Sync {
 }
 
 pub trait MessageEncoder: ProtocolMessage {
+    /// Project a recorded response for delivery through this same encoder.
+    /// Implementations may omit comparison-only shape while retaining the value
+    /// locations and the structure required by `position_context`.
+    fn project_delivery(&self) -> Result<ProjectedMessage> {
+        self.project()
+    }
+
     /// This is a successful, complete read reply with no connection control.
     fn replay_is_concurrent_read_result(&self) -> bool {
         false

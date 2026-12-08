@@ -16,7 +16,8 @@ use traffic_contract::{
     rule::FieldContract,
 };
 use traffic_protocol::message::{
-    ProjectedMessage, ProjectedValue, ProtocolMessage, ScalarEncoding, json_heap_bytes,
+    MessageEncoder, ProjectedMessage, ProjectedValue, ProtocolMessage, ScalarEncoding,
+    json_heap_bytes,
 };
 use traffic_value::codec::CodecRegistry;
 
@@ -369,7 +370,31 @@ impl PreparedMessage {
         policy: Option<Arc<dyn DocumentPolicy>>,
         codecs: &CodecRegistry,
     ) -> Result<Self> {
-        let projection = native.project()?;
+        Self::compile_projection(native, native.project()?, bindings, policy, codecs)
+    }
+
+    /// Prepare a frozen Source response and its rule bindings for native delivery.
+    pub fn compile_delivery(
+        native: &dyn MessageEncoder,
+        bindings: &[RuleBinding],
+        policy: Option<Arc<dyn DocumentPolicy>>,
+        codecs: &CodecRegistry,
+    ) -> Result<Self> {
+        let projection = if policy.is_some() && codecs.uses_native_recognition_metadata() {
+            native.project()?
+        } else {
+            native.project_delivery()?
+        };
+        Self::compile_projection(native, projection, bindings, policy, codecs)
+    }
+
+    fn compile_projection(
+        native: &dyn ProtocolMessage,
+        projection: ProjectedMessage,
+        bindings: &[RuleBinding],
+        policy: Option<Arc<dyn DocumentPolicy>>,
+        codecs: &CodecRegistry,
+    ) -> Result<Self> {
         let document_slots = if policy.is_some() {
             native
                 .document_slots()?

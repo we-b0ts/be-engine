@@ -307,6 +307,20 @@ impl ProtocolMessage for ResponseMessage {
 }
 
 impl MessageEncoder for ResponseMessage {
+    fn project_delivery(&self) -> Result<ProjectedMessage> {
+        let mut values = BTreeMap::new();
+        for (row_index, row) in self.response.rows.iter().enumerate() {
+            for (column_index, value) in row.iter().enumerate() {
+                values.insert(location(row_index, column_index), project_value(value)?);
+            }
+        }
+        Ok(ProjectedMessage {
+            // Positional identities still use the same ordered column definitions.
+            structure: json!({"columns":self.response.columns}),
+            values,
+        })
+    }
+
     fn prefetch_retained_bytes(&self) -> Option<usize> {
         Some(self.retained_bytes())
     }
@@ -332,7 +346,7 @@ impl MessageEncoder for ResponseMessage {
     }
 
     fn encode(&self, values: &BTreeMap<String, Bytes>) -> Result<Bytes> {
-        let mut output = self.prepare_output(&self.project()?, values)?;
+        let mut output = self.prepare_output(&self.project_delivery()?, values)?;
         let message = output
             .take()?
             .context("MySQL response envelope is absent")?;

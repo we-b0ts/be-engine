@@ -56,7 +56,24 @@ fn projection_retains_sql_order_and_exposes_values_without_policy_implementation
 fn native_result_cells_can_be_selected_and_encoded_through_the_shared_value_port() {
     let exchange = Native.recorded_exchange(&event()).unwrap().unwrap();
     let projection = exchange.response.project().unwrap();
-    let mut values: std::collections::BTreeMap<String, Bytes> = projection
+    let delivery_projection = exchange.response.project_delivery().unwrap();
+    assert!(projection.structure.get("rows").is_some());
+    assert!(delivery_projection.structure.get("rows").is_none());
+    assert_eq!(
+        exchange
+            .response
+            .position_context(&delivery_projection)
+            .unwrap(),
+        exchange.response.position_context(&projection).unwrap()
+    );
+    assert!(
+        delivery_projection
+            .values
+            .keys()
+            .eq(projection.values.keys())
+    );
+    assert!(delivery_projection.values["/rows/0/0"].matches(&projection.values["/rows/0/0"]));
+    let mut values: std::collections::BTreeMap<String, Bytes> = delivery_projection
         .values
         .iter()
         .map(|(path, value)| (path.clone(), value.bytes.clone()))
@@ -76,7 +93,7 @@ fn native_result_cells_can_be_selected_and_encoded_through_the_shared_value_port
         .unwrap();
     let mut exact = exchange
         .response
-        .output_projected(&projection, &values)
+        .output_projected(&delivery_projection, &values)
         .unwrap();
     assert!(exact.native_payload().is_some());
     let exact = response::ResponseMessage::read_output(exact.as_mut()).unwrap();
@@ -89,7 +106,7 @@ fn native_result_cells_can_be_selected_and_encoded_through_the_shared_value_port
     assert_eq!(response.response.columns[0].sql_type, "INT");
     let mut rewritten = exchange
         .response
-        .output_projected(&projection, &values)
+        .output_projected(&delivery_projection, &values)
         .unwrap();
     let rewritten = response::ResponseMessage::read_output(rewritten.as_mut()).unwrap();
     assert_eq!(rewritten.response, response.response);

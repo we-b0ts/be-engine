@@ -24,6 +24,19 @@ impl ProtocolMessage for RawDocument {
     }
 }
 
+impl MessageEncoder for RawDocument {
+    fn project_delivery(&self) -> Result<ProjectedMessage> {
+        Ok(ProjectedMessage {
+            structure: Value::Null,
+            values: self.project()?.values,
+        })
+    }
+
+    fn encode(&self, values: &BTreeMap<String, bytes::Bytes>) -> Result<bytes::Bytes> {
+        Ok(values["value"].clone())
+    }
+}
+
 struct CaseDocumentPolicy(traffic_policy::PolicyRegistry);
 impl DocumentPolicy for CaseDocumentPolicy {
     fn paths(&self, source: &traffic_value::Value) -> Result<Vec<String>> {
@@ -110,8 +123,16 @@ fn implicit_codec_selection_supplies_native_metadata_to_custom_providers() {
         .unwrap();
     let source = RawDocument(br#""alpha""#);
     let policy = Arc::new(CaseDocumentPolicy(traffic_policy::PolicyRegistry::default()));
-    PreparedMessage::compile_with_policy(&source, &[], Some(policy), &codecs).unwrap();
+    PreparedMessage::compile_with_policy(&source, &[], Some(policy.clone()), &codecs).unwrap();
+    assert!(probe.swap(false, Ordering::Relaxed));
+    let custom =
+        PreparedMessage::compile_delivery(&source, &[], Some(policy.clone()), &codecs).unwrap();
     assert!(probe.load(Ordering::Relaxed));
+    assert_eq!(custom.structure(), &json!({"shape":"raw"}));
+    let built_in =
+        PreparedMessage::compile_delivery(&source, &[], Some(policy), traffic_extensions::codecs())
+            .unwrap();
+    assert_eq!(built_in.structure(), &Value::Null);
 }
 
 #[test]

@@ -215,9 +215,12 @@ pub(super) fn prepare_response(
         .collect();
     let mut bindings = rules.response;
     bindings.extend(time_bindings);
-    Ok(
-        crate::value_extensions::prepare_message_with_policy(response, &bindings, policy)?
-            .with_response_time_rebases(time_rebases)
-            .with_unchanged_delivery_coverage(event_session),
-    )
+    Ok(PreparedMessage::compile_delivery(
+        response,
+        &bindings,
+        policy,
+        crate::value_extensions::codecs(),
+    )?
+    .with_response_time_rebases(time_rebases)
+    .with_unchanged_delivery_coverage(event_session))
 }
