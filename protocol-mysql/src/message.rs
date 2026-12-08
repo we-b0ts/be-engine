@@ -131,6 +131,10 @@ impl ProtocolMessage for RequestMessage {
         Some(&self.command)
     }
 
+    fn replay_wait_for_exact_before_mapping(&self) -> bool {
+        true
+    }
+
     fn replay_is_concurrent_read(&self) -> bool {
         matches!(self.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
             && self

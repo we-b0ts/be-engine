@@ -194,8 +194,10 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             }
         }
     }
-    if let Some(later) = later {
-        let until = pending.begin_arbitration(current.index, Some(later), &session.runtime);
+    if later.is_some()
+        || (current.new_mappings > 0 && request.message.replay_wait_for_exact_before_mapping())
+    {
+        let until = pending.begin_arbitration(current.index, later, &session.runtime);
         if tokio::time::Instant::now() < until {
             return Err(waiting(Some(until)));
         }

@@ -110,3 +110,34 @@ async fn exact_mysql_arrival_during_grace_wins_even_if_queued_behind_inferred_ma
     }
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn exact_mysql_arrival_can_win_without_a_later_source_candidate() -> Result<()> {
+    let fixture = StreamingFixture::load(true).await?;
+    fixture
+        .install_session_schedule(
+            vec![read(Uuid::new_v4(), 1, EXPECTED, "id")],
+            None,
+            |stream| stream,
+        )
+        .await?;
+    let state = &fixture.runtime.state;
+    let arrivals = Arrivals::streaming(&*state.lock().await).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut ambiguous = request(LATER)?;
+    let mut exact = request(EXPECTED)?;
+    let mut inferred = Box::pin(execute(state, &mut ambiguous, Some(&arrivals), deadline));
+    assert!(
+        futures_util::poll!(&mut inferred).is_pending(),
+        "creating a mapping must leave time for the exact request to arrive"
+    );
+
+    advance(Duration::from_millis(4)).await;
+    assert_eq!(
+        execute(state, &mut exact, Some(&arrivals), deadline)
+            .await?
+            .index,
+        1
+    );
+    Ok(())
+}

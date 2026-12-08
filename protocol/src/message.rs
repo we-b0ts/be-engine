@@ -162,6 +162,12 @@ pub trait ProtocolMessage: Send + Sync {
         false
     }
 
+    /// Allow an exact request to arrive before binding a new identity, even
+    /// when the Source window offers no later candidate.
+    fn replay_wait_for_exact_before_mapping(&self) -> bool {
+        false
+    }
+
     /// Only the protocol can prove a request reads these keys without
     /// changing storage or connection state.
     fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
