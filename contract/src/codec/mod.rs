@@ -100,6 +100,18 @@ impl DecodedDocument {
         crate::compare::LogicalProjection::borrowed(self.value(), &self.logical)
     }
 
+    /// Only the original logical view can reuse the decoded compatibility tree.
+    pub fn logical_value_ref<'a>(
+        &'a self,
+        logical: &'a traffic_value::Value,
+    ) -> crate::compare::LogicalValueRef<'a> {
+        if std::ptr::eq(self.value(), logical) {
+            crate::compare::LogicalValueRef::projected(logical, &self.logical)
+        } else {
+            logical.into()
+        }
+    }
+
     pub fn original_bytes(&self) -> &[u8] {
         self.document.original_bytes()
     }

@@ -12,7 +12,7 @@ use crate::ExecutionContext;
 use traffic_contract::rule::{RuleBinding, ValueRule};
 use traffic_contract::{
     codec::{CodecPlan, DecodedValue},
-    compare::LogicalProjection,
+    compare::{LogicalProjection, LogicalValueRef},
     rule::{FieldContract, TimestampFormat},
     time,
 };
@@ -340,10 +340,10 @@ pub fn compare_prepared_fields(
     )
 }
 
-pub fn compare_projected_fields(
+pub fn compare_projected_fields<'a>(
     context: &ExecutionContext<'_>,
     source: &LogicalProjection<'_>,
-    target: &traffic_value::Value,
+    target: impl Into<LogicalValueRef<'a>>,
     plan: &dyn FormatHost,
     fields: &[Field<'_>],
     selected: Option<&[SelectedGlobalField]>,
@@ -369,10 +369,10 @@ pub fn compare_projected_fields(
 }
 
 /// Reuse both ordinary contracts and native verifiers bound to the immutable Source.
-pub fn compare_selected_fields(
+pub fn compare_selected_fields<'a>(
     context: &ExecutionContext<'_>,
     source: &LogicalProjection<'_>,
-    target: &traffic_value::Value,
+    target: impl Into<LogicalValueRef<'a>>,
     fields: &[Field<'_>],
     selected: &[SelectedGlobalField],
     native: &traffic_policy_value::formats::FormatChecks<'_>,

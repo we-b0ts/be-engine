@@ -32,6 +32,35 @@ impl<'a> LogicalProjection<'a> {
     }
 }
 
+/// A comparison input that can reuse the compatibility tree for its logical value.
+#[derive(Clone, Copy)]
+pub struct LogicalValueRef<'a> {
+    logical: &'a traffic_value::Value,
+    json: Option<&'a Value>,
+}
+
+impl<'a> LogicalValueRef<'a> {
+    pub(crate) fn projected(logical: &'a traffic_value::Value, json: &'a Value) -> Self {
+        Self {
+            logical,
+            json: Some(json),
+        }
+    }
+
+    pub fn logical(self) -> &'a traffic_value::Value {
+        self.logical
+    }
+}
+
+impl<'a> From<&'a traffic_value::Value> for LogicalValueRef<'a> {
+    fn from(logical: &'a traffic_value::Value) -> Self {
+        Self {
+            logical,
+            json: None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Logical documents retain native verifiers and authenticated copy capabilities.
 pub fn compare_logical_all(
     source: &traffic_value::Value,
@@ -51,11 +80,11 @@ pub fn compare_logical_all(
     )
 }
 
-/// Compare using the same Source projection that the caller used to select fields.
+/// Compare with the projections already associated with the logical inputs.
 #[allow(clippy::too_many_arguments)]
-pub fn compare_projected_logical_all(
+pub fn compare_projected_logical_all<'a>(
     source: &LogicalProjection<'_>,
-    target: &traffic_value::Value,
+    target: impl Into<LogicalValueRef<'a>>,
     fields: &[Field<'_>],
     native: &[NativeField<'_>],
     verified: &[VerifiedField<'_>],
@@ -63,22 +92,29 @@ pub fn compare_projected_logical_all(
     copies: &[&dyn ValueCopyProof],
     metadata: &dyn RuleMetadata,
 ) -> Comparison {
-    let target_projection = (!std::ptr::eq(source.logical, target))
-        .then(|| crate::codec::project_value(target))
-        .transpose();
-    let Ok(target_projection) = target_projection else {
-        return invalid_projection();
+    let target = target.into();
+    let projected;
+    let target_json = if let Some(json) = target.json {
+        json
+    } else if std::ptr::eq(source.logical, target.logical) {
+        source.json()
+    } else {
+        let Ok(json) = crate::codec::project_value(target.logical) else {
+            return invalid_projection();
+        };
+        projected = json;
+        &projected
     };
     compare_inputs(
         source.json(),
-        target_projection.as_ref().unwrap_or(source.json()),
+        target_json,
         fields,
         native,
         verified,
         clocks,
         copies,
         metadata,
-        Some((source.logical, target)),
+        Some((source.logical, target.logical)),
         None,
     )
 }
@@ -112,6 +148,24 @@ mod tests {
         let projected = decoded.projection();
         assert!(std::ptr::eq(projected.json(), &decoded.logical));
         assert!(std::ptr::eq(projected.logical(), decoded.value()));
+        let target = decoded.logical_value_ref(decoded.value());
+        assert!(std::ptr::eq(target.json.unwrap(), &decoded.logical));
+
+        let mut adjusted = decoded.value().clone();
+        *adjusted.pointer_mut("/array").unwrap() = LogicalValue::Null;
+        let target = decoded.logical_value_ref(&adjusted);
+        assert!(target.json.is_none());
+        let compared = compare_projected_logical_all(
+            &projected,
+            target,
+            &[],
+            &[],
+            &[],
+            AnchorClocks::default(),
+            &[],
+            &ExplicitRules,
+        );
+        assert_eq!(compared.differences[0].pointer, "/array");
     }
 
     #[test]

@@ -9,7 +9,9 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use traffic_contract::{
     codec::{Codec, CodecPlan, DecodedDocument},
-    compare::{self, AnchorClocks, Comparison, Field, LogicalProjection, RuleMetadata},
+    compare::{
+        self, AnchorClocks, Comparison, Field, LogicalProjection, LogicalValueRef, RuleMetadata,
+    },
     comparison::Difference,
     rule::FieldContract,
 };
@@ -112,6 +114,16 @@ pub trait DocumentPolicy: Send + Sync {
     ) -> Result<Comparison> {
         self.compare(source.logical(), target, fields, clocks)
     }
+
+    fn compare_projected_target(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: LogicalValueRef<'_>,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
+        self.compare_projected(source, target.logical(), fields, clocks)
+    }
 }
 
 pub struct DocumentPolicyPreparation {
@@ -157,6 +169,16 @@ pub trait PreparedDocumentComparison: Send + Sync {
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
         self.compare(source.logical(), target, fields, clocks)
+    }
+
+    fn compare_projected_target(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: LogicalValueRef<'_>,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
+        self.compare_projected(source, target.logical(), fields, clocks)
     }
 
     fn compare_source_coverage(

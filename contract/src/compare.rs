@@ -18,7 +18,9 @@ mod logical;
 mod scope;
 pub use identity::key as identity_key;
 pub use inference::InferenceTrace;
-pub use logical::{LogicalProjection, compare_logical_all, compare_projected_logical_all};
+pub use logical::{
+    LogicalProjection, LogicalValueRef, compare_logical_all, compare_projected_logical_all,
+};
 mod native;
 mod observations;
 mod pointers;

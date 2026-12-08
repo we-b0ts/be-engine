@@ -201,7 +201,8 @@ impl PreparedMessage {
                     policy.infers_positional_identities_at(bound.source.value())
                 });
             let source = bound.source.logical_positional_view(paths, positional);
-            let target = target.logical_positional_view(paths, positional);
+            let target_view = target.logical_positional_view(paths, positional);
+            let target = target.logical_value_ref(&target_view);
             let projection = std::ptr::eq(source.as_ref(), bound.source.value())
                 .then(|| bound.source.projection());
             let fields = bound
@@ -223,13 +224,26 @@ impl PreparedMessage {
                             .filter(|prepared| prepared.applies_at(clocks))
                         {
                             Some(prepared) if unchanged_source_coverage && unchanged => prepared
-                                .compare_source_coverage(&projection, &target, &fields, clocks),
-                            Some(prepared) => {
-                                prepared.compare_projected(&projection, &target, &fields, clocks)
-                            }
-                            None => policy.compare_projected(&projection, &target, &fields, clocks),
+                                .compare_source_coverage(
+                                    &projection,
+                                    target.logical(),
+                                    &fields,
+                                    clocks,
+                                ),
+                            Some(prepared) => prepared.compare_projected_target(
+                                &projection,
+                                target,
+                                &fields,
+                                clocks,
+                            ),
+                            None => policy.compare_projected_target(
+                                &projection,
+                                target,
+                                &fields,
+                                clocks,
+                            ),
                         },
-                        None => policy.compare(&source, &target, &fields, clocks),
+                        None => policy.compare(&source, target.logical(), &fields, clocks),
                     };
                     match comparison {
                         Ok(comparison) => comparison,
@@ -246,7 +260,7 @@ impl PreparedMessage {
                 _ => match projection {
                     Some(projection) => compare::compare_projected_logical_all(
                         &projection,
-                        &target,
+                        target,
                         &fields,
                         &[],
                         &[],
@@ -256,7 +270,7 @@ impl PreparedMessage {
                     ),
                     None => compare::compare_logical_all(
                         &source,
-                        &target,
+                        target.logical(),
                         &fields,
                         &[],
                         &[],

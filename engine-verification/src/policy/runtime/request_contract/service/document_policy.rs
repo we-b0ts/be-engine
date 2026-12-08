@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, mem::size_of, sync::Arc};
 
 use anyhow::{Result, ensure};
 use traffic_contract::{
-    compare::{AnchorClocks, Comparison, Field, LogicalProjection},
+    compare::{AnchorClocks, Comparison, Field, LogicalProjection, LogicalValueRef},
     rule::{ClockScope, FieldContract, TimestampFormat},
 };
 use traffic_policy_value::{
@@ -178,6 +178,16 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         fields: &[Field<'_>],
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
+        self.compare_projected_target(source, target.into(), fields, clocks)
+    }
+
+    fn compare_projected_target(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: LogicalValueRef<'_>,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
         let plan = policy(&self.owner);
         let mut selected = plan.field_plan().select_projected_fields(source, clocks)?;
         self.filter_implicit_fields(source.logical(), &mut selected);
@@ -308,6 +318,16 @@ impl PreparedDocumentComparison for PreparedFields {
         fields: &[Field<'_>],
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
+        self.compare_projected_target(source, target.into(), fields, clocks)
+    }
+
+    fn compare_projected_target(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: LogicalValueRef<'_>,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
         if let Some(json) = &self.json {
             return Ok(self.compare_bound_json(json, source, target, fields, clocks, true));
         }
@@ -331,7 +351,7 @@ impl PreparedDocumentComparison for PreparedFields {
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
         if let Some(json) = &self.json {
-            return Ok(self.compare_bound_json(json, source, target, fields, clocks, false));
+            return Ok(self.compare_bound_json(json, source, target.into(), fields, clocks, false));
         }
         self.compare_projected(source, target, fields, clocks)
     }
@@ -346,7 +366,7 @@ impl PreparedFields {
         &self,
         json: &PreparedJson,
         source: &LogicalProjection<'_>,
-        target: &Value,
+        target: LogicalValueRef<'_>,
         fields: &[Field<'_>],
         clocks: AnchorClocks,
         collect_identities: bool,
@@ -389,7 +409,7 @@ struct CompareMetadata {
 fn compare_projected(
     metadata: CompareMetadata,
     source: &LogicalProjection<'_>,
-    target: &Value,
+    target: LogicalValueRef<'_>,
     plan: &crate::policy::CompiledJsonPolicy,
     fields: &[Field<'_>],
     selected: &[SelectedGlobalField],
