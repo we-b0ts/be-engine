@@ -670,13 +670,8 @@ async fn produce<P: ReplayProtocolSet>(
             return;
         }
     }
-    while !runtime.failed() {
-        if !runtime.needs_stream_refill(LOW_WATER) {
-            if changed.changed().await.is_err() {
-                return;
-            }
-            continue;
-        }
+    drop(changed);
+    while runtime.wait_for_stream_refill(LOW_WATER).await {
         let prepare = runtime.clone();
         let prepare_inputs = inputs.clone();
         let window_started = std::time::Instant::now();

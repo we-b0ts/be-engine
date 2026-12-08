@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::sync::{Arc, Mutex};
 use tokio::{
-    sync::watch,
+    sync::{Notify, watch},
     time::{Duration, Instant},
 };
 
@@ -32,6 +32,7 @@ pub struct SequenceRuntime {
     changed: watch::Sender<u64>,
     requests_changed: watch::Sender<u64>,
     messages_changed: watch::Sender<()>,
+    stream_refill: Notify,
     fast_gap_cap: Option<Duration>,
     session_timing: bool,
     streaming: bool,
@@ -59,11 +60,13 @@ struct State {
     frontier_waiters: FrontierWaiters,
     message_batch_reserved: bool,
     requested_buffer_until: Option<(usize, u64)>,
+    refill_threshold: Option<usize>,
 }
 
 struct Notifications {
     requests: bool,
     messages: bool,
+    refill: bool,
     frontier: Vec<Arc<tokio::sync::Notify>>,
 }
 
@@ -80,6 +83,7 @@ impl State {
                 || self.session_stopped
                 || progressed_or_gate_released
                     && expected.is_some_and(|event| event.kind == EventKind::Message),
+            refill: self.take_stream_refill(),
             frontier: if failed
                 || self.session_stopped
                 || progressed_or_gate_released && (expected.is_some() || self.scheduler.complete())
@@ -197,10 +201,12 @@ impl SequenceRuntime {
                 frontier_waiters: FrontierWaiters::default(),
                 message_batch_reserved: false,
                 requested_buffer_until: None,
+                refill_threshold: None,
             }),
             changed: watch::channel(0).0,
             requests_changed: watch::channel(0).0,
             messages_changed: watch::channel(()).0,
+            stream_refill: Notify::new(),
             fast_gap_cap,
             session_timing,
             streaming,
@@ -512,6 +518,9 @@ impl SequenceRuntime {
         }
         if notifications.messages {
             let _ = self.messages_changed.send(());
+        }
+        if notifications.refill {
+            self.stream_refill.notify_one();
         }
         for waiter in notifications.frontier {
             waiter.notify_one();

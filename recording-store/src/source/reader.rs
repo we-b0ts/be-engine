@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -262,9 +263,8 @@ impl RecordReader {
             .as_mut()
             .expect("opened Session event file")
             .2;
-        file.seek(SeekFrom::Start(location.offset))?;
         bytes.resize(usize::try_from(location.length)?, 0);
-        file.read_exact(bytes)?;
+        file.read_exact_at(bytes, location.offset)?;
         ensure!(
             !self.verify || digest(bytes) == location.sha256,
             "Session dependency checksum mismatch"
