@@ -809,8 +809,10 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     (response, prefetch)
                 };
                 let mut prefetched = match &prefetch {
-                    Some(prefetch) => prefetch.take(matched.index).await?,
-                    None => None,
+                    Some(prefetch) if response.stored().is_some() => {
+                        prefetch.take(matched.index).await?
+                    }
+                    _ => None,
                 };
                 let loaded = if prefetched.is_none() && response.stored().is_some() {
                     Some(

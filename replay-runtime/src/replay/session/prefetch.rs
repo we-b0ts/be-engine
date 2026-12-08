@@ -1,6 +1,6 @@
 //! Read ahead immutable Session responses without admitting any events.
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     fmt,
     sync::{
         Arc, Mutex,
@@ -11,10 +11,9 @@ use std::{
 
 use crate::replay::native::{LoadedResponse, ResponsePreparation};
 use anyhow::{Result, ensure};
-use tokio::{
-    sync::{Notify, Semaphore},
-    task::JoinSet,
-};
+use tokio::{sync::Notify, task::JoinSet};
+
+mod rolling;
 
 const WINDOW: usize = 256;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -26,7 +25,7 @@ type ScheduledResponse = (usize, ResponsePreparation);
 pub(in crate::replay) struct Responses {
     ordinals: HashMap<usize, usize>,
     shared: Arc<Shared>,
-    rolling_workers: Option<Arc<Semaphore>>,
+    rolling: bool,
 }
 
 pub(in crate::replay) struct CloseOnDrop(Arc<Shared>);
@@ -37,6 +36,9 @@ struct Shared {
     refill: Notify,
     wait_micros: AtomicU64,
     unscheduled_takes: AtomicUsize,
+    pending_takes: AtomicUsize,
+    skipped_submissions: AtomicUsize,
+    discarded_after_take: AtomicUsize,
     packets_used: AtomicUsize,
     single_packets: AtomicUsize,
     packet_batches: AtomicUsize,
@@ -67,14 +69,7 @@ struct Window {
     waits: usize,
     producer_finished: bool,
     closed: bool,
-    rolling: RollingOrdinals,
-}
-
-#[derive(Default)]
-struct RollingOrdinals {
-    next: usize,
-    indices: HashMap<usize, usize>,
-    order: VecDeque<(usize, usize)>,
+    rolling: rolling::Cache,
 }
 
 impl fmt::Debug for Responses {
@@ -100,83 +95,31 @@ impl Responses {
         Some(Arc::new(Self {
             ordinals,
             shared,
-            rolling_workers: None,
+            rolling: false,
         }))
     }
 
     pub(in crate::replay) fn rolling() -> Arc<Self> {
+        let shared = Arc::new(Shared::default());
+        tokio::spawn(rolling::produce(shared.clone()));
         Arc::new(Self {
             ordinals: HashMap::new(),
-            shared: Arc::new(Shared::default()),
-            rolling_workers: Some(Arc::new(Semaphore::new(PARALLEL_BATCHES))),
+            shared,
+            rolling: true,
         })
     }
 
     pub(in crate::replay) fn submit(&self, responses: Vec<ScheduledResponse>) {
-        let Some(workers) = &self.rolling_workers else {
-            return;
-        };
-        let mut responses = responses.into_iter().peekable();
-        while responses.peek().is_some() {
-            let Ok(permit) = workers.clone().try_acquire_owned() else {
-                return;
-            };
-            let batch = {
-                let mut state = self
-                    .shared
-                    .state
-                    .lock()
-                    .expect("response prefetch poisoned");
-                if state.closed {
-                    return;
-                }
-                let available = (WINDOW - state.rolling.order.len()).min(READ_BATCH);
-                responses
-                    .by_ref()
-                    .take(available)
-                    .filter_map(|(index, response)| {
-                        if state.rolling.indices.contains_key(&index) {
-                            return None;
-                        }
-                        let ordinal = state.rolling.next;
-                        state.rolling.next += 1;
-                        state.rolling.indices.insert(index, ordinal);
-                        state.rolling.order.push_back((ordinal, index));
-                        Some((ordinal, (index, response)))
-                    })
-                    .collect::<Vec<_>>()
-            };
-            if batch.is_empty() {
-                return;
-            }
-            let shared = self.shared.clone();
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                load_batch(&shared, batch);
-            });
-        }
-    }
-
-    fn ordinal(&self, state: &Window, index: usize) -> Option<usize> {
-        if self.rolling_workers.is_some() {
-            state.rolling.indices.get(&index).copied()
-        } else {
-            self.ordinals.get(&index).copied()
+        if self.rolling {
+            rolling::submit(&self.shared, responses);
         }
     }
 
     pub(in crate::replay) async fn take(&self, index: usize) -> Result<Option<LoadedResponse>> {
-        let ordinal = if self.rolling_workers.is_some() {
-            let state = self
-                .shared
-                .state
-                .lock()
-                .expect("response prefetch poisoned");
-            self.ordinal(&state, index)
-        } else {
-            self.ordinals.get(&index).copied()
-        };
-        let Some(ordinal) = ordinal else {
+        if self.rolling {
+            return rolling::take(&self.shared, index);
+        }
+        let Some(&ordinal) = self.ordinals.get(&index) else {
             self.shared
                 .unscheduled_takes
                 .fetch_add(1, Ordering::Relaxed);
@@ -240,6 +183,9 @@ impl Responses {
         indices: impl IntoIterator<Item = usize>,
         mut accept: impl FnMut(usize, &LoadedResponse) -> Option<T>,
     ) -> Vec<(usize, LoadedResponse, T)> {
+        if self.rolling {
+            return rolling::take_ready_batch(&self.shared, indices, accept);
+        }
         let (batch, (head, refill)) = {
             let mut state = self
                 .shared
@@ -252,7 +198,7 @@ impl Responses {
             let mut accepted = Vec::new();
             let mut next = None;
             for index in indices.into_iter().take(READ_BATCH) {
-                let Some(ordinal) = self.ordinal(&state, index) else {
+                let Some(&ordinal) = self.ordinals.get(&index) else {
                     break;
                 };
                 if next.is_some_and(|next| ordinal != next) {
@@ -353,19 +299,6 @@ impl Window {
         // Output starts are ordered, but different connection tasks can reach
         // the buffer in a different order. Earlier deliveries can load on demand.
         self.first = first;
-        while self
-            .rolling
-            .order
-            .front()
-            .is_some_and(|(ordinal, _)| *ordinal < self.first)
-        {
-            let (_, index) = self
-                .rolling
-                .order
-                .pop_front()
-                .expect("old response ordinal");
-            self.rolling.indices.remove(&index);
-        }
         while self
             .completed
             .first_key_value()
@@ -527,6 +460,9 @@ impl Drop for Responses {
             packet_batch_writes = self.shared.packet_batch_writes.load(Ordering::Relaxed),
             misses,
             unscheduled_takes = self.shared.unscheduled_takes.load(Ordering::Relaxed),
+            pending_takes = self.shared.pending_takes.load(Ordering::Relaxed),
+            skipped_submissions = self.shared.skipped_submissions.load(Ordering::Relaxed),
+            discarded_after_take = self.shared.discarded_after_take.load(Ordering::Relaxed),
             discarded_prefetched,
             waits,
             wait_micros = self.shared.wait_micros.load(Ordering::Relaxed),
@@ -569,7 +505,7 @@ impl Shared {
         let mut state = self.state.lock().expect("response prefetch poisoned");
         state.closed = true;
         state.completed.clear();
-        state.rolling = RollingOrdinals::default();
+        state.rolling = rolling::Cache::default();
         state.bytes = 0;
         let head = state.head_waiter.take();
         let stats = (
@@ -609,7 +545,7 @@ mod tests {
         gate: Option<Arc<(Mutex<bool>, Condvar)>>,
     }
 
-    fn stored_response(bytes: usize) -> ResponsePreparation {
+    pub(super) fn stored_response(bytes: usize) -> ResponsePreparation {
         ResponsePreparation::decode_only(Arc::new(TestResponse {
             bytes,
             stored: true,
@@ -689,7 +625,7 @@ mod tests {
         let queue = Responses {
             ordinals: HashMap::from([(7, 0), (9, 1), (11, 2), (13, 3)]),
             shared: shared.clone(),
-            rolling_workers: None,
+            rolling: false,
         };
         load_batch(
             &shared,
@@ -729,7 +665,7 @@ mod tests {
         let queue = Arc::new(Responses {
             ordinals: HashMap::from([(7, 0)]),
             shared: shared.clone(),
-            rolling_workers: None,
+            rolling: false,
         });
         let consumer = tokio::spawn(async move { queue.take(7).await });
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -758,7 +694,7 @@ mod tests {
         let queue = Arc::new(Responses {
             ordinals: HashMap::from([(7, 0), (9, 1)]),
             shared: shared.clone(),
-            rolling_workers: None,
+            rolling: false,
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             let earlier = tokio::spawn({
