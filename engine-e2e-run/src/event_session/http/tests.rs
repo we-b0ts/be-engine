@@ -86,6 +86,25 @@ async fn primary_stream_rejects_bytes_beyond_the_recorded_end() {
 }
 
 #[tokio::test]
+async fn source_ingress_failure_ends_the_exchange_when_target_returned_headers() {
+    let opened = opened_target_response(Bytes::from_static(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+    ))
+    .await;
+    assert_eq!(opened.response.status(), hyper::StatusCode::OK);
+    let exchange = Exchange {
+        request: json!({"method": "GET", "uri": "/stream"}),
+        headers: Default::default(),
+        sent_at: Utc::now(),
+        budget: ResponseBudget::new(Duration::from_secs(2), false),
+        probe: false,
+        incoming: Some(tokio::spawn(async { Ok(opened) })),
+        response: None,
+    };
+    exchange.cancel("source_request_failed").await.unwrap();
+}
+
+#[tokio::test]
 async fn complete_primary_response_returns_validated_identity_pairs() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let policy = directory.path().join("policy.yaml");
@@ -154,6 +173,12 @@ async fn target_stream() -> Response {
 }
 
 async fn target_response(wire: Bytes, expected: Value, limit: usize) -> Response {
+    let response = opened_target_response(wire).await;
+    assert_eq!(response.response.status(), hyper::StatusCode::OK);
+    Response::begin(expected, response, limit).unwrap()
+}
+
+async fn opened_target_response(wire: Bytes) -> Opened {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -170,10 +195,8 @@ async fn target_response(wire: Bytes, expected: Value, limit: usize) -> Response
         .uri(format!("http://{addr}/stream"))
         .body(Full::new(Bytes::new()))
         .unwrap();
-    let response = tokio::time::timeout_at(deadline, request_target(request, deadline, false))
+    tokio::time::timeout_at(deadline, request_target(request, deadline, false))
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(response.response.status(), hyper::StatusCode::OK);
-    Response::begin(expected, response, limit).unwrap()
+        .unwrap()
 }

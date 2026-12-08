@@ -43,6 +43,12 @@ During shutdown, the recorder closes admission and gives active ingress up to
 15 seconds to finish. It records `primary_cancel` with reason `engine_shutdown`
 for each remaining request and disconnects it before stopping Source. Replay
 disconnects the corresponding Target request at that event's sequence.
+
+When the recording gateway loses its upstream request before Source headers,
+it records `primary_cancel` with reason `source_request_failed`. Replay closes
+the Target exchange at that event's sequence, including when Target headers
+have already arrived. Replay continues matching recorded dependencies in order.
+
 `Stop` marks the end of business verification. Replay sends the Target its
 stop request and excludes subsequent requests, writes, notifications and
 primary responses from matching. The 15-second Source SIGTERM grace period
