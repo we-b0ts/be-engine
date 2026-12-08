@@ -1,12 +1,14 @@
 //! Bounded control exchange for globally ordered primary events.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
+    sync::Mutex,
 };
 
 use super::E2eEventSessionProgress;
@@ -37,9 +39,49 @@ impl ResponseValues {
 #[derive(Clone)]
 pub(super) struct SessionControl {
     socket: std::path::PathBuf,
+    ordered_events: Arc<Mutex<Option<Connection>>>,
+}
+
+struct Connection {
+    stream: BufReader<UnixStream>,
+    frame: Vec<u8>,
+    reply: Vec<u8>,
+}
+
+#[derive(Serialize)]
+struct EventRequest<'a> {
+    command: &'static str,
+    sequence: u64,
+    keep_alive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity_pairs: Option<&'a [IdentityPair]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_inferences: Option<&'a traffic_contract::compare::InferenceTrace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deferred_response: Option<bool>,
+}
+
+impl EventRequest<'_> {
+    fn new(command: &'static str, sequence: u64) -> Self {
+        Self {
+            command,
+            sequence,
+            keep_alive: true,
+            identity_pairs: None,
+            policy_inferences: None,
+            deferred_response: None,
+        }
+    }
 }
 
 impl SessionControl {
+    fn new(socket: std::path::PathBuf) -> Self {
+        Self {
+            socket,
+            ordered_events: Default::default(),
+        }
+    }
+
     pub(super) async fn from_session(path: &Path) -> Result<Self> {
         let raw = tokio::fs::read(path)
             .await
@@ -50,17 +92,14 @@ impl SessionControl {
             .map(Path::new)
             .filter(|socket| socket.is_absolute())
             .context("Replay session has no absolute control socket")?;
-        Ok(Self {
-            socket: socket.to_owned(),
-        })
+        Ok(Self::new(socket.to_owned()))
     }
 
     pub(super) async fn wait(&self, sequence: u64) -> Result<()> {
         // Replay enforces a rolling no-progress deadline while the driver
         // independently checks control socket health with session_status.
-        self.request(json!({"command":"session_wait","sequence":sequence}), None)
-            .await?;
-        Ok(())
+        self.ordered_event(EventRequest::new("session_wait", sequence), None)
+            .await
     }
 
     pub(super) async fn wait_before_dependency(&self, sequence: u64) -> Result<()> {
@@ -87,19 +126,16 @@ impl SessionControl {
         sequence: u64,
         response: &ResponseValues,
     ) -> Result<()> {
-        let mut request = json!({"command":"session_commit","sequence":sequence});
+        let mut request = EventRequest::new("session_commit", sequence);
         if !response.identities.is_empty() {
             validate_pair_count(&response.identities)?;
-            request["identity_pairs"] = serde_json::to_value(&response.identities)?;
+            request.identity_pairs = Some(&response.identities);
         }
         if !response.inferences.is_empty() {
-            request["policy_inferences"] = serde_json::to_value(&response.inferences)?;
+            request.policy_inferences = Some(&response.inferences);
         }
-        if response.has_deferred_findings() {
-            request["deferred_response"] = true.into();
-        }
-        self.request(request, Some(COMMAND_TIMEOUT)).await?;
-        Ok(())
+        request.deferred_response = response.has_deferred_findings().then_some(true);
+        self.ordered_event(request, Some(COMMAND_TIMEOUT)).await
     }
 
     pub(super) async fn fail(&self, sequence: u64, reason: &str) -> Result<()> {
@@ -136,6 +172,26 @@ impl SessionControl {
 
     async fn request(&self, request: Value, timeout: Option<Duration>) -> Result<Value> {
         let reply = self.exchange(request, timeout).await?;
+        Self::require_success(&reply)?;
+        Ok(reply)
+    }
+
+    async fn ordered_event(
+        &self,
+        request: EventRequest<'_>,
+        timeout: Option<Duration>,
+    ) -> Result<()> {
+        let mut connection = self.ordered_events.lock().await;
+        let (reply, stream) = self
+            .exchange_frame(request.command, &request, timeout, connection.take())
+            .await?;
+        if reply["keep_alive"] == true {
+            *connection = Some(stream);
+        }
+        Self::require_success(&reply)
+    }
+
+    fn require_success(reply: &Value) -> Result<()> {
         ensure!(
             reply["ok"] == true,
             "{}",
@@ -143,46 +199,72 @@ impl SessionControl {
                 .as_str()
                 .unwrap_or("Replay event control command was rejected")
         );
-        Ok(reply)
+        Ok(())
     }
 
     async fn exchange(&self, request: Value, timeout: Option<Duration>) -> Result<Value> {
         let command = request["command"]
             .as_str()
             .expect("internal Replay command");
+        let (reply, _) = self
+            .exchange_frame(command, &request, timeout, None)
+            .await?;
+        Ok(reply)
+    }
+
+    async fn exchange_frame(
+        &self,
+        command: &str,
+        request: &impl Serialize,
+        timeout: Option<Duration>,
+        connection: Option<Connection>,
+    ) -> Result<(Value, Connection)> {
         let started = tokio::time::Instant::now();
-        let stream = tokio::time::timeout_at(started + COMMAND_TIMEOUT, async {
-            let mut stream = UnixStream::connect(&self.socket).await?;
-            let mut frame = serde_json::to_vec(&request)?;
+        let mut connection = tokio::time::timeout_at(started + COMMAND_TIMEOUT, async {
+            let mut connection = match connection {
+                Some(connection) => connection,
+                None => Connection {
+                    stream: BufReader::new(UnixStream::connect(&self.socket).await?),
+                    frame: Vec::new(),
+                    reply: Vec::new(),
+                },
+            };
+            connection.frame.clear();
+            serde_json::to_writer(&mut connection.frame, request)?;
             ensure!(
-                frame.len() < MAX_CONTROL_BYTES,
+                connection.frame.len() < MAX_CONTROL_BYTES,
                 "Replay control request exceeds its limit"
             );
-            frame.push(b'\n');
-            stream.write_all(&frame).await?;
-            Ok::<_, anyhow::Error>(stream)
+            connection.frame.push(b'\n');
+            connection
+                .stream
+                .get_mut()
+                .write_all(&connection.frame)
+                .await?;
+            Ok::<_, anyhow::Error>(connection)
         })
         .await
         .with_context(|| format!("Replay event control send timed out ({command})"))??;
         let receive = async {
-            let mut reply = Vec::new();
-            BufReader::new(stream)
+            connection.reply.clear();
+            (&mut connection.stream)
                 .take((REPLY_LIMIT + 1) as u64)
-                .read_until(b'\n', &mut reply)
+                .read_until(b'\n', &mut connection.reply)
                 .await?;
             ensure!(
-                reply.len() <= REPLY_LIMIT,
+                connection.reply.len() <= REPLY_LIMIT,
                 "Replay control reply exceeds its limit"
             );
-            let reply: Value = serde_json::from_slice(&reply)?;
+            let reply: Value = serde_json::from_slice(&connection.reply)?;
             Ok(reply)
         };
-        match timeout {
+        let reply = match timeout {
             Some(timeout) => tokio::time::timeout_at(started + timeout, receive)
                 .await
                 .with_context(|| format!("Replay event control timed out ({command})"))?,
             None => receive.await,
-        }
+        }?;
+        Ok((reply, connection))
     }
 }
 
@@ -196,7 +278,7 @@ mod tests {
         let socket = temp.path().join("control.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let driver = tokio::spawn(async move {
-            let control = SessionControl { socket };
+            let control = SessionControl::new(socket);
             for (total, complete, has_failure) in [
                 (None, false, false),
                 (None, false, true),
@@ -245,7 +327,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let socket = temp.path().join("control.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let driver = tokio::spawn(async move { SessionControl { socket }.wait(50).await });
+        let driver = tokio::spawn(async move { SessionControl::new(socket).wait(50).await });
 
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
@@ -253,7 +335,7 @@ mod tests {
         stream.read_line(&mut frame).await.unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&frame).unwrap(),
-            json!({"command":"session_wait","sequence":50})
+            json!({"command":"session_wait","sequence":50,"keep_alive":true})
         );
         tokio::time::advance(COMMAND_TIMEOUT * 2).await;
         assert!(!driver.is_finished());
@@ -263,5 +345,40 @@ mod tests {
             .await
             .unwrap();
         driver.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordered_events_reuse_an_acknowledged_control_connection() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let socket = temp.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let driver = tokio::spawn(async move {
+            let control = SessionControl::new(socket);
+            control.wait(19).await?;
+            control.commit(19).await?;
+            control.wait(20).await
+        });
+
+        let (stream, _) = listener.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        for (command, sequence) in [
+            ("session_wait", 19),
+            ("session_commit", 19),
+            ("session_wait", 20),
+        ] {
+            line.clear();
+            tokio::time::timeout(COMMAND_TIMEOUT, stream.read_line(&mut line)).await??;
+            assert_eq!(
+                serde_json::from_str::<Value>(&line)?,
+                json!({"command": command, "sequence": sequence, "keep_alive": true})
+            );
+            stream
+                .get_mut()
+                .write_all(b"{\"ok\":true,\"keep_alive\":true}\n")
+                .await?;
+        }
+        driver.await??;
+        Ok(())
     }
 }
