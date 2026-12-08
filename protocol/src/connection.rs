@@ -14,6 +14,7 @@ use crate::{
 
 pub type NativeFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub type EmissionBodyDecoder = fn(Bytes) -> Result<Arc<dyn MessageEncoder>>;
+pub type SessionResponseDecoder = fn(&Value) -> Result<Arc<dyn MessageEncoder>>;
 
 pub trait OutputIo: AsyncWrite + Unpin + Send {}
 impl<T: AsyncWrite + Unpin + Send + ?Sized> OutputIo for T {}
@@ -595,6 +596,12 @@ pub trait NativeProtocol: Send + Sync {
         _response: Arc<dyn MessageEncoder>,
     ) -> Result<RecordedExchange> {
         anyhow::bail!("stored responses are unavailable for this protocol")
+    }
+
+    /// Decode a deferred Session response from the envelope and response fields.
+    /// The request has already been projected for matching.
+    fn session_response_decoder(&self) -> Option<SessionResponseDecoder> {
+        None
     }
 
     /// Prepare only the routing and timing of a server emission. Metadata has

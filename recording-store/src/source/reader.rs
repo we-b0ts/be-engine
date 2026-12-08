@@ -93,22 +93,10 @@ impl RecordReader {
         stamp: &FileStamp,
         location: &RecordLocation,
     ) -> Result<serde_json::Value> {
-        let opened_session = !self.verify
-            && self
-                .session_file
-                .as_ref()
-                .is_some_and(|(prior, verified, _)| prior == path && verified == stamp);
-        if opened_session || compact::is_session(path) {
-            let mut cells = std::mem::take(&mut self.session_cells);
-            let result = self
-                .read_session_cells(path, stamp, location, &mut cells)
-                .and_then(|recording_id| {
-                    self.source_bytes += cells.len() as u64;
-                    self.compact_reader(path, stamp, recording_id)?
-                        .read_header(&cells, Some(location))
-                });
-            self.session_cells = cells;
-            return result;
+        if self.is_session_source(path, stamp) {
+            return self.project_session(path, stamp, location, |reader, cells| {
+                reader.read_header(cells, Some(location))
+            });
         }
         if !crate::partitions::is_directory(path) {
             return Ok(serde_json::from_slice(&self.read(path, stamp, location)?)?);
@@ -159,7 +147,7 @@ impl RecordReader {
             self.hits += 1;
             return Ok(Some(body));
         }
-        let session = compact::is_session(path);
+        let session = self.is_session_source(path, stamp);
         if !session && !crate::partitions::is_directory(path) {
             return Ok(None);
         }
@@ -177,16 +165,49 @@ impl RecordReader {
         include_response: impl FnOnce(Option<&str>) -> bool,
     ) -> Result<serde_json::Value> {
         ensure!(
-            compact::is_session(path),
+            self.is_session_source(path, stamp),
             "dependency projection requires a Session timeline"
         );
+        self.project_session(path, stamp, location, |reader, cells| {
+            reader.read_with_response(cells, include_response)
+        })
+    }
+
+    pub(super) fn read_session_response(
+        &mut self,
+        path: &Path,
+        stamp: &FileStamp,
+        location: &RecordLocation,
+    ) -> Result<Option<serde_json::Value>> {
+        if self.verify || !self.is_session_source(path, stamp) {
+            return Ok(None);
+        }
+        self.project_session(path, stamp, location, compact::Reader::read_response)
+            .map(Some)
+    }
+
+    fn is_session_source(&self, path: &Path, stamp: &FileStamp) -> bool {
+        (!self.verify
+            && self
+                .session_file
+                .as_ref()
+                .is_some_and(|(prior, verified, _)| prior == path && verified == stamp))
+            || compact::is_session(path)
+    }
+
+    fn project_session(
+        &mut self,
+        path: &Path,
+        stamp: &FileStamp,
+        location: &RecordLocation,
+        project: impl FnOnce(&compact::Reader, &[u8]) -> Result<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
         let mut cells = std::mem::take(&mut self.session_cells);
         let result = self
             .read_session_cells(path, stamp, location, &mut cells)
             .and_then(|recording_id| {
                 self.source_bytes += cells.len() as u64;
-                self.compact_reader(path, stamp, recording_id)?
-                    .read_with_response(&cells, include_response)
+                project(self.compact_reader(path, stamp, recording_id)?, &cells)
             });
         self.session_cells = cells;
         result
@@ -533,6 +554,7 @@ mod tests {
             "capture": {"sequence":1,"process_epoch":process_epoch},
             "outcome": {"kind":"response"},
             "capture_complete": true,
+            "sql": format!("SELECT '{}'", "q".repeat(5000)),
             "response": {"value":"x".repeat(5000)},
         });
         let row_stamp = |sequence| RowStamp {
@@ -593,7 +615,9 @@ mod tests {
         let reference = source.reference(location.clone());
         let value = reference.load_value()?;
         assert_eq!(value, reference.load::<Value>()?);
+        assert_eq!(value["sql"], event["sql"]);
         assert_eq!(value["response"], event["response"]);
+        assert!(reference.load_session_response()?.is_none());
         let bad_digest = RecordLocation {
             sha256: String::new(),
             ..location.clone()
@@ -602,7 +626,14 @@ mod tests {
 
         let reader = Arc::new(Mutex::new(RecordReader::for_replay(0)));
         let replay = RecordSource::new(&path, stamp, reader.clone());
-        assert_eq!(replay.reference(location.clone()).load_value()?, value);
+        let reference = replay.reference(location.clone());
+        assert_eq!(reference.load_value()?, value);
+        let projected = reference
+            .load_session_response()?
+            .expect("Session response");
+        let mut expected = value;
+        expected.as_object_mut().unwrap().remove("sql");
+        assert_eq!(projected, expected);
         let bad_range = RecordLocation {
             length: location.length + 1,
             ..location

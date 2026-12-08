@@ -443,6 +443,11 @@ impl StoredMessage for Response {
         {
             return decode(body);
         }
+        if let Some(decode) = native.session_response_decoder()
+            && let Some(response) = self.reference.load_session_response()?
+        {
+            return decode(&response);
+        }
         let event = self.reference.load_value()?;
         let secrets = crate::request_headers::SourceSecrets::new(self.reference.source.path());
         Ok(native

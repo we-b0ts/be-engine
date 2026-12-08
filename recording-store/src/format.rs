@@ -195,7 +195,27 @@ impl PendingDependency {
         row: &[u8],
         recording_id: Uuid,
         terms: &ReadTerms,
+        read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
+        include_response: impl FnOnce(Option<&str>) -> bool,
+    ) -> Result<Value> {
+        Self::materialize_selected(row, recording_id, terms, read, true, include_response)
+    }
+
+    pub(crate) fn materialize_response(
+        row: &[u8],
+        recording_id: Uuid,
+        terms: &ReadTerms,
+        read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
+    ) -> Result<Value> {
+        Self::materialize_selected(row, recording_id, terms, read, false, |_| true)
+    }
+
+    fn materialize_selected(
+        row: &[u8],
+        recording_id: Uuid,
+        terms: &ReadTerms,
         mut read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
+        include_request: bool,
         include_response: impl FnOnce(Option<&str>) -> bool,
     ) -> Result<Value> {
         let DependencyRow {
@@ -212,7 +232,11 @@ impl PendingDependency {
         } = RecordProjection::materialize(prefix, extension, recording_id, terms)?;
         let with_response = include_response(native.get("event_type").and_then(Value::as_str));
         payload::restore_fields(&mut native, &mut read)?;
-        let request = payload::decode_cell("request", request, &mut read)?;
+        let request = if include_request {
+            payload::decode_cell("request", request, &mut read)?
+        } else {
+            Map::new()
+        };
         let response = if !with_response {
             Map::new()
         } else if let PayloadCell::Literal(name) = response {

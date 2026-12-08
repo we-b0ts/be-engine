@@ -234,6 +234,12 @@ impl Reader {
         )
     }
 
+    pub(super) fn read_response(&self, row: &[u8]) -> Result<serde_json::Value> {
+        PendingDependency::materialize_response(row, self.recording_id, &self.terms, |reference| {
+            self.read_payload(reference)
+        })
+    }
+
     pub(super) fn read_response_bytes(&self, cell: &[u8]) -> Result<Option<Bytes>> {
         let Some(window) = &self.replay_segments else {
             return Ok(None);

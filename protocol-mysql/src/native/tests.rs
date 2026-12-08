@@ -114,6 +114,38 @@ fn incomplete_capture_and_unimplemented_prepared_commands_fail_at_projection() {
 }
 
 #[test]
+fn deferred_session_response_retains_rows_and_source_status() -> Result<()> {
+    let mut record = event();
+    record["server_status_before"] = json!(2);
+    let full = Native.recorded_exchange(&record)?.unwrap().response;
+    let decode = Native.session_response_decoder().unwrap();
+    let mut response_only = json!({
+        "event_type": record["event_type"],
+        "server_status_before": record["server_status_before"],
+        "response": record["response"],
+    });
+    let deferred = decode(&response_only)?;
+    let full = full
+        .as_any()
+        .unwrap()
+        .downcast_ref::<response::ResponseMessage>()
+        .unwrap();
+    let deferred = deferred
+        .as_any()
+        .unwrap()
+        .downcast_ref::<response::ResponseMessage>()
+        .unwrap();
+    assert_eq!(deferred.response, full.response);
+    assert_eq!(deferred.source_status_before, full.source_status_before);
+    response_only["response"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rows");
+    assert!(decode(&response_only).is_err());
+    Ok(())
+}
+
+#[test]
 fn string_carriers_expose_content_bytes_for_codec_recognition() {
     let document = r#"{"id":7,"stable":true}"#;
     let request = RequestMessage {

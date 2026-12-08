@@ -177,6 +177,16 @@ impl RecordRef {
             )
     }
 
+    /// Read a sealed Session response and its envelope after admitting the request.
+    pub fn load_session_response(&self) -> Result<Option<serde_json::Value>> {
+        self.source.validate()?;
+        self.source
+            .reader
+            .lock()
+            .map_err(|_| anyhow::anyhow!("dependency cache lock poisoned"))?
+            .read_session_response(&self.source.path, &self.source.stamp, &self.location)
+    }
+
     /// Read a whole raw response cell from an authenticated session recording.
     /// Structured responses use the semantic record reader.
     pub fn load_response_bytes(&self) -> Result<Option<bytes::Bytes>> {

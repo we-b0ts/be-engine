@@ -2,13 +2,19 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 use serde_json::Value;
 use traffic_model::{DependencyExchangeOutcome, recording::ProtocolRef};
 use traffic_protocol::connection::{
     CaptureSession, ConnectionInfo, Endpoint, NativeProtocol, RecordedExchange, ServerSession,
+    SessionResponseDecoder,
 };
+use traffic_protocol::message::MessageEncoder;
 
-use crate::{message::RequestMessage, recorded::RecordedMysqlExchange};
+use crate::{
+    message::RequestMessage,
+    recorded::{RecordedMysqlExchange, RecordedMysqlResponse},
+};
 
 mod evidence;
 mod prepared;
@@ -74,11 +80,8 @@ impl NativeProtocol for Native {
         if event["event_type"] != "mysql_exchange" {
             return Ok(None);
         }
-        let record: RecordedMysqlExchange = serde_json::from_value(event.clone())?;
-        ensure!(
-            record.response.status != "resultset" || event["response"]["rows"].is_array(),
-            "MySQL resultset has no recorded row evidence"
-        );
+        let record: RecordedMysqlExchange = RecordedMysqlExchange::deserialize(event)?;
+        verify_recorded_rows(&record.response, &event["response"])?;
         ensure!(
             record.outcome == DependencyExchangeOutcome::Response,
             "MySQL finite serving requires a complete response"
@@ -99,6 +102,20 @@ impl NativeProtocol for Native {
 
     fn defers_recorded_response(&self) -> bool {
         true
+    }
+
+    fn session_response_decoder(&self) -> Option<SessionResponseDecoder> {
+        Some(|event| {
+            ensure!(
+                event["event_type"] == "mysql_exchange",
+                "stored MySQL response requires exchange evidence"
+            );
+            let body = &event["response"];
+            let response = RecordedMysqlResponse::deserialize(body)?;
+            verify_recorded_rows(&response, body)?;
+            let before = Option::<u16>::deserialize(&event["server_status_before"])?;
+            Ok(Arc::new(response::ResponseMessage::new(response, before)?))
+        })
     }
 
     fn recorded_request_with_stored_response(
@@ -145,12 +162,17 @@ impl NativeProtocol for Native {
     }
 }
 
+fn verify_recorded_rows(response: &RecordedMysqlResponse, body: &Value) -> Result<()> {
+    ensure!(
+        response.status != "resultset" || body["rows"].is_array(),
+        "MySQL resultset has no recorded row evidence"
+    );
+    Ok(())
+}
+
 fn recorded_request(
     record: RecordedMysqlExchange,
-    response: impl FnOnce(
-        crate::recorded::RecordedMysqlResponse,
-        Option<u16>,
-    ) -> Result<Arc<dyn traffic_protocol::message::MessageEncoder>>,
+    response: impl FnOnce(RecordedMysqlResponse, Option<u16>) -> Result<Arc<dyn MessageEncoder>>,
 ) -> Result<RecordedExchange> {
     ensure!(
         matches!(record.command.as_str(), "COM_QUERY" | "COM_INIT_DB"),
