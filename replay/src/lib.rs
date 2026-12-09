@@ -312,6 +312,7 @@ pub struct SequenceScheduler {
     early_replies: HashMap<u64, early_reply::EarlyDelivery>,
     flushed_framing_ends: HashSet<u64>,
     event_gates: std::collections::BTreeSet<u64>,
+    recorded_timer_gates: std::collections::BTreeSet<u64>,
     source_timers: runtime::SourceTimers,
     diagnosis: Option<(usize, u64)>,
     failed: bool,
@@ -358,6 +359,7 @@ impl SequenceScheduler {
             early_replies: HashMap::new(),
             flushed_framing_ends: HashSet::new(),
             event_gates: Default::default(),
+            recorded_timer_gates: Default::default(),
             source_timers: Default::default(),
             diagnosis: None,
             failed: false,
@@ -391,7 +393,9 @@ impl SequenceScheduler {
     }
 
     fn event_is_gated(&self, event: SourceEvent) -> bool {
-        self.event_gates.contains(&event.sequence) || self.source_timers.gates(event)
+        self.event_gates.contains(&event.sequence)
+            || self.recorded_timer_gates.contains(&event.sequence)
+            || self.source_timers.gates(event)
     }
 
     fn previous(&self) -> Option<SourceEvent> {

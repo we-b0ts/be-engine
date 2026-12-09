@@ -9,6 +9,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use traffic_model::{
+    observation::{
+        RequestScope,
+        timer::{SOURCE_TIMER_KIND, SourceTimerEvent},
+    },
     recording::{CapturePhase, identity::IdentityKind},
     trace::CaptureEvent,
 };
@@ -338,6 +342,21 @@ impl WindowScanner {
                 | PrimaryResponseEnd
                 | PrimaryCancel,
             ) => self.request_owner(linked_request_sequence(first_field(fields), sequence)?),
+            None if kind == SOURCE_TIMER_KIND.as_bytes() => {
+                let timer: SourceTimerEvent = serde_json::from_slice(fields)?;
+                match timer.context.scope {
+                    RequestScope::Case { case_id } => {
+                        let request = IdentityKind::Case
+                            .sequence(self.epoch, case_id)
+                            .context("Source timer has an invalid Case identity")?;
+                        self.request_owner(request)
+                    }
+                    RequestScope::Process if self.source_stopped => {
+                        Ok(Some(WindowFailureOwner::Shutdown))
+                    }
+                    RequestScope::Process => Ok(None),
+                }
+            }
             None if kind == b"capture_started" => self.dependency_owner(sequence),
             None if matches!(
                 kind,

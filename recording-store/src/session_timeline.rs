@@ -6,13 +6,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use traffic_model::trace::{CaptureEvent, RecordedEvent};
+use traffic_model::{
+    observation::timer::{SOURCE_TIMER_KIND, SourceTimerEvent},
+    trace::{CaptureEvent, RecordedEvent},
+};
 
 use crate::{event_format, session, source::recording};
 
 pub enum SessionTimelineEvent {
     Primary(RecordedEvent<session::PrimaryEventKind>),
     Dependency(RecordedEvent<CaptureEvent>),
+    Timer(RecordedEvent<SourceTimerEvent>),
 }
 
 pub fn read(root: &Path) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
@@ -25,24 +29,45 @@ pub fn read_for_replay(
     read_with(root, recording::ReadPurpose::Replay)
 }
 
+/// Index timer keys before Target starts registering waits. Other rows are
+/// scanned by their prefix without decoding dependency or HTTP payloads.
+pub fn timers_for_replay(root: &Path) -> Result<Vec<RecordedEvent<SourceTimerEvent>>> {
+    let (mut input, _) = timeline_reader(root, recording::ReadPurpose::Replay)?;
+    let mut row = Vec::new();
+    let mut timers = Vec::new();
+    while input.read_until(b'\n', &mut row)? != 0 {
+        let (sequence, offset_micros, kind, payload) = session::parse_prefix(&row)?;
+        if kind == SOURCE_TIMER_KIND.as_bytes() {
+            timers.push(timer_event(sequence, offset_micros, payload)?);
+        }
+        row.clear();
+    }
+    Ok(timers)
+}
+
+fn timer_event(
+    sequence: u64,
+    offset_micros: u64,
+    payload: &[u8],
+) -> Result<RecordedEvent<SourceTimerEvent>> {
+    let event: SourceTimerEvent = serde_json::from_slice(payload)
+        .with_context(|| format!("decode Source timer at sequence {sequence}"))?;
+    ensure!(
+        event.is_valid(),
+        "invalid Source timer at sequence {sequence}"
+    );
+    Ok(RecordedEvent {
+        sequence,
+        offset_micros,
+        event,
+    })
+}
+
 pub(crate) fn read_with(
     root: &Path,
     purpose: recording::ReadPurpose,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
-    let (root, manifest) = recording::manifest(root)?;
-    ensure!(
-        manifest.capture_complete,
-        "Source session capture is incomplete"
-    );
-    ensure!(
-        manifest
-            .files
-            .iter()
-            .any(|file| file.path == session::FILE && file.length > 0),
-        "sealed recording has no session event stream"
-    );
-    let input = crate::session_integrity::events_with(&root, &manifest, purpose)?;
-    let mut input = BufReader::with_capacity(64 * 1024, input);
+    let (mut input, run_epoch) = timeline_reader(root, purpose)?;
     let mut row = Vec::new();
     let mut previous = (0, 0);
     let mut saw_primary = false;
@@ -58,7 +83,7 @@ pub(crate) fn read_with(
                     ensure!(saw_primary, "Source session has no primary timeline");
                     return Ok(None);
                 }
-                let (sequence, offset_micros, kind, _) = session::parse_prefix(&row)?;
+                let (sequence, offset_micros, kind, payload) = session::parse_prefix(&row)?;
                 ensure!(
                     sequence > previous.0 && offset_micros >= previous.1,
                     "unordered session event {sequence}"
@@ -76,7 +101,15 @@ pub(crate) fn read_with(
                         event,
                     })));
                 }
-                if let Some(event) = event_format::decode_stream_event(&row, manifest.run_epoch)
+                if kind == SOURCE_TIMER_KIND.as_bytes() {
+                    ensure!(saw_primary, "Source timer preceded Source launch");
+                    return Ok(Some(SessionTimelineEvent::Timer(timer_event(
+                        sequence,
+                        offset_micros,
+                        payload,
+                    )?)));
+                }
+                if let Some(event) = event_format::decode_stream_event(&row, run_epoch)
                     .with_context(|| format!("parse session event {sequence}"))?
                 {
                     return Ok(Some(SessionTimelineEvent::Dependency(event)));
@@ -86,4 +119,27 @@ pub(crate) fn read_with(
         finished = !matches!(result, Ok(Some(_)));
         result.transpose()
     }))
+}
+
+fn timeline_reader(
+    root: &Path,
+    purpose: recording::ReadPurpose,
+) -> Result<(BufReader<impl std::io::Read + Send + use<>>, uuid::Uuid)> {
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(
+        manifest.capture_complete,
+        "Source session capture is incomplete"
+    );
+    ensure!(
+        manifest
+            .files
+            .iter()
+            .any(|file| file.path == session::FILE && file.length > 0),
+        "sealed recording has no session event stream"
+    );
+    let input = crate::session_integrity::events_with(&root, &manifest, purpose)?;
+    Ok((
+        BufReader::with_capacity(64 * 1024, input),
+        manifest.run_epoch,
+    ))
 }

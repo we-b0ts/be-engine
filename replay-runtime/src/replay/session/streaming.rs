@@ -445,6 +445,21 @@ impl Source {
                     }
                     entry
                 }
+                SessionTimelineEvent::Timer(timer) => {
+                    self.at = Some(timer.sequence);
+                    Some(Entry {
+                        event: Some(StreamEvent {
+                            source: SourceEvent {
+                                sequence: timer.sequence,
+                                offset_micros: timer.offset_micros,
+                                dependency_sequence: 0,
+                                kind: EventKind::TimerAnchor,
+                            },
+                            receipt_start: None,
+                        }),
+                        admission: None,
+                    })
+                }
             };
             if let Some(entry) = entry {
                 if !self.stopped
@@ -576,13 +591,14 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     let root = state.root_dir.clone();
     let anchors = state.timers.stream_session_anchors(TIMER_SCOPE)?;
     let cap = control::input_timing::source_fast_cap(state).map(std::time::Duration::from_millis);
+    let recorded = state.timers.load_recorded(&root).await?;
     let gates = anchors.iter().filter_map(|(&sequence, anchors)| {
         anchors
             .iter()
             .any(|anchor| anchor.gates_event())
             .then_some(sequence)
     });
-    let runtime = SequenceRuntime::streaming_session(cap, gates);
+    let runtime = SequenceRuntime::streaming_session_with_timers(cap, gates, recorded);
     let providers = state.providers.clone();
     let (source, first) = tokio::task::spawn_blocking(move || {
         let retained_requests = anchors

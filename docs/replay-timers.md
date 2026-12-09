@@ -23,6 +23,24 @@ For Target API selection, cancellation and shared deadlines, see
 
 ## Session clock
 
+When Source records a named wait, its registration and either wake or
+cancellation occupy their own positions in the sealed session timeline.
+The recorder acknowledges the sequence before Source continues. Each event
+has the same timer operation ID and Source task ID. Request-owned timers
+also carry the injected API case ID.
+
+Target registers the same wait site, stable stream and occurrence through
+the SDK. Replay checks registration at its recorded sequence, releases
+the wait at its recorded wake sequence, or waits for Target to drop the
+wait at a cancellation sequence. A background worker's stream can use
+its business identity. A request-owned wait uses the recorded case ID
+as its scope. The runtime uses these events ahead of inferred timer
+decisions. The normal MySQL, Redis and HTTP checks still follow the
+recorded timeline.
+
+For waits without recorded transitions, the session clock can infer
+the wake position.
+
 In a fast Session, an inferred wait uses the Source events immediately before
 and after its SDK registration. Replay adds the remaining duration to both
 event times, then extends each end of the interval by 10 ms. When Replay

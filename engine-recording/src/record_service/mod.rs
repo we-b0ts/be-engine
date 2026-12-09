@@ -11,6 +11,7 @@ mod shutdown;
 mod source;
 #[cfg(test)]
 mod tests;
+mod timers;
 pub use options::{CoordinationBackend, RecordOptions};
 
 use self::source as process;
@@ -114,6 +115,9 @@ async fn run_prepared(
         .source_observations
         .then(|| observations::Collector::start(&state, &runtime.path))
         .transpose()?;
+    let source_timers = (state.session_events() && options.source_observations)
+        .then(|| timers::Collector::start(&state, &runtime.path))
+        .transpose()?;
     state.install_recording_upstreams(forwards.routes.clone())?;
     let guard = if options.no_interception {
         None
@@ -181,6 +185,12 @@ async fn run_prepared(
             if !options.no_interception {
                 trust.push(("TRAFFIC_E2E_OBSERVE_REDIS".into(), config.dns_mock.fake_cidr.clone().into()));
             }
+        }
+        if let Some(timers) = &source_timers {
+            trust.push((
+                traffic_model::observation::timer::SOURCE_TIMER_SOCKET_ENV.into(),
+                timers.socket_path().into(),
+            ));
         }
         let python_hash_seed = options.python_hash_seed.fixed();
         identity::register(&state, &program, &options.source_workdir, python_hash_seed).await?;
@@ -296,6 +306,12 @@ async fn run_prepared(
     };
     if let Some(observations) = observations
         && let Err(error) = observations.finish().await
+        && result.is_ok()
+    {
+        result = Err(error);
+    }
+    if let Some(timers) = source_timers
+        && let Err(error) = timers.finish().await
         && result.is_ok()
     {
         result = Err(error);

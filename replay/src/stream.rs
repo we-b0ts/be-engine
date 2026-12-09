@@ -56,7 +56,7 @@ impl StreamWindow {
         self.previous
     }
 
-    fn push(&mut self, entry: StreamEvent) -> Result<()> {
+    fn push(&mut self, entry: StreamEvent, recorded_timer: bool) -> Result<()> {
         let source = entry.source;
         ensure!(
             source.sequence != 0
@@ -125,7 +125,10 @@ impl StreamWindow {
             }
         }
         self.appended = Some(source);
-        if self.stop_sequence.is_none() || source.kind == crate::EventKind::SessionSourceExit {
+        if self.stop_sequence.is_none()
+            || source.kind == crate::EventKind::SessionSourceExit
+            || recorded_timer
+        {
             self.events.push_back(entry);
         } else if source.kind.is_terminal()
             && self.stop_sequence.is_some_and(|stop| dependency > stop)
@@ -154,7 +157,9 @@ impl SequenceScheduler {
                 "Session schedule has ended"
             );
             for entry in entries {
-                stream.push(entry)?;
+                let recorded_timer = entry.source.kind == EventKind::TimerAnchor
+                    && self.recorded_timer_gates.contains(&entry.source.sequence);
+                stream.push(entry, recorded_timer)?;
             }
             if finished {
                 ensure!(

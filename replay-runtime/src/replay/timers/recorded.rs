@@ -1,0 +1,285 @@
+//! Replay the acknowledged lifecycle of each recorded Source wait.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite},
+    time::timeout,
+};
+use traffic_model::observation::{
+    RequestScope,
+    timer::{SourceTimerEvent, TimerTransition},
+};
+use traffic_recording_store::session_timeline::timers_for_replay;
+use traffic_replay::{EventKind, SequenceRuntime};
+
+use super::{
+    Registration,
+    transport::{Completion, FRAME_TIMEOUT, Outcome, read_frame, write_frame},
+};
+
+#[derive(Default, Debug)]
+pub(super) struct Recorded {
+    streams: HashMap<(String, String, String), HashMap<u64, Wait>>,
+    claimed: HashSet<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wait {
+    pub(super) register: u64,
+    pub(super) finish: u64,
+    terminal: TimerTransition,
+}
+
+impl Recorded {
+    pub(super) fn load(root: &Path) -> Result<Self> {
+        let mut index = Self::default();
+        let mut pending = HashMap::<_, (u64, SourceTimerEvent)>::new();
+        for row in timers_for_replay(root)? {
+            let id = row.event.context.operation_id;
+            if row.event.transition == TimerTransition::Register {
+                ensure!(
+                    pending.insert(id, (row.sequence, row.event)).is_none(),
+                    "duplicate Source timer registration at sequence {}",
+                    row.sequence
+                );
+                continue;
+            }
+            let (register, start) = pending.remove(&id).with_context(|| {
+                format!(
+                    "Source timer at sequence {} has no registration",
+                    row.sequence
+                )
+            })?;
+            ensure!(
+                register < row.sequence
+                    && start.context == row.event.context
+                    && start.site == row.event.site
+                    && start.stream == row.event.stream
+                    && start.occurrence == row.event.occurrence,
+                "Source timer identity changed at sequence {}",
+                row.sequence
+            );
+            let scope = match start.context.scope {
+                RequestScope::Process => super::super::session::TIMER_SCOPE.to_owned(),
+                RequestScope::Case { case_id } => case_id.to_string(),
+            };
+            let wait = Wait {
+                register,
+                finish: row.sequence,
+                terminal: row.event.transition,
+            };
+            ensure!(
+                index
+                    .streams
+                    .entry((scope, start.site, start.stream))
+                    .or_default()
+                    .insert(start.occurrence, wait)
+                    .is_none(),
+                "duplicate Source timer occurrence at sequence {register}"
+            );
+        }
+        ensure!(pending.is_empty(), "Source timer has no terminal event");
+        Ok(index)
+    }
+
+    pub(super) fn gates(&self) -> impl Iterator<Item = u64> + '_ {
+        self.streams
+            .values()
+            .flat_map(|waits| waits.values().flat_map(|wait| [wait.register, wait.finish]))
+    }
+
+    pub(super) fn claim(&mut self, request: &Registration) -> Result<Option<Wait>> {
+        let key = (
+            request.case_id.clone(),
+            request.site.clone(),
+            request.stream.clone(),
+        );
+        let Some(waits) = self.streams.get(&key) else {
+            return Ok(None);
+        };
+        let wait = *waits.get(&request.occurrence).with_context(|| {
+            format!(
+                "unexpected Target timer occurrence {} at {} ({})",
+                request.occurrence, request.site, request.stream,
+            )
+        })?;
+        ensure!(
+            self.claimed.insert(wait.register),
+            "duplicate Target timer registration for Source sequence {}",
+            wait.register
+        );
+        Ok(Some(wait))
+    }
+}
+
+impl Wait {
+    pub(super) async fn drive(
+        self,
+        sequence: &SequenceRuntime,
+        read: &mut (impl AsyncBufRead + Unpin),
+        write: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        let cancelled = wait_or_cancel(sequence, self.register, read).await?;
+        ensure!(
+            !cancelled || self.terminal == TimerTransition::Cancel,
+            "Target cancelled a timer that woke in Source at sequence {}",
+            self.finish
+        );
+        if cancelled {
+            frontier(sequence, self.register).await?;
+        }
+        sequence.release_event_gate(self.register)?;
+        if self.terminal == TimerTransition::Cancel {
+            if !cancelled {
+                ensure!(
+                    read.fill_buf().await?.is_empty(),
+                    "unexpected frame before timer cancellation"
+                );
+            }
+            frontier(sequence, self.finish).await?;
+        } else {
+            if wait_or_cancel(sequence, self.finish, read).await? {
+                bail!(
+                    "Target cancelled a timer that woke in Source at sequence {}",
+                    self.finish
+                );
+            }
+            timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::Wake)).await??;
+            let Completion::End = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
+        }
+        sequence.release_event_gate(self.finish)?;
+        Ok(())
+    }
+}
+
+async fn wait_or_cancel(
+    sequence: &SequenceRuntime,
+    at: u64,
+    read: &mut (impl AsyncBufRead + Unpin),
+) -> Result<bool> {
+    tokio::select! {
+        reached = frontier(sequence, at) => {
+            reached?;
+            Ok(false)
+        }
+        frame = read.fill_buf() => {
+            ensure!(frame?.is_empty(), "unexpected frame from Target timer");
+            Ok(true)
+        }
+    }
+}
+
+async fn frontier(sequence: &SequenceRuntime, at: u64) -> Result<()> {
+    while let Some(wait) = sequence.wait_for_frontier(at) {
+        wait.changed().await;
+    }
+    ensure!(
+        !sequence.failed()
+            && sequence.expected().is_some_and(|event| {
+                event.sequence == at && event.kind == EventKind::TimerAnchor
+            }),
+        "Source timer sequence {at} is no longer at the Replay frontier"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{BufReader, duplex, split};
+    use traffic_replay::{SourceEvent, StreamEvent};
+
+    fn event(sequence: u64, kind: EventKind) -> StreamEvent {
+        StreamEvent {
+            source: SourceEvent {
+                sequence,
+                kind,
+                offset_micros: sequence,
+                dependency_sequence: 0,
+            },
+            receipt_start: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn recorded_wake_waits_for_frontier_and_cancel_is_checked_after_stop() -> Result<()> {
+        timeout(Duration::from_secs(2), async {
+            let runtime = SequenceRuntime::streaming_session_with_timers(
+                Some(Duration::ZERO),
+                [],
+                [2, 3, 5, 7],
+            );
+            runtime.push_stream(
+                vec![
+                    event(1, EventKind::SessionSourceStart),
+                    event(2, EventKind::TimerAnchor),
+                    event(3, EventKind::TimerAnchor),
+                    event(4, EventKind::SessionReady),
+                    event(5, EventKind::TimerAnchor),
+                    event(6, EventKind::SessionStop),
+                    event(7, EventKind::TimerAnchor),
+                    event(8, EventKind::SessionSourceExit),
+                ],
+                true,
+            )?;
+            let wake = Wait {
+                register: 2,
+                finish: 5,
+                terminal: TimerTransition::Wake,
+            };
+            let cancel = Wait {
+                register: 3,
+                finish: 7,
+                terminal: TimerTransition::Cancel,
+            };
+            let (cancel_target, cancel_engine) = duplex(256);
+            let (wake_target, wake_engine) = duplex(256);
+            let (cancel_read, mut cancel_write) = split(cancel_engine);
+            let (wake_read, mut wake_write) = split(wake_engine);
+            let shared = runtime.clone();
+            let cancelled = tokio::spawn(async move {
+                cancel
+                    .drive(&shared, &mut BufReader::new(cancel_read), &mut cancel_write)
+                    .await
+            });
+            let shared = runtime.clone();
+            let woken = tokio::spawn(async move {
+                wake.drive(&shared, &mut BufReader::new(wake_read), &mut wake_write)
+                    .await
+            });
+            let mut target = BufReader::new(wake_target);
+            runtime.commit_driver(1)?;
+            frontier_at(&runtime, 4).await;
+            assert!(runtime.event_is_gated(5));
+            runtime.commit_driver(4)?;
+            assert_eq!(read_frame::<Outcome>(&mut target).await?, Outcome::Wake);
+            assert!(runtime.event_is_gated(5));
+            write_frame(target.get_mut(), &Completion::End).await?;
+            woken.await??;
+            runtime.commit_driver(6)?;
+            assert!(runtime.event_is_gated(7));
+            drop(cancel_target);
+            cancelled.await??;
+            runtime.commit_driver(8)?;
+            assert!(runtime.complete());
+            Ok(())
+        })
+        .await?
+    }
+
+    async fn frontier_at(runtime: &SequenceRuntime, sequence: u64) {
+        while let Some(wait) = runtime.wait_for_frontier(sequence) {
+            wait.changed().await;
+        }
+        assert_eq!(
+            runtime.expected().map(|event| event.sequence),
+            Some(sequence)
+        );
+    }
+}

@@ -3,6 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
+use traffic_model::observation::{
+    RequestScope,
+    timer::{SourceTimerEvent, TimerTransition},
+};
 use traffic_model::session::SessionEvent;
 use uuid::Uuid;
 
@@ -22,6 +26,8 @@ pub(super) struct SessionCapture {
     ready: bool,
     known: HashSet<Uuid>,
     pending: HashMap<Uuid, Exchange>,
+    timers: HashMap<Uuid, SourceTimerEvent>,
+    timer_occurrences: HashMap<(RequestScope, String, String), u64>,
 }
 
 #[derive(Default)]
@@ -47,6 +53,7 @@ impl SessionCapture {
                 self.phase = Phase::Stopping;
             }
             SourceExit { .. } => self.transition(Phase::Stopping, Phase::Exited)?,
+            SourceTimer { timer } => self.timer(timer)?,
             PrimaryRequest { exchange, .. } => {
                 ensure!(
                     matches!(self.phase, Phase::Starting | Phase::Ready),
@@ -95,6 +102,51 @@ impl SessionCapture {
         Ok(())
     }
 
+    fn timer(&mut self, timer: &SourceTimerEvent) -> Result<()> {
+        ensure!(
+            matches!(self.phase, Phase::Starting | Phase::Ready | Phase::Stopping),
+            "timer event is outside the Source process lifetime"
+        );
+        ensure!(timer.is_valid(), "invalid Source timer identity");
+        if let RequestScope::Case { case_id } = timer.context.scope {
+            ensure!(
+                self.known.contains(&case_id),
+                "timer has no Source API case"
+            );
+        }
+        let id = timer.context.operation_id;
+        match timer.transition {
+            TimerTransition::Register => {
+                let last = self
+                    .timer_occurrences
+                    .entry((
+                        timer.context.scope,
+                        timer.site.clone(),
+                        timer.stream.clone(),
+                    ))
+                    .or_default();
+                ensure!(
+                    last.checked_add(1) == Some(timer.occurrence) && !self.timers.contains_key(&id),
+                    "duplicate or unordered Source timer registration"
+                );
+                *last = timer.occurrence;
+                self.timers.insert(id, timer.clone());
+            }
+            TimerTransition::Wake | TimerTransition::Cancel => {
+                let start = self.timers.get(&id).context("unregistered Source timer")?;
+                ensure!(
+                    start.context == timer.context
+                        && start.site == timer.site
+                        && start.stream == timer.stream
+                        && start.occurrence == timer.occurrence,
+                    "Source timer identity changed after registration"
+                );
+                self.timers.remove(&id);
+            }
+        }
+        Ok(())
+    }
+
     fn exchange(&mut self, id: &Uuid) -> Result<&mut Exchange> {
         self.pending
             .get_mut(id)
@@ -111,7 +163,10 @@ impl SessionCapture {
     }
 
     pub(super) fn complete(&self) -> bool {
-        self.ready && self.phase == Phase::Exited && self.pending.is_empty()
+        self.ready
+            && self.phase == Phase::Exited
+            && self.pending.is_empty()
+            && self.timers.is_empty()
     }
 }
 
@@ -132,5 +187,42 @@ mod tests {
             .unwrap();
         assert!(!capture.complete());
         assert!(capture.observe(&SessionEvent::Ready).is_err());
+    }
+
+    #[test]
+    fn source_timer_must_resolve_under_its_registered_task() -> Result<()> {
+        let mut capture = SessionCapture::default();
+        capture.observe(&SessionEvent::SourceStart)?;
+        capture.observe(&SessionEvent::Ready)?;
+        let mut timer = SourceTimerEvent {
+            context: traffic_model::observation::RequestObservation {
+                scope: RequestScope::Process,
+                task_id: Uuid::new_v4(),
+                operation_id: Uuid::new_v4(),
+            },
+            site: "poll".into(),
+            stream: "worker".into(),
+            occurrence: 1,
+            transition: TimerTransition::Register,
+        };
+        capture.observe(&SessionEvent::SourceTimer {
+            timer: timer.clone(),
+        })?;
+        capture.observe(&SessionEvent::Stop)?;
+        timer.transition = TimerTransition::Cancel;
+        let mut incorrect = timer.clone();
+        incorrect.context.task_id = Uuid::new_v4();
+        assert!(
+            capture
+                .observe(&SessionEvent::SourceTimer { timer: incorrect })
+                .is_err()
+        );
+        capture.observe(&SessionEvent::SourceTimer { timer })?;
+        capture.observe(&SessionEvent::SourceExit {
+            status: Some(0),
+            forced_by_recorder: false,
+        })?;
+        assert!(capture.complete());
+        Ok(())
     }
 }
