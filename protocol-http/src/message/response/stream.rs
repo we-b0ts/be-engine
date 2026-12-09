@@ -118,6 +118,10 @@ impl OutputStream for ChunkedOutput {
         self.chunks.len()
     }
 
+    fn finishes_with_client_termination(&self) -> bool {
+        self.end == Some(OutputBoundary::ClientTermination)
+    }
+
     fn next(&mut self) -> Result<Option<OutputChunk>> {
         let (bytes, boundary) = if let Some(headers) = self.headers.take() {
             (headers, OutputBoundary::Headers)

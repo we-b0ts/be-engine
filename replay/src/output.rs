@@ -1,6 +1,7 @@
 //! Deliver finite native output with shared ordering and wire completion receipts.
 use anyhow::{Context, Result, ensure};
 use bytes::{Buf, Bytes, BytesMut};
+use std::io::{self, ErrorKind};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
     time::Duration,
@@ -97,13 +98,17 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
             continue;
         }
         if chunk.boundary == OutputBoundary::ClientTermination {
-            tokio::time::timeout(Duration::from_secs(30), output.wait_for_client_close())
-                .await
-                .context("client did not close the recorded native response")??;
-        } else if !no_bytes {
+            if !cursor.client_closed {
+                observe_client_close(output).await?;
+            }
+        } else if !no_bytes && !cursor.client_closed {
             let written = writer.write_all(&chunk.bytes).await;
             output.written(written.is_ok());
-            written.context(output.write_context())?;
+            if let Err(error) = written.context(output.write_context()) {
+                cursor
+                    .accept_client_close(output, chunk.boundary, error)
+                    .await?;
+            }
             if cursor.buffer_result
                 && matches!(
                     chunk.boundary,
@@ -156,6 +161,7 @@ struct Cursor<'a> {
     batch_parts: usize,
     coflushed_tail_parts: usize,
     buffer_result: bool,
+    client_closed: bool,
 }
 
 impl<'a> Cursor<'a> {
@@ -171,7 +177,43 @@ impl<'a> Cursor<'a> {
             batch_parts: 0,
             coflushed_tail_parts: 0,
             buffer_result,
+            client_closed: false,
         }
+    }
+
+    async fn accept_client_close(
+        &mut self,
+        output: &mut (impl OutputStream + ?Sized),
+        boundary: OutputBoundary,
+        error: anyhow::Error,
+    ) -> Result<()> {
+        let event = self.sequence.and_then(SequenceClaim::reserved_event);
+        if !self.headers
+            || boundary != OutputBoundary::Part
+            || event.is_none_or(|event| event.kind != EventKind::ResponsePart)
+            || !output.finishes_with_client_termination()
+            || !error.downcast_ref::<io::Error>().is_some_and(|error| {
+                matches!(
+                    error.kind(),
+                    ErrorKind::BrokenPipe
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::UnexpectedEof
+                )
+            })
+        {
+            return Err(error);
+        }
+
+        observe_client_close(output).await?;
+        self.client_closed = true;
+        let event = event.expect("reserved response part");
+        tracing::info!(
+            sequence = event.sequence,
+            dependency = event.dependency_sequence,
+            "client closed before the remaining recorded response parts"
+        );
+        Ok(())
     }
 
     async fn begin<F: Future<Output = Result<()>>>(
@@ -327,10 +369,17 @@ impl<'a> Cursor<'a> {
                     self.part_budget -= 1;
                     self.batch_parts += 1;
                     if self.part_budget == 0 {
-                        if !self.buffer_result {
-                            flush(writer, output, boundary).await?;
+                        if !self.buffer_result
+                            && !self.client_closed
+                            && let Err(error) = flush(writer, output, boundary).await
+                        {
+                            self.accept_client_close(output, boundary, error).await?;
                         }
-                        sequence.publish_parts(self.batch_parts)?;
+                        if self.client_closed {
+                            sequence.retire_client_closed_parts(self.batch_parts)?;
+                        } else {
+                            sequence.publish_parts(self.batch_parts)?;
+                        }
                         self.batch_parts = 0;
                     }
                 }
@@ -353,6 +402,12 @@ impl<'a> Cursor<'a> {
         self.active = None;
         Ok(())
     }
+}
+
+async fn observe_client_close(output: &mut (impl OutputStream + ?Sized)) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(30), output.wait_for_client_close())
+        .await
+        .context("client did not close the recorded native response")?
 }
 
 async fn flush(

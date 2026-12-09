@@ -179,6 +179,24 @@ impl SequenceClaim {
         }
     }
     pub fn publish_parts(&self, count: usize) -> Result<()> {
+        self.finish_parts(count, |scheduler, ticket| {
+            scheduler.finish_delivery(ticket, true)
+        })
+    }
+
+    pub(crate) fn retire_client_closed_parts(&self, count: usize) -> Result<()> {
+        ensure!(
+            self.reserved_kind() == Some(EventKind::ResponsePart),
+            "client close has no reserved response part"
+        );
+        self.finish_parts(count, SequenceScheduler::cancel_response_part)
+    }
+
+    fn finish_parts(
+        &self,
+        count: usize,
+        finish: impl Fn(&mut SequenceScheduler, crate::DeliveryTicket) -> Result<()>,
+    ) -> Result<()> {
         let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
         let mut state = self
             .0
@@ -214,13 +232,13 @@ impl SequenceClaim {
                                     == count),
                     "wire receipt crosses a recorded output barrier"
                 );
-                state.scheduler.finish_delivery(ticket, true)?;
+                finish(&mut state.scheduler, ticket)?;
                 for _ in 1..count {
                     ticket = state
                         .scheduler
                         .reserve_delivery(self.0.dependency)?
                         .context("contiguous output reservation is unavailable")?;
-                    state.scheduler.finish_delivery(ticket, true)?;
+                    finish(&mut state.scheduler, ticket)?;
                 }
                 source.kind.is_terminal()
             }

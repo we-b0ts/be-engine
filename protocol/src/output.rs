@@ -46,6 +46,10 @@ pub trait OutputStream: Send {
     fn finishes_with_framing_end(&self) -> bool {
         false
     }
+    /// The captured stream ends at a client close instead of a normal end.
+    fn finishes_with_client_termination(&self) -> bool {
+        false
+    }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         Box::pin(async { anyhow::bail!("native output cannot observe client termination") })
     }
@@ -129,6 +133,9 @@ impl OutputStream for FramedOutput<'_> {
     }
     fn finishes_with_framing_end(&self) -> bool {
         self.output.finishes_with_framing_end()
+    }
+    fn finishes_with_client_termination(&self) -> bool {
+        self.output.finishes_with_client_termination()
     }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         self.framer.wait_for_client_close()

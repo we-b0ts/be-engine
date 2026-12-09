@@ -480,11 +480,7 @@ impl SequenceScheduler {
     }
 
     pub fn finish_delivery(&mut self, ticket: DeliveryTicket, succeeded: bool) -> Result<()> {
-        ensure!(!self.failed, "Replay sequence has failed");
-        ensure!(
-            self.pending_delivery.get(&ticket.id).copied() == Some((ticket, false)),
-            "delivery receipt is stale or already committed"
-        );
+        self.check_delivery_ticket(ticket)?;
         if !succeeded {
             self.set_slot(ticket.receipt.dependency_sequence, SlotState::Failed);
             self.failed = true;
@@ -492,6 +488,26 @@ impl SequenceScheduler {
         }
         self.pending_delivery.insert(ticket.id, (ticket, true));
         self.drain_receipts();
+        Ok(())
+    }
+
+    fn cancel_response_part(&mut self, ticket: DeliveryTicket) -> Result<()> {
+        self.check_delivery_ticket(ticket)?;
+        ensure!(
+            ticket.receipt.kind == EventKind::ResponsePart,
+            "client close can only cancel a reserved response part"
+        );
+        self.pending_delivery.insert(ticket.id, (ticket, true));
+        self.drain_receipts();
+        Ok(())
+    }
+
+    fn check_delivery_ticket(&self, ticket: DeliveryTicket) -> Result<()> {
+        ensure!(!self.failed, "Replay sequence has failed");
+        ensure!(
+            self.pending_delivery.get(&ticket.id).copied() == Some((ticket, false)),
+            "delivery receipt is stale or already committed"
+        );
         Ok(())
     }
 
