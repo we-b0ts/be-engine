@@ -42,6 +42,11 @@ The runtime uses recorded events ahead of inferred timer
 decisions. The normal MySQL, Redis and HTTP checks still follow the
 recorded timeline.
 
+An independently matched Fast Replay read can deliver its recorded response
+across a timer registration or a process wake. The timer and the read receipts
+still commit in Source order. Request-owned wakes and cancellations retain
+their event barriers.
+
 For waits without recorded transitions, the session clock can infer
 the wake position.
 

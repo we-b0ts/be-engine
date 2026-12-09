@@ -45,6 +45,7 @@ pub use ingress::AdmissionQueue;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordedTimerGate {
     Registration,
+    ProcessWake,
     Terminal,
 }
 

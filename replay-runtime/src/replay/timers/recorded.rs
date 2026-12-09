@@ -88,11 +88,19 @@ impl Recorded {
     }
 
     pub(super) fn gates(&self) -> impl Iterator<Item = (u64, RecordedTimerGate)> + '_ {
-        self.streams.values().flat_map(|waits| {
-            waits.values().flat_map(|wait| {
+        self.streams.iter().flat_map(|((scope, _, _), waits)| {
+            let process = scope == super::super::session::TIMER_SCOPE;
+            waits.values().flat_map(move |wait| {
                 [
                     (wait.register, RecordedTimerGate::Registration),
-                    (wait.finish, RecordedTimerGate::Terminal),
+                    (
+                        wait.finish,
+                        if process && wait.terminal == TimerTransition::Wake {
+                            RecordedTimerGate::ProcessWake
+                        } else {
+                            RecordedTimerGate::Terminal
+                        },
+                    ),
                 ]
             })
         })

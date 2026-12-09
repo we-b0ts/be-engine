@@ -483,10 +483,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_can_flush_across_timer_registration_but_not_its_outcome() -> Result<()> {
+    async fn independent_read_retains_order_across_timer_registration_and_process_wake()
+    -> Result<()> {
         use crate::RecordedTimerGate;
         use EventKind::*;
-        for gate in [RecordedTimerGate::Registration, RecordedTimerGate::Terminal] {
+        for gate in [
+            RecordedTimerGate::Registration,
+            RecordedTimerGate::ProcessWake,
+            RecordedTimerGate::Terminal,
+        ] {
             let runtime = SequenceRuntime::streaming_session_with_timers(
                 Some(Duration::ZERO),
                 [],

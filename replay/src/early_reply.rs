@@ -225,8 +225,8 @@ impl SequenceScheduler {
                         | ReplyOrder::StalledReadTail { .. }
                 )
             {
-                // A registration establishes a wait without releasing application work.
-                // The read may flush early and still retire behind the registration.
+                // A validated independent read can flush past a registration
+                // or process wake. Its receipts still retire in Source order.
                 self.event_gates.contains(&event.sequence)
                     || self.source_timers.gates(event)
                     || self.recorded_timer_gates.get(&event.sequence)
