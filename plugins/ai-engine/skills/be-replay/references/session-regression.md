@@ -140,6 +140,13 @@ the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
 before `run`, `plan`, and candidate publication. Paths in
 `action.details.files` are relative to the Target root.
 
+A new committed Target code change or recording-local timer or primary
+dispatch plan gives the current failed Source sequence one retry. Use
+`advance_required` with `target_code_changed`, `timer_plan_changed`, or
+`primary_dispatch_plan_changed`. The retry compares inputs with the failed
+attempt. Reusing those inputs after another failure does not earn another
+retry, and outstanding sequence confirmations stay pending.
+
 Each eligible committed engine revision gets one retry per round. Finish
 the window and representative API Cases before retrying. Evidence-backed
 gaps from an earlier engine can be carried into the retry for verification. The action gives
@@ -708,8 +715,10 @@ API sequences. The catalog must already be committed for that API.
 }
 ```
 
-For an engine gap, include the evidence and required engine behavior and
-route it to the engine owner. The affected window sequence stays open.
+Submit an engine gap when no actionable Target repair, recording plan
+adjustment, or verification remains and the evidence requires a change to the
+engine. Include the required engine behavior and route it to the engine owner.
+The affected window sequence stays open.
 
 ```json
 {

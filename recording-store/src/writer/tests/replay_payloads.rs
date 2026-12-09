@@ -133,6 +133,12 @@ async fn replay_reads_changed_same_size_payloads_while_evidence_detects_the_chan
                 usize::MAX
             ))
         );
+        let metadata = record.load_metadata()?;
+        let projected = record.load_session_dependency(|event_type| {
+            assert_eq!(metadata["event_type"].as_str(), event_type);
+            true
+        })?;
+        assert_eq!(projected, record.load_value()?);
         assert_eq!(
             &record
                 .load_response_bytes()?
@@ -187,8 +193,7 @@ async fn admission_checks_even_unreferenced_payloads_before_replay() -> Result<(
 }
 
 #[tokio::test]
-async fn legacy_timeline_checks_its_metadata_without_authenticating_payload_contents() -> Result<()>
-{
+async fn legacy_timeline_checks_its_length_without_authenticating_payload_contents() -> Result<()> {
     use traffic_model::recording::{COMPACT_RECORDING_SCHEMA, MANIFEST_FILE};
 
     let directory = tempfile::tempdir()?;

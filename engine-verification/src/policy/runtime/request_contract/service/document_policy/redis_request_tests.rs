@@ -43,8 +43,8 @@ fn reviewed_sigv4_expiry_uses_signing_time_instead_of_publish_time() -> Result<(
         "plugin",
     )?;
     let valid = request(
-        "20261203T232622Z",
-        "2026-12-03T23:36:22.842Z",
+        "20261203T232612Z",
+        "2026-12-03T23:36:12.842Z",
         600,
         "plugin",
     )?;
@@ -174,4 +174,52 @@ fn redis_eval_classifies_fractional_argv_timestamps_as_time() {
             assert_eq!(entry["format"], "unix_seconds");
         }
     }
+}
+
+#[test]
+fn redis_eval_compares_rust_fractional_epoch_spelling_under_time_rules() -> Result<()> {
+    let policy = crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n")?;
+    let mut owner = RequestContracts::default();
+    owner.configure_compiled(Some(Arc::new(policy)))?;
+    let times = ClockPair {
+        source: chrono::DateTime::from_timestamp(1_796_355_078, 959_268_049),
+        target: chrono::DateTime::from_timestamp(1_796_661_250, 457_150_000),
+    };
+    let clocks = AnchorClocks::for_request(times, times, Default::default());
+    let request = |now: &'static str, until: &'static str, limit: &'static str| RequestMessage {
+        command: "EVAL".into(),
+        args: [
+            "return {ARGV[1],ARGV[2],ARGV[3]}",
+            "1",
+            "queue:one",
+            now,
+            until,
+            limit,
+        ]
+        .into_iter()
+        .map(|text| Bytes::from_static(text.as_bytes()))
+        .collect(),
+        resp_version: 2,
+        database: 0,
+        username: None,
+    };
+    let source = request("1796355078.9588573", "1796355083.9588573", "4");
+    let prepared = crate::value_extensions::prepare_message_with_policy(
+        &source,
+        &[],
+        owner.native_request_document_policy("redis", Some(&source), clocks),
+    )?;
+    let compare = |until, limit| {
+        prepared.compare(
+            &request("1796661250.4570313", until, limit),
+            clocks,
+            owner.metadata(),
+        )
+    };
+    let compared = compare("1796661255.4570313", "4")?;
+    assert!(compared.passed(), "{:?}", compared.differences);
+    assert_eq!(compared.time_validations["builtin.time"], 2);
+    assert!(!compare("1796661261.4570313", "4")?.passed());
+    assert!(!compare("1796661255.4570313", "5")?.passed());
+    Ok(())
 }

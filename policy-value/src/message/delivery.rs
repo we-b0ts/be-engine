@@ -86,6 +86,13 @@ impl StoredValue {
 }
 
 impl PreparedMessage {
+    /// Check coverage for byte-identical delivery values whose exact positions
+    /// will not be published as independent identity observations.
+    pub fn with_unchanged_delivery_coverage(mut self, enabled: bool) -> Self {
+        self.unchanged_delivery_coverage = enabled;
+        self
+    }
+
     pub fn with_response_time_rebases(mut self, fields: BTreeSet<String>) -> Self {
         self.response_time_rebases = fields.into_iter().collect();
         self
@@ -380,7 +387,13 @@ impl PreparedMessage {
             })
             .peekable();
         if delivered_by_protocol.is_empty() && edited.peek().is_none() {
-            let comparison = self.compare_source(clocks, metadata);
+            let comparison = self.compare_projection(
+                &self.projection,
+                clocks,
+                metadata,
+                delivered_by_protocol,
+                self.unchanged_delivery_coverage,
+            );
             ensure!(
                 comparison.passed(),
                 "derived native values violate their field contracts"

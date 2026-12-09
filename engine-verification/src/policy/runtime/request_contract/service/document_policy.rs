@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, mem::size_of, sync::Arc};
 
 use anyhow::{Result, ensure};
 use traffic_contract::{
-    compare::{AnchorClocks, Comparison, Field, LogicalProjection},
-    rule::{ClockScope, FieldContract},
+    compare::{AnchorClocks, Comparison, Field, LogicalProjection, LogicalValueRef},
+    rule::{ClockScope, FieldContract, TimestampFormat},
 };
 use traffic_policy_value::{
     DocumentPolicy, DocumentPolicyPreparation, PreparedDocumentComparison,
@@ -178,6 +178,16 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         fields: &[Field<'_>],
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
+        self.compare_projected_target(source, target.into(), fields, clocks)
+    }
+
+    fn compare_projected_target(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: LogicalValueRef<'_>,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
         let plan = policy(&self.owner);
         let mut selected = plan.field_plan().select_projected_fields(source, clocks)?;
         self.filter_implicit_fields(source.logical(), &mut selected);
@@ -271,6 +281,11 @@ impl PreparedDocumentComparison for PreparedFields {
         self.clocks.observation().source == clocks.observation().source
     }
 
+    fn compares_unix_seconds_at_root(&self) -> bool {
+        matches!(self.fields.as_slice(), [field] if field.pointer.is_empty()
+            && matches!(field.contract, FieldContract::Time { format: TimestampFormat::UnixSeconds, .. }))
+    }
+
     fn clock_independent(&self) -> bool {
         self.clock_independent
     }
@@ -303,25 +318,18 @@ impl PreparedDocumentComparison for PreparedFields {
         fields: &[Field<'_>],
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
+        self.compare_projected_target(source, target.into(), fields, clocks)
+    }
+
+    fn compare_projected_target(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: LogicalValueRef<'_>,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
         if let Some(json) = &self.json {
-            let base = crate::value_contract::execution_context();
-            let auth =
-                traffic_policy_value::auth::Metadata::for_plan(base.metadata, policy(&self.owner))
-                    .with_empty_string_presence(self.metadata.http_request)
-                    .with_time_precision_tolerance(self.metadata.time_precision_tolerance);
-            let context = traffic_policy_execution::ExecutionContext {
-                metadata: auth.rules(),
-                ..base
-            };
-            return Ok(traffic_policy_execution::global::compare_selected_fields(
-                &context,
-                source,
-                target,
-                fields,
-                &self.fields,
-                &json.checks,
-                clocks,
-            ));
+            return Ok(self.compare_bound_json(json, source, target, fields, clocks, true));
         }
         compare_projected(
             self.metadata,
@@ -335,8 +343,53 @@ impl PreparedDocumentComparison for PreparedFields {
         )
     }
 
+    fn compare_source_coverage(
+        &self,
+        source: &LogicalProjection<'_>,
+        target: &Value,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+    ) -> Result<Comparison> {
+        if let Some(json) = &self.json {
+            return Ok(self.compare_bound_json(json, source, target.into(), fields, clocks, false));
+        }
+        self.compare_projected(source, target, fields, clocks)
+    }
+
     fn retained_bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+impl PreparedFields {
+    fn compare_bound_json(
+        &self,
+        json: &PreparedJson,
+        source: &LogicalProjection<'_>,
+        target: LogicalValueRef<'_>,
+        fields: &[Field<'_>],
+        clocks: AnchorClocks,
+        collect_identities: bool,
+    ) -> Comparison {
+        let base = crate::value_contract::execution_context();
+        let plan = policy(&self.owner);
+        let auth = traffic_policy_value::auth::Metadata::for_plan(base.metadata, plan)
+            .with_empty_string_presence(self.metadata.http_request)
+            .with_time_precision_tolerance(self.metadata.time_precision_tolerance)
+            .with_positional_identities(collect_identities && plan.infers_positional_identities());
+        let context = traffic_policy_execution::ExecutionContext {
+            metadata: auth.rules(),
+            ..base
+        };
+        traffic_policy_execution::global::compare_selected_fields(
+            &context,
+            source,
+            target,
+            fields,
+            &self.fields,
+            &json.checks,
+            clocks,
+        )
     }
 }
 
@@ -356,7 +409,7 @@ struct CompareMetadata {
 fn compare_projected(
     metadata: CompareMetadata,
     source: &LogicalProjection<'_>,
-    target: &Value,
+    target: LogicalValueRef<'_>,
     plan: &crate::policy::CompiledJsonPolicy,
     fields: &[Field<'_>],
     selected: &[SelectedGlobalField],
@@ -406,7 +459,11 @@ fn add_sigv4_checks(
     }
     let mut paths = BTreeSet::new();
     for contract in contracts {
-        for pointer in checks.extend_sigv4_expiry(source.json(), contract)? {
+        for pointer in checks.extend_sigv4_expiry(source.json(), contract, |pointer| {
+            selected
+                .iter()
+                .any(|field| field.origin != FieldOrigin::Inferred && field.pointer == pointer)
+        })? {
             ensure!(
                 paths.insert(pointer),
                 "overlapping reviewed SigV4 expiry selections"

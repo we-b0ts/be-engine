@@ -15,6 +15,15 @@ impl EvidenceAdapter for NativeEvidence {
         Some(Box::new(crate::native::source_scope::ScopeFacts::default()))
     }
 
+    fn session_transaction_reproof(
+        &self,
+        unverified: &Arc<BTreeSet<u64>>,
+    ) -> Option<Box<dyn SessionScopeFacts>> {
+        Some(Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(unverified.clone()),
+        ))
+    }
+
     fn session_prelude_continuation(
         &self,
         proof: DriverPrelude,

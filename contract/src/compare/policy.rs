@@ -227,7 +227,7 @@ impl EvaluationHost for PolicyHost<'_, '_> {
         }))?)
     }
     fn has_descendant_rules(&self) -> bool {
-        let parent_segments = self.pointer.split('/').count();
+        let depth = self.pointer.bytes().filter(|&byte| byte == b'/').count();
         self.comparator
             .fields
             .iter()
@@ -235,13 +235,12 @@ impl EvaluationHost for PolicyHost<'_, '_> {
             .chain(self.comparator.native.iter().map(|field| field.pointer))
             .chain(self.comparator.verified.iter().map(|field| field.pointer))
             .any(|pattern| {
-                let segments = pattern.split('/').collect::<Vec<_>>();
-                segments.len() > parent_segments
-                    && pointer_matches(
-                        &segments[..parent_segments].join("/"),
-                        self.pointer,
-                        self.comparator.source_root,
-                    )
+                pattern
+                    .match_indices('/')
+                    .nth(depth)
+                    .is_some_and(|(end, _)| {
+                        pointer_matches(&pattern[..end], self.pointer, self.comparator.source_root)
+                    })
             })
     }
     fn checkpoint(&mut self) -> Result<u64> {
@@ -277,11 +276,9 @@ impl EvaluationHost for PolicyHost<'_, '_> {
         };
         let source_root = self.comparator.source_root;
         let target_root = self.comparator.target_root;
-        let source = source_root
-            .pointer(source_path)
+        let source = crate::path::json_pointer(source_root, source_path)
             .context("policy Source child disappeared")?;
-        let target = target_root
-            .pointer(target_path)
+        let target = crate::path::json_pointer(target_root, target_path)
             .context("policy Target child disappeared")?;
         Ok(
             match self.comparator.node(

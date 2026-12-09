@@ -29,6 +29,7 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::handoff::{ApiBacklog, Workflow};
+pub(crate) use action_checkpoint::{SnapshotStamp, StatusDecisions};
 pub(super) use inspection::{RoundInspectionCache, RoundLocation};
 
 #[derive(Debug)]
@@ -338,7 +339,7 @@ impl Repository {
         // Publish the binding before switching so an interruption after Git changes HEAD
         // still leaves a resumable round on the new branch.
         self.check_checkout(lock)?;
-        persist(&path, &rounds)?;
+        persist_branch_rounds(&path, &rounds)?;
         let round = rounds.into_active();
         if on_base {
             self.check_checkout(lock)?;
@@ -408,7 +409,7 @@ impl Repository {
         );
         rounds.api_backlog = Some(std::mem::take(&mut round.api_backlog));
         rounds.active = round;
-        persist(&path, &rounds)?;
+        persist_branch_rounds(&path, &rounds)?;
         Ok(rounds.into_active())
     }
 
@@ -536,15 +537,19 @@ impl Round {
     }
 
     pub fn validate_recording(&self, recording: &Recording) -> Result<()> {
-        ensure!(
-            recording.id == self.recording_id && recording.identity == self.recording_identity,
-            "selected Source recording changed since this round was confirmed"
-        );
-        Ok(())
+        recording.validate_identity(&self.recording_id, &self.recording_identity)
     }
 }
 
 impl Recording {
+    fn validate_identity(&self, id: &str, identity: &str) -> Result<()> {
+        ensure!(
+            self.id == id && self.identity == identity,
+            "selected Source recording changed since this round was confirmed"
+        );
+        Ok(())
+    }
+
     pub fn load(root: &Path, id: &str) -> Result<Self> {
         ensure!(
             valid_recording_id(id),
@@ -666,6 +671,18 @@ fn parse_round<'a, T: Deserialize<'a>>(bytes: &'a [u8], path: &Path) -> Result<T
     serde_json::from_slice(bytes).with_context(|| format!("parse Replay round {}", path.display()))
 }
 
+fn persist_branch_rounds(path: &Path, rounds: &BranchRounds) -> Result<()> {
+    persist(path, rounds)?;
+    if let Err(error) =
+        action_checkpoint::publish_round(path, &rounds.active, StatusDecisions::default())
+    {
+        // The checkpoint is derived from the committed snapshot. A later
+        // status call can reconstruct it if this best-effort publication fails.
+        tracing::debug!(%error, "could not refresh Replay action checkpoint");
+    }
+    Ok(())
+}
+
 fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
     let directory = path.parent().context("round path has no parent")?;
     fs::create_dir_all(directory)?;
@@ -679,11 +696,9 @@ fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         serde_json::to_writer(&mut writer, value)?;
         writer.write_all(b"\n")?;
-        let file = writer.into_inner()?;
-        file.sync_all()?;
-        drop(file);
+        writer.flush()?;
+        drop(writer);
         fs::rename(&temporary, path)?;
-        File::open(directory)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

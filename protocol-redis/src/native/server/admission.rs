@@ -9,14 +9,21 @@ pub(super) const FIFO_DEPTH: usize = 256;
 pub(super) async fn admit_in_wire_order(
     mut admissions: mpsc::Receiver<NativeFuture<'_, Pending>>,
     tx: mpsc::Sender<Pending>,
+    disconnected: oneshot::Receiver<()>,
 ) -> Result<()> {
     let mut replies = stream::poll_fn(|cx| admissions.poll_recv(cx)).buffered(FIFO_DEPTH);
-    while let Some(reply) = replies.next().await {
-        tx.send(reply?)
-            .await
-            .map_err(|_| anyhow::anyhow!("Redis writer closed"))?;
+    tokio::select! {
+        biased;
+        Ok(()) = disconnected => Ok(()),
+        result = async {
+            while let Some(reply) = replies.next().await {
+                tx.send(reply?)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Redis writer closed"))?;
+            }
+            Ok(())
+        } => result,
     }
-    Ok(())
 }
 
 async fn read_command(
@@ -56,6 +63,7 @@ pub(super) async fn read_commands<'a>(
     host: &'a dyn RequestHost,
     session: &Mutex<Session>,
     tx: mpsc::Sender<NativeFuture<'a, Pending>>,
+    disconnect: oneshot::Sender<()>,
 ) -> Result<()> {
     let capacity = Arc::new(Semaphore::new(traffic_contract::MAX_VALUE_BYTES));
     let mut last = None;
@@ -63,6 +71,12 @@ pub(super) async fn read_commands<'a>(
         let next = read_command(&mut reader, host).await;
         let (command, size, input) = match next {
             Ok(Some(next)) => next,
+            Ok(None) if host.event_session() => {
+                // Parked requests lose their client at EOF. The writer can
+                // still finish replies that were already handed off to it.
+                let _ = disconnect.send(());
+                return Ok(());
+            }
             end => {
                 wait_written(&mut last).await?;
                 return end.map(|_| ());

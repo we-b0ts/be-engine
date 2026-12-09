@@ -99,13 +99,25 @@ impl RuleRuntime for ValueRules {
     ) -> Result<Comparison> {
         prepared.compare(actual, context, metadata)
     }
+    fn compare_projected(
+        prepared: &PreparedMessage,
+        _actual: &dyn ProtocolMessage,
+        projection: &ProjectedMessage,
+        context: AnchorClocks,
+        metadata: &Self::Metadata,
+    ) -> Result<Comparison> {
+        Ok(prepared.compare_projected(projection, context, metadata))
+    }
     fn passed(comparison: &Comparison) -> bool {
         comparison.passed()
     }
     fn has_deferred_findings(prepared: &PreparedMessage, comparison: &Comparison) -> bool {
-        !comparison.deferred_http_request_headers.is_empty()
+        Self::has_deferred_request_headers(comparison)
             || prepared.uses_deferred_request_matching()
                 && comparison.inferences.used_ordinary_value_inference()
+    }
+    fn has_deferred_request_headers(comparison: &Comparison) -> bool {
+        !comparison.deferred_http_request_headers.is_empty()
     }
     fn inferred_identity_count(comparison: &Comparison) -> usize {
         comparison.inferences.inferred_identity_count()

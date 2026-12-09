@@ -11,6 +11,7 @@ use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 use traffic_protocol::output::{OutputChunk, SingleOutput};
 
+mod coflushed_response;
 mod concurrent_read;
 mod framing_end;
 
@@ -127,6 +128,8 @@ struct Writer {
     bytes: Vec<u8>,
     flushes: Vec<Vec<u8>>,
     fail_flush: Option<usize>,
+    writes: usize,
+    fail_write: Option<usize>,
 }
 
 impl AsyncWrite for Writer {
@@ -135,6 +138,10 @@ impl AsyncWrite for Writer {
         _cx: &mut TaskContext<'_>,
         bytes: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        self.writes += 1;
+        if self.fail_write == Some(self.writes) {
+            return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+        }
         self.bytes.extend_from_slice(bytes);
         Poll::Ready(Ok(bytes.len()))
     }
@@ -153,6 +160,71 @@ impl AsyncWrite for Writer {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
         self.poll_flush(cx)
     }
+}
+
+#[tokio::test]
+async fn recorded_client_termination_accepts_close_during_the_response_tail() -> Result<()> {
+    struct ClientTerminatedOutput {
+        output: Output,
+        observed_close: bool,
+    }
+
+    impl OutputStream for ClientTerminatedOutput {
+        fn part_count(&self) -> usize {
+            self.output.part_count()
+        }
+
+        fn next(&mut self) -> Result<Option<OutputChunk>> {
+            self.output.next()
+        }
+
+        fn finishes_with_client_termination(&self) -> bool {
+            true
+        }
+
+        fn wait_for_client_close(&mut self) -> traffic_protocol::connection::NativeFuture<'_, ()> {
+            Box::pin(async {
+                assert!(!self.observed_close);
+                self.observed_close = true;
+                Ok(())
+            })
+        }
+    }
+
+    let runtime = runtime(&[
+        (1, EventKind::Request),
+        (1, EventKind::ResponseHeaders),
+        (1, EventKind::ResponsePart),
+        (1, EventKind::ResponsePart),
+        (1, EventKind::ClientTermination),
+    ]);
+    let claim = runtime.admit(1)?;
+    claim
+        .wait_delivery(Instant::now() + Duration::from_secs(1))
+        .await?;
+    let mut output = ClientTerminatedOutput {
+        output: Output {
+            parts: 2,
+            chunks: VecDeque::from([
+                chunk("headers", OutputBoundary::Headers, true),
+                chunk("first", OutputBoundary::Part, true),
+                chunk("last", OutputBoundary::Part, true),
+                chunk("", OutputBoundary::ClientTermination, true),
+            ]),
+        },
+        observed_close: false,
+    };
+    let mut writer = Writer {
+        fail_write: Some(3),
+        ..Default::default()
+    };
+    deliver(&mut writer, &mut output, Some(&claim)).await?;
+    assert!(output.observed_close);
+    assert_eq!(writer.bytes, b"headersfirst");
+    assert_eq!(claim.reserved_kind(), Some(EventKind::ClientTermination));
+    claim.publish()?;
+    assert!(runtime.complete());
+    Ok(())
 }
 
 #[tokio::test]

@@ -51,24 +51,39 @@ fn resolve_plan(
     recording_id: &str,
     explicit: Option<&OsStr>,
 ) -> Result<Option<Vec<u8>>> {
-    let path = if let Some(path) = explicit {
-        ensure!(!path.is_empty(), "{PLAN_ENV} is empty");
-        root.join(path)
-    } else {
-        if Path::new(recording_id).file_name() != Some(OsStr::new(recording_id)) {
-            return Ok(None);
-        }
-        let path = root
-            .join(".traffic-e2e/local")
-            .join(format!("timer-plan-{recording_id}.json"));
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-        path
-    };
+    if explicit.is_none() && Path::new(recording_id).file_name() != Some(OsStr::new(recording_id)) {
+        return Ok(None);
+    }
+    let path = configured_plan_path(root, recording_id, explicit)?;
+    if explicit.is_none() && !path.try_exists()? {
+        return Ok(None);
+    }
     read_plan_file(&path)
         .with_context(|| format!("read Replay timer plan {}", path.display()))
         .map(Some)
+}
+
+pub(crate) fn configuration_paths(root: &Path, recording_id: &str) -> Result<[PathBuf; 3]> {
+    recording_plan::check_id(recording_id)?;
+    Ok([
+        configured_plan_path(root, recording_id, std::env::var_os(PLAN_ENV).as_deref())?,
+        recording_plan::correction_path(root, recording_id)?,
+        root.join(POLICY_PATH),
+    ])
+}
+
+fn configured_plan_path(
+    root: &Path,
+    recording_id: &str,
+    explicit: Option<&OsStr>,
+) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        ensure!(!path.is_empty(), "{PLAN_ENV} is empty");
+        return Ok(root.join(path));
+    }
+    Ok(root
+        .join(".traffic-e2e/local")
+        .join(format!("timer-plan-{recording_id}.json")))
 }
 
 pub(crate) fn fingerprint(bytes: &[u8]) -> String {

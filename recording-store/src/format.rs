@@ -188,24 +188,35 @@ impl PendingDependency {
         terms: &ReadTerms,
         read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
     ) -> Result<Value> {
-        Self::materialize_parts(row, recording_id, terms, read, true)
+        Self::materialize_with_response(row, recording_id, terms, read, |_| true)
     }
 
-    pub(crate) fn materialize_request(
+    pub(crate) fn materialize_with_response(
+        row: &[u8],
+        recording_id: Uuid,
+        terms: &ReadTerms,
+        read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
+        include_response: impl FnOnce(Option<&str>) -> bool,
+    ) -> Result<Value> {
+        Self::materialize_selected(row, recording_id, terms, read, true, include_response)
+    }
+
+    pub(crate) fn materialize_response(
         row: &[u8],
         recording_id: Uuid,
         terms: &ReadTerms,
         read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
     ) -> Result<Value> {
-        Self::materialize_parts(row, recording_id, terms, read, false)
+        Self::materialize_selected(row, recording_id, terms, read, false, |_| true)
     }
 
-    fn materialize_parts(
+    fn materialize_selected(
         row: &[u8],
         recording_id: Uuid,
         terms: &ReadTerms,
         mut read: impl FnMut(&PayloadRef) -> Result<Vec<u8>>,
-        with_response: bool,
+        include_request: bool,
+        include_response: impl FnOnce(Option<&str>) -> bool,
     ) -> Result<Value> {
         let DependencyRow {
             prefix,
@@ -219,8 +230,13 @@ impl PendingDependency {
             complete,
             mut native,
         } = RecordProjection::materialize(prefix, extension, recording_id, terms)?;
+        let with_response = include_response(native.get("event_type").and_then(Value::as_str));
         payload::restore_fields(&mut native, &mut read)?;
-        let request = payload::decode_cell("request", request, &mut read)?;
+        let request = if include_request {
+            payload::decode_cell("request", request, &mut read)?
+        } else {
+            Map::new()
+        };
         let response = if !with_response {
             Map::new()
         } else if let PayloadCell::Literal(name) = response {
@@ -248,9 +264,12 @@ impl PendingDependency {
         row: &[u8],
         recording_id: Uuid,
         terms: &ReadTerms,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<PayloadRef>)> {
         let DependencyRow {
-            prefix, extension, ..
+            prefix,
+            extension,
+            response,
+            ..
         } = DependencyRow::parse(row, recording_id)?;
         let RecordProjection {
             capture,
@@ -262,7 +281,7 @@ impl PendingDependency {
         native.insert("capture".into(), Value::Object(capture));
         native.insert("outcome".into(), outcome);
         native.insert("capture_complete".into(), Value::Bool(complete));
-        Ok(Value::Object(native))
+        Ok((Value::Object(native), response.raw_reference()))
     }
 }
 
@@ -289,13 +308,7 @@ fn prepare_cell(
 }
 
 pub(crate) fn response_payload_ref(cell: &[u8]) -> Result<Option<PayloadRef>> {
-    Ok(match PayloadCell::parse(std::str::from_utf8(cell)?)? {
-        PayloadCell::External {
-            kind: row::ExternalKind::Bytes | row::ExternalKind::Text,
-            reference,
-        } => Some(reference),
-        _ => None,
-    })
+    Ok(PayloadCell::parse(std::str::from_utf8(cell)?)?.raw_reference())
 }
 
 #[cfg(test)]

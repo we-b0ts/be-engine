@@ -2,14 +2,17 @@
 //! it never drops an observation or truncates a value.
 use super::v2::{BlobEnvelope, BlobRef};
 use super::*;
+use ring::digest::{Context as Sha256Context, SHA256};
 use std::{
     collections::BTreeMap,
+    fmt,
     fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
 };
 
 pub(super) const CHUNK_BYTES: usize = 1024 * 1024;
 const SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+const WRITE_BUFFER_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Chunk {
@@ -26,14 +29,25 @@ pub(super) struct Segment {
     pub length: u64,
     pub sha256: String,
 }
-#[derive(Debug)]
 pub(super) struct Writer {
     path: PathBuf,
-    file: File,
+    file: BufWriter<File>,
     bytes: u64,
-    hash: Sha256,
+    hash: Sha256Context,
     sealed: Vec<Segment>,
     limit: u64,
+    frame: Vec<u8>,
+}
+
+impl fmt::Debug for Writer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Writer")
+            .field("path", &self.path)
+            .field("bytes", &self.bytes)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
 }
 
 fn open(path: &Path) -> Result<File> {
@@ -46,7 +60,7 @@ fn open(path: &Path) -> Result<File> {
 }
 fn file_digest(path: &Path) -> Result<String> {
     let mut input = File::open(path)?;
-    let mut hash = Sha256::new();
+    let mut hash = Sha256Context::new(&SHA256);
     let mut bytes = [0; 64 * 1024];
     loop {
         let n = input.read(&mut bytes)?;
@@ -55,17 +69,18 @@ fn file_digest(path: &Path) -> Result<String> {
         }
         hash.update(&bytes[..n]);
     }
-    Ok(format!("sha256:{:x}", hash.finalize()))
+    Ok(format_digest(hash.finish()))
 }
 impl Writer {
     pub(super) fn new(path: PathBuf, file: File) -> Self {
         Self {
             path,
-            file,
+            file: BufWriter::with_capacity(WRITE_BUFFER_BYTES, file),
             bytes: 0,
-            hash: Sha256::new(),
+            hash: Sha256Context::new(&SHA256),
             sealed: vec![],
             limit: SEGMENT_BYTES,
+            frame: Vec::new(),
         }
     }
     fn name(&self) -> String {
@@ -83,7 +98,7 @@ impl Writer {
         Segment {
             artifact: self.name(),
             length: self.bytes,
-            sha256: format!("sha256:{:x}", self.hash.clone().finalize()),
+            sha256: format_digest(self.hash.clone().finish()),
         }
     }
     pub(super) fn segments(&self) -> Vec<Segment> {
@@ -91,17 +106,11 @@ impl Writer {
         segments.push(self.segment());
         segments
     }
-    pub(super) fn seal(&mut self) -> Result<()> {
-        self.file.sync_all()?;
-        for segment in self.segments() {
-            let path = self.path.with_file_name(&segment.artifact);
-            ensure!(
-                file_digest(&path)? == segment.sha256,
-                "policy segment changed before sealing"
-            );
-        }
+    pub(super) fn flush(&mut self) -> Result<()> {
+        self.file.flush()?;
         Ok(())
     }
+
     pub(super) fn write(
         &mut self,
         context: &Path,
@@ -125,29 +134,34 @@ impl Writer {
             } else {
                 digest(chunk)
             };
-            let mut bytes = serde_json::to_vec(&BlobEnvelope {
-                id: id.clone(),
-                payload: StoredPayload::capture(chunk, index * CHUNK_BYTES, headers, context)?,
-            })?;
-            bytes.push(b'\n');
-            if self.bytes + bytes.len() as u64 > self.limit {
-                self.file.sync_all()?;
+            super::payload::encode_blob(
+                &mut self.frame,
+                &id,
+                chunk,
+                index * CHUNK_BYTES,
+                headers,
+                context,
+            )?;
+            let length = self.frame.len() as u64;
+            if self.bytes + length > self.limit {
+                self.flush()?;
                 self.sealed.push(self.segment());
-                self.file = open(&self.path.with_file_name(self.name()))?;
+                let file = open(&self.path.with_file_name(self.name()))?;
+                self.file = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
                 self.bytes = 0;
-                self.hash = Sha256::new();
+                self.hash = Sha256Context::new(&SHA256);
             }
             chunks.push(Chunk {
                 artifact: self.name(),
                 offset: self.bytes,
-                length: bytes.len() as u64,
-                sha256: digest(&bytes),
+                length,
+                sha256: digest(&self.frame),
                 plaintext_bytes: chunk.len(),
                 id,
             });
-            self.file.write_all(&bytes)?;
-            self.hash.update(&bytes);
-            self.bytes += bytes.len() as u64;
+            self.file.write_all(&self.frame)?;
+            self.hash.update(&self.frame);
+            self.bytes += length;
         }
         Ok(BlobRef {
             id: payload_id.to_owned(),
@@ -162,7 +176,8 @@ impl Writer {
     #[allow(dead_code)]
     #[cfg(test)]
     pub(super) fn fail_writes(&mut self) -> Result<()> {
-        self.file = File::open(&self.path)?;
+        self.flush()?;
+        self.file = BufWriter::with_capacity(0, File::open(&self.path)?);
         Ok(())
     }
     #[cfg(test)]
@@ -295,38 +310,42 @@ pub(super) fn named_path(report: &Path, artifact: &str) -> Result<PathBuf> {
     };
     super::artifact_path(report, &manifest)
 }
-pub(super) fn stage(source: &Path, destination: &Path, graph: &ObservationGraph) -> Result<()> {
-    for segment in &graph.segments {
+pub(super) fn stage(source: &Path, destination: &Path, segments: &[Segment]) -> Result<()> {
+    for segment in segments {
         let src = named_path(source, &segment.artifact)?;
         let dst = named_path(destination, &segment.artifact)?;
-        let metadata = std::fs::symlink_metadata(&src)?;
-        ensure!(
-            metadata.is_file()
-                && !metadata.file_type().is_symlink()
-                && metadata.len() == segment.length,
-            "policy segment must be a regular file"
-        );
-        ensure!(
-            file_digest(&src)? == segment.sha256,
-            "policy segment changed before publication"
-        );
-        if src != dst {
-            if dst.exists() {
-                let metadata = std::fs::symlink_metadata(&dst)?;
-                ensure!(
-                    metadata.is_file() && !metadata.file_type().is_symlink(),
-                    "policy destination must be a regular file"
-                );
-                ensure!(
-                    file_digest(&dst)? == segment.sha256,
-                    "policy segment publication collision"
-                );
-            } else {
-                std::fs::copy(&src, &dst)?;
-            }
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o600))?;
-        }
+        stage_file(&src, &dst, Some(segment.length))?;
     }
     Ok(())
+}
+
+pub(super) fn stage_file(source: &Path, destination: &Path, length: Option<u64>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let size = regular_file_len(source)?;
+    ensure!(
+        length.is_none_or(|length| length == size),
+        "policy artifact size changed before publication"
+    );
+    if source != destination {
+        if destination.exists() {
+            ensure!(
+                regular_file_len(destination)? == size,
+                "policy artifact publication collision"
+            );
+        } else {
+            ensure!(
+                std::fs::copy(source, destination)? == size,
+                "policy artifact size changed during publication"
+            );
+        }
+        std::fs::set_permissions(destination, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+pub(super) fn regular_file_len(path: &Path) -> Result<u64> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    ensure!(metadata.is_file(), "policy artifact must be a regular file");
+    Ok(metadata.len())
 }

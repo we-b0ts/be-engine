@@ -1,11 +1,13 @@
 //! Classic greeting and CLIENT_SSL upgrade followed by finite native requests.
+mod input;
+
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufReadExt, BufStream};
 use traffic_protocol::connection::{
     ConnectionInfo, ConnectionIo, NativeFuture, RejectedCommand, ReplaySessionStep, RequestHost,
     RequestSession, ResponseFramer, ServerSession,
@@ -21,6 +23,8 @@ use crate::{
     types::SERVER_STATUS_AUTOCOMMIT,
 };
 use traffic_model::recording::ProtocolRef;
+
+use input::read;
 
 pub(super) struct Server(pub ConnectionInfo);
 static CONNECTION_ID: AtomicU32 = AtomicU32::new(1);
@@ -44,13 +48,13 @@ impl ServerSession for Server {
                 .await?
                 .context("MySQL login missing")?;
             ensure!(
-                login.sequence_id == 1 && login.payload.len() >= 32,
+                login.sequence_id == 1 && login.payload().len() >= 32,
                 "invalid MySQL login"
             );
-            let mut identity = crate::parse_handshake_response(&login);
+            let mut identity = crate::parse_handshake_payload(login.payload());
             if identity.tls_requested {
                 ensure!(
-                    login.payload.len() == 32,
+                    login.payload().len() == 32,
                     "MySQL SSLRequest has an invalid size"
                 );
                 io = host.accept_tls(io, Vec::new()).await?;
@@ -58,23 +62,25 @@ impl ServerSession for Server {
                     .await?
                     .context("MySQL TLS login missing")?;
                 ensure!(
-                    login.sequence_id == 2 && login.payload.len() > 32,
+                    login.sequence_id == 2 && login.payload().len() > 32,
                     "invalid MySQL TLS login"
                 );
-                identity = crate::parse_handshake_response(&login);
+                identity = crate::parse_handshake_payload(login.payload());
             }
             ensure!(
-                login.payload.len() > 32 && identity.username.is_some(),
+                login.payload().len() > 32 && identity.username.is_some(),
                 "invalid MySQL login identity"
             );
             ensure!(
                 identity.capability_flags & crate::CLIENT_COMPRESS == 0,
                 "MySQL compression is unavailable"
             );
+            let login_sequence = login.sequence_id;
+            drop(login);
             crate::write_packet(
                 io.as_mut(),
                 &MysqlPacket {
-                    sequence_id: login.sequence_id.wrapping_add(1),
+                    sequence_id: login_sequence.wrapping_add(1),
                     payload: crate::response::ok_payload(0, 0),
                 },
             )
@@ -85,7 +91,8 @@ impl ServerSession for Server {
             let mut predecessor: Option<ProtocolRef> = None;
             let mut implicit_start_pending = false;
             let mut statements = Statements::default();
-            let mut io = tokio::io::BufReader::new(io);
+            // Keep the command read buffer at its default capacity.
+            let mut io = BufStream::with_capacity(8 * 1024, 16 * 1024, io);
             while !io.fill_buf().await?.is_empty() {
                 let _input = host.begin_input().await?;
                 let packet = read(&mut io, self.0.max_frame_bytes)
@@ -95,12 +102,15 @@ impl ServerSession for Server {
                     packet.sequence_id == 0,
                     "MySQL command sequence must begin at zero"
                 );
+                let sequence_id = packet.sequence_id;
+                let packet_bytes = packet.payload().len();
                 let command =
-                    crate::parse_client_command(&packet).context("empty MySQL command")?;
+                    crate::parse_client_payload(packet.payload()).context("empty MySQL command")?;
                 if command.command_name == "COM_QUIT" {
                     break;
                 }
                 if command.command_name == "COM_PING" {
+                    drop(packet);
                     crate::write_packet(
                         &mut io,
                         &MysqlPacket {
@@ -136,39 +146,34 @@ impl ServerSession for Server {
                     database: identity.database.clone(),
                     username: identity.username.clone(),
                 };
+                let mut prepare_request = None;
                 let prepared = if host.event_session() {
                     match command.command_name.as_str() {
                         "COM_STMT_PREPARE" => {
                             ensure!(
-                                packet.payload.len() < crate::continuation::MAX_PACKET_PAYLOAD_LEN,
+                                packet_bytes < crate::continuation::MAX_PACKET_PAYLOAD_LEN,
                                 "fragmented MySQL prepared SQL is unsupported"
                             );
-                            let sql = std::str::from_utf8(&packet.payload[1..])?;
-                            let request = RequestMessage {
+                            let sql = std::str::from_utf8(&packet.payload()[1..])?;
+                            prepare_request = Some(RequestMessage {
                                 sql: Some(sql.to_owned()),
                                 ..text_request()
-                            };
-                            if statements
-                                .prepare(&mut io, host.as_ref(), &target_session, status, request)
-                                .await?
-                            {
-                                continue;
-                            }
+                            });
                             None
                         }
                         "COM_STMT_EXECUTE" => {
                             ensure!(
-                                packet.payload.len() < crate::continuation::MAX_PACKET_PAYLOAD_LEN,
+                                packet_bytes < crate::continuation::MAX_PACKET_PAYLOAD_LEN,
                                 "fragmented MySQL prepared execution is unsupported"
                             );
                             Some(statements.execute(
-                                &packet,
+                                packet.payload(),
                                 identity.database.clone(),
                                 identity.username.clone(),
                             )?)
                         }
                         "COM_STMT_CLOSE" => {
-                            statements.close(&packet)?;
+                            statements.close(packet.payload())?;
                             continue;
                         }
                         _ => None,
@@ -176,6 +181,14 @@ impl ServerSession for Server {
                 } else {
                     None
                 };
+                drop(packet);
+                if let Some(request) = prepare_request
+                    && statements
+                        .prepare(&mut io, host.as_ref(), &target_session, status, request)
+                        .await?
+                {
+                    continue;
+                }
                 if !finite && prepared.is_none() {
                     let reason = host
                         .reject_command(
@@ -194,12 +207,11 @@ impl ServerSession for Server {
                         // MySQL numbers the error immediately after the last
                         // frame of the incoming command, including continuations.
                         let continuation_frames =
-                            packet.payload.len() / crate::continuation::MAX_PACKET_PAYLOAD_LEN;
+                            packet_bytes / crate::continuation::MAX_PACKET_PAYLOAD_LEN;
                         crate::write_packet(
                             &mut io,
                             &MysqlPacket {
-                                sequence_id: packet
-                                    .sequence_id
+                                sequence_id: sequence_id
                                     .wrapping_add(continuation_frames as u8)
                                     .wrapping_add(1),
                                 payload: crate::response::err_payload(1105, &reason),
@@ -503,18 +515,7 @@ impl ResponseFramer for Framer {
         &mut self,
         mut output: Box<dyn OutputStream>,
     ) -> Result<Box<dyn OutputStream>> {
-        use traffic_protocol::output::OutputBoundary;
-        let chunk = output
-            .next()?
-            .context("MySQL response envelope is absent")?;
-        ensure!(
-            output.part_count() == 0
-                && chunk.boundary == OutputBoundary::End
-                && chunk.complete
-                && output.next()?.is_none(),
-            "MySQL response envelope has unexpected output boundaries"
-        );
-        let envelope: ResponseMessage = serde_json::from_slice(&chunk.bytes)?;
+        let envelope = ResponseMessage::read_output(output.as_mut())?;
         let encoding = if let Some(columns) = &self.prepared_columns {
             ensure!(
                 envelope.response.status == "error"
@@ -559,41 +560,6 @@ impl ResponseFramer for Framer {
             self.status |= IN_TRANSACTION;
         }
         envelope.into_output(self.status, encoding)
-    }
-}
-
-async fn read(io: &mut dyn ConnectionIo, limit: usize) -> Result<Option<MysqlPacket>> {
-    use tokio::io::AsyncReadExt;
-    let mut header = [0; 4];
-    if io.read(&mut header[..1]).await? == 0 {
-        return Ok(None);
-    }
-    io.read_exact(&mut header[1..]).await?;
-    let mut payload = Vec::new();
-    let sequence_id = header[3];
-    let mut sequence = sequence_id;
-    loop {
-        let size =
-            usize::from(header[0]) | (usize::from(header[1]) << 8) | (usize::from(header[2]) << 16);
-        ensure!(
-            header[3] == sequence,
-            "MySQL continuation sequence mismatch"
-        );
-        ensure!(
-            size <= limit.saturating_sub(payload.len()),
-            "MySQL request exceeds frame limit"
-        );
-        let offset = payload.len();
-        payload.resize(offset + size, 0);
-        io.read_exact(&mut payload[offset..]).await?;
-        if size < crate::continuation::MAX_PACKET_PAYLOAD_LEN {
-            return Ok(Some(MysqlPacket {
-                sequence_id,
-                payload,
-            }));
-        }
-        sequence = sequence.wrapping_add(1);
-        io.read_exact(&mut header).await?;
     }
 }
 

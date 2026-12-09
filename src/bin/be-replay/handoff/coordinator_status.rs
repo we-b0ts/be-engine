@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use traffic_e2e::E2eEventSessionState;
 
-use super::{Fix, Ownership, Workflow};
+use super::{Fix, Ownership, RunningWorkers, Workflow};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AssignmentDetail {
@@ -15,6 +15,11 @@ const DISPATCH: &str = "dispatch_required";
 const CHECK_WORKERS: &str = "worker_status_required";
 
 impl Workflow {
+    pub(crate) fn running_workers(&self) -> RunningWorkers {
+        self.groups
+            .running_workers(&self.policy_findings.pending_sequences())
+    }
+
     pub fn first_run_action(&self) -> Option<Value> {
         let queued = self.groups.queued_api_groups();
         (queued > 0).then(|| json!({
@@ -61,6 +66,7 @@ impl Workflow {
             action["details"]["reason"].as_str(),
             Some(
                 "engine_changed"
+                    | "target_code_changed"
                     | "timer_plan_changed"
                     | "reviewed_request_policy_changed"
                     | "diagnostic_prefix_verified"

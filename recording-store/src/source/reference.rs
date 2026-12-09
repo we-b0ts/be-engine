@@ -66,6 +66,23 @@ impl RecordSource {
             location,
         }
     }
+
+    /// Use an independent decode cursor over the same pinned Source files.
+    pub fn independent_reader(&self) -> Result<Arc<Self>> {
+        let reader = self
+            .reader
+            .lock()
+            .map_err(|_| anyhow::anyhow!("dependency cache lock poisoned"))?
+            .independent();
+        Ok(Arc::new(Self {
+            path: self.path.clone(),
+            stamp: self.stamp.clone(),
+            reader: Arc::new(Mutex::new(reader)),
+            view: self.view.clone(),
+            resolution_error: self.resolution_error.clone(),
+            verify: self.verify,
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -76,12 +93,25 @@ pub struct RecordRef {
 
 impl RecordRef {
     pub fn load_request(&self) -> Result<serde_json::Value> {
+        self.load_session_dependency(|_| false)
+    }
+
+    /// Project a Session request and include its response when the event type requires it.
+    pub fn load_session_dependency(
+        &self,
+        include_response: impl FnOnce(Option<&str>) -> bool,
+    ) -> Result<serde_json::Value> {
         self.source.validate()?;
         self.source
             .reader
             .lock()
             .map_err(|_| anyhow::anyhow!("dependency cache lock poisoned"))?
-            .read_request(&self.source.path, &self.source.stamp, &self.location)
+            .read_session_dependency(
+                &self.source.path,
+                &self.source.stamp,
+                &self.location,
+                include_response,
+            )
     }
 
     /// Load the envelope and protocol extension without restoring payload cells.
@@ -145,6 +175,16 @@ impl RecordRef {
                 &self.location,
                 budget,
             )
+    }
+
+    /// Read a sealed Session response and its envelope after admitting the request.
+    pub fn load_session_response(&self) -> Result<Option<serde_json::Value>> {
+        self.source.validate()?;
+        self.source
+            .reader
+            .lock()
+            .map_err(|_| anyhow::anyhow!("dependency cache lock poisoned"))?
+            .read_session_response(&self.source.path, &self.source.stamp, &self.location)
     }
 
     /// Read a whole raw response cell from an authenticated session recording.

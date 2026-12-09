@@ -11,7 +11,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         clocks: impl Fn(&PreparedExchange<R>) -> R::Context,
         validate: impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<()>,
     ) -> Result<Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)>> {
-        let forms = RequestForms::new(context.request, None)?;
+        let forms = RequestForms::new(context.request, None, context.request_projection)?;
         let candidates = self.request_candidates(&context, ScopePartition::Run, &forms)?;
         let mut best = None;
         let mut best_rank = None;
@@ -43,8 +43,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let comparison =
-                compare_request(exchange, prepared, form.message, &context, &clocks, true)?;
+            let comparison = compare_request(exchange, prepared, form, &context, &clocks, true)?;
             if !R::passed(&comparison) || validate(exchange, &comparison).is_err() {
                 continue;
             }
@@ -70,6 +69,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     index,
                     comparison,
                     new_mappings: 0,
+                    exact_form: ExactRequestForm::None,
                 },
                 EarlyReplyClaim { index, reply },
             ));

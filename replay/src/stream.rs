@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Result, ensure};
 
-use crate::{SequenceScheduler, SlotState, SourceEvent};
+use crate::{EventKind, SequenceScheduler, SlotState, SourceEvent};
 
 #[derive(Debug, Clone, Copy)]
 pub struct StreamEvent {
@@ -77,8 +77,8 @@ impl StreamWindow {
             );
         }
         let dependency = source.dependency_sequence;
-        if source.kind.is_session_driver_event() {
-            ensure!(dependency == 0, "driver event owns a dependency");
+        if source.kind.is_session_driver_event() || source.kind == EventKind::TimerAnchor {
+            ensure!(dependency == 0, "Source control event owns a dependency");
         } else if source.kind.is_admission() {
             ensure!(
                 dependency == source.sequence && !self.slots.contains_key(&dependency),
@@ -170,33 +170,54 @@ impl SequenceScheduler {
     }
 
     pub(crate) fn request_window_end(&self, head: u64, last_offset: u64) -> Option<RequestWindow> {
-        let events = &self.stream.as_ref()?.events;
-        let first = events.front()?.source;
-        if first.sequence != head || first.kind != crate::EventKind::Request {
+        let first = self.stream.as_ref()?.events.front()?.source;
+        if first.sequence != head || first.kind != EventKind::Request {
             return None;
         }
+        self.buffered_window_end(last_offset)
+    }
+
+    fn buffered_window_end(&self, last_offset: u64) -> Option<RequestWindow> {
+        let events = &self.stream.as_ref()?.events;
         let end = events.partition_point(|event| event.source.offset_micros <= last_offset);
         Some(RequestWindow {
-            end: events[end - 1].source.sequence.try_into().ok()?,
+            end: events
+                .get(end.checked_sub(1)?)?
+                .source
+                .sequence
+                .try_into()
+                .ok()?,
             refilling: end == events.len()
                 && self.total().is_none()
                 && end < crate::early_reply::MAX_EVENTS,
         })
     }
 
-    /// Another connection can overlap this request only until its recorded terminal.
-    pub(crate) fn concurrent_read_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+    /// A request can overlap this head only until its recorded terminal.
+    pub(crate) fn overlapping_request_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+        if head.kind != EventKind::Request {
+            return None;
+        }
         let stream = self.stream.as_ref()?;
+        let mut window = self.early_read_window(head)?;
+        if let Some(terminal) = stream.slots.get(&head.dependency_sequence)?.terminal {
+            window.end = window.end.min(usize::try_from(terminal).ok()?);
+            window.refilling = false;
+        }
+        Some(window)
+    }
+
+    pub(crate) fn early_read_window(&self, head: SourceEvent) -> Option<RequestWindow> {
+        let stream = self.stream.as_ref()?;
+        if stream.events.front()?.source != head {
+            return None;
+        }
         let time_limit = head
             .offset_micros
             .saturating_add(crate::early_reply::MAX_SOURCE_GAP_MICROS);
-        let mut window = self.request_window_end(head.sequence, time_limit)?;
+        let mut window = self.buffered_window_end(time_limit)?;
         if let Some(limit) = stream.events.get(crate::early_reply::MAX_EVENTS - 1) {
             window.end = window.end.min(usize::try_from(limit.source.sequence).ok()?);
-            window.refilling = false;
-        }
-        if let Some(terminal) = stream.slots.get(&head.dependency_sequence)?.terminal {
-            window.end = window.end.min(usize::try_from(terminal).ok()?);
             window.refilling = false;
         }
         Some(window)
@@ -302,6 +323,34 @@ mod tests {
             },
             receipt_start: None,
         }
+    }
+
+    #[test]
+    fn timer_anchor_holds_the_frontier_without_owning_a_dependency() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime.push_stream(
+            vec![
+                event(1, 0, EventKind::SessionReady),
+                event(2, 0, EventKind::TimerAnchor),
+                event(3, 0, EventKind::SessionStop),
+            ],
+            true,
+        )?;
+        let timer = runtime.hold_learned_timer(2).unwrap();
+        runtime.commit_driver(1)?;
+        assert_eq!(
+            runtime.expected(),
+            Some(event(2, 0, EventKind::TimerAnchor).source)
+        );
+        assert!(runtime.wait_for_frontier(2).is_none());
+        assert!(!runtime.contains(2));
+        assert!(runtime.commit_driver(2).is_err());
+
+        drop(timer);
+        assert_eq!(runtime.progress().last_sequence, Some(2));
+        runtime.commit_driver(3)?;
+        assert!(runtime.complete());
+        Ok(())
     }
 
     #[tokio::test]

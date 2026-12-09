@@ -24,6 +24,19 @@ impl ProtocolMessage for RawDocument {
     }
 }
 
+impl MessageEncoder for RawDocument {
+    fn project_delivery(&self) -> Result<ProjectedMessage> {
+        Ok(ProjectedMessage {
+            structure: Value::Null,
+            values: self.project()?.values,
+        })
+    }
+
+    fn encode(&self, values: &BTreeMap<String, bytes::Bytes>) -> Result<bytes::Bytes> {
+        Ok(values["value"].clone())
+    }
+}
+
 struct CaseDocumentPolicy(traffic_policy::PolicyRegistry);
 impl DocumentPolicy for CaseDocumentPolicy {
     fn paths(&self, source: &traffic_value::Value) -> Result<Vec<String>> {
@@ -60,6 +73,66 @@ impl DocumentPolicy for CaseDocumentPolicy {
             &traffic_contract::compare::RegisteredRules(&self.0),
         ))
     }
+}
+
+#[test]
+fn implicit_codec_selection_supplies_native_metadata_to_custom_providers() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use traffic_value::{
+        Value as LogicalValue,
+        codec::{CodecDescriptor, CodecProvider, Recognition, ValueCodec},
+    };
+
+    struct NativeMetadataProbe(Arc<AtomicBool>);
+
+    impl CodecProvider for NativeMetadataProbe {
+        fn descriptor(&self) -> CodecDescriptor {
+            CodecDescriptor {
+                id: "fixture-native-metadata",
+                version: 1,
+            }
+        }
+
+        fn recognize(&self, _: &[u8], metadata: &LogicalValue) -> Result<Recognition> {
+            assert_eq!(
+                metadata
+                    .pointer("/native/location")
+                    .and_then(LogicalValue::as_str),
+                Some("value")
+            );
+            assert_eq!(
+                metadata
+                    .pointer("/native/structure/shape")
+                    .and_then(LogicalValue::as_str),
+                Some("raw")
+            );
+            self.0.store(true, Ordering::Relaxed);
+            Ok(Recognition::Unrecognized)
+        }
+
+        fn prepare(&self, _: &LogicalValue) -> Result<Arc<dyn ValueCodec>> {
+            anyhow::bail!("metadata probe cannot be selected")
+        }
+    }
+
+    let probe = Arc::new(AtomicBool::new(false));
+    let mut codecs = traffic_extensions::codecs().clone();
+    assert!(!codecs.uses_native_recognition_metadata());
+    codecs
+        .register(Arc::new(NativeMetadataProbe(probe.clone())))
+        .unwrap();
+    let source = RawDocument(br#""alpha""#);
+    let policy = Arc::new(CaseDocumentPolicy(traffic_policy::PolicyRegistry::default()));
+    PreparedMessage::compile_with_policy(&source, &[], Some(policy.clone()), &codecs).unwrap();
+    assert!(probe.swap(false, Ordering::Relaxed));
+    let custom =
+        PreparedMessage::compile_delivery(&source, &[], Some(policy.clone()), &codecs).unwrap();
+    assert!(probe.load(Ordering::Relaxed));
+    assert_eq!(custom.structure(), &json!({"shape":"raw"}));
+    let built_in =
+        PreparedMessage::compile_delivery(&source, &[], Some(policy), traffic_extensions::codecs())
+            .unwrap();
+    assert_eq!(built_in.structure(), &Value::Null);
 }
 
 #[test]

@@ -256,6 +256,13 @@ impl ValueRuleHost for RequestContracts {
     fn inferred_request_mapping_cost(&self, scope: &str, pairs: &[IdentityPair]) -> Result<usize> {
         Ok(self.values.ranked_request_identities(scope, pairs)?.1)
     }
+    fn rank_inferred_request_identities(
+        &self,
+        scope: &str,
+        pairs: &[IdentityPair],
+    ) -> Result<(IdentityDecision, usize)> {
+        self.values.ranked_request_identities(scope, pairs)
+    }
     fn identity_deliveries(
         &self,
         scope: &str,

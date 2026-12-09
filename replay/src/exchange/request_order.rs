@@ -1,9 +1,9 @@
 //! Keep optimistic comparisons from consuming a different concurrent request.
 use super::*;
 
-pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+pub const REQUEST_MATCH_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
 const SOURCE_MATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
-const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
+pub(super) const MAX_LATER_REQUEST_CANDIDATES: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(super) enum ExactRequestWindow {
@@ -15,16 +15,16 @@ pub(super) enum ExactRequestWindow {
 pub(super) fn compare_request<R: RuleRuntime>(
     exchange: &PreparedExchange<R>,
     prepared: &R::Prepared,
-    actual: &dyn ProtocolMessage,
+    actual: &RequestForm<'_>,
     context: &MatchContext<'_, R>,
     clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
     session_trace: bool,
 ) -> Result<R::Comparison> {
-    let comparison = R::compare(prepared, actual, clocks(exchange), context.metadata)?;
+    let comparison = actual.compare::<R>(prepared, clocks(exchange), context.metadata)?;
     if session_trace
         && (!R::passed(&comparison) || R::inferred_identity_count(&comparison) > 0)
         && let Some(source) = exchange.native.request()
-        && actual.exact_request_reordering_of(source)
+        && actual.message.exact_request_reordering_of(source)
     {
         // The protocol proved that reordering the Target's unchanged values
         // reconstructs the Source view. Keep physical value-rule locations.
@@ -34,6 +34,59 @@ pub(super) fn compare_request<R: RuleRuntime>(
 }
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
+    /// An overlapping Source request with an exact header contract takes
+    /// precedence over deferring a header repair at the current frontier.
+    pub(super) fn wait_for_matching_request_headers(
+        &self,
+        index: usize,
+        forms: &RequestForms<'_>,
+        context: &MatchContext<'_, R>,
+        clocks: &impl Fn(&PreparedExchange<R>) -> R::Context,
+        cost: &impl Fn(&PreparedExchange<R>, &R::Comparison) -> Result<usize>,
+    ) -> Result<bool> {
+        let head = &self.exchanges[index];
+        if context.session.is_some()
+            || context.lane.is_some()
+            || head.session_step.is_some()
+            || !head.source.source.is_run_owned()
+        {
+            return Ok(false);
+        }
+        let Some(window) = self.lifecycle.sequence.overlapping_request_window(index) else {
+            return Ok(false);
+        };
+        let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
+        for next in candidates
+            .after(index)
+            .take_while(|next| *next <= window.end)
+            .take(MAX_LATER_REQUEST_CANDIDATES)
+        {
+            let exchange = &self.exchanges[next];
+            if !self.later_request_is_eligible(exchange) {
+                continue;
+            }
+            let Some(prepared) = &exchange.request else {
+                continue;
+            };
+            let Some(form) = forms.matching(prepared, exchange)? else {
+                continue;
+            };
+            let compared = compare_request(exchange, prepared, form, context, clocks, true)?;
+            if R::passed(&compared)
+                && !R::has_deferred_findings(prepared, &compared)
+                && matches!(cost(exchange, &compared), Ok(0))
+            {
+                tracing::debug!(
+                    head = index,
+                    candidate = next,
+                    "prefer exact request headers"
+                );
+                return Ok(true);
+            }
+        }
+        Ok(window.refilling)
+    }
+
     /// Find a better match at an eligible Source connection's first unclaimed request.
     pub(super) fn preferred_later_request(
         &self,
@@ -59,14 +112,26 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         else {
             return Ok(None);
         };
-        // A callback must reach the right call even when both requests carry
-        // new per-call identities. Only compare these nonzero costs for RPCs.
+        // RPC callbacks can identify a request even with fresh per-call values.
         let rank_callbacks = current_cost > 1
             && context.request.replay_has_correlated_callback()
             && head
                 .native
                 .request()
                 .is_some_and(|source| source.replay_has_correlated_callback());
+        // A single-key write may carry a fresh value, such as a lease token.
+        // Preserve the full unchanged key when it identifies a better Source
+        // candidate, even if the token still needs its own correspondence.
+        let distinct_write_key = if context.request.replay_writes_single_cache_key() {
+            context.request.cache_key_slot()?.and_then(|slot| {
+                let source = R::projection(head.request.as_ref()?)?;
+                let original = source.values.get(&slot.location)?;
+                let target = forms.primary.projection.values.get(&slot.location)?;
+                (original.bytes != target.bytes).then_some((slot.location, target))
+            })
+        } else {
+            None
+        };
         let candidates = self.request_candidates(context, ScopePartition::Run, forms)?;
         for next in candidates
             .after(index)
@@ -74,24 +139,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             .take(MAX_LATER_REQUEST_CANDIDATES)
         {
             let exchange = &self.exchanges[next];
-            if exchange.session_step.is_some()
-                || exchange
-                    .source
-                    .capture
-                    .as_ref()
-                    .is_none_or(|capture| !capture.semantic_required)
-                || !self
-                    .lifecycle
-                    .live_status(next, exchange.status)
-                    .is_available()
-                || !self.source_lane_ready(next)
-                || !self.sessions.accepts(
-                    exchange.protocol,
-                    &exchange.native.endpoint,
-                    exchange.native.lane.as_deref(),
-                    None,
-                )
-            {
+            if !self.later_request_is_eligible(exchange) {
                 continue;
             }
             let Some(prepared) = &exchange.request else {
@@ -100,24 +148,59 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let compared =
-                compare_request(exchange, prepared, form.message, context, clocks, true)?;
-            if R::passed(&compared)
-                && cost(exchange, &compared).is_ok_and(|value| {
-                    value == 0
-                        || rank_callbacks
-                            && value < current_cost
-                            && !R::has_deferred_findings(prepared, &compared)
-                            && exchange
-                                .native
-                                .request()
-                                .is_some_and(|source| source.replay_has_correlated_callback())
-                })
-            {
+            let compared = compare_request(exchange, prepared, form, context, clocks, true)?;
+            if !R::passed(&compared) {
+                continue;
+            }
+            let Ok(candidate_cost) = cost(exchange, &compared) else {
+                continue;
+            };
+            if candidate_cost == 0 {
+                return Ok(Some(next));
+            }
+            if candidate_cost >= current_cost || R::has_deferred_findings(prepared, &compared) {
+                continue;
+            }
+            let callback = rank_callbacks
+                && exchange
+                    .native
+                    .request()
+                    .is_some_and(|source| source.replay_has_correlated_callback());
+            let write_key = distinct_write_key
+                .as_ref()
+                .is_some_and(|(location, target)| {
+                    R::projection(prepared)
+                        .and_then(|source| source.values.get(location))
+                        .is_some_and(|source| {
+                            source.bytes == target.bytes
+                                && source.scalar_encoding == target.scalar_encoding
+                        })
+                });
+            if callback || write_key {
                 return Ok(Some(next));
             }
         }
         Ok(None)
+    }
+
+    fn later_request_is_eligible(&self, exchange: &PreparedExchange<R>) -> bool {
+        exchange.session_step.is_none()
+            && exchange
+                .source
+                .capture
+                .as_ref()
+                .is_some_and(|capture| capture.semantic_required)
+            && self
+                .lifecycle
+                .live_status(exchange.index, exchange.status)
+                .is_available()
+            && self.source_lane_ready(exchange.index)
+            && self.sessions.accepts(
+                exchange.protocol,
+                &exchange.native.endpoint,
+                exchange.native.lane.as_deref(),
+                None,
+            )
     }
 
     pub(super) fn has_closer_concurrent_request(
@@ -165,7 +248,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let Some(form) = forms.matching(prepared, exchange)? else {
                 continue;
             };
-            let compared = R::compare(prepared, form.message, clocks(exchange), context.metadata)?;
+            let compared = form.compare::<R>(prepared, clocks(exchange), context.metadata)?;
             // No claim or correspondence is committed here. Keep this Target
             // request parked until its better Source candidate reaches the head.
             if R::passed(&compared)
@@ -194,9 +277,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 forms,
                 context,
                 ExactRequestWindow::Nearby,
-                |exchange, prepared, message| {
+                |exchange, prepared, form| {
                     let compared =
-                        R::compare(prepared, message, clocks(exchange), context.metadata)?;
+                        form.compare::<R>(prepared, clocks(exchange), context.metadata)?;
                     Ok((R::passed(&compared) && cost(exchange, &compared).is_ok()).then_some(()))
                 },
             )?
@@ -226,7 +309,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if head.protocol != context.protocol || head.native.endpoint != *context.endpoint {
             return Ok(None);
         }
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         if let Some(prepared) = &head.request
             && let Some(form) = forms.matching(prepared, head)?
             && R::projection(prepared)
@@ -257,7 +344,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         mut accepts: impl FnMut(
             &PreparedExchange<R>,
             &R::Prepared,
-            &dyn ProtocolMessage,
+            &RequestForm<'_>,
         ) -> Result<Option<T>>,
     ) -> Result<Option<(u64, T)>> {
         let (through, max_candidates, max_source_gap_micros) = match window {
@@ -328,7 +415,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 continue;
             };
             if source.exactly_matches(&form.projection)
-                && let Some(accepted) = accepts(exchange, prepared, form.message)?
+                && let Some(accepted) = accepts(exchange, prepared, form)?
             {
                 return Ok(Some((capture.sequence, accepted)));
             }

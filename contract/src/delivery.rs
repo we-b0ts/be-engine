@@ -61,7 +61,7 @@ pub fn materialize_cow<'a>(
         let delta = time::date_nanos(target_clock) - time::date_nanos(source_clock);
         let quantum = pointers
             .iter()
-            .filter_map(|pointer| source.pointer(pointer))
+            .filter_map(|pointer| crate::path::json_pointer(source, pointer))
             .map(|value| value_quantum(value, contract.format))
             .max()
             .unwrap_or_else(|| quantum(contract.format));

@@ -62,7 +62,7 @@ impl WitnessManifest {
                 .mode(0o600)
                 .open(&temp)?;
             file.write_all(&bytes)?;
-            file.sync_all()?;
+            drop(file);
             std::fs::rename(temp, &path)?;
         }
         self.version = 4;
@@ -109,41 +109,46 @@ impl WitnessManifest {
 }
 
 fn read_catalog(path: &Path) -> Result<(String, ObservationGraph)> {
-    let metadata = std::fs::symlink_metadata(path)?;
+    let bytes = read_catalog_bytes(path)?;
+    Ok((digest(&bytes), serde_json::from_slice(&bytes)?))
+}
+
+fn read_catalog_bytes(path: &Path) -> Result<Vec<u8>> {
+    let size = super::storage::regular_file_len(path)?;
     ensure!(
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.len() <= MAX_CATALOG_BYTES,
-        "policy observation directory must be a bounded regular file"
+        size <= MAX_CATALOG_BYTES,
+        "policy observation directory exceeds its metadata budget"
     );
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_CATALOG_BYTES + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() as u64 == metadata.len(),
+        bytes.len() as u64 == size,
         "policy observation directory size changed"
     );
-    Ok((digest(&bytes), serde_json::from_slice(&bytes)?))
+    Ok(bytes)
 }
 
 pub(super) fn stage(source: &Path, destination: &Path, manifest: &WitnessManifest) -> Result<()> {
-    manifest.load_graph(source)?;
-    let reference = manifest.graph_artifact.as_ref().unwrap();
+    #[derive(Deserialize)]
+    struct SegmentIndex {
+        #[serde(default)]
+        segments: Vec<super::storage::Segment>,
+    }
+
+    ensure!(
+        manifest.observations.is_none(),
+        "external observation directory cannot be overridden inline"
+    );
+    let reference = manifest
+        .graph_artifact
+        .as_ref()
+        .context("missing policy observation directory reference")?;
     let src = super::storage::named_path(source, &reference.artifact)?;
     let dst = super::storage::named_path(destination, &reference.artifact)?;
-    super::storage::stage(source, destination, manifest.graph().unwrap())?;
-    if src != dst {
-        if dst.exists() {
-            ensure!(
-                read_catalog(&dst)?.0 == reference.sha256,
-                "policy observation directory publication collision"
-            );
-        } else {
-            std::fs::copy(src, &dst)?;
-        }
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    let bytes = read_catalog_bytes(&src)?;
+    let index: SegmentIndex = serde_json::from_slice(&bytes)?;
+    super::storage::stage(source, destination, &index.segments)?;
+    super::storage::stage_file(&src, &dst, Some(bytes.len() as u64))
 }

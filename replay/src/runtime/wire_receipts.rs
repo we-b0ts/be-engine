@@ -1,7 +1,112 @@
 //! Native output reservations and publication after successful wire I/O.
 use super::*;
+use std::collections::VecDeque;
 
 impl SequenceClaim {
+    /// Reserve a finite end whose Source flush also acknowledged the headers.
+    pub(crate) fn reserve_coflushed_end(&self) -> Result<Option<crate::DeliveryTicket>> {
+        let delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
+        let mut state = self
+            .0
+            .runtime
+            .state
+            .lock()
+            .expect("sequence runtime poisoned");
+        let Delivery::Reserved { ticket, source, .. } = *delivery else {
+            return Ok(None);
+        };
+        let scheduler = &mut state.scheduler;
+        let (Some(end_start), Some(headers), Some(end)) = (
+            scheduler.event_at(scheduler.cursor),
+            scheduler.event_at(scheduler.cursor + 1),
+            scheduler.event_at(scheduler.cursor + 2),
+        ) else {
+            return Ok(None);
+        };
+        let dependency = self.0.dependency;
+        if source.kind != EventKind::ResponseHeaders
+            || scheduler.early_replies.contains_key(&dependency)
+            || end_start.source.kind != EventKind::ResponseEndStarted
+            || headers.source.kind != EventKind::ResponseHeaders
+            || end.source.kind != EventKind::ResponseEnd
+            || end_start.source.dependency_sequence != dependency
+            || headers.receipt_start != Some(ticket.id)
+            || end.receipt_start != Some(end_start.source.sequence)
+            || headers.source.offset_micros != end.source.offset_micros
+            || [end_start, headers, end]
+                .iter()
+                .any(|event| scheduler.event_is_gated(event.source))
+        {
+            return Ok(None);
+        }
+        scheduler.reserve_delivery(dependency)
+    }
+
+    /// Commit headers after the shared write and flush, leaving End to the caller.
+    pub(crate) fn publish_coflushed_headers(&self, end: crate::DeliveryTicket) -> Result<()> {
+        self.publish_coflushed_prefix(EventKind::ResponseHeaders, |_| Ok((VecDeque::new(), end)))
+    }
+
+    /// All remaining rows share the flush with End. The caller still publishes
+    /// End together with the semantic delivery under the admission lock.
+    pub(crate) fn publish_coflushed_tail(&self, parts: usize) -> Result<()> {
+        self.publish_coflushed_prefix(EventKind::ResponsePart, |scheduler| {
+            scheduler
+                .early_replies
+                .get_mut(&self.0.dependency)
+                .context("co-flushed response lost its tail reservation")?
+                .take_coflushed_tail(parts)
+        })
+    }
+
+    fn publish_coflushed_prefix(
+        &self,
+        kind: EventKind,
+        tail: impl FnOnce(&mut SequenceScheduler) -> Result<(VecDeque<DeliveryTicket>, DeliveryTicket)>,
+    ) -> Result<()> {
+        let runtime = &self.0.runtime;
+        let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
+        let mut state = runtime.state.lock().expect("sequence runtime poisoned");
+        let Delivery::Reserved {
+            ticket,
+            source,
+            after_target_exit,
+            ..
+        } = *delivery
+        else {
+            anyhow::bail!("co-flushed response lost its first output reservation");
+        };
+        ensure!(
+            source.kind == kind,
+            "co-flushed response has incompatible output"
+        );
+        let (remaining, end) = tail(&mut state.scheduler)?;
+        ensure!(
+            end.receipt.kind == EventKind::ResponseEnd
+                && end.receipt.dependency_sequence == self.0.dependency,
+            "co-flushed response has incompatible boundaries"
+        );
+        let previous = state.scheduler.previous();
+        for ticket in std::iter::once(ticket).chain(remaining) {
+            state.scheduler.finish_delivery(ticket, true)?;
+        }
+        *delivery = Delivery::Reserved {
+            ticket: end,
+            source: end.receipt,
+            after_target_exit,
+            not_before: None,
+        };
+        let progressed = state.scheduler.previous() != previous;
+        if progressed && runtime.tracks_progress() {
+            state.record_progress();
+        }
+        let notifications = state.notifications(progressed);
+        drop(state);
+        drop(delivery);
+        runtime.notify(notifications);
+        Ok(())
+    }
+
     /// Fast Session Replay may flush a protocol's framing end with its last
     /// part. The scheduler will retire its actual receipt at the Source end.
     pub(crate) fn reserve_framing_end(&self) -> Result<bool> {
@@ -74,6 +179,24 @@ impl SequenceClaim {
         }
     }
     pub fn publish_parts(&self, count: usize) -> Result<()> {
+        self.finish_parts(count, |scheduler, ticket| {
+            scheduler.finish_delivery(ticket, true)
+        })
+    }
+
+    pub(crate) fn retire_client_closed_parts(&self, count: usize) -> Result<()> {
+        ensure!(
+            self.reserved_kind() == Some(EventKind::ResponsePart),
+            "client close has no reserved response part"
+        );
+        self.finish_parts(count, SequenceScheduler::cancel_response_part)
+    }
+
+    fn finish_parts(
+        &self,
+        count: usize,
+        finish: impl Fn(&mut SequenceScheduler, crate::DeliveryTicket) -> Result<()>,
+    ) -> Result<()> {
         let mut delivery = self.0.delivery.lock().expect("sequence delivery poisoned");
         let mut state = self
             .0
@@ -109,13 +232,13 @@ impl SequenceClaim {
                                     == count),
                     "wire receipt crosses a recorded output barrier"
                 );
-                state.scheduler.finish_delivery(ticket, true)?;
+                finish(&mut state.scheduler, ticket)?;
                 for _ in 1..count {
                     ticket = state
                         .scheduler
                         .reserve_delivery(self.0.dependency)?
                         .context("contiguous output reservation is unavailable")?;
-                    state.scheduler.finish_delivery(ticket, true)?;
+                    finish(&mut state.scheduler, ticket)?;
                 }
                 source.kind.is_terminal()
             }
@@ -125,6 +248,11 @@ impl SequenceClaim {
         if progressed && self.0.runtime.tracks_progress() {
             state.record_progress();
         }
+        let finished_stalled_reply =
+            terminal && state.stalled_read_in_flight == Some(self.0.dependency);
+        if finished_stalled_reply {
+            state.stalled_read_in_flight = None;
+        }
         *delivery = if terminal {
             Delivery::TerminalPublished(self.0.dependency)
         } else {
@@ -132,7 +260,9 @@ impl SequenceClaim {
         };
         delivery.refresh(&state.scheduler);
         let failed = state.scheduler.failed();
-        let notifications = state.notifications(progressed);
+        let mut notifications = state.notifications(progressed);
+        // Another read may now reply while the same primary output is pending.
+        notifications.requests |= finished_stalled_reply && state.pending > 0;
         drop(state);
         drop(delivery);
         self.0.runtime.notify(notifications);

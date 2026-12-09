@@ -370,6 +370,67 @@ async fn timer_wakes_at_the_existing_frontier_and_releases_only_the_real_request
 }
 
 #[tokio::test]
+async fn a_managed_timer_survives_the_single_case_wall_clock_limit() {
+    let mut fixture = Fixture::for_session(
+        vec![serde_json::json!({
+            "site": "archive", "stream": "sse", "occurrence": 1, "consumed_through": 0,
+            "before_request": 30
+        })],
+        &[
+            (10, 0, EventKind::SessionSourceStart),
+            (20, 0, EventKind::SessionReady),
+            (30, 30, EventKind::Request),
+            (40, 30, EventKind::ResponseEnd),
+        ],
+    )
+    .await;
+    fixture.sequence.commit_driver(10).unwrap();
+    fixture
+        .register_delay("archive", 0, Some(120_000_000))
+        .await;
+    timeout(Duration::from_secs(2), async {
+        while fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .timers
+            .events()
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    tokio::time::pause();
+    tokio::time::advance(super::super::FAST_CASE_TIMEOUT + Duration::from_secs(5)).await;
+    tokio::time::resume();
+    fixture.sequence.commit_driver(20).unwrap();
+    assert_eq!(fixture.outcome().await, Outcome::Wake);
+    assert!(fixture.sequence.event_is_gated(30));
+    let mut changed = fixture.sequence.subscribe();
+    write_frame(fixture.client.get_mut(), &Completion::End)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), async {
+        while fixture.sequence.event_is_gated(30) {
+            changed.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let request = fixture.sequence.admit(30).unwrap();
+    request
+        .wait_delivery(Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    request.publish().unwrap();
+    assert!(fixture.sequence.complete());
+}
+
+#[tokio::test]
 async fn session_without_stop_verifies_its_explicit_exit_wake() {
     let mut fixture = Fixture::for_session(
         vec![serde_json::json!({

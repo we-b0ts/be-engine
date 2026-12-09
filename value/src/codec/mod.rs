@@ -33,6 +33,18 @@ pub trait CodecProvider: Send + Sync {
     fn descriptor(&self) -> CodecDescriptor;
     fn recognize(&self, source: &[u8], metadata: &Value) -> Result<Recognition>;
 
+    /// Maximum confidence for a fallback whose recognition is infallible.
+    /// Selection can skip this probe when an installed codec scores higher.
+    fn fallback_recognition_limit(&self) -> Option<u16> {
+        None
+    }
+
+    /// Whether Source recognition can read the dependency message's native
+    /// structure or value location.
+    fn uses_native_recognition_metadata(&self) -> bool {
+        true
+    }
+
     /// A provider that decodes while recognizing may return that document
     /// alongside a definite recognition. The registry retains it only if
     /// this provider wins selection.

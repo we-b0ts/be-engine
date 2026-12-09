@@ -6,8 +6,18 @@ use traffic_value::{
     codec::{CodecDescriptor, CodecProvider, Recognition, ValueCodec, ValueDocument},
 };
 
+const CONFIDENCE: u16 = 10;
+
 pub struct StringCodec;
 impl CodecProvider for StringCodec {
+    fn fallback_recognition_limit(&self) -> Option<u16> {
+        Some(CONFIDENCE)
+    }
+
+    fn uses_native_recognition_metadata(&self) -> bool {
+        false
+    }
+
     fn descriptor(&self) -> CodecDescriptor {
         CodecDescriptor {
             id: "string",
@@ -17,7 +27,7 @@ impl CodecProvider for StringCodec {
     fn recognize(&self, source: &[u8], _metadata: &Value) -> Result<Recognition> {
         Ok(if std::str::from_utf8(source).is_ok() {
             Recognition::Recognized {
-                confidence: 10,
+                confidence: CONFIDENCE,
                 configuration: Value::Null,
             }
         } else {

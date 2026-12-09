@@ -41,6 +41,17 @@ impl From<&E2eEventSessionResult> for GapAttempt {
 }
 
 impl Gap {
+    pub(in crate::handoff) fn was_observed_on(&self, attempt: &E2eEventSessionResult) -> bool {
+        self.attempt
+            .as_ref()
+            .is_some_and(|reported| reported.id == attempt.attempt_id)
+            && self
+                .engine_revision
+                .as_ref()
+                .zip(attempt.engine_revision.as_ref())
+                .is_some_and(|(reported, current)| reported == current)
+    }
+
     pub(super) fn can_verify_with(&self, retry: &E2eEventSessionResult) -> bool {
         let updated_engine = self
             .engine_revision

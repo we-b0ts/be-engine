@@ -63,6 +63,11 @@ fn auto_selection_is_source_bound_and_keeps_independent_candidate_diagnostics() 
         probe.descriptor.id == "protobuf"
             && matches!(&probe.recognition, Recognition::Candidate { reason } if reason.contains("field bindings"))
     }));
+    let probes = registry.inspect(br#"{"id":1}"#, &Value::Null).unwrap();
+    assert!(probes.iter().any(|probe| {
+        probe.descriptor.id == "string"
+            && matches!(probe.recognition, Recognition::Recognized { .. })
+    }));
 }
 
 #[test]
@@ -240,6 +245,56 @@ impl CodecProvider for PrefixCodec {
         );
         Ok(Arc::new(Self))
     }
+}
+
+#[test]
+fn source_recognition_rejects_ties_at_the_highest_confidence() {
+    struct MatchAtConfidence(&'static str, u16);
+
+    impl CodecProvider for MatchAtConfidence {
+        fn fallback_recognition_limit(&self) -> Option<u16> {
+            Some(self.1)
+        }
+
+        fn descriptor(&self) -> CodecDescriptor {
+            CodecDescriptor {
+                id: self.0,
+                version: 1,
+            }
+        }
+
+        fn recognize(&self, _: &[u8], _: &Value) -> Result<Recognition> {
+            Ok(Recognition::Recognized {
+                confidence: self.1,
+                configuration: Value::Null,
+            })
+        }
+
+        fn prepare(&self, configuration: &Value) -> Result<Arc<dyn ValueCodec>> {
+            PrefixCodec.prepare(configuration)
+        }
+    }
+
+    let mut codecs = CodecRegistry::default();
+    codecs
+        .register(Arc::new(MatchAtConfidence("a", 100)))
+        .unwrap();
+    codecs
+        .register(Arc::new(MatchAtConfidence("b", 100)))
+        .unwrap();
+    assert!(
+        codecs
+            .try_recognize_source(b"fixture=body", &Value::Null)
+            .is_err()
+    );
+    codecs
+        .register(Arc::new(MatchAtConfidence("c", 101)))
+        .unwrap();
+    let selected = codecs
+        .try_recognize_source(b"fixture=body", &Value::Null)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.codec.descriptor().id, "c");
 }
 impl ValueCodec for PrefixCodec {
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {

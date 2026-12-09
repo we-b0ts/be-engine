@@ -83,14 +83,16 @@ impl ServerSession for Server {
             let (reader, mut writer) = tokio::io::split(io);
             let (submit, admissions) = mpsc::channel(1);
             let (tx, rx) = mpsc::channel(FIFO_DEPTH);
+            let (disconnect, disconnected) = oneshot::channel();
             tokio::try_join!(
                 read_commands(
                     crate::BufferedReader::new(reader, self.limit),
                     &*host,
                     &session,
-                    submit
+                    submit,
+                    disconnect,
                 ),
-                admit_in_wire_order(admissions, tx),
+                admit_in_wire_order(admissions, tx, disconnected),
                 deliver(&mut writer, &*host, &session, rx),
             )?;
             Ok(())
@@ -316,5 +318,5 @@ fn frame_push(
     if subscription.target.as_slice() == push.subject.as_ref() {
         return Ok(bytes);
     }
-    crate::subject::translate_frame(&push, &subscription.target).map(Bytes::from)
+    crate::subject::translate_frame(&push, &subscription.target)
 }

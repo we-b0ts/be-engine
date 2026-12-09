@@ -294,6 +294,35 @@ impl PolicyFindings {
             finding.candidate = Some(commit.to_owned());
         }
     }
+
+    /// An accepted repair already present on the canonical branch can be
+    /// verified at the current failure while lookahead work stays open.
+    pub(super) fn pin_canonical_repairs<'a>(
+        &mut self,
+        root: &Path,
+        previous: &str,
+        head: &str,
+        seq: u64,
+        fixes: impl Iterator<Item = &'a Fix>,
+    ) -> Result<()> {
+        for fix in
+            fixes.filter(|fix| fix.sequences.contains(&seq) && !fix.policy_findings.is_empty())
+        {
+            if !is_ancestor(root, &fix.commit, head)? || is_ancestor(root, &fix.commit, previous)? {
+                continue;
+            }
+            for id in &fix.policy_findings {
+                if let Some(finding) = self.open.get_mut(id)
+                    && finding.seq == seq
+                    && finding.is_pending_fix()
+                    && finding.covered_by(fix)
+                {
+                    finding.candidate = Some(fix.commit.clone());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Workflow {
@@ -318,10 +347,11 @@ impl Workflow {
         findings: Vec<PolicyFinding>,
     ) -> Result<()> {
         for mut finding in findings {
+            let owners = self.owners.read()?;
             let mut owner = if let Some(owner) = finding
                 .owner
                 .take()
-                .or_else(|| self.failure_owner(finding.seq).cloned())
+                .or_else(|| owners.get(&finding.seq.to_string()).cloned())
             {
                 owner
             } else {
@@ -348,12 +378,13 @@ impl Workflow {
             api_catalog::validate_group(&owner.group)?;
             validate_scope(&owner.scope)?;
             ensure!(
-                self.failure_owner(owner.seq)
+                owners
+                    .get(&owner.seq.to_string())
                     .is_none_or(|prior| prior == &owner),
                 "reviewed policy decision must use the existing owner for Source sequence {}",
                 owner.seq
             );
-            self.enqueue_policy_work(&owner, base);
+            self.enqueue_policy_work(&owner, base)?;
             finding.owner = Some(owner);
             if matches!(finding.disposition, PolicyDisposition::EngineGap { .. }) {
                 finding.engine_revision = Some(
@@ -373,7 +404,7 @@ impl Workflow {
         Ok(())
     }
 
-    fn enqueue_policy_work(&mut self, owner: &Ownership, base: &str) {
+    fn enqueue_policy_work(&mut self, owner: &Ownership, base: &str) -> Result<()> {
         // Reopen even if an ordinary comparison previously confirmed the event.
         // Keep the window bounds and the other confirmations intact.
         if let Some(window) = self.window.as_mut() {
@@ -382,7 +413,9 @@ impl Workflow {
                 coverage.reopen_if_required(owner.seq);
             }
         }
-        self.owners.insert(owner.seq.to_string(), owner.clone());
+        self.owners
+            .edit()?
+            .insert(owner.seq.to_string(), owner.clone());
         self.groups.reopen(
             &owner.group,
             WorkItem {
@@ -392,6 +425,7 @@ impl Workflow {
             },
             base,
         );
+        Ok(())
     }
 
     pub fn policy_findings_need_check(&self, attempt: &E2eEventSessionResult) -> bool {
@@ -531,7 +565,7 @@ impl Workflow {
             self.policy_findings.open.remove(&id);
         }
         for owner in reopen {
-            self.enqueue_policy_work(&owner, base);
+            self.enqueue_policy_work(&owner, base)?;
         }
         self.policy_findings.checked_attempt = Some(attempt.attempt_id.clone());
         Ok(true)

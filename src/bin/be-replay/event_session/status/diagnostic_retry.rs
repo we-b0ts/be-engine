@@ -20,7 +20,7 @@ pub(super) fn action(
             execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?,
             execution_identity::repository_fingerprint(&repo.root)?,
         ))
-    })? || !workflow.frontier_retry_covers_batch(failed, Some(seq))
+    })? || !workflow.verified_prefix_retry_covers_batch(failed, Some(seq))
         || workflow.has_candidate(failed)
         || workflow.policy_repairs_pending()
     {

@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::time::{self, ClockPair};
+use crate::path::pointer_child;
 use crate::rule::{FieldContract, TimeAnchor};
 mod composition;
 pub mod diagnosis;
@@ -18,7 +19,9 @@ mod logical;
 mod scope;
 pub use identity::key as identity_key;
 pub use inference::InferenceTrace;
-pub use logical::{LogicalProjection, compare_logical_all, compare_projected_logical_all};
+pub use logical::{
+    LogicalProjection, LogicalValueRef, compare_logical_all, compare_projected_logical_all,
+};
 mod native;
 mod observations;
 mod pointers;
@@ -554,22 +557,6 @@ pub fn pointer_observed(root: &Value, pattern: &str) -> bool {
         }
     }
     visit(root, pattern.split('/').skip(1))
-}
-
-fn pointer_child<'a>(root: &'a Value, segment: &str) -> Option<&'a Value> {
-    match root {
-        Value::Object(fields) if segment.contains('~') => {
-            fields.get(&segment.replace("~1", "/").replace("~0", "~"))
-        }
-        Value::Object(fields) => fields.get(segment),
-        Value::Array(values) if !segment.starts_with('+') => {
-            if segment.len() > 1 && segment.starts_with('0') {
-                return None;
-            }
-            values.get(segment.parse::<usize>().ok()?)
-        }
-        _ => None,
-    }
 }
 
 fn pointer_matches(pattern: &str, pointer: &str, root: &Value) -> bool {

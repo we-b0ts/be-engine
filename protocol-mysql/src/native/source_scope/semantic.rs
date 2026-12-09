@@ -19,61 +19,74 @@ const ORDINARY_STATUS_BITS: u16 = 1 | 2 | 16 | 32 | 2048;
 
 pub(super) struct Scope<'a> {
     records: &'a BTreeMap<usize, &'a ScopeRecord>,
-    admissions: BTreeMap<u64, bool>,
+    admissions: Option<BTreeMap<u64, bool>>,
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn new(records: &'a BTreeMap<usize, &'a ScopeRecord>) -> Self {
-        let ordered: BTreeMap<_, _> = records
-            .values()
-            .filter_map(|&record| {
-                let capture = record.exchange.capture.as_ref()?;
-                capture
-                    .semantic_required
-                    .then_some((capture.sequence, (record, capture.started_at)))
-            })
-            .collect();
-        // An UPDATE cannot move its commit across an earlier request that
-        // might still observe this endpoint. Keep just the maximum known
-        // completion for each endpoint while walking the admission order.
-        let mut latest = BTreeMap::<Endpoint, Option<chrono::DateTime<chrono::Utc>>>::new();
-        let admissions = ordered
-            .into_iter()
-            .map(|(sequence, (record, captured_start))| {
-                let exchange = &record.exchange;
-                let clear = target_from_exchange(exchange).is_some_and(|endpoint| {
-                    let start = exchange.request_started_at.unwrap_or(captured_start);
-                    let clear = latest.get(&endpoint).is_none_or(|completion| {
-                        completion.is_some_and(|completion| completion <= start)
-                    });
-                    if !successful_begin(exchange) {
-                        let completion = exchange
-                            .timestamp
-                            .filter(|&end| record.complete && end >= start);
-                        latest
-                            .entry(endpoint)
-                            .and_modify(|previous| {
-                                *previous = previous.zip(completion).map(|(a, b)| a.max(b));
-                            })
-                            .or_insert(completion);
-                    }
-                    clear
-                });
-                (sequence, clear)
-            })
-            .collect();
+    pub(super) fn new(
+        records: &'a BTreeMap<usize, &'a ScopeRecord>,
+        complete_session: bool,
+    ) -> Self {
         Self {
             records,
-            admissions,
+            admissions: complete_session.then(|| admission_order(records)),
         }
     }
+}
 
+fn admission_order(records: &BTreeMap<usize, &ScopeRecord>) -> BTreeMap<u64, bool> {
+    let ordered: BTreeMap<_, _> = records
+        .values()
+        .filter_map(|&record| {
+            let capture = record.exchange.capture.as_ref()?;
+            capture
+                .semantic_required
+                .then_some((capture.sequence, (record, capture.started_at)))
+        })
+        .collect();
+    // An UPDATE cannot move its commit across an earlier request that
+    // might still observe this endpoint. Keep just the maximum known
+    // completion for each endpoint while walking the admission order.
+    let mut latest = BTreeMap::<Endpoint, Option<chrono::DateTime<chrono::Utc>>>::new();
+    ordered
+        .into_iter()
+        .map(|(sequence, (record, captured_start))| {
+            let exchange = &record.exchange;
+            let clear = target_from_exchange(exchange).is_some_and(|endpoint| {
+                let start = exchange.request_started_at.unwrap_or(captured_start);
+                let clear = latest.get(&endpoint).is_none_or(|completion| {
+                    completion.is_some_and(|completion| completion <= start)
+                });
+                if !successful_begin(exchange) {
+                    let completion = exchange
+                        .timestamp
+                        .filter(|&end| record.complete && end >= start);
+                    latest
+                        .entry(endpoint)
+                        .and_modify(|previous| {
+                            *previous = previous.zip(completion).map(|(a, b)| a.max(b));
+                        })
+                        .or_insert(completion);
+                }
+                clear
+            });
+            (sequence, clear)
+        })
+        .collect()
+}
+
+impl Scope<'_> {
     pub(super) fn project(
         &self,
         segment: &Segment,
         controls: &BTreeMap<usize, SourceControl>,
         result: &mut EventSessionPreparation,
     ) -> bool {
+        // A partial connection view proves the write span, but cannot prove
+        // global isolation for autocommit or add a driver setup omission.
+        if self.admissions.is_none() && (segment.explicit || segment.first_write.is_none()) {
+            return false;
+        }
         let begin = segment
             .members
             .first()
@@ -171,6 +184,9 @@ impl<'a> Scope<'a> {
     }
 
     fn autocommit_equivalent(&self, write: usize, commit: usize) -> bool {
+        let Some(admissions) = &self.admissions else {
+            return false;
+        };
         let write = &self.records[&write].exchange;
         let commit = &self.records[&commit].exchange;
         proves_autocommit_pair(write, commit)
@@ -179,9 +195,8 @@ impl<'a> Scope<'a> {
                 .as_ref()
                 .zip(commit.capture.as_ref())
                 .is_some_and(|(write_capture, commit_capture)| {
-                    self.admissions.get(&write_capture.sequence) == Some(&true)
-                        && self
-                            .admissions
+                    admissions.get(&write_capture.sequence) == Some(&true)
+                        && admissions
                             .range((Excluded(write_capture.sequence), Unbounded))
                             .next()
                             .is_some_and(|(&next, _)| next == commit_capture.sequence)

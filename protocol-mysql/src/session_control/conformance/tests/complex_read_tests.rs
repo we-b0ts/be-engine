@@ -118,13 +118,17 @@ fn large_predicate_width_preserves_read_proof_and_checks_every_branch() {
             }
         }
     }
-    // The classifier still bounds the work it accepts: a predicate wide enough
-    // to cross the token cap stays unproven rather than being parsed unbounded.
-    let oversized = format!(
-        "SELECT id FROM kinds WHERE {}",
-        vec!["id=1"; 20_000].join(" OR ")
+    let wide = vec!["id=1"; 20_000].join(" OR ");
+    assert_eq!(
+        classify(&format!("SELECT id FROM kinds WHERE {wide}")),
+        Effect::ReadOnly
     );
-    assert_eq!(classify(&oversized), Effect::Unknown);
+    assert_ne!(
+        classify(&format!(
+            "SELECT id FROM kinds WHERE {wide} OR GET_LOCK('x',1)=1"
+        )),
+        Effect::ReadOnly
+    );
 }
 
 #[test]

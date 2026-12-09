@@ -24,6 +24,46 @@ fn resultset() -> Output {
     }
 }
 
+#[tokio::test]
+async fn mysql_buffered_prefix_releases_an_interleaved_request_before_eof_flush() -> Result<()> {
+    let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+    runtime.push_stream(
+        vec![
+            event(1, 1, Request, None),
+            event(2, 1, ResponseHeadersStarted, None),
+            event(3, 1, ResponseHeaders, Some(2)),
+            event(4, 4, Request, None),
+            event(5, 1, ResponsePartStarted, None),
+            event(6, 1, ResponsePart, Some(5)),
+            event(7, 1, ResponseEndStarted, None),
+            event(8, 1, ResponseEnd, Some(7)),
+            event(9, 4, ResponseEnd, None),
+        ],
+        true,
+    )?;
+    let claim = runtime.admit(1)?;
+    claim.wait_ordered_delivery().await?;
+    let mut writer = tokio::io::BufWriter::with_capacity(16 * 1024, Writer::default());
+    let mut output = traffic_protocol::output::BufferedOutput::new(1, resultset().chunks);
+    let other;
+    {
+        let delivery = deliver(&mut writer, &mut output, Some(&claim));
+        tokio::pin!(delivery);
+        assert!(futures_util::poll!(delivery.as_mut()).is_pending());
+        assert_eq!(runtime.expected().unwrap().sequence, 4);
+        other = runtime.admit(4)?;
+        delivery.await?;
+    }
+    assert_eq!(writer.get_ref().writes, 1);
+    assert_eq!(writer.get_ref().flushes, [b"hre".to_vec()]);
+    assert!(!claim.complete());
+    claim.publish()?;
+    other.wait_ordered_delivery().await?;
+    other.publish()?;
+    assert!(runtime.complete());
+    Ok(())
+}
+
 async fn before_next_request(
     cap: Option<Duration>,
 ) -> Result<(Arc<SequenceRuntime>, SequenceClaim)> {

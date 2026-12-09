@@ -34,6 +34,7 @@ impl SequenceRuntime {
 
 impl State {
     pub(super) fn settle_timer_release(&mut self) -> super::Notifications {
+        self.timer_release_revision = self.timer_release_revision.wrapping_add(1);
         let previous = self.scheduler.previous();
         self.scheduler.drain_receipts();
         if previous != self.scheduler.previous() {
@@ -55,16 +56,9 @@ impl Drop for LearnedTimerGate {
             *count -= 1;
             if *count == 0 {
                 gates.remove(&self.sequence);
-                if state
-                    .scheduler
-                    .expected()
-                    .is_some_and(|head| head.sequence == self.sequence)
-                    || state.scheduler.has_waiting_early_stream()
-                {
-                    let notifications = state.settle_timer_release();
-                    drop(state);
-                    self.runtime.notify(notifications);
-                }
+                let notifications = state.settle_timer_release();
+                drop(state);
+                self.runtime.notify(notifications);
             }
         }
     }

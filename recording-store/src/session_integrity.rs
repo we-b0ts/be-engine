@@ -1,7 +1,7 @@
 //! Authenticate timeline chunks against the seal before exposing their bytes.
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     os::unix::fs::{FileExt, OpenOptionsExt},
     path::Path,
 };
@@ -81,8 +81,7 @@ impl Chunks {
     }
 }
 
-/// Open the Source timeline. Each chunk is verified before it enters Replay.
-/// For evidence, historical ledgers authenticate the complete recording before access.
+/// Open the Source timeline for authenticated evidence reads.
 pub fn events(root: &Path, manifest: &RecordingManifest) -> Result<Box<dyn Read + Send>> {
     events_with(root, manifest, recording::ReadPurpose::Evidence)
 }
@@ -92,19 +91,24 @@ pub(crate) fn events_with(
     manifest: &RecordingManifest,
     purpose: recording::ReadPurpose,
 ) -> Result<Box<dyn Read + Send>> {
+    if purpose == recording::ReadPurpose::Replay {
+        return Ok(Box::new(open_sized(root, manifest, session::FILE)?));
+    }
     if manifest.schema == SESSION_RECORDING_SCHEMA {
         return open(root, manifest, session::FILE, INDEX);
     }
+    recording::authenticate(root)?;
+    Ok(Box::new(open_sized(root, manifest, session::FILE)?))
+}
+
+/// Open an immutable local Replay input and check its size against the seal.
+pub(crate) fn open_sized(root: &Path, manifest: &RecordingManifest, name: &str) -> Result<File> {
     let identity = manifest
         .files
         .iter()
-        .find(|identity| identity.path == session::FILE)
-        .context("sealed recording has no session event stream")?;
-    recording::authenticate_files(root, purpose)?;
-    Ok(Box::new(open_file(
-        &root.join(session::FILE),
-        identity.length,
-    )?))
+        .find(|identity| identity.path == name)
+        .with_context(|| format!("recording seal omits {name}"))?;
+    open_file(&root.join(name), identity.length)
 }
 
 pub(crate) fn open(
@@ -116,21 +120,40 @@ pub(crate) fn open(
     Ok(Box::new(open_verified(root, manifest, name, index)?))
 }
 
-pub(crate) fn last_event_sequence(root: &Path, manifest: &RecordingManifest) -> Result<u64> {
-    let mut events = open_verified(root, manifest, session::FILE, INDEX)?;
+pub(crate) fn last_event_sequence(
+    root: &Path,
+    manifest: &RecordingManifest,
+    purpose: recording::ReadPurpose,
+) -> Result<u64> {
     // Older v14 summaries lack the last sequence. The capture_sealed row is
-    // short and can straddle a chunk boundary, so verify at most two chunks.
-    let first_chunk = events.blocks.saturating_sub(2);
-    events.next = first_chunk;
-    events.remaining -= first_chunk * CHUNK_BYTES as u64;
-    let mut tail = Vec::with_capacity(usize::try_from(events.remaining)?);
-    events.read_to_end(&mut tail)?;
+    // short and can straddle a chunk boundary, so read at most two chunks.
+    let mut tail = Vec::new();
+    let start = match purpose {
+        recording::ReadPurpose::Evidence => {
+            let mut events = open_verified(root, manifest, session::FILE, INDEX)?;
+            let first_chunk = events.blocks.saturating_sub(2);
+            let start = first_chunk * CHUNK_BYTES as u64;
+            events.next = first_chunk;
+            events.remaining -= start;
+            events.read_to_end(&mut tail)?;
+            start
+        }
+        recording::ReadPurpose::Replay => {
+            let mut events = open_sized(root, manifest, session::FILE)?;
+            let start = events
+                .seek(SeekFrom::End(0))?
+                .saturating_sub(2 * CHUNK_BYTES as u64);
+            events.seek(SeekFrom::Start(start))?;
+            events.read_to_end(&mut tail)?;
+            start
+        }
+    };
     let tail = tail
         .strip_suffix(b"\n")
         .context("unterminated Session timeline")?;
     let row = match tail.iter().rposition(|&byte| byte == b'\n') {
         Some(index) => &tail[index + 1..],
-        None if first_chunk == 0 => tail,
+        None if start == 0 => tail,
         None => anyhow::bail!("final Session row exceeds the authenticated tail"),
     };
     let (sequence, _, _, _) = session::parse_prefix(row)?;
@@ -186,16 +209,18 @@ fn open_verified(
     })
 }
 
-fn open_file(path: &Path, expected_len: u64) -> Result<File> {
+pub(crate) fn open_file(path: &Path, expected_len: u64) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "invalid sealed file {}", path.display());
     ensure!(
-        metadata.is_file() && metadata.len() == expected_len,
-        "invalid sealed file {}",
-        path.display()
+        metadata.len() == expected_len,
+        "sealed file length changed: {} (expected {expected_len}, found {})",
+        path.display(),
+        metadata.len()
     );
     Ok(file)
 }
@@ -358,6 +383,17 @@ mod tests {
             reader.read_exact(&mut [0]).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+
+        let mut replay = events_with(root.path(), &manifest, recording::ReadPurpose::Replay)?;
+        let mut actual = Vec::new();
+        replay.read_to_end(&mut actual)?;
+        bytes[2 * CHUNK_BYTES] = 9;
+        assert_eq!(actual, bytes);
+        OpenOptions::new()
+            .write(true)
+            .open(root.path().join(session::FILE))?
+            .set_len(2 * CHUNK_BYTES as u64)?;
+        assert!(events_with(root.path(), &manifest, recording::ReadPurpose::Replay).is_err());
         Ok(())
     }
 

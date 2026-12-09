@@ -1,4 +1,4 @@
-//! Extend sealed native setup proofs with authenticated wire continuity.
+//! Extend native setup proofs using sealed Source wire continuity.
 use super::*;
 use traffic_engine_replay::protocols::DependencyProviders;
 use traffic_recording_store::session_records;
@@ -11,7 +11,7 @@ pub(super) fn collect(
     let mut continuations = BTreeMap::new();
     let retained_requests = Arc::new(retained_requests);
     let evidence = providers.evidence();
-    for decision in session_schedule::read(root)? {
+    for decision in session_schedule::read_for_replay(root)? {
         let decision = decision?;
         if let Some(facts) = decision.driver_prelude.and_then(|proof| {
             evidence.session_prelude_continuation(proof, decision.sequence, &retained_requests)

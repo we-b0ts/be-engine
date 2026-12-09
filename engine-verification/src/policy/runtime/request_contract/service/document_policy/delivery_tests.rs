@@ -81,6 +81,85 @@ fn prepare(owner: &RequestContracts, body: &'static [u8]) -> PreparedMessage {
 }
 
 #[test]
+fn source_coverage_skips_exact_delivery_positions_and_keeps_value_changes() {
+    let mut configured = crate::policy::parse_and_compile_policy(
+        r#"
+format: traffic-policy/v3
+json:
+  fields:
+    /session_id: {kind: identity, formats: [{prefix: id-, hex: 4}]}
+    /required: {kind: exact}
+"#,
+    )
+    .unwrap();
+    configured
+        .global_json
+        .as_mut()
+        .unwrap()
+        .enable_positional_identities();
+    let mut owner = RequestContracts::default();
+    owner
+        .configure_compiled(Some(Arc::new(configured)))
+        .unwrap();
+    let original = br#"{ "required": "kept", "session_id": "id-aaaa", "value": 42 }"#;
+    let message = prepare(&owner, original);
+    let render = |message: &PreparedMessage, new_id: Option<&str>| {
+        message
+            .render_delivery_with_prepared_documents(
+                clock(1000),
+                owner.metadata(),
+                &Default::default(),
+                &BTreeMap::new(),
+                |_| Ok(vec![]),
+                |_, delivered, _| {
+                    if let Some(new_id) = new_id {
+                        delivered.to_mut()["session_id"] = json!(new_id);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap()
+    };
+
+    let regular = render(&message, None);
+    assert!(
+        regular
+            .comparison
+            .identity_pairs()
+            .iter()
+            .any(|pair| pair.position.is_some())
+    );
+    let message = message.with_unchanged_delivery_coverage(true);
+    let unchanged = render(&message, None);
+    assert_eq!(unchanged.values["payload"].as_ref(), original);
+    assert_eq!(unchanged.comparison.evaluated, regular.comparison.evaluated);
+    assert!(
+        unchanged
+            .comparison
+            .identity_pairs()
+            .iter()
+            .all(|pair| pair.position.is_none())
+    );
+    assert_eq!(
+        unchanged.comparison.dependency_delivery_identity_pairs(),
+        regular.comparison.dependency_delivery_identity_pairs()
+    );
+
+    let changed = render(&message, Some("id-bbbb"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&changed.values["payload"]).unwrap()["session_id"],
+        "id-bbbb"
+    );
+    assert!(
+        changed
+            .comparison
+            .dependency_delivery_identity_pairs()
+            .iter()
+            .any(|pair| pair.source == r#""id-aaaa""# && pair.target == r#""id-bbbb""#)
+    );
+}
+
+#[test]
 fn prefetched_identity_and_template_match_live_delivery() {
     let owner = owner();
     commit_identity(&owner, "id-aaaa", "id-bbbb");

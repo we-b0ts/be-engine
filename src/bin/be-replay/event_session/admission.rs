@@ -1,9 +1,9 @@
 //! Keep the latest execution visible while a pre-playback failure retains its original handoff.
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use traffic_e2e::{
-    E2eEventSessionPhase, E2eEventSessionResult, E2eEventSessionStatus, execution_identity,
-    status_e2e_event_session,
+    E2eEventSessionPhase, E2eEventSessionResult, E2eEventSessionState, E2eEventSessionStatus,
+    build_info, execution_identity, status_e2e_event_session,
 };
 
 use super::status::{
@@ -22,7 +22,7 @@ impl CurrentAttempt {
             |id| status_e2e_event_session(&repo.root, &recording.root, Some(&round.run_key), id);
         let latest = read(None)?;
         let mut prior = None;
-        if execution_failure(&latest).is_some() {
+        if execution_failure(&latest).is_some_and(E2eEventSessionResult::failed_before_playback) {
             let identity = latest
                 .previous_replay_attempt
                 .as_ref()
@@ -63,6 +63,34 @@ impl CurrentAttempt {
         } else {
             &self.latest
         }
+    }
+
+    pub fn require_requested_engine_retry(&self, target_commit: &str) -> Result<()> {
+        ensure!(
+            matches!(
+                self.latest.state,
+                E2eEventSessionState::Failed | E2eEventSessionState::Interrupted
+            ),
+            "an engine retry requires an existing failed or interrupted Replay"
+        );
+        let attempt = self
+            .latest
+            .attempt
+            .as_ref()
+            .context("Replay attempt is missing")?;
+        ensure!(
+            attempt.target_commit.as_deref() == Some(target_commit),
+            "an engine retry requires the same Target commit as the previous attempt"
+        );
+        let revision = attempt
+            .engine_revision
+            .as_deref()
+            .context("Replay engine revision is missing")?;
+        ensure!(
+            revision != build_info::ENGINE_FINGERPRINT,
+            "this engine already ran the current Target attempt"
+        );
+        Ok(())
     }
 
     pub fn action(&self, repo: &Repository, round: &Round) -> Result<AttemptAction> {

@@ -122,6 +122,14 @@ impl SequenceBinding {
         runtime.request_window_end(index.try_into().ok()?, span)
     }
 
+    pub(crate) fn overlapping_request_window(
+        &self,
+        index: usize,
+    ) -> Option<crate::stream::RequestWindow> {
+        let (_, runtime) = self.session_run()?;
+        runtime.overlapping_request_window(index.try_into().ok()?)
+    }
+
     pub(crate) fn concurrent_request_tail(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
         self.session_run()
             .into_iter()
@@ -141,6 +149,23 @@ impl SequenceBinding {
         head: crate::SourceEvent,
     ) -> Option<crate::stream::RequestWindow> {
         self.session_run()?.1.concurrent_read_window(head)
+    }
+
+    pub(crate) fn stalled_read_window(
+        &self,
+        head: crate::SourceEvent,
+    ) -> Option<crate::runtime::StalledReadWindow> {
+        self.session_run()?.1.stalled_read_window(head)
+    }
+
+    pub(crate) fn plan_stalled_read_reply(
+        &self,
+        dependency: u64,
+        window: &crate::runtime::StalledReadWindow,
+    ) -> Option<crate::early_reply::EarlyReply> {
+        self.session_run()?
+            .1
+            .plan_stalled_read_reply(dependency, window)
     }
 
     pub(crate) fn is_streaming_session(&self) -> bool {
@@ -217,6 +242,11 @@ impl SequenceBinding {
                 .iter()
                 .any(|runtime| runtime.is_session_trace())
         })
+    }
+
+    pub(crate) fn allows_stalled_replies(&self) -> bool {
+        self.session_run()
+            .is_some_and(|(_, runtime)| runtime.allows_stalled_replies())
     }
 
     pub fn claim(&self, index: usize) -> Result<Option<SequenceClaim>> {

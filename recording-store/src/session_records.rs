@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
@@ -13,7 +12,10 @@ use traffic_model::recording::{RecordingManifest, SESSION_RECORDING_SCHEMA};
 
 use crate::{
     event_format, partitions, session,
-    source::{RecordLocation, RecordStream, digest, recording},
+    source::{
+        RecordLocation, RecordStream, digest,
+        recording::{self, ReadPurpose},
+    },
 };
 
 pub fn observation_path(root: &Path) -> PathBuf {
@@ -38,6 +40,49 @@ pub fn visit_connection_tails_for_replay(
     visit_tails(root, anchors, recording::ReadPurpose::Replay, observe)
 }
 
+/// Visit the full native connection of each supplied admission so the protocol
+/// can recheck both the start and the end of its transaction.
+pub fn visit_connections_for_replay(
+    root: &Path,
+    anchors: &BTreeSet<u64>,
+    mut observe: impl FnMut(&Value) -> Result<()>,
+) -> Result<()> {
+    if anchors.is_empty() {
+        return Ok(());
+    }
+    let paths = sealed_session_paths(root, recording::ReadPurpose::Replay)?;
+    let mut lanes = BTreeMap::<Vec<u8>, BTreeSet<Vec<u8>>>::new();
+    for path in &paths {
+        RecordStream::open_for_replay(path)?.next_filtered_session_value(|cells| {
+            if anchors.contains(&compact_admission(cells)?) {
+                let (protocol, connection) = compact_connection(cells)?;
+                if !matches!(connection, b"-" | b"~") {
+                    lanes
+                        .entry(protocol.to_vec())
+                        .or_default()
+                        .insert(connection.to_vec());
+                }
+            }
+            Ok(false)
+        })?;
+    }
+    if lanes.is_empty() {
+        return Ok(());
+    }
+    for path in paths {
+        let mut records = RecordStream::open_for_replay(&path)?;
+        while let Some(row) = records.next_filtered_session_value(|cells| {
+            let (protocol, connection) = compact_connection(cells)?;
+            Ok(lanes
+                .get(protocol)
+                .is_some_and(|connections| connections.contains(connection)))
+        })? {
+            observe(&row)?;
+        }
+    }
+    Ok(())
+}
+
 fn visit_tails(
     root: &Path,
     mut anchors: BTreeSet<u64>,
@@ -47,22 +92,14 @@ fn visit_tails(
     if anchors.is_empty() {
         return Ok(());
     }
-    let (root, manifest) = recording::manifest(root)?;
-    ensure!(
-        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
-        "expected a sealed Source Session"
-    );
-    recording::authenticate_files(&root, purpose)?;
     let mut lanes = BTreeMap::<Vec<u8>, BTreeMap<Vec<u8>, u64>>::new();
-    for path in [root.join(session::FILE), observation_path(&root)] {
+    for path in sealed_session_paths(root, purpose)? {
         let mut records = RecordStream::open_for_replay(&path)?;
         loop {
             let mut anchor = None;
             let row = records.next_filtered_session_value(|cells| {
                 let seq = compact_admission(cells)?;
-                let mut columns = cells.split(|byte| *byte == b'\t').skip(1);
-                let protocol = columns.next().context("missing dependency protocol")?;
-                let connection = columns.nth(4).context("missing dependency connection")?;
+                let (protocol, connection) = compact_connection(cells)?;
                 if anchors.remove(&seq) {
                     ensure!(
                         !matches!(connection, b"-" | b"~"),
@@ -95,6 +132,25 @@ fn visit_tails(
     Ok(())
 }
 
+fn sealed_session_paths(root: &Path, purpose: recording::ReadPurpose) -> Result<[PathBuf; 2]> {
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(
+        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
+        "expected a sealed Source Session"
+    );
+    if purpose == recording::ReadPurpose::Evidence {
+        recording::authenticate(&root)?;
+    }
+    Ok([root.join(session::FILE), observation_path(&root)])
+}
+
+fn compact_connection(cells: &[u8]) -> Result<(&[u8], &[u8])> {
+    let mut columns = cells.split(|byte| *byte == b'\t').skip(1);
+    let protocol = columns.next().context("missing dependency protocol")?;
+    let connection = columns.nth(4).context("missing dependency connection")?;
+    Ok((protocol, connection))
+}
+
 pub fn records(root: &Path) -> Result<impl Iterator<Item = Result<Value>> + use<>> {
     let (root, manifest) = recording::manifest(root)?;
     recording::authenticate(&root)?;
@@ -125,15 +181,30 @@ pub fn records(root: &Path) -> Result<impl Iterator<Item = Result<Value>> + use<
 
 /// Find a dependency or its lifecycle event by Source sequence.
 pub fn dependency(root: &Path, sequence: u64) -> Result<Value> {
+    dependency_with(root, sequence, ReadPurpose::Evidence)
+}
+
+/// Inspect one dependency in the local recording without authenticating the ledger.
+pub fn query_dependency(root: &Path, sequence: u64) -> Result<Value> {
+    dependency_with(root, sequence, ReadPurpose::Replay)
+}
+
+fn dependency_with(root: &Path, sequence: u64, purpose: ReadPurpose) -> Result<Value> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(manifest.capture_complete, "Source lead-in is incomplete");
-    recording::authenticate(&root)?;
     if manifest.schema != SESSION_RECORDING_SCHEMA {
         return legacy_dependency(&root, sequence);
     }
-    let admission = resolve_admission(&root, &manifest, sequence)?;
-    let timeline = crate::session_integrity::events(&root, &manifest)?;
-    let observation = File::open(observation_path(&root))?;
+    if purpose == ReadPurpose::Evidence {
+        recording::authenticate(&root)?;
+    }
+    let admission = resolve_admission(&root, &manifest, sequence, purpose)?;
+    let timeline = crate::session_integrity::events_with(&root, &manifest, purpose)?;
+    let observation = crate::session_integrity::open_sized(
+        &root,
+        &manifest,
+        partitions::FILES[partitions::OBSERVATIONS],
+    )?;
     let files: [Box<dyn std::io::Read + Send>; 2] = [timeline, Box::new(observation)];
     let mut row = Vec::new();
     for input in files {
@@ -142,7 +213,12 @@ pub fn dependency(root: &Path, sequence: u64) -> Result<Value> {
             if let Some(cells) = record_cells(&row)?
                 && compact_admission(cells)? == admission
             {
-                return super::source::materialize_session_row(&root, manifest.run_epoch, cells);
+                return super::source::materialize_session_row(
+                    &root,
+                    manifest.run_epoch,
+                    cells,
+                    purpose,
+                );
             }
             row.clear();
         }
@@ -150,8 +226,15 @@ pub fn dependency(root: &Path, sequence: u64) -> Result<Value> {
     anyhow::bail!("no protected dependency record for Source sequence {sequence}")
 }
 
-fn resolve_admission(root: &Path, manifest: &RecordingManifest, sequence: u64) -> Result<u64> {
-    let mut file = BufReader::new(crate::session_integrity::events(root, manifest)?);
+fn resolve_admission(
+    root: &Path,
+    manifest: &RecordingManifest,
+    sequence: u64,
+    purpose: ReadPurpose,
+) -> Result<u64> {
+    let mut file = BufReader::new(crate::session_integrity::events_with(
+        root, manifest, purpose,
+    )?);
     let mut row = Vec::new();
     while file.read_until(b'\n', &mut row)? > 0 {
         let (row_seq, _, kind, _) = session::parse_prefix(&row)?;
@@ -211,6 +294,7 @@ pub(crate) fn next_location(
     row: &mut Vec<u8>,
     offset: &mut u64,
     line: &mut usize,
+    record_digest: bool,
 ) -> Result<Option<RecordLocation>> {
     loop {
         row.clear();
@@ -223,7 +307,11 @@ pub(crate) fn next_location(
         if let Some(cells) = record_cells(row)? {
             let prefix = bytes - cells.len();
             let length = cells.len() as u64;
-            let sha256 = digest(cells);
+            let sha256 = if record_digest {
+                digest(cells)
+            } else {
+                String::new()
+            };
             row.copy_within(prefix.., 0);
             row.truncate(bytes - prefix);
             return Ok(Some(RecordLocation {

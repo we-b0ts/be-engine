@@ -59,6 +59,20 @@ fn owner() -> RequestContracts {
 }
 
 #[test]
+fn source_coverage_keeps_rule_results_and_skips_implicit_identity_anchors() {
+    let owner = owner();
+    let clocks = AnchorClocks::default();
+    let source = request(r#"{"fixed":"required","local":"unselected"}"#);
+    let message = prepared(&source, &owner, clocks);
+    let observed = message.compare(&source, clocks, owner.metadata()).unwrap();
+    let coverage = message.compare_source_coverage(clocks, owner.metadata());
+    assert!(observed.passed() && coverage.passed());
+    assert_eq!(observed.evaluated, coverage.evaluated);
+    assert!(!observed.identity_pairs().is_empty());
+    assert!(coverage.identity_pairs().is_empty());
+}
+
+#[test]
 fn managed_http_body_combines_pending_time_ids_and_deferred_headers() {
     let owner = owner();
     let clocks = AnchorClocks {

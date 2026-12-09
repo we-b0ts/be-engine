@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -482,11 +482,9 @@ pub(super) fn atomic_write(path: &Path, payload: &[u8]) -> Result<()> {
     let (temporary, mut file) = temporary.context("failed to reserve temporary state file")?;
     let result = (|| -> Result<()> {
         file.write_all(payload)?;
-        file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)
             .with_context(|| format!("failed to publish {}", path.display()))?;
-        File::open(parent)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() {

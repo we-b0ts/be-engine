@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-const PATH: &str = ".traffic-e2e/local/session-dispatch.json";
+pub(crate) const PATH: &str = ".traffic-e2e/local/session-dispatch.json";
 const FROZEN: &str = "replay-primary-dispatch.json";
 const LIMIT: u64 = 1024 * 1024;
 

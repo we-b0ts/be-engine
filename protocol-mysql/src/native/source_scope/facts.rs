@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use traffic_protocol::{connection::SessionDecision, evidence::SessionScopeFacts};
 
+use super::TransactionReproof;
 use crate::recorded::RecordedMysqlExchange;
 
 pub(super) struct ScopeRecord {
@@ -61,7 +62,15 @@ fn without(
 #[derive(Default)]
 pub(crate) struct ScopeFacts {
     records: BTreeMap<usize, ScopeRecord>,
-    metadata_rollback: Option<(u64, Arc<BTreeSet<u64>>)>,
+    purpose: Purpose,
+}
+
+#[derive(Default)]
+enum Purpose {
+    #[default]
+    Recording,
+    MetadataRollback(u64, Arc<BTreeSet<u64>>),
+    ReproveTransactions(Arc<BTreeSet<u64>>),
 }
 
 impl ScopeFacts {
@@ -70,7 +79,14 @@ impl ScopeFacts {
         retained_requests: Arc<BTreeSet<u64>>,
     ) -> Self {
         Self {
-            metadata_rollback: Some((sequence, retained_requests)),
+            purpose: Purpose::MetadataRollback(sequence, retained_requests),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn reprove_transactions(unverified: Arc<BTreeSet<u64>>) -> Self {
+        Self {
+            purpose: Purpose::ReproveTransactions(unverified),
             ..Self::default()
         }
     }
@@ -94,17 +110,42 @@ impl SessionScopeFacts for ScopeFacts {
     }
 
     fn finish(self: Box<Self>) -> Result<Vec<SessionDecision>> {
-        let plan = if let Some((anchor, retained_requests)) = self.metadata_rollback {
-            traffic_protocol::connection::EventSessionPreparation {
-                driver_prelude: super::driver_prelude::continue_after_metadata_rollback(
-                    &self.records,
-                    usize::try_from(anchor)?,
-                    &retained_requests,
-                ),
-                ..Default::default()
+        let (plan, cleared) = match self.purpose {
+            Purpose::Recording => (
+                super::prepare_session_facts(&self.records, None)?,
+                Vec::new(),
+            ),
+            Purpose::MetadataRollback(anchor, retained_requests) => {
+                let plan = traffic_protocol::connection::EventSessionPreparation {
+                    driver_prelude: super::driver_prelude::continue_after_metadata_rollback(
+                        &self.records,
+                        usize::try_from(anchor)?,
+                        &retained_requests,
+                    ),
+                    ..Default::default()
+                };
+                (plan, Vec::new())
             }
-        } else {
-            super::prepare_session_facts(&self.records)?
+            Purpose::ReproveTransactions(unverified) => {
+                let mut reproof = TransactionReproof {
+                    records: &self.records,
+                    unverified: &unverified,
+                    covered: BTreeSet::new(),
+                };
+                let plan = super::prepare_session_facts(&self.records, Some(&mut reproof))?;
+                // A complete write span can prove that a formerly unverified
+                // read in its prefix can replay independently.
+                let cleared = reproof
+                    .covered
+                    .into_iter()
+                    .filter(|&index| {
+                        unverified.contains(&(index as u64))
+                            && !plan.steps.contains_key(&index)
+                            && !plan.driver_prelude.contains_key(&index)
+                    })
+                    .collect();
+                (plan, cleared)
+            }
         };
         let mut decisions = Vec::with_capacity(plan.steps.len() + plan.driver_prelude.len());
         for (position, step) in plan.steps {
@@ -127,6 +168,13 @@ impl SessionScopeFacts for ScopeFacts {
                 sequence: u64::try_from(position)?,
                 step: None,
                 driver_prelude: Some(driver_prelude),
+            });
+        }
+        for position in cleared {
+            decisions.push(SessionDecision {
+                sequence: u64::try_from(position)?,
+                step: None,
+                driver_prelude: None,
             });
         }
         Ok(decisions)

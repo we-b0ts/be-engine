@@ -31,9 +31,9 @@ connection counts. Observations used for protocol diagnosis remain available
 in `observations.tsv`. The Recorder also seals the MySQL driver and transaction
 decisions derived from the facts collected as exchanges were recorded.
 
-Replay authenticates timeline chunks as it reads and fills a rolling window in
-Source sequence order. Notifications carry their payload reference before the
-wire output begins. Ordinary exchanges put their semantic record on the same
+Replay checks the size of sealed local inputs when opening them and fills a
+rolling window in Source sequence order. Notifications carry their payload
+reference before the wire output begins. Ordinary exchanges put their semantic record on the same
 timeline when capture completes. A forward reader can look ahead to that row
 when Replay reaches its admission, using a temporary file for displaced records
 that exceed the in-memory window. Redis notifications and primary HTTP chunks
@@ -43,6 +43,15 @@ During shutdown, the recorder closes admission and gives active ingress up to
 15 seconds to finish. It records `primary_cancel` with reason `engine_shutdown`
 for each remaining request and disconnects it before stopping Source. Replay
 disconnects the corresponding Target request at that event's sequence.
+
+When the recording gateway loses its upstream request before Source headers,
+it records `primary_cancel` with reason `source_request_failed`. That sequence
+ends response verification for the exchange. If a recording-local primary
+dispatch checkpoint follows the cancellation, Replay drops the deferred request
+before it reaches Target. Otherwise Replay drains the Target response in the
+background so the handler can finish and its recorded dependencies can still
+match in order.
+
 `Stop` marks the end of business verification. Replay sends the Target its
 stop request and excludes subsequent requests, writes, notifications and
 primary responses from matching. The 15-second Source SIGTERM grace period
@@ -64,7 +73,10 @@ For an outbound HTTP stream cancelled by Source during the run, Recorder retains
 the headers and chunks with successful flush receipts. A downstream reset, or
 a downstream write-half EOF corroborated by a failed write, supplies the
 cancellation boundary. Replay delivers that prefix and observes the Target
-client close before advancing. If the upstream has already reached HTTP EOF,
+client close before advancing. If the Target closes during an already started
+response with a recorded client termination, Replay resolves the remaining
+dependency parts as cancelled and still checks the recorded primary response
+prefix. If the upstream has already reached HTTP EOF,
 the downstream HTTP writer still has to flush the response end. A proven
 client cancellation before that flush retains only the delivered prefix.
 Dependency outputs can wait for their recorded position while other events
@@ -257,8 +269,9 @@ selects the PUBLISH through its `channel` and stable `when` fields. Set
 `expiry.path` to the timestamp selector and `expiry.url_member` to the
 sibling URL member. Replay checks each timestamp against the signing time
 and lifetime in its own URL at whole-second precision. An empty expiry
-matches another empty expiry. URL comparison still checks the signed
-structure and stable values.
+matches another empty expiry. For this paired contract, the signed URL
+comparison preserves its structure and stable values independently of
+the delay between signing and Redis publication.
 
 For MySQL `COM_QUERY`, use `kind: mysql_query`, the recorded `database`, and
 a `sql` template. Write `?` at literal positions whose values vary across

@@ -259,9 +259,7 @@ fn publish<T: Serialize + DeserializeOwned>(
             "shared inventory changed during export"
         );
         store::write_json(&staging.join(MANIFEST), &document)?;
-        File::open(&staging)?.sync_all()?;
         fs::rename(&staging, destination)?;
-        File::open(root)?.sync_all()?;
         Ok(sha256)
     })();
     if result.is_err() {

@@ -74,6 +74,14 @@ requires a separate stable Source-identity to runtime-index projection.
 
 ## Reproducible measurement
 
+Replay progress, evidence and derived indexes use the operating system's file
+writeback. Flush application buffers before publishing an artifact and use an
+atomic rename for snapshots. Sealing uses the digests already accumulated by
+the writer. Publication checks artifact sizes and reads only the segment
+index. When a Replay wait grows unexpectedly, first
+check the timing of synchronous file I/O, including `fsync` and `fdatasync`,
+against the timestamps of the stalled events.
+
 The benchmark runs two real Replay executables on the same generated immutable
 fixtures. It uses loopback listeners and `--no-intercept`; it starts no project
 target, changes no DNS or iptables state, and advances no rewrite workflow.

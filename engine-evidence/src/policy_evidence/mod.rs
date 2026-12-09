@@ -252,7 +252,18 @@ struct Envelope {
 }
 
 pub fn digest(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    format_digest(ring::digest::digest(&ring::digest::SHA256, bytes))
+}
+
+fn format_digest(digest: ring::digest::Digest) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut id = String::with_capacity(71);
+    id.push_str("sha256:");
+    for &byte in digest.as_ref() {
+        id.push(char::from(HEX[usize::from(byte >> 4)]));
+        id.push(char::from(HEX[usize::from(byte & 0xf)]));
+    }
+    id
 }
 
 fn label(id: &str, metadata: &WitnessMetadata) -> Result<String> {

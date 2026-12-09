@@ -201,6 +201,7 @@ fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> 
     let round = round.unwrap();
     let original_cursor = round.workflow.coordinator.cursor(scope);
     cache.retain(round);
+    assert!(repo.status_checkpoint(None)?.is_none());
 
     let mut updated = repo.read_round()?.unwrap();
     updated.workflow.coordinator.publish(
@@ -211,18 +212,76 @@ fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> 
     )?;
     let updated_cursor = updated.workflow.coordinator.cursor(scope);
     assert_ne!(original_cursor, updated_cursor);
-    repo.publish_actions(&lock, &updated)?;
+    repo.publish_actions(&lock, &updated, StatusDecisions::default())?;
 
     let (read, _) = repo.inspect_round(None, &mut cache)?;
     let read = read.unwrap();
     assert_eq!(read.workflow.coordinator.cursor(scope), updated_cursor);
     cache.retain(read);
+    let checkpoint = repo.status_checkpoint(None)?.unwrap();
+    assert_eq!(checkpoint.coordinator.cursor(scope), updated_cursor);
 
     snapshot["base_commit"] = serde_json::json!("replacement");
     persist(&path, &snapshot)?;
+    assert!(repo.status_checkpoint(None)?.is_none());
     let (read, _) = repo.inspect_round(None, &mut cache)?;
     let read = read.unwrap();
     assert_eq!(read.base_commit, "replacement");
     assert_eq!(read.workflow.coordinator.cursor(scope), original_cursor);
+    Ok(())
+}
+
+#[test]
+fn running_status_checkpoint_publishes_worker_actions_without_reading_workflow() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let mut repo = self::target(target.path());
+    let branch = "codex/replay";
+    git(&repo.root, &["switch", "-qc", branch]);
+    repo.branch = Some(branch.into());
+    let lock = repo.lock()?;
+    let assignment_id = Uuid::from_u128(1);
+    let round: Round = serde_json::from_value(serde_json::json!({
+        "branch":branch, "pr_base":repo.pr_base, "base_commit":repo.head,
+        "recording_id":"20261125131020", "recording_identity":"fixture", "run_key":"run",
+        "workflow":{
+            "groups":{"work":{"group":{
+                "base_commit":repo.head, "assignment":{"id":assignment_id,"slot":0},
+                "items":[{"scope":"fixture","sequences":[1,2,3]}]
+            }}}
+        }
+    }))?;
+    let path = repo.round_path(branch);
+    // This fixture makes a full workflow read fail. The stamped running
+    // projection carries everything the reader needs for the worker action.
+    persist(&path, &serde_json::json!({"workflow":null}))?;
+    repo.publish_actions(&lock, &round, StatusDecisions::default())?;
+    assert!(repo.status_checkpoint(Some("20261125131021"))?.is_none());
+    let mut checkpoint = repo.status_checkpoint(None)?.unwrap();
+    assert_eq!(checkpoint.location().recording_id, round.recording_id);
+    assert_eq!(checkpoint.location().run_key, round.run_key);
+    let action = checkpoint.next_worker().unwrap();
+    assert_eq!(action["kind"], "dispatch_agent");
+    assert_eq!(action["task_id"], assignment_id.simple().to_string());
+    let raw = serde_json::json!({"kind":"wait_required"});
+    assert_eq!(action, round.workflow.coordinator_action(&raw));
+    let scope = "20261125131020/run";
+    let attempt = serde_json::json!("attempt");
+    assert!(
+        checkpoint
+            .coordinator
+            .publish(scope, &action, &attempt, &repo.head)?
+    );
+    repo.publish_checkpoint_actions(&lock, &checkpoint)?;
+    let mut reread = repo.status_checkpoint(None)?.unwrap();
+    assert_eq!(reread.next_worker().unwrap(), action);
+    assert_eq!(
+        reread.coordinator.cursor(scope),
+        checkpoint.coordinator.cursor(scope)
+    );
+    assert!(
+        !reread
+            .coordinator
+            .publish(scope, &action, &attempt, &repo.head)?
+    );
     Ok(())
 }

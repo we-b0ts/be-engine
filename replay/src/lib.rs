@@ -61,6 +61,8 @@ pub enum EventKind {
     ServerTerminationStarted,
     NoResponseStarted,
     TargetStopStarted,
+    /// Source clock position retained for a timer on an excluded dependency event.
+    TimerAnchor,
     SessionSourceStart,
     SessionReady,
     SessionStop,
@@ -75,18 +77,25 @@ pub enum EventKind {
 
 impl EventKind {
     pub fn is_session_driver_event(self) -> bool {
+        self.is_primary_response()
+            || matches!(
+                self,
+                Self::SessionSourceStart
+                    | Self::SessionReady
+                    | Self::SessionStop
+                    | Self::SessionSourceExit
+                    | Self::PrimaryRequest
+                    | Self::PrimaryCancel
+            )
+    }
+
+    pub(crate) fn is_primary_response(self) -> bool {
         matches!(
             self,
-            Self::SessionSourceStart
-                | Self::SessionReady
-                | Self::SessionStop
-                | Self::SessionSourceExit
-                | Self::PrimaryRequest
-                | Self::PrimaryResponseHeaders
+            Self::PrimaryResponseHeaders
                 | Self::PrimaryResponsePart
                 | Self::PrimaryResponseTrailers
                 | Self::PrimaryResponseEnd
-                | Self::PrimaryCancel
         )
     }
 
@@ -175,10 +184,10 @@ impl SequencePlan {
                 "Source event order is not strictly increasing"
             );
             previous = source.sequence;
-            if source.kind.is_session_driver_event() {
+            if source.kind.is_session_driver_event() || source.kind == EventKind::TimerAnchor {
                 ensure!(
                     source.dependency_sequence == 0,
-                    "driver event owns a dependency"
+                    "Source control event owns a dependency"
                 );
                 prepared.push(PreparedEvent {
                     source,
@@ -471,11 +480,7 @@ impl SequenceScheduler {
     }
 
     pub fn finish_delivery(&mut self, ticket: DeliveryTicket, succeeded: bool) -> Result<()> {
-        ensure!(!self.failed, "Replay sequence has failed");
-        ensure!(
-            self.pending_delivery.get(&ticket.id).copied() == Some((ticket, false)),
-            "delivery receipt is stale or already committed"
-        );
+        self.check_delivery_ticket(ticket)?;
         if !succeeded {
             self.set_slot(ticket.receipt.dependency_sequence, SlotState::Failed);
             self.failed = true;
@@ -486,6 +491,26 @@ impl SequenceScheduler {
         Ok(())
     }
 
+    fn cancel_response_part(&mut self, ticket: DeliveryTicket) -> Result<()> {
+        self.check_delivery_ticket(ticket)?;
+        ensure!(
+            ticket.receipt.kind == EventKind::ResponsePart,
+            "client close can only cancel a reserved response part"
+        );
+        self.pending_delivery.insert(ticket.id, (ticket, true));
+        self.drain_receipts();
+        Ok(())
+    }
+
+    fn check_delivery_ticket(&self, ticket: DeliveryTicket) -> Result<()> {
+        ensure!(!self.failed, "Replay sequence has failed");
+        ensure!(
+            self.pending_delivery.get(&ticket.id).copied() == Some((ticket, false)),
+            "delivery receipt is stale or already committed"
+        );
+        Ok(())
+    }
+
     fn drain_receipts(&mut self) {
         if self.failed {
             return;
@@ -493,6 +518,10 @@ impl SequenceScheduler {
         while let Some(next) = self.event_at(self.cursor) {
             if self.event_is_gated(next.source) {
                 break;
+            }
+            if next.source.kind == EventKind::TimerAnchor {
+                self.advance();
+                continue;
             }
             let dependency = next.source.dependency_sequence;
             if !self.flushed_framing_ends.is_empty()

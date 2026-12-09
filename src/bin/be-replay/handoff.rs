@@ -1,7 +1,10 @@
 //! Persist Replay handoffs by recording, and admit candidates that address the current failure.
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,7 @@ mod coordinator_status;
 mod delegation;
 mod groups;
 mod lookahead;
+mod ownership;
 mod policy_findings;
 mod replay_retry;
 pub(crate) mod rule_plans;
@@ -35,9 +39,11 @@ pub(super) use api_grouping::CatalogUpdate;
 use confirmation::{Confirmation, FormatConclusion};
 pub(super) use coordinator_status::AssignmentDetail;
 pub(super) use delegation::{DispatchState, Registration, Task};
+pub(crate) use groups::RunningWorkers;
 use groups::{Fix, Gap, Groups, ImplementerUpdate, WorkItem};
 pub(super) use lookahead::WindowFinding;
 use lookahead::{Claim, Window, api_scope_path};
+use ownership::Owners;
 use policy_findings::PolicyFindings;
 pub(crate) use policy_findings::{PolicyDisposition, PolicyFinding, PolicyOwner};
 use replay_retry::{ReplayRetry, RetryReport};
@@ -58,7 +64,7 @@ pub(super) struct Workflow {
     #[serde(skip_serializing_if = "Option::is_none")]
     api_cases: Option<api_cases::ApiCases>,
     failure: Option<Failure>,
-    owners: BTreeMap<String, Ownership>,
+    owners: Owners,
     candidate: Option<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replay_retry: Option<ReplayRetry>,
@@ -83,7 +89,7 @@ impl Default for Workflow {
             window: None,
             api_cases: None,
             failure: None,
-            owners: BTreeMap::new(),
+            owners: Owners::default(),
             candidate: None,
             replay_retry: None,
             rule_plans: RulePlans::default(),
@@ -351,7 +357,7 @@ impl Workflow {
             .as_ref()
             .is_some_and(|window| window.coverage.is_some() && seq <= window.through_seq)
         {
-            let owner = if self.failure_owner(seq).is_some() {
+            let owner = if self.failure_owner(seq)?.is_some() {
                 None
             } else {
                 session::failed_event_owner(target, recording, seq)?
@@ -373,13 +379,14 @@ impl Workflow {
         api_catalog::validate_group(&owner.group)?;
         validate_scope(&owner.scope)?;
         let key = owner.seq.to_string();
-        if let Some(prior) = self.owners.get(&key) {
+        let owners = self.owners.edit()?;
+        if let Some(prior) = owners.get(&key) {
             ensure!(prior == &owner, "this Source sequence already has an owner");
         } else {
-            self.owners.insert(key, owner.clone());
+            owners.insert(key, owner.clone());
         }
         self.enqueue_owner(&owner, base);
-        self.assign_linked(&owner, base);
+        self.assign_linked(&owner, base)?;
         Ok(())
     }
 
@@ -409,13 +416,17 @@ impl Workflow {
     }
 
     pub fn reserve_worktrees(&mut self, allocate: impl FnMut() -> Result<usize>) -> Result<()> {
-        let priority = self.failure.as_ref().and_then(|failure| {
-            self.owners
-                .get(&failure.seq.to_string())
-                .map(|owner| owner.group.as_str())
-        });
-        self.groups
-            .reserve(self.max_implementers, priority, allocate)
+        let priority = self
+            .failure
+            .as_ref()
+            .map(|failure| self.owners.find(failure.seq))
+            .transpose()?
+            .flatten();
+        self.groups.reserve(
+            self.max_implementers,
+            priority.as_ref().map(|owner| owner.group.as_str()),
+            allocate,
+        )
     }
 
     pub fn clear_runtime_handles(&mut self) {
@@ -427,8 +438,8 @@ impl Workflow {
         }
     }
 
-    pub fn failure_owner(&self, seq: u64) -> Option<&Ownership> {
-        self.owners.get(&seq.to_string())
+    pub fn failure_owner(&self, seq: u64) -> Result<Option<Cow<'_, Ownership>>> {
+        self.owners.find(seq)
     }
 
     pub fn ownership_task(&self, run_key: &str, attempt_id: &str, seq: u64) -> Task {
@@ -680,6 +691,17 @@ impl Workflow {
                     }
                 }
                 self.groups.accept_fixes(root, fixes)?;
+                if let Some(previous) = attempt.and_then(|attempt| attempt.target_commit.as_deref())
+                    && let Some(seq) = seq
+                {
+                    self.policy_findings.pin_canonical_repairs(
+                        root,
+                        previous,
+                        head,
+                        seq,
+                        self.groups.ready_fixes(),
+                    )?;
+                }
                 Ok(Vec::new())
             }
             Receipt::PolicyChecks {

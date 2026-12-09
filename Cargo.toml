@@ -176,6 +176,7 @@ traffic-value = { path = "value" }
 aes-gcm = "0.10"
 anyhow = "1"
 base64 = "0.22"
+brz-ds = { version = "0.0.7", default-features = false }
 # Use the admission SDK without the gateway server's ordered JSON dependency.
 brz-http-gateway = { version = "=0.2.18", default-features = false }
 brz-redis = "=0.0.18"
@@ -198,10 +199,13 @@ hyper-util = "0.1"
 jsonwebtoken = { version = "9.3", default-features = false }
 libc = "0.2"
 md-5 = "0.10"
+memchr = "2"
+mimalloc = { version = "0.1.52", default-features = false }
 proc-macro2 = "1"
 rcgen = "0.13"
 redis-protocol = "6"
 regex-automata = "0.4"
+ring = "0.17"
 rustls = "0.23"
 rustls-native-certs = "0.8"
 rustls-pemfile = "2"
@@ -245,6 +249,7 @@ chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, features = ["derive", "env"] }
 dotenvy = { workspace = true }
 libc = { workspace = true }
+mimalloc = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }

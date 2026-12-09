@@ -2,6 +2,12 @@
 use super::request_order::ExactRequestWindow;
 use super::*;
 use crate::{EventKind, SourceEvent, early_reply::ReplyOrder};
+
+#[derive(Debug, Default)]
+pub struct AdmittedRead {
+    pub early: bool,
+    pub after_stall: bool,
+}
 use traffic_protocol::{connection::RecordedInput, message::ReplayReadKeys};
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
@@ -34,7 +40,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if !Self::can_cross_read(head_exchange, context.protocol, &keys) {
             return Ok(None);
         }
-        let forms = RequestForms::new(context.request, None)?;
+        let forms = RequestForms::new(context.request, None, context.request_projection)?;
         let mut crossings = HashMap::from([(u64::try_from(head_exchange.index)?, true)]);
         let found = self.find_exact_request(
             head_exchange,
@@ -73,7 +79,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     return Ok(None);
                 }
                 let comparison =
-                    R::compare(prepared, request, clocks(candidate), context.metadata)?;
+                    request.compare::<R>(prepared, clocks(candidate), context.metadata)?;
                 if !R::passed(&comparison)
                     || R::inferred_identity_count(&comparison) != 0
                     || R::has_deferred_findings(prepared, &comparison)
@@ -92,6 +98,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                         index,
                         comparison,
                         new_mappings: 0,
+                        exact_form: ExactRequestForm::None,
                     },
                     EarlyReplyClaim { index, reply },
                 )))
@@ -107,42 +114,38 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         &self,
         selected: &SelectedExchange<R::Comparison>,
         context: &MatchContext<'_, R>,
-    ) -> Result<bool> {
+        can_reply_initial: bool,
+    ) -> AdmittedRead {
         let exchange = &self.exchanges[selected.index];
         if context.session.is_some()
             || context.lane.is_some()
-            || !exchange.source.source.is_run_owned()
-            || exchange.native.lane.is_none()
-            || exchange.session_step.is_some()
-            || selected.new_mappings != 0
+            || selected.exact_form == ExactRequestForm::None
             || R::inferred_identity_count(&selected.comparison) != 0
+            || !super::stalled_read::eligible(exchange)
+            || !accepts_session(exchange.session_step.as_ref(), context.request_session)
         {
-            return Ok(false);
+            return AdmittedRead::default();
         }
         let (Some(request), Some(prepared)) = (exchange.native.request(), &exchange.request) else {
-            return Ok(false);
-        };
-        let Some(source) = R::projection(prepared) else {
-            return Ok(false);
+            return AdmittedRead::default();
         };
         if R::has_deferred_findings(prepared, &selected.comparison) {
-            return Ok(false);
+            return AdmittedRead::default();
         }
-        if request.replay_read_keys().is_some() {
-            return Ok(context.request_session.is_none()
-                && context.request.replay_read_keys().is_some()
-                && source.exactly_matches(&context.request.project()?));
+        let early = can_reply_initial
+            && exchange.native.lane.is_some()
+            && exchange.session_step.is_none()
+            && if request.replay_read_keys().is_some() {
+                context.request_session.is_none()
+                    && context.request.replay_read_keys().is_some()
+                    && selected.exact_form == ExactRequestForm::Primary
+            } else {
+                exchange.is_concurrent_read() && context.request.replay_is_concurrent_read()
+            };
+        AdmittedRead {
+            early,
+            after_stall: true,
         }
-        if !accepts_session(None, context.request_session)
-            || !exchange.is_concurrent_read()
-            || !context.request.replay_is_concurrent_read()
-        {
-            return Ok(false);
-        }
-        let forms = RequestForms::new(context.request, context.request_session)?;
-        Ok(forms
-            .matching(prepared, exchange)?
-            .is_some_and(|form| source.exactly_matches(&form.projection)))
     }
 
     pub fn reserve_admitted_read_reply(

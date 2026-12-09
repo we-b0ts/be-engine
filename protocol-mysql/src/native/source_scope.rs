@@ -1,5 +1,5 @@
 //! Prove transaction lifetimes within one executable Source scope.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use serde::Deserialize;
@@ -26,11 +26,12 @@ pub(super) fn prepare_event_session(
         .filter(|(_, event)| event["event_type"] == "mysql_exchange")
         .map(|(position, event)| Ok((position, ScopeRecord::capture(event)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
-    prepare_session_facts(&records)
+    prepare_session_facts(&records, None)
 }
 
 fn prepare_session_facts(
     records: &BTreeMap<usize, ScopeRecord>,
+    reproof: Option<&mut TransactionReproof<'_>>,
 ) -> Result<EventSessionPreparation> {
     let mut driver_prelude = driver_prelude::prove(records);
     let mandatory: BTreeMap<_, _> = records
@@ -38,7 +39,8 @@ fn prepare_session_facts(
         .filter(|(position, _)| !driver_prelude.contains_key(position))
         .map(|(&position, record)| (position, record))
         .collect();
-    let semantic = semantic::Scope::new(&mandatory);
+    let complete_session = reproof.is_none();
+    let semantic = semantic::Scope::new(&mandatory, complete_session);
     let mut plan = prepare_exchanges(
         DependencyScope::Startup,
         mandatory
@@ -47,7 +49,12 @@ fn prepare_session_facts(
             .collect(),
         true,
         Some(&semantic),
+        reproof,
     )?;
+    if !complete_session {
+        // Keep the sealed classifications for independent driver setup.
+        driver_prelude.clear();
+    }
     let cleanup = idle_cleanup::prove(&mandatory, &plan.steps, &plan.driver_prelude);
     plan.steps
         .retain(|position, _| !cleanup.contains_key(position));
@@ -81,8 +88,37 @@ pub(super) fn prepare(
             .collect(),
         event_session,
         None,
+        None,
     )
     .map(|plan| plan.steps)
+}
+
+struct TransactionReproof<'a> {
+    records: &'a BTreeMap<usize, ScopeRecord>,
+    unverified: &'a BTreeSet<u64>,
+    covered: BTreeSet<usize>,
+}
+
+impl TransactionReproof<'_> {
+    fn include(&mut self, members: &[usize]) -> bool {
+        if !members
+            .iter()
+            .any(|&index| self.unverified.contains(&(index as u64)))
+            || !members.iter().all(|index| {
+                let record = &self.records[index];
+                record.complete
+                    && record
+                        .exchange
+                        .capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.semantic_required)
+            })
+        {
+            return false;
+        }
+        self.covered.extend(members);
+        true
+    }
 }
 
 fn prepare_exchanges(
@@ -90,6 +126,7 @@ fn prepare_exchanges(
     exchanges: BTreeMap<usize, &RecordedMysqlExchange>,
     event_session: bool,
     semantic: Option<&semantic::Scope<'_>>,
+    mut reproof: Option<&mut TransactionReproof<'_>>,
 ) -> Result<EventSessionPreparation> {
     let mut snapshot_constraints = BTreeMap::new();
     for record in exchanges.values() {
@@ -141,6 +178,12 @@ fn prepare_exchanges(
             }
         }
         for segment in plan.transactions {
+            if reproof
+                .as_mut()
+                .is_some_and(|proof| !proof.include(&segment.members))
+            {
+                continue;
+            }
             let has_savepoint = segment.members.iter().any(|index| {
                 exchanges[index]
                     .sql
@@ -251,6 +294,12 @@ fn prepare_exchanges(
         }
     }
     projection.steps.retain(|index, step| {
+        if reproof
+            .as_ref()
+            .is_some_and(|proof| !proof.covered.contains(index))
+        {
+            return false;
+        }
         let record = &exchanges[index];
         if *step != ReplaySessionStep::Unverified {
             return true;

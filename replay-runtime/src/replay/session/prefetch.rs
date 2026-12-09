@@ -1,6 +1,6 @@
 //! Read ahead immutable Session responses without admitting any events.
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     fmt,
     sync::{
         Arc, Mutex,
@@ -11,10 +11,9 @@ use std::{
 
 use crate::replay::native::{LoadedResponse, ResponsePreparation};
 use anyhow::{Result, ensure};
-use tokio::{
-    sync::{Notify, Semaphore},
-    task::JoinSet,
-};
+use tokio::{sync::Notify, task::JoinSet};
+
+mod rolling;
 
 const WINDOW: usize = 256;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -26,7 +25,7 @@ type ScheduledResponse = (usize, ResponsePreparation);
 pub(in crate::replay) struct Responses {
     ordinals: HashMap<usize, usize>,
     shared: Arc<Shared>,
-    rolling_workers: Option<Arc<Semaphore>>,
+    rolling: bool,
 }
 
 pub(in crate::replay) struct CloseOnDrop(Arc<Shared>);
@@ -36,7 +35,12 @@ struct Shared {
     state: Mutex<Window>,
     refill: Notify,
     wait_micros: AtomicU64,
+    unscheduled_takes: AtomicUsize,
+    pending_takes: AtomicUsize,
+    skipped_submissions: AtomicUsize,
+    discarded_after_take: AtomicUsize,
     packets_used: AtomicUsize,
+    single_packets: AtomicUsize,
     packet_batches: AtomicUsize,
     packet_batch_frames: AtomicUsize,
     packet_batch_writes: AtomicUsize,
@@ -61,17 +65,11 @@ struct Window {
     packet_prepared_hits: usize,
     compact_packet_hits: usize,
     misses: usize,
+    discarded_prefetched: usize,
     waits: usize,
     producer_finished: bool,
     closed: bool,
-    rolling: RollingOrdinals,
-}
-
-#[derive(Default)]
-struct RollingOrdinals {
-    next: usize,
-    indices: HashMap<usize, usize>,
-    order: VecDeque<(usize, usize)>,
+    rolling: rolling::Cache,
 }
 
 impl fmt::Debug for Responses {
@@ -97,83 +95,34 @@ impl Responses {
         Some(Arc::new(Self {
             ordinals,
             shared,
-            rolling_workers: None,
+            rolling: false,
         }))
     }
 
     pub(in crate::replay) fn rolling() -> Arc<Self> {
+        let shared = Arc::new(Shared::default());
+        tokio::spawn(rolling::produce(shared.clone()));
         Arc::new(Self {
             ordinals: HashMap::new(),
-            shared: Arc::new(Shared::default()),
-            rolling_workers: Some(Arc::new(Semaphore::new(PARALLEL_BATCHES))),
+            shared,
+            rolling: true,
         })
     }
 
     pub(in crate::replay) fn submit(&self, responses: Vec<ScheduledResponse>) {
-        let Some(workers) = &self.rolling_workers else {
-            return;
-        };
-        let mut responses = responses.into_iter().peekable();
-        while responses.peek().is_some() {
-            let Ok(permit) = workers.clone().try_acquire_owned() else {
-                return;
-            };
-            let batch = {
-                let mut state = self
-                    .shared
-                    .state
-                    .lock()
-                    .expect("response prefetch poisoned");
-                if state.closed {
-                    return;
-                }
-                let available = (WINDOW - state.rolling.order.len()).min(READ_BATCH);
-                responses
-                    .by_ref()
-                    .take(available)
-                    .filter_map(|(index, response)| {
-                        if state.rolling.indices.contains_key(&index) {
-                            return None;
-                        }
-                        let ordinal = state.rolling.next;
-                        state.rolling.next += 1;
-                        state.rolling.indices.insert(index, ordinal);
-                        state.rolling.order.push_back((ordinal, index));
-                        Some((ordinal, (index, response)))
-                    })
-                    .collect::<Vec<_>>()
-            };
-            if batch.is_empty() {
-                return;
-            }
-            let shared = self.shared.clone();
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                load_batch(&shared, batch);
-            });
-        }
-    }
-
-    fn ordinal(&self, state: &Window, index: usize) -> Option<usize> {
-        if self.rolling_workers.is_some() {
-            state.rolling.indices.get(&index).copied()
-        } else {
-            self.ordinals.get(&index).copied()
+        if self.rolling {
+            rolling::submit(&self.shared, responses);
         }
     }
 
     pub(in crate::replay) async fn take(&self, index: usize) -> Result<Option<LoadedResponse>> {
-        let ordinal = if self.rolling_workers.is_some() {
-            let state = self
-                .shared
-                .state
-                .lock()
-                .expect("response prefetch poisoned");
-            self.ordinal(&state, index)
-        } else {
-            self.ordinals.get(&index).copied()
-        };
-        let Some(ordinal) = ordinal else {
+        if self.rolling {
+            return rolling::take(&self.shared, index);
+        }
+        let Some(&ordinal) = self.ordinals.get(&index) else {
+            self.shared
+                .unscheduled_takes
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(None);
         };
         let mut waiting = false;
@@ -228,13 +177,15 @@ impl Responses {
         }
     }
 
-    /// Take an already loaded, consecutive prefix when it contains at least
-    /// two acceptable responses. A shorter prefix stays available to `take`.
+    /// Take the already loaded, consecutive prefix of acceptable responses.
     pub(in crate::replay) fn take_ready_batch<T>(
         &self,
         indices: impl IntoIterator<Item = usize>,
         mut accept: impl FnMut(usize, &LoadedResponse) -> Option<T>,
     ) -> Vec<(usize, LoadedResponse, T)> {
+        if self.rolling {
+            return rolling::take_ready_batch(&self.shared, indices, accept);
+        }
         let (batch, (head, refill)) = {
             let mut state = self
                 .shared
@@ -247,7 +198,7 @@ impl Responses {
             let mut accepted = Vec::new();
             let mut next = None;
             for index in indices.into_iter().take(READ_BATCH) {
-                let Some(ordinal) = self.ordinal(&state, index) else {
+                let Some(&ordinal) = self.ordinals.get(&index) else {
                     break;
                 };
                 if next.is_some_and(|next| ordinal != next) {
@@ -262,7 +213,7 @@ impl Responses {
                 accepted.push((index, ordinal, value));
                 next = Some(ordinal + 1);
             }
-            if accepted.len() < 2 {
+            if accepted.is_empty() {
                 return Vec::new();
             }
             let batch = accepted
@@ -291,10 +242,21 @@ impl Responses {
         self.shared.packets_used.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(in crate::replay) fn record_packet_batch(&self, frames: usize, writes: usize) {
+    pub(in crate::replay) fn record_packet_batch(
+        &self,
+        batch_size: usize,
+        frames: usize,
+        writes: usize,
+    ) {
         self.shared
             .packets_used
             .fetch_add(frames, Ordering::Relaxed);
+        if batch_size == 1 {
+            self.shared
+                .single_packets
+                .fetch_add(frames, Ordering::Relaxed);
+            return;
+        }
         self.shared.packet_batches.fetch_add(1, Ordering::Relaxed);
         self.shared
             .packet_batch_frames
@@ -338,19 +300,6 @@ impl Window {
         // the buffer in a different order. Earlier deliveries can load on demand.
         self.first = first;
         while self
-            .rolling
-            .order
-            .front()
-            .is_some_and(|(ordinal, _)| *ordinal < self.first)
-        {
-            let (_, index) = self
-                .rolling
-                .order
-                .pop_front()
-                .expect("old response ordinal");
-            self.rolling.indices.remove(&index);
-        }
-        while self
             .completed
             .first_key_value()
             .is_some_and(|(queued, _)| *queued < self.first)
@@ -359,6 +308,7 @@ impl Window {
                 .completed
                 .pop_first()
                 .expect("stale prefetched response");
+            self.discarded_prefetched += usize::from(response.is_some());
             self.release(response.as_ref());
         }
         let refill = self
@@ -493,6 +443,7 @@ impl Drop for Responses {
             packet_prepared_hits,
             compact_packet_hits,
             misses,
+            discarded_prefetched,
             waits,
             peak_bytes,
         ) = self.shared.close();
@@ -503,10 +454,16 @@ impl Drop for Responses {
             packet_prepared_hits,
             compact_packet_hits,
             packets_used = self.shared.packets_used.load(Ordering::Relaxed),
+            single_packets = self.shared.single_packets.load(Ordering::Relaxed),
             packet_batches = self.shared.packet_batches.load(Ordering::Relaxed),
             packet_batch_frames = self.shared.packet_batch_frames.load(Ordering::Relaxed),
             packet_batch_writes = self.shared.packet_batch_writes.load(Ordering::Relaxed),
             misses,
+            unscheduled_takes = self.shared.unscheduled_takes.load(Ordering::Relaxed),
+            pending_takes = self.shared.pending_takes.load(Ordering::Relaxed),
+            skipped_submissions = self.shared.skipped_submissions.load(Ordering::Relaxed),
+            discarded_after_take = self.shared.discarded_after_take.load(Ordering::Relaxed),
+            discarded_prefetched,
             waits,
             wait_micros = self.shared.wait_micros.load(Ordering::Relaxed),
             parallel_batches = PARALLEL_BATCHES,
@@ -532,11 +489,23 @@ impl Shared {
         }
     }
 
-    fn close(&self) -> (usize, usize, usize, usize, usize, usize, usize, usize) {
+    fn close(
+        &self,
+    ) -> (
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+    ) {
         let mut state = self.state.lock().expect("response prefetch poisoned");
         state.closed = true;
         state.completed.clear();
-        state.rolling = RollingOrdinals::default();
+        state.rolling = rolling::Cache::default();
         state.bytes = 0;
         let head = state.head_waiter.take();
         let stats = (
@@ -546,6 +515,7 @@ impl Shared {
             state.packet_prepared_hits,
             state.compact_packet_hits,
             state.misses,
+            state.discarded_prefetched,
             state.waits,
             state.peak_bytes,
         );
@@ -575,7 +545,7 @@ mod tests {
         gate: Option<Arc<(Mutex<bool>, Condvar)>>,
     }
 
-    fn stored_response(bytes: usize) -> ResponsePreparation {
+    pub(super) fn stored_response(bytes: usize) -> ResponsePreparation {
         ResponsePreparation::decode_only(Arc::new(TestResponse {
             bytes,
             stored: true,
@@ -650,12 +620,12 @@ mod tests {
     }
 
     #[test]
-    fn ready_batch_leaves_a_single_candidate_for_normal_delivery() {
+    fn ready_batch_accepts_a_single_candidate_without_skipping_other_ordinals() {
         let shared = Arc::new(Shared::default());
         let queue = Responses {
             ordinals: HashMap::from([(7, 0), (9, 1), (11, 2), (13, 3)]),
             shared: shared.clone(),
-            rolling_workers: None,
+            rolling: false,
         };
         load_batch(
             &shared,
@@ -666,15 +636,6 @@ mod tests {
             ],
         );
 
-        let batch = queue.take_ready_batch([7, 9], |index, _| (index == 7).then_some(()));
-        assert!(batch.is_empty());
-        {
-            let state = shared.state.lock().unwrap();
-            assert_eq!(state.first, 0);
-            assert_eq!(state.hits, 0);
-            assert_eq!(state.bytes, 16);
-        }
-
         let batch = queue.take_ready_batch([7, 9, 13], |_, response| {
             Some(response.prefetch_retained_bytes())
         });
@@ -684,12 +645,18 @@ mod tests {
             .collect();
         assert_eq!(entries, [(7, 3), (9, 5)]);
         assert!(queue.take_ready_batch([11, 13], |_, _| Some(())).is_empty());
-        let state = shared.state.lock().unwrap();
-        assert_eq!(state.first, 2);
-        assert_eq!(state.hits, 2);
-        assert_eq!(state.waits, 0);
-        assert_eq!(state.bytes, 8);
-        assert!(state.completed[&3].is_some());
+        {
+            let state = shared.state.lock().unwrap();
+            assert_eq!(state.first, 2);
+            assert_eq!(state.hits, 2);
+            assert_eq!(state.waits, 0);
+            assert_eq!(state.bytes, 8);
+            assert!(state.completed[&3].is_some());
+        }
+        let single = queue.take_ready_batch([13], |_, _| Some(()));
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].0, 13);
+        assert_eq!(shared.state.lock().unwrap().bytes, 0);
     }
 
     #[tokio::test]
@@ -698,7 +665,7 @@ mod tests {
         let queue = Arc::new(Responses {
             ordinals: HashMap::from([(7, 0)]),
             shared: shared.clone(),
-            rolling_workers: None,
+            rolling: false,
         });
         let consumer = tokio::spawn(async move { queue.take(7).await });
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -727,7 +694,7 @@ mod tests {
         let queue = Arc::new(Responses {
             ordinals: HashMap::from([(7, 0), (9, 1)]),
             shared: shared.clone(),
-            rolling_workers: None,
+            rolling: false,
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             let earlier = tokio::spawn({

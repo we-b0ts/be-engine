@@ -5,8 +5,12 @@ use anyhow::Result;
 use bytes::Bytes;
 use serde_json::Value;
 
+mod request_evidence;
+pub use request_evidence::RequestValueEvidence;
+
 /// Native structure contains every invariant outside the projected values.
 /// Slot identities retain the complete shape and multiplicity of those values.
+#[derive(Clone)]
 pub struct ProjectedMessage {
     pub structure: Value,
     pub values: BTreeMap<String, ProjectedValue>,
@@ -25,6 +29,32 @@ impl ProjectedMessage {
                         && value.scalar_encoding == other.scalar_encoding
                         && value.bytes == other.bytes
                 })
+    }
+
+    /// Estimate the memory held by a parked request's reusable projection.
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + json_heap_bytes(&self.structure)
+            + self
+                .values
+                .iter()
+                .map(|(location, value)| 128 + location.capacity() + value.retained_bytes())
+                .sum::<usize>()
+    }
+}
+
+pub fn json_heap_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => {
+            items.capacity() * std::mem::size_of::<Value>()
+                + items.iter().map(json_heap_bytes).sum::<usize>()
+        }
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| 128 + name.capacity() + json_heap_bytes(value))
+            .sum(),
+        _ => 0,
     }
 }
 
@@ -132,6 +162,12 @@ pub trait ProtocolMessage: Send + Sync {
         false
     }
 
+    /// Allow an exact request to arrive before binding a new identity, even
+    /// when the Source window offers no later candidate.
+    fn replay_wait_for_exact_before_mapping(&self) -> bool {
+        false
+    }
+
     /// Only the protocol can prove a request reads these keys without
     /// changing storage or connection state.
     fn replay_read_keys(&self) -> Option<ReplayReadKeys<'_>> {
@@ -150,8 +186,8 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
-    /// This provider's storage effects cannot change a different protocol's
-    /// keyed read. Its command and output still run at their original slots.
+    /// This provider's storage effects cannot change a read on a different
+    /// protocol's isolated storage. This operation still runs at its own slot.
     fn replay_has_isolated_storage(&self) -> bool {
         self.replay_read_keys().is_some()
     }
@@ -206,9 +242,22 @@ pub trait ProtocolMessage: Send + Sync {
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>>;
     fn evidence(&self, query: &Value) -> Result<Value>;
+
+    /// Encode a complete Target request observation from its existing projection.
+    fn encode_request_evidence(&self, _projected: &ProjectedMessage) -> Result<Vec<u8>> {
+        let evidence = self.evidence(&serde_json::json!({"kind":"request"}))?;
+        Ok(serde_json::to_vec(&evidence)?)
+    }
 }
 
 pub trait MessageEncoder: ProtocolMessage {
+    /// Project a recorded response for delivery through this same encoder.
+    /// Implementations may omit comparison-only shape while retaining the value
+    /// locations and the structure required by `position_context`.
+    fn project_delivery(&self) -> Result<ProjectedMessage> {
+        self.project()
+    }
+
     /// This is a successful, complete read reply with no connection control.
     fn replay_is_concurrent_read_result(&self) -> bool {
         false
@@ -244,6 +293,15 @@ pub trait MessageEncoder: ProtocolMessage {
         Ok(Box::new(crate::output::SingleOutput::new(
             self.encode(values)?,
         )))
+    }
+
+    /// Reuse this encoder's Source projection when the host has already prepared it.
+    fn output_projected(
+        &self,
+        _source: &ProjectedMessage,
+        values: &BTreeMap<String, Bytes>,
+    ) -> Result<Box<dyn crate::output::OutputStream>> {
+        self.output(values)
     }
 }
 

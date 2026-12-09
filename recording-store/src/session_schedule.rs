@@ -9,6 +9,7 @@ use traffic_model::recording::LedgerFileIdentity;
 pub use traffic_protocol::connection::SessionDecision;
 
 use crate::{session_integrity, source::recording, writer::FileDigest};
+use recording::ReadPurpose;
 
 pub const FILE: &str = "session-schedule.jsonl";
 pub const INDEX: &str = "session-schedule-checksums.bin";
@@ -37,8 +38,24 @@ pub async fn seal(
 }
 
 pub fn read(root: &Path) -> Result<impl Iterator<Item = Result<SessionDecision>> + Send + use<>> {
+    read_with(root, ReadPurpose::Evidence)
+}
+
+pub fn read_for_replay(
+    root: &Path,
+) -> Result<impl Iterator<Item = Result<SessionDecision>> + Send + use<>> {
+    read_with(root, ReadPurpose::Replay)
+}
+
+fn read_with(
+    root: &Path,
+    purpose: ReadPurpose,
+) -> Result<impl Iterator<Item = Result<SessionDecision>> + Send + use<>> {
     let (root, manifest) = recording::manifest(root)?;
-    let input = session_integrity::open(&root, &manifest, FILE, INDEX)?;
+    let input: Box<dyn std::io::Read + Send> = match purpose {
+        ReadPurpose::Evidence => session_integrity::open(&root, &manifest, FILE, INDEX)?,
+        ReadPurpose::Replay => Box::new(session_integrity::open_sized(&root, &manifest, FILE)?),
+    };
     let mut input = BufReader::new(input);
     let mut row = Vec::new();
     let mut previous = 0;

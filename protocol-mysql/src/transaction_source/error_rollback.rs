@@ -85,8 +85,7 @@ fn failed_dml<E>(record: &RecordedMysqlExchange<E>) -> bool {
     let Some(sql) = record.sql.as_deref() else {
         return false;
     };
-    if sql.len() > 1024 * 1024
-        || !matches!(record.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
+    if !matches!(record.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
         || record.outcome != traffic_model::DependencyExchangeOutcome::Response
         || !record.parse_warnings.is_empty()
         || record.response.status != "error"

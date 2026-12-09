@@ -20,7 +20,7 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-fn fixture(root: &Path, passed: bool) -> (Repository, Round, E2eEventSessionResult) {
+pub(super) fn fixture(root: &Path, passed: bool) -> (Repository, Round, E2eEventSessionResult) {
     git(root, &["init", "-qb", "work"]);
     fs::write(root.join(".gitignore"), "/.traffic-e2e/local/\n").unwrap();
     git(root, &["add", ".gitignore"]);
@@ -152,6 +152,120 @@ fn an_engine_retry_remains_available_until_the_engine_records_an_attempt() {
 }
 
 #[test]
+fn an_observed_http_engine_gap_can_retry_before_the_window_is_confirmed() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some("older-engine".into());
+    failed.events.last_sequence = Some(9);
+    failed.events.deferred_http_header_findings = Some(serde_json::from_value(json!({
+        "first_sequence":8,"count":1,"retained":1,"evidence":"headers.jsonl"
+    }))?);
+    let mut workflow = json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":8},
+        "window":{"from_seq":6,"through_seq":20,"coverage":{
+            "required":[7,8,10,15],"unconfirmed":[7,8,10,15]
+        }},
+        "owners":{"8":{"group":"startup","scope":"startup","seq":8}},
+        "groups":{"gaps":[{"gap":{
+            "group":"startup","assignment_id":Uuid::nil().simple(),
+            "sequences":[8],"evidence":"The matcher claimed another HTTP request's headers.",
+            "engine_revision":failed.engine_revision,
+            "attempt":{"id":Uuid::new_v4().simple()}
+        }}]}
+    });
+    round.workflow = serde_json::from_value(workflow.clone())?;
+    let next = |round: &Round| action(&repo, round, E2eEventSessionState::Failed, &failed).output;
+    assert_ne!(next(&round)["kind"], "advance_required");
+
+    workflow["groups"]["gaps"][0]["gap"]["attempt"]["id"] = json!(failed.attempt_id);
+    round.workflow = serde_json::from_value(workflow)?;
+    let before = serde_json::to_value(&round.workflow)?;
+    let retry = next(&round);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "engine_changed");
+    assert_eq!(retry["details"]["seq"], 8);
+    assert_eq!(serde_json::to_value(&round.workflow)?, before);
+
+    let mut tried = failed.clone();
+    tried.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    assert!(round.note_engine_attempt(&tried));
+    assert_ne!(next(&round)["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
+fn upgraded_engine_can_retry_a_prefix_regression_without_a_gap_receipt() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some("older-engine".into());
+    failed.events.last_sequence = Some(9);
+    failed.events.failure = Some(json!({
+        "expected":{"sequence":10,"kind":"request","dependency_sequence":10},
+        "reason":"next recorded dependency request timed out"
+    }));
+    write_trace(&policy_inference_path(&failed.report), &["/id"]);
+    round.workflow = serde_json::from_value(json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":15,"through_seq":20,"coverage":{
+            "required":[15,16],"unconfirmed":[15,16]
+        }},
+        "owners":{"10":{"group":"startup","scope":"startup","seq":10}}
+    }))?;
+
+    let next = |round: &Round| action(&repo, round, E2eEventSessionState::Failed, &failed);
+    let before = serde_json::to_value(&round.workflow)?;
+    let retry = next(&round);
+    assert!(retry.task.is_none());
+    assert_eq!(retry.output["kind"], "advance_required");
+    assert_eq!(retry.output["details"]["reason"], "engine_changed");
+    assert_eq!(retry.output["details"]["seq"], 10);
+    assert_eq!(serde_json::to_value(&round.workflow)?, before);
+
+    let mut tried = failed.clone();
+    tried.attempt_id = Uuid::new_v4().simple().to_string();
+    tried.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    assert!(round.note_engine_attempt(&tried));
+    assert_ne!(next(&round).output["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
+fn a_verified_diagnostic_prefix_can_retry_before_later_confirmations() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, failed) = fixture(target.path(), false);
+    let mut workflow = json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{
+            "required":[10,12,15],"unconfirmed":[10,12,15]
+        }},
+        "replay_retry":{
+            "failed_attempt":failed.attempt_id,
+            "diagnostic_attempt":Uuid::new_v4().simple(),
+            "diagnostic_run_key":"verified-prefix",
+            "target_commit":failed.target_commit,
+            "target_inputs":failed.target_inputs,
+            "target_image":"verified-image",
+            "group":"startup",
+            "seq":10,
+            "checks":["Diagnostic matched the failed sequence with the same inputs."]
+        }
+    });
+    round.workflow = serde_json::from_value(workflow.clone())?;
+    let before = serde_json::to_value(&round.workflow)?;
+    let next = |round: &Round| action(&repo, round, E2eEventSessionState::Failed, &failed).output;
+    let retry = next(&round);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "diagnostic_prefix_verified");
+    assert_eq!(serde_json::to_value(&round.workflow)?, before);
+
+    workflow["window"]["coverage"]["required"] = json!([9, 10, 12, 15]);
+    workflow["window"]["coverage"]["unconfirmed"] = json!([9, 10, 12, 15]);
+    round.workflow = serde_json::from_value(workflow)?;
+    assert_ne!(next(&round)["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
 fn legacy_session_output_timeout_retries_on_the_upgraded_engine() {
     let target = tempfile::tempdir().unwrap();
     let (repo, round, mut attempt) = fixture(target.path(), false);
@@ -256,11 +370,177 @@ fn changed_timer_plan_retries_a_reported_gap_once_on_the_same_candidate() -> Res
     git(&repo.root, &["add", "target.rs"]);
     git(&repo.root, &["commit", "-qm", "new Target code"]);
     repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
-    assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    assert_eq!(
+        next(&repo, &attempt)["details"]["reason"],
+        "target_code_changed"
+    );
     repo.head = initial_head;
     attempt.timer_plan_fingerprint =
         execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?;
     assert_eq!(next(&repo, &attempt)["kind"], "engine_update_required");
+    Ok(())
+}
+
+#[test]
+fn changed_timer_plan_retries_the_failure_before_later_confirmations() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    let gap = |seq| {
+        json!({
+            "group":"startup","assignment_id":Uuid::nil().simple(),
+            "sequences":[seq],"evidence":"The recording requires a local wait point.",
+            "engine_revision":failed.engine_revision
+        })
+    };
+    let workflow = json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{"required":[10,12,13]}},
+        "owners":{
+            "10":{"group":"startup","scope":"startup","seq":10},
+            "12":{"group":"startup","scope":"startup","seq":12}
+        },
+        "groups":{"gaps":[{"gap":gap(10),"dismissed":[10]},{"gap":gap(12)}]}
+    });
+    round.workflow = serde_json::from_value(workflow.clone())?;
+    let next = |round: &Round, attempt: &E2eEventSessionResult| {
+        action(&repo, round, E2eEventSessionState::Failed, attempt).output
+    };
+    assert_ne!(next(&round, &failed)["kind"], "advance_required");
+
+    fs::write(
+        repo.root.join(".traffic-e2e/local/timer-plan-recording.json"),
+        br#"{"cases":{"session":[{"site":"access","stream":"6","occurrence":1,"consumed_through":0,"before_request":9}]}}"#,
+    )?;
+    let retry = next(&round, &failed);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "timer_plan_changed");
+    assert_eq!(retry["details"]["seq"], 10);
+
+    let mut unreported = workflow.clone();
+    unreported["groups"]["gaps"] = json!([]);
+    round.workflow = serde_json::from_value(unreported)?;
+    assert_eq!(
+        next(&round, &failed)["details"]["reason"],
+        "timer_plan_changed"
+    );
+
+    round.workflow = serde_json::from_value(workflow)?;
+    failed.timer_plan_fingerprint =
+        execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?;
+    assert_ne!(next(&round, &failed)["kind"], "advance_required");
+    Ok(())
+}
+
+#[test]
+fn changed_primary_dispatch_retries_the_frontier_and_keeps_later_confirmations_pending()
+-> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    let gap = |seq| {
+        json!({"gap":{
+            "group":"startup","assignment_id":Uuid::nil().simple(),
+            "sequences":[seq],"evidence":"Concurrent primaries need a dispatch boundary.",
+            "engine_revision":failed.engine_revision,
+            "attempt":{
+                "id":failed.attempt_id,"target_commit":failed.target_commit,
+                "target_inputs":failed.target_inputs
+            }
+        }})
+    };
+    let workflow = json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{
+            "required":[10,12,13], "unconfirmed":[10,12,13]
+        }},
+        "owners":{
+            "10":{"group":"startup","scope":"startup","seq":10},
+            "12":{"group":"startup","scope":"startup","seq":12}
+        },
+        "groups":{"gaps":[gap(10),gap(12)]}
+    });
+    round.workflow = serde_json::from_value(workflow.clone())?;
+    let next = |round: &Round| action(&repo, round, E2eEventSessionState::Failed, &failed).output;
+    let frozen = failed.report.with_file_name("replay-primary-dispatch.json");
+    fs::write(&frozen, b"")?;
+    assert_eq!(next(&round)["kind"], "engine_update_required");
+
+    let local = repo.root.join(".traffic-e2e/local");
+    let timer = local.join("timer-plan-recording.json");
+    fs::write(&timer, br#"{"cases":{}}"#)?;
+    assert_eq!(next(&round)["details"]["reason"], "timer_plan_changed");
+    fs::remove_file(timer)?;
+
+    let dispatch = local.join("session-dispatch.json");
+    let plan = br#"{"version":1,"recordings":{"recording":[{"primary":6,"before_request":10}]}}"#;
+    fs::write(&dispatch, plan)?;
+    let retry = next(&round);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "primary_dispatch_plan_changed");
+    assert_eq!(retry["details"]["seq"], 10);
+
+    let mut unreported = workflow.clone();
+    unreported["groups"]["gaps"] = json!([]);
+    round.workflow = serde_json::from_value(unreported)?;
+    assert_eq!(
+        next(&round)["details"]["reason"],
+        "primary_dispatch_plan_changed"
+    );
+
+    fs::write(&frozen, plan)?;
+    let mut already_tried = failed.clone();
+    already_tried.target_inputs = Some(execution_identity::repository_fingerprint(&repo.root)?);
+    assert_ne!(
+        action(&repo, &round, E2eEventSessionState::Failed, &already_tried).output["kind"],
+        "advance_required"
+    );
+
+    round.workflow = serde_json::from_value(workflow)?;
+    let mut retry = failed.clone();
+    retry.attempt_id = Uuid::from_u128(2).simple().to_string();
+    retry.target_inputs = Some("updated dispatch inputs".into());
+    retry.events.last_sequence = Some(11);
+    retry.events.expected = Some(json!({"sequence":12, "kind":"request"}));
+    round.workflow.check_replayed_failures(&retry, 12)?;
+    let progress = serde_json::to_value(&round.workflow)?;
+    assert_eq!(progress["groups"]["gaps"][0]["dismissed"], json!([10]));
+    assert!(progress["groups"]["gaps"][1].get("dismissed").is_none());
+    assert_eq!(
+        progress["window"]["coverage"]["unconfirmed"],
+        json!([12, 13])
+    );
+
+    Ok(())
+}
+
+#[test]
+fn changed_target_code_retries_a_failure_without_a_gap_report() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (mut repo, mut round, mut failed) = fixture(target.path(), false);
+    failed.engine_revision = Some(build_info::ENGINE_FINGERPRINT.into());
+    round.workflow = serde_json::from_value(json!({
+        "failure":{"attempt_id":failed.attempt_id,"seq":10},
+        "window":{"from_seq":9,"through_seq":20,"coverage":{"required":[10,12]}}
+    }))?;
+    let next = |repo: &Repository, attempt: &E2eEventSessionResult| {
+        action(repo, &round, E2eEventSessionState::Failed, attempt).output
+    };
+    assert_ne!(next(&repo, &failed)["kind"], "advance_required");
+    fs::write(repo.root.join("target.rs"), "fn repair() {}")?;
+    assert_ne!(next(&repo, &failed)["kind"], "advance_required");
+    git(&repo.root, &["add", "target.rs"]);
+    git(&repo.root, &["commit", "-qm", "repair the Target"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+
+    let retry = next(&repo, &failed);
+    assert_eq!(retry["kind"], "advance_required");
+    assert_eq!(retry["details"]["reason"], "target_code_changed");
+    assert_eq!(retry["details"]["target_commit"], repo.head);
+
+    failed.target_commit = Some(repo.head.clone());
+    failed.target_inputs = Some(execution_identity::repository_fingerprint(&repo.root)?);
+    assert_ne!(next(&repo, &failed)["kind"], "advance_required");
     Ok(())
 }
 

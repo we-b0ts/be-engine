@@ -25,8 +25,14 @@ pub(crate) fn materialize_session_row(
     root: &std::path::Path,
     recording_id: uuid::Uuid,
     cells: &[u8],
+    purpose: recording::ReadPurpose,
 ) -> anyhow::Result<serde_json::Value> {
-    compact::Reader::open(&root.join(crate::session::FILE), recording_id)?.read(cells)
+    let path = root.join(crate::session::FILE);
+    let reader = match purpose {
+        recording::ReadPurpose::Evidence => compact::Reader::open(&path, recording_id)?,
+        recording::ReadPurpose::Replay => compact::Reader::open_for_replay(&path, recording_id)?,
+    };
+    reader.read(cells)
 }
 
 mod sealed;

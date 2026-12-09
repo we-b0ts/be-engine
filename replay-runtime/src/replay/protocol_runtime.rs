@@ -163,6 +163,7 @@ impl<P: ReplayProtocolSet> RuntimeState<P> {
         }
         self.protocols.activate_case(case.as_deref());
         self.active_case_id = case;
+        self.sync_native_observation_scope();
     }
 
     pub(crate) fn has_protocol_io(&self, scope: InFlightScope) -> bool {

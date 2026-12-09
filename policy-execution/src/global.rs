@@ -12,7 +12,8 @@ use crate::ExecutionContext;
 use traffic_contract::rule::{RuleBinding, ValueRule};
 use traffic_contract::{
     codec::{CodecPlan, DecodedValue},
-    compare::LogicalProjection,
+    compare::{LogicalProjection, LogicalValueRef},
+    path::json_pointer,
     rule::{FieldContract, TimestampFormat},
     time,
 };
@@ -340,10 +341,10 @@ pub fn compare_prepared_fields(
     )
 }
 
-pub fn compare_projected_fields(
+pub fn compare_projected_fields<'a>(
     context: &ExecutionContext<'_>,
     source: &LogicalProjection<'_>,
-    target: &traffic_value::Value,
+    target: impl Into<LogicalValueRef<'a>>,
     plan: &dyn FormatHost,
     fields: &[Field<'_>],
     selected: Option<&[SelectedGlobalField]>,
@@ -369,10 +370,10 @@ pub fn compare_projected_fields(
 }
 
 /// Reuse both ordinary contracts and native verifiers bound to the immutable Source.
-pub fn compare_selected_fields(
+pub fn compare_selected_fields<'a>(
     context: &ExecutionContext<'_>,
     source: &LogicalProjection<'_>,
-    target: &traffic_value::Value,
+    target: impl Into<LogicalValueRef<'a>>,
     fields: &[Field<'_>],
     selected: &[SelectedGlobalField],
     native: &traffic_policy_value::formats::FormatChecks<'_>,
@@ -593,12 +594,11 @@ pub fn translate_selected_times(
     }
     for field in selected {
         let pointer = &field.pointer;
-        if source.pointer(pointer) == delivered.pointer(pointer) {
+        if json_pointer(source, pointer) == json_pointer(delivered, pointer) {
             *delivered
                 .to_mut()
                 .pointer_mut(pointer)
-                .context("global time delivery field disappeared")? = timed
-                .pointer(pointer)
+                .context("global time delivery field disappeared")? = json_pointer(&timed, pointer)
                 .context("global time delivery value disappeared")?
                 .clone();
         }
@@ -672,9 +672,8 @@ fn materialize_selected<R: ValueRule + ?Sized>(
         }) {
             continue;
         }
-        let original = source
-            .pointer(pointer)
-            .context("global delivery field disappeared")?;
+        let original =
+            json_pointer(source, pointer).context("global delivery field disappeared")?;
         let translated = if contract.format == TimestampFormat::CalendarDate {
             time::calendar::rebase(
                 original,
@@ -768,7 +767,7 @@ pub fn time_leaves(
         .selected_fields_with_clocks(source, clocks)?
     {
         let pointer = selected.pointer;
-        let Some(value) = source.pointer(&pointer) else {
+        let Some(value) = json_pointer(source, &pointer) else {
             continue;
         };
         let Some(time) = selected.contract.time() else {

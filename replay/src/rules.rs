@@ -43,8 +43,20 @@ pub trait RuleRuntime: Send + Sync + 'static {
         context: Self::Context,
         metadata: &Self::Metadata,
     ) -> Result<Self::Comparison>;
+    fn compare_projected(
+        prepared: &Self::Prepared,
+        actual: &dyn ProtocolMessage,
+        _projection: &ProjectedMessage,
+        context: Self::Context,
+        metadata: &Self::Metadata,
+    ) -> Result<Self::Comparison> {
+        Self::compare(prepared, actual, context, metadata)
+    }
     fn passed(comparison: &Self::Comparison) -> bool;
     fn has_deferred_findings(_prepared: &Self::Prepared, _comparison: &Self::Comparison) -> bool {
+        false
+    }
+    fn has_deferred_request_headers(_comparison: &Self::Comparison) -> bool {
         false
     }
     fn inferred_identity_count(_comparison: &Self::Comparison) -> usize {
@@ -80,6 +92,15 @@ impl RuleRuntime for ExactRules {
         _metadata: &(),
     ) -> Result<bool> {
         Ok(prepared.exactly_matches(&actual.project()?))
+    }
+    fn compare_projected(
+        prepared: &ProjectedMessage,
+        _actual: &dyn ProtocolMessage,
+        projection: &ProjectedMessage,
+        _context: (),
+        _metadata: &(),
+    ) -> Result<bool> {
+        Ok(prepared.exactly_matches(projection))
     }
     fn passed(comparison: &bool) -> bool {
         *comparison

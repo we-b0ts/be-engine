@@ -58,6 +58,7 @@ impl RequestHost for Host {
                     endpoint: &endpoint(),
                     active_case: None,
                     request: request.as_ref(),
+                    request_projection: None,
                     session: None,
                     lane: None,
                     request_session: Some(&session),
@@ -92,14 +93,14 @@ impl ResponseDelivery for Delivery {
         framer: &'a mut dyn ResponseFramer,
     ) -> NativeFuture<'a, ()> {
         Box::pin(async move {
-            let values = self
-                .0
-                .project()?
+            let projection = self.0.project()?;
+            let values = projection
                 .values
-                .into_iter()
-                .map(|(path, value)| (path, value.bytes))
+                .iter()
+                .map(|(path, value)| (path.clone(), value.bytes.clone()))
                 .collect();
-            let mut output = framer.prepare_output(self.0.output(&values)?)?;
+            let mut output =
+                framer.prepare_output(self.0.output_projected(&projection, &values)?)?;
             traffic_replay::output::deliver(io, output.as_mut(), None).await?;
             self.1.fetch_add(1, Ordering::Relaxed);
             Ok(())

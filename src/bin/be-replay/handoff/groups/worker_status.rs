@@ -2,8 +2,8 @@
 use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use chrono::Utc;
-use serde::Serialize;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::repository::implementer_worktree;
 use uuid::Uuid;
@@ -20,7 +20,60 @@ enum WorkerStatus {
     WaitingForEngine,
 }
 
+/// Assignments with actionable Target work, without their sequence inventories.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct RunningWorkers(Vec<(String, Assignment)>);
+
+impl RunningWorkers {
+    pub(crate) fn next_action(&self) -> Option<Value> {
+        Groups::select_worker(self.0.iter().map(|(group, assignment)| (group, assignment)))
+    }
+}
+
+fn target_worker_status(assignment: &Assignment, now: DateTime<Utc>) -> WorkerStatus {
+    if assignment.agent_handle.is_none() {
+        WorkerStatus::DispatchRequired
+    } else if assignment.pending_update.is_some() {
+        WorkerStatus::UpdateRequired
+    } else if assignment.needs_worker_status(now) {
+        WorkerStatus::CheckRequired
+    } else {
+        WorkerStatus::Running
+    }
+}
+
 impl Groups {
+    fn has_target_work(&self, name: &str, group: &Group, pending: &BTreeSet<u64>) -> bool {
+        group.items.iter().any(|item| {
+            !item.apis.is_empty()
+                || item.sequences.iter().any(|seq| {
+                    pending.contains(seq)
+                        || self
+                            .gap_for_sequence(*seq)
+                            .is_none_or(|gap| gap.group != name)
+                })
+        })
+    }
+
+    fn target_workers<'a>(
+        &'a self,
+        pending: &'a BTreeSet<u64>,
+    ) -> impl Iterator<Item = (&'a String, &'a Assignment)> {
+        self.work.iter().filter_map(|(name, group)| {
+            let assignment = group.assignment.as_ref()?;
+            self.has_target_work(name, group, pending)
+                .then_some((name, assignment))
+        })
+    }
+
+    pub(in crate::handoff) fn running_workers(&self, pending: &BTreeSet<u64>) -> RunningWorkers {
+        RunningWorkers(
+            self.target_workers(pending)
+                .map(|(name, assignment)| (name.clone(), assignment.clone()))
+                .collect(),
+        )
+    }
+
     fn worker_states<'a>(
         &'a self,
         pending_policy: &'a BTreeSet<u64>,
@@ -28,25 +81,10 @@ impl Groups {
         let now = Utc::now();
         self.work.iter().filter_map(move |(name, group)| {
             let assignment = group.assignment.as_ref()?;
-            let has_target_work = group.items.iter().any(|item| {
-                !item.apis.is_empty()
-                    || item.sequences.iter().any(|seq| {
-                        pending_policy.contains(seq)
-                            || self
-                                .gap_for_sequence(*seq)
-                                .is_none_or(|gap| &gap.group != name)
-                    })
-            });
-            let status = if !has_target_work {
-                WorkerStatus::WaitingForEngine
-            } else if assignment.agent_handle.is_none() {
-                WorkerStatus::DispatchRequired
-            } else if assignment.pending_update.is_some() {
-                WorkerStatus::UpdateRequired
-            } else if assignment.needs_worker_status(now) {
-                WorkerStatus::CheckRequired
+            let status = if self.has_target_work(name, group, pending_policy) {
+                target_worker_status(assignment, now)
             } else {
-                WorkerStatus::Running
+                WorkerStatus::WaitingForEngine
             };
             Some((name, group, assignment, status))
         })
@@ -68,21 +106,25 @@ impl Groups {
     }
 
     pub(in crate::handoff) fn next_worker(&self, pending: &BTreeSet<u64>) -> Option<Value> {
-        let (group, _, assignment, status) = self
-            .worker_states(pending)
-            .filter(|row| {
-                matches!(
-                    row.3,
-                    WorkerStatus::DispatchRequired
-                        | WorkerStatus::CheckRequired
-                        | WorkerStatus::UpdateRequired
-                )
+        Self::select_worker(self.target_workers(pending))
+    }
+
+    fn select_worker<'a>(
+        assignments: impl Iterator<Item = (&'a String, &'a Assignment)>,
+    ) -> Option<Value> {
+        let now = Utc::now();
+        let (group, assignment, status, _) = assignments
+            .filter_map(|(group, assignment)| {
+                let status = target_worker_status(assignment, now);
+                let priority = match status {
+                    WorkerStatus::UpdateRequired => 0,
+                    WorkerStatus::DispatchRequired => 1,
+                    WorkerStatus::CheckRequired => 2,
+                    WorkerStatus::Running | WorkerStatus::WaitingForEngine => return None,
+                };
+                Some((group, assignment, status, priority))
             })
-            .min_by_key(|row| match row.3 {
-                WorkerStatus::UpdateRequired => 0,
-                WorkerStatus::DispatchRequired => 1,
-                _ => 2,
-            })?;
+            .min_by_key(|row| row.3)?;
         let id = assignment.id.simple().to_string();
         let dispatch = matches!(status, WorkerStatus::DispatchRequired);
         let handle = assignment

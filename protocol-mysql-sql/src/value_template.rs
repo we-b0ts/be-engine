@@ -1,24 +1,17 @@
 //! Bounded scalar-slot templates for explicit SQL value policies.
-use crate::sql::bounds::MAX_TOKENS;
-use crate::sql::{Token, tokens};
+use crate::sql::Token;
 mod table;
 pub use table::SqlValueTemplate;
 
 pub fn bounded_tokens(sql: &str) -> Option<Vec<Token>> {
-    tokens_with_limit(sql, 64 * 1024)
+    (sql.len() <= 64 * 1024)
+        .then(|| bounded_statement_tokens(sql))
+        .flatten()
 }
 
-// Recorded SQL can contain large scalar/JSON literals even when the configured
-// template is small. Keep its byte budget separate from the template budget.
+// Recorded SQL may inline large scalar or JSON values into the template.
 pub fn bounded_statement_tokens(sql: &str) -> Option<Vec<Token>> {
     crate::sql::bounds::statement(sql)
-}
-
-fn tokens_with_limit(sql: &str, max_bytes: usize) -> Option<Vec<Token>> {
-    if sql.len() > max_bytes {
-        return None;
-    }
-    tokens(sql).filter(|tokens| tokens.len() <= MAX_TOKENS && !tokens.iter().any(|t| t.is(";")))
 }
 
 pub fn extract(template: &[Token], actual: &[Token]) -> Option<Vec<Token>> {

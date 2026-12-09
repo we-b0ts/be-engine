@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use traffic_recording_store::source::RecordLocation;
 
 const MEMORY_LOCATIONS: usize = 4096;
-const WIDTH: usize = 88;
+const WIDTH: usize = 24;
 
 #[derive(Default)]
 pub(super) struct Locations {
@@ -30,12 +30,7 @@ impl Locations {
         let mut bytes = [0; WIDTH];
         bytes[..8].copy_from_slice(&u64::try_from(location.line)?.to_le_bytes());
         bytes[8..16].copy_from_slice(&location.offset.to_le_bytes());
-        bytes[16..24].copy_from_slice(&location.length.to_le_bytes());
-        ensure!(
-            location.sha256.len() == 64,
-            "Source dependency has no row checksum"
-        );
-        bytes[24..].copy_from_slice(location.sha256.as_bytes());
+        bytes[16..].copy_from_slice(&location.length.to_le_bytes());
         file.write_all_at(&bytes, offset)?;
         *end = (*end).max(offset + WIDTH as u64);
         Ok(())
@@ -70,7 +65,7 @@ impl Locations {
             line,
             offset: number(8),
             length: number(16),
-            sha256: std::str::from_utf8(&bytes[24..])?.to_owned(),
+            sha256: String::new(),
         }))
     }
 }

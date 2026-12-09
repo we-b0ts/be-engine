@@ -1,5 +1,6 @@
 //! Shared finite inventory for protocol-projected dependency exchanges.
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
@@ -41,9 +42,13 @@ use crate::{
 mod concurrent_read;
 mod early_read;
 mod fifo_reply;
+mod pending_read;
 mod read_witness;
+mod stalled_read;
 use crate::early_reply::EarlyReply;
+pub use early_read::AdmittedRead;
 use read_witness::ReadWitnesses;
+use stalled_read::CompletedRequests;
 
 #[derive(Debug, Clone)]
 pub struct SourceContext {
@@ -59,6 +64,58 @@ pub struct ExchangeRules<R: RuleRuntime = ExactRules> {
     pub delivery: R::Delivery,
 }
 
+/// Prepared messages and the immutable key used to index the request.
+pub struct IndexedMessages<R: RuleRuntime> {
+    request: Option<R::Prepared>,
+    response: Option<R::Prepared>,
+    structure: Vec<u8>,
+    request_fingerprint: Option<[u8; 32]>,
+    concurrent_read: std::sync::OnceLock<bool>,
+}
+
+impl<R: RuleRuntime> IndexedMessages<R> {
+    pub fn new((request, response): (Option<R::Prepared>, Option<R::Prepared>)) -> Result<Self> {
+        let structure = request
+            .as_ref()
+            .map(|request| serde_json::to_vec(R::indexed_structure(request)))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            request,
+            response,
+            structure,
+            request_fingerprint: None,
+            concurrent_read: Default::default(),
+        })
+    }
+
+    /// Prepare the duplicate history key off the live inventory lock.
+    pub fn prepare_streaming_request_fingerprint(
+        &mut self,
+        native: &RecordedExchange,
+        step: Option<&ReplaySessionStep>,
+    ) {
+        let Some(request) = self.request.as_ref() else {
+            return;
+        };
+        let eligible = match step {
+            None => true,
+            Some(ReplaySessionStep::ImplicitStart) => *self.concurrent_read.get_or_init(|| {
+                native
+                    .request()
+                    .is_some_and(ProtocolMessage::replay_is_concurrent_read)
+            }),
+            _ => false,
+        };
+        if eligible && let Some(projection) = R::projection(request) {
+            let serialized = std::ptr::eq(&projection.structure, R::indexed_structure(request))
+                .then_some(self.structure.as_slice());
+            self.request_fingerprint =
+                Some(stalled_read::request_fingerprint(projection, serialized));
+        }
+    }
+}
+
 pub struct PreparedExchange<R: RuleRuntime = ExactRules> {
     pub index: usize,
     pub protocol: ProtocolId,
@@ -72,6 +129,7 @@ pub struct PreparedExchange<R: RuleRuntime = ExactRules> {
     /// Immediately preceding native admission in the sealed Source stream.
     pub previous_stream_input: Option<u64>,
     lane_id: Uuid,
+    request_fingerprint: Option<[u8; 32]>,
     concurrent_read: std::sync::OnceLock<bool>,
 }
 
@@ -130,6 +188,7 @@ pub struct ExchangeInventory<R: RuleRuntime = ExactRules> {
     candidates: CandidateIndex<CandidateKey>,
     lanes: LaneIndex,
     read_witnesses: ReadWitnesses,
+    completed_requests: CompletedRequests,
     lane_ids: HashMap<LaneIdentity, Uuid>,
     cases: CaseMembership,
     references: BTreeMap<String, BTreeMap<ProtocolRef, Option<usize>>>,
@@ -155,6 +214,7 @@ impl<R: RuleRuntime> Default for ExchangeInventory<R> {
             candidates: Default::default(),
             lanes: Default::default(),
             read_witnesses: Default::default(),
+            completed_requests: Default::default(),
             lane_ids: Default::default(),
             cases: Default::default(),
             references: Default::default(),
@@ -177,6 +237,15 @@ pub struct SelectedExchange<C = bool> {
     pub comparison: C,
     /// Cost used to arbitrate an optimistic head claim. Early delivery bypasses arbitration.
     pub new_mappings: usize,
+    exact_form: ExactRequestForm,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum ExactRequestForm {
+    #[default]
+    None,
+    Primary,
+    Alternate,
 }
 
 pub enum Selection<C = bool> {
@@ -210,6 +279,7 @@ pub struct MatchContext<'a, R: RuleRuntime = ExactRules> {
     pub endpoint: &'a Endpoint,
     pub active_case: Option<&'a str>,
     pub request: &'a dyn ProtocolMessage,
+    pub request_projection: Option<&'a ProjectedMessage>,
     pub session: Option<Uuid>,
     pub lane: Option<&'a str>,
     pub request_session: Option<&'a RequestSession>,
@@ -218,15 +288,24 @@ pub struct MatchContext<'a, R: RuleRuntime = ExactRules> {
 
 struct RequestForm<'a> {
     message: &'a dyn ProtocolMessage,
-    projection: ProjectedMessage,
+    projection: Cow<'a, ProjectedMessage>,
 }
 
 impl<'a> RequestForm<'a> {
     fn new(message: &'a dyn ProtocolMessage) -> Result<Self> {
         Ok(Self {
             message,
-            projection: message.project()?,
+            projection: Cow::Owned(message.project()?),
         })
+    }
+
+    fn compare<R: RuleRuntime>(
+        &self,
+        prepared: &R::Prepared,
+        context: R::Context,
+        metadata: &R::Metadata,
+    ) -> Result<R::Comparison> {
+        R::compare_projected(prepared, self.message, &self.projection, context, metadata)
     }
 }
 
@@ -237,9 +316,19 @@ struct RequestForms<'a> {
 }
 
 impl<'a> RequestForms<'a> {
-    fn new(request: &'a dyn ProtocolMessage, session: Option<&'a RequestSession>) -> Result<Self> {
+    fn new(
+        request: &'a dyn ProtocolMessage,
+        session: Option<&'a RequestSession>,
+        projection: Option<&'a ProjectedMessage>,
+    ) -> Result<Self> {
         Ok(Self {
-            primary: RequestForm::new(request)?,
+            primary: match projection {
+                Some(projected) => RequestForm {
+                    message: request,
+                    projection: Cow::Borrowed(projected),
+                },
+                None => RequestForm::new(request)?,
+            },
             read_only_end_alternative: session
                 .and_then(|session| session.read_only_end_alternative.as_deref())
                 .map(RequestForm::new)
@@ -321,9 +410,32 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         &mut self,
         protocol: ProtocolId,
         native: RecordedExchange,
+        source: SourceContext,
+        delivery: R::Delivery,
+        messages: (Option<R::Prepared>, Option<R::Prepared>),
+    ) -> Result<usize> {
+        self.register_indexed(
+            protocol,
+            native,
+            source,
+            delivery,
+            IndexedMessages::new(messages)?,
+        )
+    }
+
+    pub fn register_indexed(
+        &mut self,
+        protocol: ProtocolId,
+        native: RecordedExchange,
         mut source: SourceContext,
         delivery: R::Delivery,
-        (request, response): (Option<R::Prepared>, Option<R::Prepared>),
+        IndexedMessages {
+            request,
+            response,
+            structure,
+            request_fingerprint,
+            concurrent_read,
+        }: IndexedMessages<R>,
     ) -> Result<usize> {
         ensure!(
             native.reference.protocol() == protocol.as_str(),
@@ -354,11 +466,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             scope,
             protocol,
             endpoint: native.endpoint.clone(),
-            structure: request
-                .as_ref()
-                .map(|request| serde_json::to_vec(R::indexed_structure(request)))
-                .transpose()?
-                .unwrap_or_default(),
+            structure,
         };
         if native.lane.is_some() && request.is_some() {
             self.lanes.register(
@@ -404,7 +512,8 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             session_step: None,
             previous_stream_input: None,
             lane_id,
-            concurrent_read: Default::default(),
+            request_fingerprint,
+            concurrent_read,
         });
         Ok(index)
     }
@@ -593,7 +702,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 .expected_in(ReplaySource::Startup)
                 .is_some_and(|expected| expected.is_empty());
         let session_trace = self.lifecycle.sequence.is_session_trace();
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         let candidates = self.request_candidates(context, ScopePartition::Run, &forms)?;
         for (position, index) in candidates.enumerate() {
             if position == PREVIEW_LIMIT {
@@ -628,7 +741,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 && R::passed(&compare_request(
                     exchange,
                     prepared,
-                    request.message,
+                    request,
                     context,
                     &clocks,
                     session_trace,
@@ -780,13 +893,29 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
     /// In that case the request remains unclaimed and can be selected again.
     pub fn claim_early_reply(&mut self, claim: EarlyReplyClaim) -> Result<Option<ClaimTicket>> {
         let exchange = &mut self.exchanges[claim.index];
+        let stalled_at = claim
+            .reply
+            .is_stalled_read()
+            .then_some(claim.reply.head.sequence);
         tracing::debug!(
             head = claim.reply.head.sequence,
             dependency = claim.index,
             "reserve recorded early reply"
         );
-        self.lifecycle
-            .claim_early_reply(claim.index, &mut exchange.status, claim.reply)
+        let ticket =
+            self.lifecycle
+                .claim_early_reply(claim.index, &mut exchange.status, claim.reply)?;
+        if let Some(blocked_seq) = stalled_at
+            && ticket.is_some()
+        {
+            tracing::info!(
+                blocked_seq,
+                reply_to_seq = claim.index,
+                protocol = exchange.protocol.as_str(),
+                "matched a pending duplicate request for early reply while the Source was stalled"
+            );
+        }
+        Ok(ticket)
     }
 
     pub fn claim(&mut self, index: usize) -> Result<ClaimTicket> {
@@ -809,7 +938,9 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             .lifecycle
             .finish(ticket, &mut self.exchanges[index].status, commit);
         if matches!(result, Finish::Committed(_)) && self.exchanges.is_streaming() {
-            self.read_witnesses.remember(&self.exchanges[index]);
+            let exchange = &self.exchanges[index];
+            self.read_witnesses.remember(exchange);
+            self.completed_requests.remember(exchange);
         }
         result
     }

@@ -94,41 +94,82 @@ async fn serve<P: ReplayProtocolSet>(
 ) -> Result<bool> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
+    let mut keep_alive = false;
+    loop {
+        if keep_alive {
+            // Start the frame deadline at the next byte. The driver can spend
+            // time servicing the Target between ordered events.
+            match reader.fill_buf().await {
+                Ok([]) => return Ok(false),
+                Err(error) if control_peer_disconnected(&error) => return Ok(false),
+                read => {
+                    read.context("failed to read replay control request")?;
+                }
+            }
+        }
+        let Some(request) = read_request(&mut reader, &mut line).await? else {
+            return Ok(false);
+        };
+        keep_alive = matches!(request.command.as_str(), "session_wait" | "session_commit")
+            && matches!(
+                request.parameters.get("keep_alive"),
+                Some(traffic_value::Value::Bool(true))
+            );
+        let (stop, written) = respond(
+            reader.get_mut(),
+            request,
+            &state,
+            &report_path,
+            &control_socket_path,
+            &mutation,
+            keep_alive,
+        )
+        .await;
+        if stop || !keep_alive || !written {
+            return Ok(stop);
+        }
+    }
+}
+
+async fn read_request(
+    reader: &mut BufReader<UnixStream>,
+    line: &mut String,
+) -> Result<Option<ReplayControlRequest>> {
+    line.clear();
     use tokio::io::AsyncReadExt;
     let read = tokio::time::timeout(FRAME_TIMEOUT, async {
-        (&mut reader)
+        (&mut *reader)
             .take(MAX_CONTROL_BYTES as u64 + 1)
-            .read_line(&mut line)
+            .read_line(line)
             .await
     })
     .await;
     let Ok(read) = read else {
-        return Ok(false);
+        return Ok(None);
     };
     match read {
-        Ok(0) => return Ok(false),
-        Err(error) if control_peer_disconnected(&error) => return Ok(false),
+        Ok(0) => return Ok(None),
+        Err(error) if control_peer_disconnected(&error) => return Ok(None),
         read => {
             read.context("failed to read replay control request")?;
         }
     }
-    let mut stream = reader.into_inner();
     if line.len() > MAX_CONTROL_BYTES {
         write_control_response(
-            &mut stream,
+            reader.get_mut(),
             "oversized_request",
             serde_json::json!({
                 "ok": false, "error": "replay control request exceeds the supported bound"
             }),
         )
         .await?;
-        return Ok(false);
+        return Ok(None);
     }
-    let request: ReplayControlRequest = match serde_json::from_str(line.trim()) {
-        Ok(request) => request,
+    match serde_json::from_str(line.trim()) {
+        Ok(request) => Ok(Some(request)),
         Err(err) => {
             write_control_response(
-                &mut stream,
+                reader.get_mut(),
                 "invalid_request",
                 serde_json::json!({
                     "ok": false,
@@ -136,10 +177,20 @@ async fn serve<P: ReplayProtocolSet>(
                 }),
             )
             .await?;
-            return Ok(false);
+            Ok(None)
         }
-    };
+    }
+}
 
+async fn respond<P: ReplayProtocolSet>(
+    stream: &mut UnixStream,
+    request: ReplayControlRequest,
+    state: &Arc<Mutex<RuntimeState<P>>>,
+    report_path: &Option<PathBuf>,
+    control_socket_path: &Option<PathBuf>,
+    mutation: &Mutex<()>,
+    keep_alive: bool,
+) -> (bool, bool) {
     let command = request.command.clone();
     let queued_at = Instant::now();
     let read_only = matches!(
@@ -164,7 +215,7 @@ async fn serve<P: ReplayProtocolSet>(
     };
     let started = Instant::now();
     let sequence = request.input_timing.as_ref().map(|query| query.sequence);
-    let (response, should_stop) = handle_control_request(
+    let (mut response, should_stop) = handle_control_request(
         request,
         state.clone(),
         report_path.clone(),
@@ -179,13 +230,17 @@ async fn serve<P: ReplayProtocolSet>(
             "slow Socket.IO input control feedback"
         );
     }
+    if keep_alive {
+        response["keep_alive"] = true.into();
+    }
     // Commit the command independently of whether its observer still reads.
-    let _ = tokio::time::timeout(
+    let written = tokio::time::timeout(
         FRAME_TIMEOUT,
-        write_control_response(&mut stream, &command, response),
+        write_control_response(stream, &command, response),
     )
-    .await;
-    Ok(should_stop)
+    .await
+    .is_ok_and(|result| result.is_ok());
+    (should_stop, written)
 }
 
 #[allow(dead_code)]

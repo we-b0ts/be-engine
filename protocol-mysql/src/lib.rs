@@ -225,7 +225,11 @@ pub async fn read_packet_with_session<R: AsyncRead + Unpin + ?Sized>(
 }
 
 pub fn parse_handshake_response(packet: &MysqlPacket) -> HandshakeResponse {
-    let capability_flags = read_u32_le(&packet.payload, 0).unwrap_or_default();
+    parse_handshake_payload(&packet.payload)
+}
+
+fn parse_handshake_payload(payload: &[u8]) -> HandshakeResponse {
+    let capability_flags = read_u32_le(payload, 0).unwrap_or_default();
     let tls_requested = capability_flags & CLIENT_SSL != 0;
 
     let mut username = None;
@@ -233,29 +237,27 @@ pub fn parse_handshake_response(packet: &MysqlPacket) -> HandshakeResponse {
     // A 32-byte packet with CLIENT_SSL is the pre-TLS SSLRequest. The full
     // handshake response sent inside TLS keeps CLIENT_SSL set and carries the
     // identity fields after the fixed header.
-    if packet.payload.len() > 32 {
+    if payload.len() > 32 {
         let mut offset = 32;
-        if let Some((value, next)) = read_null_string(&packet.payload, offset) {
+        if let Some((value, next)) = read_null_string(payload, offset) {
             username = Some(value);
             offset = next;
         }
 
         if capability_flags & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA != 0 {
-            if let Some((len, next)) = read_lenenc_int(&packet.payload, offset) {
-                offset = next.saturating_add(len as usize).min(packet.payload.len());
+            if let Some((len, next)) = read_lenenc_int(payload, offset) {
+                offset = next.saturating_add(len as usize).min(payload.len());
             }
         } else if capability_flags & CLIENT_SECURE_CONNECTION != 0 {
-            if let Some(len) = packet.payload.get(offset).copied() {
-                offset = offset
-                    .saturating_add(1 + len as usize)
-                    .min(packet.payload.len());
+            if let Some(len) = payload.get(offset).copied() {
+                offset = offset.saturating_add(1 + len as usize).min(payload.len());
             }
-        } else if let Some((_, next)) = read_null_string(&packet.payload, offset) {
+        } else if let Some((_, next)) = read_null_string(payload, offset) {
             offset = next;
         }
 
         if capability_flags & CLIENT_CONNECT_WITH_DB != 0
-            && let Some((value, _)) = read_null_string(&packet.payload, offset)
+            && let Some((value, _)) = read_null_string(payload, offset)
         {
             database = Some(value);
         }
@@ -299,8 +301,12 @@ pub fn clear_server_compression_capability(packet: &mut MysqlPacket) -> bool {
 }
 
 pub fn parse_client_command(packet: &MysqlPacket) -> Option<ClientCommand> {
-    let command = *packet.payload.first()?;
-    let rest = &packet.payload[1..];
+    parse_client_payload(&packet.payload)
+}
+
+fn parse_client_payload(payload: &[u8]) -> Option<ClientCommand> {
+    let command = *payload.first()?;
+    let rest = &payload[1..];
     Some(match command {
         0x01 => ClientCommand {
             command_name: "COM_QUIT".to_string(),

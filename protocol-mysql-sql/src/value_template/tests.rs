@@ -72,7 +72,7 @@ fn literal_statement(bytes: usize) -> String {
 }
 
 #[test]
-fn sql_value_statements_accept_8_mib_but_templates_retain_64_kib() {
+fn sql_value_statements_accept_large_literals() {
     let template = SqlValueTemplate::new(
         "UPDATE entries SET payload=?, updated_at=? WHERE id=?",
         &[],
@@ -85,7 +85,7 @@ fn sql_value_statements_accept_8_mib_but_templates_retain_64_kib() {
         267_027,
         1024 * 1024,
         1_314_248,
-        8 * 1024 * 1024,
+        8 * 1024 * 1024 + 1,
     ] {
         let sql = literal_statement(bytes);
         assert_eq!(sql.len(), bytes);
@@ -93,10 +93,6 @@ fn sql_value_statements_accept_8_mib_but_templates_retain_64_kib() {
         assert!(template.matches(&sql));
         assert!(bounded_tokens(&sql).is_none());
     }
-    let oversized = literal_statement(8 * 1024 * 1024 + 1);
-    assert!(bounded_statement_tokens(&oversized).is_none());
-    assert!(!template.matches(&oversized));
-
     let mut template = String::from("UPDATE entries SET stamp=?");
     template.push_str(&" ".repeat(64 * 1024 - template.len()));
     assert!(SqlValueTemplate::new(&template, &[], &[], None).is_ok());
@@ -105,12 +101,10 @@ fn sql_value_statements_accept_8_mib_but_templates_retain_64_kib() {
 }
 
 #[test]
-fn larger_sql_value_statements_retain_token_and_statement_safety_bounds() {
-    let sql = format!("SELECT {}", vec!["?"; 16_384].join(","));
-    assert_eq!(bounded_statement_tokens(&sql).unwrap().len(), 32_768);
-    assert_eq!(bounded_tokens(&sql).unwrap().len(), 32_768);
-    assert!(bounded_statement_tokens(&format!("{sql},")).is_none());
-    assert!(bounded_statement_tokens(&format!("{sql},?")).is_none());
+fn wide_sql_value_statements_still_require_a_single_statement() {
+    let sql = format!("SELECT {}", vec!["?"; 16_385].join(","));
+    assert_eq!(bounded_statement_tokens(&sql).unwrap().len(), 32_770);
+    assert_eq!(bounded_tokens(&sql).unwrap().len(), 32_770);
 
     let large = literal_statement(300_000);
     for sql in [

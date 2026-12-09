@@ -1,19 +1,22 @@
 //! Native requests enter the common observe/select/wait/commit execution loop.
 use super::*;
 use traffic_contract::{compare::Comparison, identity::IdentityDecision};
-use traffic_protocol::message::{MessageEncoder, ProtocolMessage};
+use traffic_protocol::message::{MessageEncoder, ProjectedMessage, ProtocolMessage};
+use traffic_replay::exchange::AdmittedRead;
 
 pub struct Request {
     pub protocol: ProtocolId,
     pub endpoint: Endpoint,
     pub message: Arc<dyn ProtocolMessage>,
+    pub projection: Option<Arc<ProjectedMessage>>,
+    pub evidence: Option<Result<Vec<u8>>>,
     pub session: Option<Uuid>,
     pub lane: Option<String>,
     pub request_session: Option<traffic_protocol::connection::RequestSession>,
     pub session_owner: Option<SessionOwner>,
     pub admission: RequestAdmission,
     pub observed: DateTime<Utc>,
-    pub bytes: usize,
+    pub pending_bytes: usize,
     pub diagnostics: diagnosis::CandidateDiagnostics,
     pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
@@ -53,7 +56,7 @@ pub struct Matched {
     pub epoch: u64,
     pub run_owned: bool,
     pub storage: super::StorageDelivery,
-    pub early_read: bool,
+    pub read_reply: AdmittedRead,
     pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
 
@@ -133,6 +136,22 @@ pub fn request_mapping_cost(
             .inferred_request_mapping_cost(&inventory.scope(index), &comparison.identity_pairs());
     }
     identity(inventory.contracts.as_ref(), inventory, index, comparison).map(|_| 0)
+}
+
+/// Prepare the same decision that determines a candidate's mapping cost.
+pub fn rank_request_identity(
+    inventory: &Inventory,
+    index: usize,
+    comparison: &Comparison,
+) -> Result<(IdentityDecision, usize)> {
+    let contracts = inventory.contracts.as_ref();
+    if inventory.event_session && inventory.core.exchanges[index].source.source.is_run_owned() {
+        return contracts.rank_inferred_request_identities(
+            &inventory.scope(index),
+            &comparison.identity_pairs(),
+        );
+    }
+    identity(contracts, inventory, index, comparison).map(|decision| (decision, 0))
 }
 
 pub struct ResponsePlan {
@@ -303,7 +322,7 @@ impl Inventory {
                 )?;
             }
         }
-        let response = encoder.output(&rendered.values)?;
+        let response = encoder.output_projected(response.projection(), &rendered.values)?;
         Ok(ResponsePlan {
             output: response,
             comparison: rendered.comparison,

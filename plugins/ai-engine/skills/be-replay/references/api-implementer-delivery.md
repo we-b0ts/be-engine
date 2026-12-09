@@ -28,8 +28,13 @@ For work added after a reservation ended, use the new assignment ID for delivery
 plan when evidence establishes that Replay needs an explicit policy change.
 [Claim format](session-regression.md#claim-window-dependencies)
 
-For a confirmed engine gap, return the group, assignment ID, Source
-sequence file, observed result, and the engine capability needed. Cite the
-specific event, Target observation, or implementation behavior that establishes
-the gap. The coordinator registers the escalation, routes it to the engine
-owner, and retries after repair. [Engine gap report](session-regression.md#plan-implement-and-verify)
+For concurrent requests whose ordering can be corrected by an existing wait
+or dispatch checkpoint, return the recording-local plan and the verified
+Source boundaries to the coordinator. The changed plan earns one retry
+through `status`. [Target timers](target-timers.md)
+
+Submit a confirmed engine gap only when actionable Target repairs, plan
+adjustments, and verification for the failure are exhausted and the evidence
+requires a change to the engine. Include the group, assignment ID, Source
+sequence file, observed result, and specific missing engine capability. The
+coordinator routes the escalation to the engine owner. [Engine gap report](session-regression.md#plan-implement-and-verify)

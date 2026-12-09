@@ -44,3 +44,10 @@ strategies in `.traffic-e2e/policy-reviewed.yaml`. [Automatic comparison and rev
 
 For waits that affect observable I/O or a task with `timer_review`, use the
 [Target timers guide](references/target-timers.md).
+
+After a failure, a new committed Target code change or recording-local Replay
+plan earns one fresh run at the same Source sequence. For concurrency that an
+existing wait or dispatch checkpoint can correct, publish the plan and follow
+`status` to `advance_required`. Submit `engine_gap` only after actionable
+repairs and plan adjustments for that failure are exhausted and the evidence
+requires an engine change.

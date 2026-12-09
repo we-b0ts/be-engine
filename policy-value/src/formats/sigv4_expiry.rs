@@ -43,6 +43,15 @@ impl Declaration {
         })?;
         Ok(paths)
     }
+
+    pub(super) fn signed_url_pointer(&self, source: &Value, expiry: &str) -> Option<String> {
+        if source.pointer(expiry)?.as_str()?.is_empty() {
+            return None;
+        }
+        let (parent, _) = expiry.rsplit_once('/')?;
+        let member = self.url_member.replace('~', "~0").replace('/', "~1");
+        Some(format!("{parent}/{member}"))
+    }
 }
 
 pub(super) fn compare(context: LeafContext<'_>, member: &str) -> Result<LeafObservations, String> {

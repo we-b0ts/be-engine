@@ -32,7 +32,7 @@ impl<P: ReplayProtocolSet> Host<P> {
             let dependencies = session
                 .runtime
                 .message_batch_candidates(MAX_MESSAGE_BATCH_FRAMES);
-            if dependencies.len() < 2 {
+            if dependencies.is_empty() {
                 return Ok(false);
             }
             let delivered = self.delivered.lock().expect("native delivery anchors");
@@ -104,7 +104,7 @@ impl<P: ReplayProtocolSet> Host<P> {
                 state.native.publish_delivery(index, self.protocol);
             }
         }
-        prefetch.record_packet_batch(written.completed_frames, written.writes);
+        prefetch.record_packet_batch(frames.len(), written.completed_frames, written.writes);
         if let Some(error) = written.error {
             let error = anyhow!(error).context("native message batch wire delivery failed");
             if let Some(session) = &mut state.session_events {

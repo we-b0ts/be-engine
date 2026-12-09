@@ -8,6 +8,10 @@ use traffic_value::{
 
 pub struct BytesCodec;
 impl CodecProvider for BytesCodec {
+    fn uses_native_recognition_metadata(&self) -> bool {
+        false
+    }
+
     fn descriptor(&self) -> CodecDescriptor {
         CodecDescriptor {
             id: "bytes",

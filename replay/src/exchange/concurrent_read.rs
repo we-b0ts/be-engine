@@ -49,7 +49,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if !blocked.is_concurrent_read() || !self.lane_deliveries_complete(blocked.index) {
             return Ok(None);
         }
-        let forms = RequestForms::new(context.request, context.request_session)?;
+        let forms = RequestForms::new(
+            context.request,
+            context.request_session,
+            context.request_projection,
+        )?;
         let mut need_output = false;
         let mut selected: Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)> = None;
         let ambiguous = self.find_exact_request(
@@ -83,7 +87,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                     return Ok(None);
                 }
                 let comparison =
-                    R::compare(prepared, request, clocks(candidate), context.metadata)?;
+                    request.compare::<R>(prepared, clocks(candidate), context.metadata)?;
                 if !R::passed(&comparison)
                     || R::inferred_identity_count(&comparison) != 0
                     || R::has_deferred_findings(prepared, &comparison)
@@ -109,6 +113,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                             index,
                             comparison,
                             new_mappings: 0,
+                            exact_form: ExactRequestForm::None,
                         },
                         EarlyReplyClaim { index, reply },
                     ));
@@ -154,7 +159,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         self.read_witnesses.compatible(blocked, candidate)
     }
 
-    fn lane_deliveries_complete(&self, index: usize) -> bool {
+    pub(super) fn lane_deliveries_complete(&self, index: usize) -> bool {
         self.lanes
             .blocker(index, |prior| {
                 !self
@@ -180,18 +185,28 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 allows_independent_reads,
                 ..
             } => *allows_independent_reads,
-            RecordedInput::Request(_) => {
-                other.native.lane.is_some()
+            RecordedInput::Request(request) => {
+                // A proven native storage operation cannot affect a read on
+                // a different protocol's isolated storage. Its own output
+                // still has to be written at the original Source boundary.
+                let isolated_storage = other.protocol != candidate.protocol
+                    && request.replay_has_isolated_storage()
+                    && candidate
+                        .native
+                        .request()
+                        .is_some_and(ProtocolMessage::replay_has_isolated_storage);
+                let independent_read = other.is_concurrent_read()
+                    && other.native.lane.is_some()
                     && (other.protocol != candidate.protocol
                         || other.native.endpoint != candidate.native.endpoint
-                        || other.native.lane != candidate.native.lane)
+                        || other.native.lane != candidate.native.lane);
+                (isolated_storage || independent_read)
                     && self.sessions.accepts(
                         other.protocol,
                         &other.native.endpoint,
                         other.native.lane.as_deref(),
                         None,
                     )
-                    && other.is_concurrent_read()
             }
         }
     }

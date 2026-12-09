@@ -52,11 +52,123 @@ async fn primary_stream_observes_source_parts_across_target_chunks() {
 }
 
 #[tokio::test]
+async fn primary_sse_compares_ping_shape_and_keeps_business_parts_exact() {
+    let source = b": ping - 2026-12-04 03:30:53.970082+00:00\r\n\r\n";
+    let valid = b": ping - 2026-12-05 17:12:24.151601+00:00\r\n\r\n";
+    let invalid = b": ping - 2026-12-05 17:12:xx.151601+00:00\r\n\r\n";
+    for (ping, should_match) in [(valid, true), (invalid, false)] {
+        let body = [ping.as_slice(), b"data: x\r\n\r\n"].concat();
+        let mut wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        wire.extend_from_slice(&body);
+        let mut response = target_response(
+            wire.into(),
+            json!({"status":200,"headers":{"content-type":["text/event-stream"]}}),
+            128,
+        )
+        .await;
+        assert_eq!(response.part(1, source).await.is_ok(), should_match);
+        if should_match {
+            assert!(response.part(2, b"data: y\r\n\r\n").await.is_err());
+        }
+    }
+}
+
+#[tokio::test]
 async fn primary_stream_rejects_bytes_beyond_the_recorded_end() {
     let mut response = target_stream().await;
     response.part(1, b"abcd").await.unwrap();
     let error = response.end().await.expect_err("unrecorded response byte");
     assert!(error.to_string().contains("extra primary stream data"));
+}
+
+#[tokio::test]
+async fn source_ingress_failure_ends_the_exchange_when_target_returned_headers() {
+    let opened = opened_target_response(Bytes::from_static(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+    ))
+    .await;
+    assert_eq!(opened.response.status(), hyper::StatusCode::OK);
+    let exchange = Exchange {
+        request: json!({"method": "GET", "uri": "/stream"}),
+        headers: Default::default(),
+        sent_at: Utc::now(),
+        budget: ResponseBudget::new(Duration::from_secs(2), false),
+        probe: false,
+        dispatch_before: None,
+        incoming: Some(tokio::spawn(async { Ok(opened) })),
+        response: None,
+    };
+    let mut detached_requests = JoinSet::new();
+    exchange
+        .cancel(7, "source_request_failed", &mut detached_requests)
+        .await
+        .unwrap();
+    detached_requests.join_next().await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn source_ingress_failure_allows_target_to_finish_after_the_cancel() {
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (finished, completion) = tokio::sync::oneshot::channel();
+    let incoming = tokio::spawn(async move {
+        wait.await?;
+        let opened = opened_target_response(Bytes::from_static(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone",
+        ))
+        .await;
+        let _ = finished.send(());
+        Ok(opened)
+    });
+    let exchange = Exchange {
+        request: json!({"method": "GET", "uri": "/stream"}),
+        headers: Default::default(),
+        sent_at: Utc::now(),
+        budget: ResponseBudget::new(Duration::from_secs(2), false),
+        probe: false,
+        dispatch_before: Some(5),
+        incoming: Some(incoming),
+        response: None,
+    };
+    let mut detached_requests = JoinSet::new();
+    exchange
+        .cancel(7, "source_request_failed", &mut detached_requests)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), completion)
+        .await
+        .unwrap()
+        .unwrap();
+    detached_requests.join_next().await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn source_ingress_failure_cancels_a_request_held_until_a_later_dependency() -> Result<()> {
+    let (mut sender, receiver) = tokio::sync::oneshot::channel::<()>();
+    let exchange = Exchange {
+        request: json!({"method": "GET", "uri": "/stream"}),
+        headers: Default::default(),
+        sent_at: Utc::now(),
+        budget: ResponseBudget::new(Duration::from_secs(2), false),
+        probe: false,
+        dispatch_before: Some(8),
+        incoming: Some(tokio::spawn(async move {
+            receiver.await?;
+            unreachable!("cancelled request must not dispatch");
+        })),
+        response: None,
+    };
+    let mut detached_requests = JoinSet::new();
+    exchange
+        .cancel(7, "source_request_failed", &mut detached_requests)
+        .await?;
+    assert!(detached_requests.is_empty());
+    tokio::time::timeout(Duration::from_secs(2), sender.closed()).await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -128,6 +240,12 @@ async fn target_stream() -> Response {
 }
 
 async fn target_response(wire: Bytes, expected: Value, limit: usize) -> Response {
+    let response = opened_target_response(wire).await;
+    assert_eq!(response.response.status(), hyper::StatusCode::OK);
+    Response::begin(expected, response, limit).unwrap()
+}
+
+async fn opened_target_response(wire: Bytes) -> Opened {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -144,10 +262,8 @@ async fn target_response(wire: Bytes, expected: Value, limit: usize) -> Response
         .uri(format!("http://{addr}/stream"))
         .body(Full::new(Bytes::new()))
         .unwrap();
-    let response = tokio::time::timeout_at(deadline, request_target(request, deadline, false))
+    tokio::time::timeout_at(deadline, request_target(request, deadline, false))
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(response.response.status(), hyper::StatusCode::OK);
-    Response::begin(expected, response, limit).unwrap()
+        .unwrap()
 }

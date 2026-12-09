@@ -1,23 +1,93 @@
-//! Prefer an eligible Target request before publishing a new ID binding.
+//! Protect exact pending reads and prefer eligible Target requests for new ID bindings.
 use super::*;
+use crate::replay::session::pending_requests::PendingObservation;
 use traffic_contract::compare::Comparison;
 use traffic_replay::exchange::SelectedExchange;
 
 pub(super) fn candidate(
     request: &Request,
-    observation: &admission::RequestAdmission,
+    case: Option<&str>,
     epoch: u64,
 ) -> Option<PendingCandidate> {
     (request.admission == RequestAdmission::Required).then(|| PendingCandidate {
         message: Arc::clone(&request.message),
+        projection: request.projection.clone(),
         observed: request.observed,
-        case: observation.case.clone(),
+        case: case.map(str::to_owned),
         epoch,
         session: request.session,
         lane: request.lane.clone(),
         request_session: request.request_session.clone(),
         owner: request.session_owner.clone(),
     })
+}
+
+pub(super) fn reserve_pending_read<P: ReplayProtocolSet>(
+    state: &RuntimeState<P>,
+    request: &Request,
+    observation: &admission::RequestAdmission,
+    pending: &mut PendingObservation,
+) {
+    if request.admission != RequestAdmission::Required
+        || request
+            .fifo
+            .as_ref()
+            .is_some_and(|position| !position.is_front())
+    {
+        return;
+    }
+    let Some(session) = &state.session_events else {
+        return;
+    };
+    let Some(head) = session.runtime.expected() else {
+        return;
+    };
+    let native = &state.native;
+    let context = match_context(request, native, observation.case.as_deref());
+    let slot = native.core.pending_read_slot(
+        head,
+        &context,
+        |exchange| native.clocks(exchange.index, request.observed, false),
+        |exchange, comparison| {
+            check_request_owner(request.session_owner.as_ref(), exchange)?;
+            preview_request_identity(native, exchange.index, comparison).map(|_| ())
+        },
+    );
+    if let Ok(Some(slot)) = slot
+        && pending.reserve_read_slot(slot, state.admission_epoch, &session.runtime)
+    {
+        tracing::trace!(
+            source_seq = native.recorded_sequence(slot),
+            target_observation_id = observation.observation_id.map(tracing::field::display),
+            "reserved recorded read for a pending dependency request"
+        );
+    }
+}
+
+pub(super) fn check_pending_read_slot<P: ReplayProtocolSet>(
+    state: &RuntimeState<P>,
+    observation: &admission::RequestAdmission,
+    slot: usize,
+) -> Result<(), Rejected> {
+    let own_slot = observation
+        .pending
+        .as_ref()
+        .and_then(PendingObservation::reserved_read_slot);
+    let peer_reserved = state.session_events.as_ref().is_some_and(|session| {
+        session.pending_requests.read_slot_reserved_for_peer(
+            slot,
+            observation.observation_id,
+            state.admission_epoch,
+        )
+    });
+    if own_slot.is_some_and(|reserved| reserved != slot) || peer_reserved {
+        return Err(Rejected {
+            kind: RejectionKind::PreferRequest(None),
+            blocker: None,
+            reason: "waiting for the reserved Source read".into(),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn admit<P: ReplayProtocolSet>(
@@ -53,6 +123,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             endpoint: &request.endpoint,
             active_case: peer.case.as_deref(),
             request: peer.message.as_ref(),
+            request_projection: peer.projection.as_deref(),
             session: peer.session,
             lane: peer.lane.as_deref(),
             request_session: peer.request_session.as_ref(),
@@ -69,12 +140,13 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             },
         )
     };
-    // A real Target peer can already be waiting even if its competitor's
-    // Source request is outside the lookahead window.
+    // Check both parked requests and peers awaiting the matching lock. An
+    // eligible peer published during grace still gets its turn after expiry.
     for peer in pending.candidates(
         request.protocol,
         &request.endpoint,
         observation.observation_id,
+        current.index,
     ) {
         if better(&peer)? {
             // Wake the winner, and retry on cancellation even if no timer was armed.
@@ -82,7 +154,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             tracing::debug!(
                 head = current.index,
                 current_cost = current.new_mappings,
-                "prefer already parked Target request"
+                "prefer already arrived Target request"
             );
             return Err(waiting(None));
         }
@@ -108,6 +180,7 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             };
             let peer = PendingCandidate {
                 message,
+                projection: None,
                 observed: input.observed.into(),
                 epoch: state.admission_epoch,
                 case: observation.case.clone(),
@@ -121,8 +194,10 @@ pub(super) fn admit<P: ReplayProtocolSet>(
             }
         }
     }
-    if let Some(later) = later {
-        let until = pending.begin_arbitration(current.index, Some(later), &session.runtime);
+    if later.is_some()
+        || (current.new_mappings > 0 && request.message.replay_wait_for_exact_before_mapping())
+    {
+        let until = pending.begin_arbitration(current.index, later, &session.runtime);
         if tokio::time::Instant::now() < until {
             return Err(waiting(Some(until)));
         }

@@ -179,15 +179,33 @@ impl Workflow {
         candidate: &str,
         inputs: impl FnOnce() -> Result<(Option<String>, String)>,
     ) -> Result<bool> {
-        let Some(retry) = self.replay_retry.as_ref().filter(|retry| {
-            Some(retry.failed_attempt) == failed.attempt_id.parse().ok()
-                && retry.seq == seq
-                && retry.target_commit == candidate
-        }) else {
+        let Some(retry) = self.diagnostic_retry_for(failed, seq, candidate) else {
             return Ok(false);
         };
         let (timer_plan, target_inputs) = inputs()?;
         Ok(retry.timer_plan == timer_plan && retry.target_inputs == target_inputs)
+    }
+
+    pub(crate) fn has_diagnostic_retry(
+        &self,
+        failed: &E2eEventSessionResult,
+        seq: u64,
+        candidate: &str,
+    ) -> bool {
+        self.diagnostic_retry_for(failed, seq, candidate).is_some()
+    }
+
+    fn diagnostic_retry_for(
+        &self,
+        failed: &E2eEventSessionResult,
+        seq: u64,
+        candidate: &str,
+    ) -> Option<&ReplayRetry> {
+        self.replay_retry.as_ref().filter(|retry| {
+            Some(retry.failed_attempt) == failed.attempt_id.parse().ok()
+                && retry.seq == seq
+                && retry.target_commit == candidate
+        })
     }
 
     pub(super) fn retry_crossed(

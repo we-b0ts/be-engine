@@ -6,12 +6,38 @@ use super::*;
 
 type StoredRoundView<'a, A> = StoredBranchRounds<&'a RawValue, &'a RawValue, A>;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct RoundLocation {
     branch: String,
     pr_base: String,
     pub recording_id: String,
+    recording_identity: String,
     pub run_key: String,
+}
+
+impl RoundLocation {
+    pub(super) fn selected(&self, repo: &Repository, id: Option<&str>) -> bool {
+        repo.matches_branch(&self.branch, &self.pr_base)
+            && id.is_none_or(|id| id == self.recording_id)
+    }
+
+    pub(crate) fn load_recording(&self, repo: &Repository) -> Result<Recording> {
+        let recording = Recording::load(&repo.root, &self.recording_id)?;
+        recording.validate_identity(&self.recording_id, &self.recording_identity)?;
+        Ok(recording)
+    }
+}
+
+impl From<&Round> for RoundLocation {
+    fn from(round: &Round) -> Self {
+        Self {
+            branch: round.branch.clone(),
+            pr_base: round.pr_base.clone(),
+            recording_id: round.recording_id.clone(),
+            recording_identity: round.recording_identity.clone(),
+            run_key: round.run_key.clone(),
+        }
+    }
 }
 
 /// Reuse the parsed active round across one watch. Both files are checked under
@@ -54,6 +80,7 @@ impl<A> StoredRoundView<'_, A> {
                 branch: self.branch.clone(),
                 pr_base: self.pr_base.clone(),
                 recording_id: self.recording_id.clone(),
+                recording_identity: self.recording_identity.clone(),
                 run_key: self.run_key.clone(),
             });
         for (key, raw) in &self.inactive {
@@ -142,6 +169,11 @@ impl Repository {
     }
 
     pub fn inspect_round_location(&self, id: Option<&str>) -> Result<Option<RoundLocation>> {
+        // Historical and evidence queries only need the active binding.
+        // Fall back to the snapshot for legacy data and inactive recordings.
+        if let Ok(Some(checkpoint)) = self.status_checkpoint(id) {
+            return Ok(Some(checkpoint.into_location()));
+        }
         let Some((path, bytes, _)) = self.round_inspection()? else {
             return Ok(None);
         };

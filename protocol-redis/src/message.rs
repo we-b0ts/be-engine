@@ -12,6 +12,7 @@ use traffic_protocol::message::{
 
 mod response;
 pub use response::ResponseMessage;
+mod request_evidence;
 
 #[derive(Clone)]
 pub struct RequestMessage {
@@ -76,6 +77,10 @@ impl ProtocolMessage for RequestMessage {
 
     fn replay_writes_single_cache_key(&self) -> bool {
         self.writes_single_cache_key()
+    }
+
+    fn replay_has_isolated_storage(&self) -> bool {
+        self.independent_read_keys().is_some() || self.writes_single_cache_key()
     }
 
     fn replay_can_pass_with_read(&self, read: &ReplayReadKeys<'_>) -> bool {
@@ -222,6 +227,10 @@ impl ProtocolMessage for RequestMessage {
             })
             .collect::<Vec<_>>();
         Ok(json!({"command":self.command, "database":self.database, "arguments":arguments}))
+    }
+
+    fn encode_request_evidence(&self, _: &ProjectedMessage) -> Result<Vec<u8>> {
+        request_evidence::encode(self)
     }
 }
 

@@ -52,6 +52,7 @@ fn the_native_session_accepts_typed_tuple_permutations_with_original_evidence() 
                     endpoint: &endpoint,
                     active_case: None,
                     request: actual,
+                    request_projection: None,
                     session: None,
                     lane: None,
                     request_session: None,

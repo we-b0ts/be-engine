@@ -1,6 +1,8 @@
 use super::*;
 use crate::replay::session::pending_requests::PendingCandidate;
 mod arbitration;
+mod arrival;
+pub(in crate::replay) use arrival::{Arrivals, execute};
 pub(super) use traffic_engine_replay::replay::native::request::*;
 use traffic_engine_replay::{
     replay::native::{Inventory, diagnosis},
@@ -32,6 +34,7 @@ fn match_context<'a>(
         endpoint: &request.endpoint,
         active_case,
         request: request.message.as_ref(),
+        request_projection: request.projection.as_deref(),
         session: request.session,
         lane: request.lane.as_deref(),
         request_session: request.request_session.as_ref(),
@@ -45,7 +48,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     type Matched = Matched;
     type Error = Rejected;
     fn sequence_request_bytes(&self) -> Option<usize> {
-        (self.admission != RequestAdmission::LegacyControl).then_some(self.bytes)
+        (self.admission != RequestAdmission::LegacyControl).then_some(self.pending_bytes)
     }
     fn observe_pending(
         &self,
@@ -55,14 +58,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         if let Some(session) = &state.session_events
             && let (Some(index), Some(id)) = (observation.event_index, observation.observation_id)
         {
-            observation.pending = Some(session.pending_requests.track(
+            let mut pending = session.pending_requests.track(
                 index,
                 id,
                 self.protocol,
                 &self.endpoint,
                 observation.observation_retained,
-                arbitration::candidate(self, observation, state.admission_epoch),
-            ));
+                arbitration::candidate(self, observation.case.as_deref(), observation.epoch),
+            );
+            arbitration::reserve_pending_read(state, self, observation, &mut pending);
+            observation.pending = Some(pending);
         }
         if let Some(position) = &self.fifo {
             position.observed();
@@ -75,6 +80,14 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             None
         }
     }
+
+    fn retry_stalled_read(&self, error: &Rejected) -> bool {
+        self.admission == RequestAdmission::Required
+            && error.kind == RejectionKind::NoMatch
+            && self.session.is_none()
+            && self.lane.is_none()
+    }
+
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {
         if matches!(error.kind, RejectionKind::PreferRequest(_)) {
             return true;
@@ -123,35 +136,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     }
 
     fn observe_once(&mut self, state: &mut RuntimeState<P>) -> admission::RequestAdmission {
-        if self.admission == RequestAdmission::AutocommitCompletion {
-            // Coverage uses the real UPDATE delivery instead of a second Target request.
-            return admission::RequestAdmission::capture(state, None, None, None, false);
-        }
-        let case = state.active_case_id.as_deref();
-        let event = state.native.order.reserve(case);
-        let id = Uuid::new_v4();
-        let payload = self
-            .message
-            .evidence(&serde_json::json!({"kind":"request"}))
-            .and_then(|value| Ok(serde_json::to_vec(&value)?));
-        let retention = payload.and_then(|bytes| {
-            state.target_observations.record(
-                id,
-                case,
-                None,
-                self.protocol.as_str(),
-                self.observed,
-                &bytes,
-            )
-        });
-        let retained = state.target_observations.retained(&retention);
-        admission::RequestAdmission::capture(
-            state,
-            Some(event),
-            Some(self.observed),
-            Some(id),
-            retained,
-        )
+        arrival::observe(self, state, None)
     }
 
     fn try_select(
@@ -195,13 +180,22 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             Ok(())
         };
         let ranked = state.session_events.is_some() && self.admission == RequestAdmission::Required;
+        let ranked_identity = std::cell::RefCell::new(None);
         let selected = if ranked {
             native.core.select_ranked_request(
                 context,
                 clocks,
                 |exchange, comparison| {
                     check_request_owner(self.session_owner.as_ref(), exchange)?;
-                    request_mapping_cost(native, exchange.index, comparison)
+                    let (decision, cost) =
+                        rank_request_identity(native, exchange.index, comparison)?;
+                    // The current Source request normally ranks first. Retain its
+                    // decision while checking later alternatives.
+                    let mut identity = ranked_identity.borrow_mut();
+                    if identity.is_none() {
+                        *identity = Some((exchange.index, decision));
+                    }
+                    Ok(cost)
                 },
                 observe,
             )
@@ -222,17 +216,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             blocker: None,
             kind: RejectionKind::NoMatch,
         };
-        let (mut selected, early) = match selected {
-            Selection::Matched(selected) => {
-                if ranked && selected.new_mappings > 0 {
-                    arbitration::admit(state, self, observation, &selected, None)?;
-                }
-                (*selected, None)
-            }
-            Selection::PreferLater { current, later } => {
-                arbitration::admit(state, self, observation, &current, Some(later))?;
-                (*current, None)
-            }
+        let (mut selected, early, later) = match selected {
+            Selection::Matched(selected) => (*selected, None, None),
+            Selection::PreferLater { current, later } => (*current, None, Some(later)),
             Selection::LaneBlocked { blocker, .. } => {
                 return Err(Rejected {
                     reason: "recorded native connection predecessor has not reached its required barrier"
@@ -294,7 +280,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                         {
                             return Ok(Some(found));
                         }
-                        native.core.select_concurrent_read(
+                        let found = native.core.select_concurrent_read(
+                            head,
+                            match_context(self, native, observation.case.as_deref()),
+                            clocks,
+                            validate,
+                        )?;
+                        if found.is_some() {
+                            return Ok(found);
+                        }
+                        native.core.select_stalled_read(
                             head,
                             match_context(self, native, observation.case.as_deref()),
                             clocks,
@@ -306,7 +301,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 let Some((selected, claim)) = found else {
                     return Err(missing());
                 };
-                (selected, Some(claim))
+                (selected, Some(claim), None)
             }
             Selection::SessionUnverified => {
                 return Err(Rejected {
@@ -318,6 +313,10 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             }
         };
         let index = selected.index;
+        arbitration::check_pending_read_slot(state, observation, index)?;
+        if ranked && early.is_none() && (selected.new_mappings > 0 || later.is_some()) {
+            arbitration::admit(state, self, observation, &selected, later)?;
+        }
         let recorded_sequence = native.recorded_sequence(index);
         selected
             .comparison
@@ -328,12 +327,15 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         } else {
             Some(recorded_sequence.context("deferred HTTP headers require a Source sequence")?)
         };
-        let request_identity = identity(
-            native.contracts.as_ref(),
-            native,
-            index,
-            &selected.comparison,
-        )?;
+        let request_identity = match ranked_identity.into_inner() {
+            Some((candidate, decision)) if candidate == index && early.is_none() => decision,
+            _ => identity(
+                native.contracts.as_ref(),
+                native,
+                index,
+                &selected.comparison,
+            )?,
+        };
         let delay = native.core.exchanges[index].native.response_delay;
         let run_owned = native.core.exchanges[index].source.source.is_run_owned();
         let storage = native.prepare_storage_delivery(index, self.message.as_ref());
@@ -355,18 +357,16 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             (None, Some(owner)) => state.native.core.claim_bound(index, owner)?,
             (None, None) => state.native.core.claim(index)?,
         };
-        let early_read = ranked
-            && ticket
-                .sequence()
-                .is_some_and(traffic_replay::SequenceClaim::early_reply_possible)
-            && state
-                .native
-                .core
-                .exact_admitted_read(
+        let read_reply = match ticket.sequence() {
+            Some(sequence) if ranked && at_head && sequence.can_resume_stalled_reply() => {
+                state.native.core.exact_admitted_read(
                     &selected,
                     &match_context(self, &state.native, observation.case.as_deref()),
+                    sequence.early_reply_possible(),
                 )
-                .inspect_err(|_| state.native.core.fail(index, &ticket))?;
+            }
+            _ => Default::default(),
+        };
         // A managed Session can run without an authored replay policy. Its
         // strict native value host commits correspondences but has no audit store.
         let session_inferences = (state.session_events.is_some() && state.replay_policy.is_none())
@@ -423,6 +423,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             tracing::trace!(
                 protocol = self.protocol.as_str(),
                 source_seq = recorded_sequence,
+                source_lane = state.native.core.exchanges[index].native.lane.as_deref(),
                 early_at_seq,
                 target_observation_id = observation.observation_id.map(tracing::field::display),
                 new_mappings = selected.new_mappings,
@@ -438,7 +439,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             epoch: state.admission_epoch,
             run_owned,
             storage,
-            early_read,
+            read_reply,
             fifo: self.fifo.take(),
         })
     }

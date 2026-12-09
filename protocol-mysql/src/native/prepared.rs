@@ -12,7 +12,6 @@ use traffic_protocol::{
 
 use super::response::ResponseMessage;
 use crate::{
-    MysqlPacket,
     message::{RequestMessage, project_sql_tokens},
     model::{MysqlColumn, PreparedStatement},
     prepare::StatementMetadata,
@@ -116,11 +115,11 @@ impl Statements {
 
     pub(super) fn execute(
         &mut self,
-        packet: &MysqlPacket,
+        payload: &[u8],
         database: Option<String>,
         username: Option<String>,
     ) -> Result<(PreparedExecution, Arc<[MysqlColumn]>)> {
-        let id = crate::values::read_u32_le(&packet.payload, 1)
+        let id = crate::values::read_u32_le(payload, 1)
             .context("MySQL prepared execution is missing its statement identity")?;
         let statement = self
             .statements
@@ -130,7 +129,7 @@ impl Statements {
             statement.database == database,
             "MySQL prepared statement database changed after prepare"
         );
-        let parsed = crate::prepared::parse_stmt_execute_strict(packet, &statement.bind)?;
+        let parsed = crate::prepared::parse_stmt_execute_strict(payload, &statement.bind)?;
         let params = parsed
             .params
             .context("MySQL prepared parameters are missing")?;
@@ -158,12 +157,9 @@ impl Statements {
         ))
     }
 
-    pub(super) fn close(&mut self, packet: &MysqlPacket) -> Result<()> {
-        ensure!(
-            packet.payload.len() == 5,
-            "invalid MySQL prepared close packet"
-        );
-        let id = crate::values::read_u32_le(&packet.payload, 1)
+    pub(super) fn close(&mut self, payload: &[u8]) -> Result<()> {
+        ensure!(payload.len() == 5, "invalid MySQL prepared close packet");
+        let id = crate::values::read_u32_le(payload, 1)
             .context("MySQL prepared close is missing its statement identity")?;
         ensure!(
             self.statements.remove(&id).is_some(),
@@ -188,6 +184,9 @@ impl ProtocolMessage for PreparedExecution {
     }
     fn exact_request_alternative(&self) -> Option<&dyn ProtocolMessage> {
         Some(&self.text)
+    }
+    fn replay_wait_for_exact_before_mapping(&self) -> bool {
+        self.request.replay_wait_for_exact_before_mapping()
     }
     fn replay_is_concurrent_read(&self) -> bool {
         self.request.replay_is_concurrent_read()

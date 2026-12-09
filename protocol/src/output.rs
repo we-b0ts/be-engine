@@ -34,6 +34,22 @@ pub struct OutputChunk {
 pub trait OutputStream: Send {
     fn part_count(&self) -> usize;
     fn next(&mut self) -> Result<Option<OutputChunk>>;
+    /// Let the provider's framer take its typed payload before wire encoding.
+    fn native_payload(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+    /// The next chunk can be framed with the current chunk before either write.
+    fn complete_end_is_next(&self) -> bool {
+        false
+    }
+    /// The buffered response has a normal protocol framing end after its parts.
+    fn finishes_with_framing_end(&self) -> bool {
+        false
+    }
+    /// The captured stream ends at a client close instead of a normal end.
+    fn finishes_with_client_termination(&self) -> bool {
+        false
+    }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         Box::pin(async { anyhow::bail!("native output cannot observe client termination") })
     }
@@ -72,6 +88,16 @@ impl OutputStream for BufferedOutput {
     fn next(&mut self) -> Result<Option<OutputChunk>> {
         Ok(self.chunks.pop_front())
     }
+    fn complete_end_is_next(&self) -> bool {
+        self.chunks
+            .front()
+            .is_some_and(|chunk| chunk.complete && chunk.boundary == OutputBoundary::End)
+    }
+    fn finishes_with_framing_end(&self) -> bool {
+        self.chunks
+            .back()
+            .is_some_and(|chunk| chunk.complete && chunk.boundary == OutputBoundary::FramingEnd)
+    }
 }
 
 /// Apply connection-local native framing while retaining the original logical
@@ -101,6 +127,15 @@ impl OutputStream for FramedOutput<'_> {
             chunk.bytes = self.framer.frame(chunk.bytes)?;
         }
         Ok(Some(chunk))
+    }
+    fn complete_end_is_next(&self) -> bool {
+        self.output.complete_end_is_next()
+    }
+    fn finishes_with_framing_end(&self) -> bool {
+        self.output.finishes_with_framing_end()
+    }
+    fn finishes_with_client_termination(&self) -> bool {
+        self.output.finishes_with_client_termination()
     }
     fn wait_for_client_close(&mut self) -> crate::connection::NativeFuture<'_, ()> {
         self.framer.wait_for_client_close()

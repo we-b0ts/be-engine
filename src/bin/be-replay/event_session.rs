@@ -16,6 +16,8 @@ mod target;
 pub(crate) mod timer_review;
 mod workflow;
 
+pub(crate) use status::{SettledWorkStatus, TargetRetryStatus};
+
 #[derive(Debug, Subcommand)]
 pub(super) enum SourceCommand {
     /// Start Replay in the background and return a JSON receipt pointing to status.
@@ -23,6 +25,9 @@ pub(super) enum SourceCommand {
         /// Confirm that the user approved starting a new regression from pr_base.
         #[arg(long)]
         user_confirm: bool,
+        /// Retry the current failed Target commit once after installing a different engine.
+        #[arg(long, conflicts_with = "user_confirm")]
+        retry_engine: bool,
         /// Wait for the final report and return the Replay verdict as the exit status.
         #[arg(long)]
         wait: bool,
@@ -161,6 +166,7 @@ pub(super) async fn run(
     match command {
         SourceCommand::Run {
             user_confirm,
+            retry_engine,
             run_key,
             wait,
             run_worker,
@@ -172,6 +178,7 @@ pub(super) async fn run(
                 &target_root,
                 id,
                 user_confirm,
+                retry_engine,
                 run_key,
                 pretty && wait,
                 run_worker,
@@ -276,7 +283,10 @@ pub(super) async fn run(
         }
         SourceCommand::Dependency { sequence } => {
             let recording = workflow::evidence_recording(&target_root, id)?;
-            super::print_json(&session::dependency(&recording.root, sequence)?, pretty)
+            super::print_json(
+                &session::query_dependency(&recording.root, sequence)?,
+                pretty,
+            )
         }
         SourceCommand::Sequences {
             assignment_id,

@@ -127,7 +127,7 @@ fn slot(expr: &Expr) -> Option<usize> {
 }
 
 fn shape(tokens: &[Token]) -> Option<String> {
-    if tokens.len() > super::bounds::MAX_TOKENS || tokens.iter().any(|t| t.is(";")) {
+    if tokens.iter().any(|t| t.is(";")) {
         return None;
     }
     Some(render_with_slots(tokens, |index, token| {

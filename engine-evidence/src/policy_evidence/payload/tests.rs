@@ -23,6 +23,35 @@ fn plaintext_and_binary_payloads_need_no_key_and_reject_ambiguous_envelopes() {
 }
 
 #[test]
+fn blob_frames_keep_the_existing_encoding_and_restore_exact_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let controls: Vec<u8> = (0..=127).collect();
+    let mut frame = Vec::new();
+    for bytes in [
+        &controls[..],
+        &b""[..],
+        &b"\xff\x00\x01"[..],
+        "valid UTF-8 with 用户, quotes \" and a backslash \\".as_bytes(),
+    ] {
+        encode_blob(&mut frame, "blob", bytes, 0, &[], temp.path()).unwrap();
+        let expected_encoding = if std::str::from_utf8(bytes).is_ok_and(|text| {
+            serde_json::to_string(text).unwrap().len() <= bytes.len().div_ceil(3) * 4 + 2
+        }) {
+            "utf8"
+        } else {
+            "base64"
+        };
+        let envelope: super::super::v2::BlobEnvelope = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(envelope.id, "blob");
+        assert_eq!(
+            serde_json::to_value(&envelope.payload).unwrap()["encoding"],
+            expected_encoding
+        );
+        assert_eq!(envelope.payload.read(temp.path(), "unused").unwrap(), bytes);
+    }
+}
+
+#[test]
 fn project_without_a_recorder_section_has_no_implicit_header_encryption() {
     let (temp, artifacts, _store, _metadata) = super::super::tests::setup();
     std::fs::write(

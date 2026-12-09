@@ -313,7 +313,7 @@ fn ownership_reuses_the_existing_group_and_only_accepts_the_current_sequence() {
     workflow.reserve_worktrees(|| Ok(2)).unwrap();
 
     let lease = assignment_id(&workflow, "pipelines");
-    assert!(workflow.failure_owner(9).is_none());
+    assert!(workflow.failure_owner(9).unwrap().is_none());
 
     assert!(
         workflow
@@ -332,7 +332,7 @@ fn ownership_reuses_the_existing_group_and_only_accepts_the_current_sequence() {
         .reserve_worktrees(|| panic!("reuse the assigned worktree"))
         .unwrap();
     let action = workflow.prioritize_worker_action(
-        workflow.repair_action(workflow.failure_owner(9).unwrap()),
+        workflow.repair_action(&workflow.failure_owner(9).unwrap().unwrap()),
         E2eEventSessionState::Failed,
     );
     let mut status = json!({"action":action});
@@ -510,7 +510,7 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
     assert!(!workflow.has_candidate(&retry));
     assert!(workflow.groups.pending("refresh", 9));
     assert_eq!(
-        workflow.repair_action(workflow.failure_owner(9).unwrap())["kind"],
+        workflow.repair_action(&workflow.failure_owner(9).unwrap().unwrap())["kind"],
         "implementation_required"
     );
 }
@@ -566,7 +566,8 @@ fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
             gap("Observed rejected frame."),
         )
         .unwrap();
-    let mut blocked = json!({"action":workflow.repair_action(workflow.failure_owner(9).unwrap())});
+    let mut blocked =
+        json!({"action":workflow.repair_action(&workflow.failure_owner(9).unwrap().unwrap())});
     workflow.attach_handoff(&mut blocked, AssignmentDetail::Summary);
     assert_eq!(blocked["action"]["kind"], "engine_update_required");
     assert_eq!(
@@ -595,7 +596,7 @@ fn the_current_failure_needs_a_repair_or_demonstrated_engine_gap() {
     let retry = failed_attempt(2, BASE);
     observe_fixture_window(&mut workflow, &retry, 9);
     let action = workflow.prioritize_worker_action(
-        workflow.repair_action(workflow.failure_owner(9).unwrap()),
+        workflow.repair_action(&workflow.failure_owner(9).unwrap().unwrap()),
         E2eEventSessionState::Failed,
     );
     let mut status = json!({"action":action});
@@ -669,7 +670,7 @@ fn an_upgraded_replay_retires_only_engine_gaps_in_its_matched_prefix() {
         [12, 15].into()
     );
     assert_eq!(
-        workflow.repair_action(workflow.failure_owner(12).unwrap())["kind"],
+        workflow.repair_action(&workflow.failure_owner(12).unwrap().unwrap())["kind"],
         "implementation_required"
     );
 }
@@ -785,6 +786,8 @@ fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
     for (id, seq) in [(2, 20), (3, 3), (4, 12)] {
         workflow
             .owners
+            .edit()
+            .unwrap()
             .insert(seq.to_string(), owner(seq, "api:/accounts", "accounts"));
         let retry = failed_attempt(id, BASE);
         workflow
@@ -818,6 +821,8 @@ fn a_retry_reuses_the_window_and_reopens_only_the_failed_sequence() {
     // Above the inclusive bound, the coordinator asks Source for a fresh window.
     workflow
         .owners
+        .edit()
+        .unwrap()
         .insert("21".into(), owner(21, "api:/accounts", "accounts"));
     assert!(
         workflow
@@ -855,6 +860,8 @@ fn a_fresh_match_closes_only_prior_unassigned_failures_outside_the_window_invent
         .unwrap();
     workflow
         .owners
+        .edit()
+        .unwrap()
         .insert("7".into(), owner(7, "startup", "startup"));
     for (attempt, seq) in [(2, 7), (3, 15), (4, 12)] {
         workflow

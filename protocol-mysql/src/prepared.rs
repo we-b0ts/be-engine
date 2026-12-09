@@ -19,28 +19,28 @@ pub fn parse_stmt_execute(
     packet: &MysqlPacket,
     statements: &HashMap<u32, PreparedStatement>,
 ) -> ParsedStmtExecute {
-    parse_execute(packet, |id| statements.get(&id), false)
+    parse_execute(&packet.payload, |id| statements.get(&id), false)
 }
 
 pub(crate) fn parse_stmt_execute_strict(
-    packet: &MysqlPacket,
+    payload: &[u8],
     statement: &PreparedStatement,
 ) -> anyhow::Result<ParsedStmtExecute> {
     anyhow::ensure!(
-        packet.payload.get(5..10) == Some(&[0, 1, 0, 0, 0]),
+        payload.get(5..10) == Some(&[0, 1, 0, 0, 0]),
         "MySQL prepared execution requires a complete non-cursor header"
     );
-    let parsed = parse_execute(packet, |_| Some(statement), true);
+    let parsed = parse_execute(payload, |_| Some(statement), true);
     anyhow::ensure!(parsed.warnings.is_empty(), "{}", parsed.warnings.join("; "));
     Ok(parsed)
 }
 
 fn parse_execute<'a>(
-    packet: &MysqlPacket,
+    payload: &[u8],
     statement: impl FnOnce(u32) -> Option<&'a PreparedStatement>,
     strict: bool,
 ) -> ParsedStmtExecute {
-    let Some(statement_id) = read_u32_le(&packet.payload, 1) else {
+    let Some(statement_id) = read_u32_le(payload, 1) else {
         return ParsedStmtExecute {
             statement_id: 0,
             params: None,
@@ -62,7 +62,7 @@ fn parse_execute<'a>(
             statement_id,
             params: Some(Vec::new()),
             param_types: Some(Vec::new()),
-            warnings: if strict && packet.payload.len() != 10 {
+            warnings: if strict && payload.len() != 10 {
                 vec![
                     "COM_STMT_EXECUTE has trailing bytes for a statement without parameters".into(),
                 ]
@@ -72,7 +72,7 @@ fn parse_execute<'a>(
         };
     }
     let mut warnings = Vec::new();
-    if packet.payload.len() < 11 {
+    if payload.len() < 11 {
         warnings.push("COM_STMT_EXECUTE packet too short for parameter metadata".to_string());
         return ParsedStmtExecute {
             statement_id,
@@ -84,10 +84,7 @@ fn parse_execute<'a>(
 
     let bitmap_offset = 10;
     let bitmap_len = param_count.div_ceil(8);
-    let Some(null_bitmap) = packet
-        .payload
-        .get(bitmap_offset..bitmap_offset + bitmap_len)
-    else {
+    let Some(null_bitmap) = payload.get(bitmap_offset..bitmap_offset + bitmap_len) else {
         warnings.push("COM_STMT_EXECUTE packet missing parameter null bitmap".to_string());
         return ParsedStmtExecute {
             statement_id,
@@ -97,7 +94,7 @@ fn parse_execute<'a>(
         };
     };
     let mut offset = bitmap_offset + bitmap_len;
-    let Some(new_params_bound_flag) = packet.payload.get(offset).copied() else {
+    let Some(new_params_bound_flag) = payload.get(offset).copied() else {
         warnings.push("COM_STMT_EXECUTE packet missing new-params-bound flag".to_string());
         return ParsedStmtExecute {
             statement_id,
@@ -115,7 +112,7 @@ fn parse_execute<'a>(
     let param_types = if new_params_bound_flag == 1 {
         let mut param_types = Vec::with_capacity(param_count);
         for _ in 0..param_count {
-            let Some(type_code) = packet.payload.get(offset).copied() else {
+            let Some(type_code) = payload.get(offset).copied() else {
                 warnings.push("COM_STMT_EXECUTE packet ended inside parameter types".to_string());
                 return ParsedStmtExecute {
                     statement_id,
@@ -124,7 +121,7 @@ fn parse_execute<'a>(
                     warnings,
                 };
             };
-            let Some(flags) = packet.payload.get(offset + 1).copied() else {
+            let Some(flags) = payload.get(offset + 1).copied() else {
                 warnings.push("COM_STMT_EXECUTE packet ended inside parameter flags".to_string());
                 return ParsedStmtExecute {
                     statement_id,
@@ -170,7 +167,7 @@ fn parse_execute<'a>(
             continue;
         }
         match parse_binary_value(
-            &packet.payload,
+            payload,
             offset,
             param_type.type_code,
             param_type.unsigned,
@@ -189,7 +186,7 @@ fn parse_execute<'a>(
         }
     }
 
-    if strict && offset != packet.payload.len() && warnings.is_empty() {
+    if strict && offset != payload.len() && warnings.is_empty() {
         warnings.push("COM_STMT_EXECUTE has trailing bytes".into());
     }
 

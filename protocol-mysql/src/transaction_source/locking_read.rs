@@ -1,4 +1,4 @@
-//! Recognize bounded row-lock SELECTs without session-persistent side effects.
+//! Recognize row-lock SELECTs without session-persistent side effects.
 use sqlparser::{
     ast::{Expr, SetExpr, Statement, visit_expressions},
     dialect::MySqlDialect,
@@ -7,10 +7,7 @@ use sqlparser::{
 use std::ops::ControlFlow;
 
 pub fn transaction_local(sql: &str) -> bool {
-    if sql.len() > 1024 * 1024 {
-        return false;
-    }
-    let Some(tokens) = crate::sql::tokens(sql).filter(|tokens| tokens.len() <= 64 * 1024) else {
+    let Some(tokens) = crate::sql::tokens(sql) else {
         return false;
     };
     if crate::read_effect::has_session_effect(&tokens) {

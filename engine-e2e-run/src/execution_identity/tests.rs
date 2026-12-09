@@ -43,6 +43,7 @@ fn repository_fingerprint_ignores_runner_progress_but_tracks_policy_and_source()
     git_ok(repository.path(), &["commit", "-m", "baseline"]);
 
     let baseline = repository_fingerprint(repository.path()).unwrap();
+    let stamp = repository_status_stamp(repository.path()).unwrap().unwrap();
     for name in ["progress.yaml", "replay-progress.yaml", "e2e-progress.yaml"] {
         fs::write(
             repository.path().join(".traffic-e2e").join(name),
@@ -51,11 +52,19 @@ fn repository_fingerprint_ignores_runner_progress_but_tracks_policy_and_source()
         .unwrap();
     }
     assert_eq!(repository_fingerprint(repository.path()).unwrap(), baseline);
+    assert_eq!(
+        repository_status_stamp(repository.path()).unwrap().as_ref(),
+        Some(&stamp)
+    );
 
     let local_artifacts = repository.path().join(".traffic-e2e/local/artifacts");
     fs::create_dir_all(&local_artifacts).unwrap();
     fs::write(local_artifacts.join("runtime.jsonl"), "local evidence\n").unwrap();
     assert_eq!(repository_fingerprint(repository.path()).unwrap(), baseline);
+    assert_eq!(
+        repository_status_stamp(repository.path()).unwrap().as_ref(),
+        Some(&stamp)
+    );
 
     let report = local_artifacts.join("replay-report.json");
     let frozen = report.with_file_name("replay-primary-dispatch.json");
@@ -70,6 +79,10 @@ fn repository_fingerprint_ignores_runner_progress_but_tracks_policy_and_source()
     )
     .unwrap();
     assert!(only_session_dispatch_changed(repository.path(), &report, &baseline).unwrap());
+    assert_ne!(
+        repository_status_stamp(repository.path()).unwrap().as_ref(),
+        Some(&stamp)
+    );
 
     fs::write(
         repository.path().join(".traffic-e2e/policy.yaml"),

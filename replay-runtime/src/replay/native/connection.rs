@@ -9,6 +9,7 @@ use traffic_protocol::{
     message::ProtocolMessage,
 };
 
+use tracing::Instrument;
 use traffic_replay::fifo::{FifoConnection, FifoRequest};
 
 mod autocommit;
@@ -27,7 +28,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         host: target.host,
         port: target.port,
     };
-    let (protocol, session, event_session, fifo, request_projection) = {
+    let (protocol, session, event_session, fifo, request_projection, bindings, arrivals) = {
         let state = state.lock().await;
         let entry = state.providers.connection_provider(connection_protocol)?;
         let session = entry
@@ -50,9 +51,10 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
                 .filter(|s| s.runtime.is_streaming())
                 .map(|s| FifoConnection::new(s.runtime.clone())),
             state.native.event_session_request_projection(),
+            state.native.core.sessions.clone(),
+            request::Arrivals::streaming(&state),
         )
     };
-    let state_bindings = state.lock().await.native.core.sessions.clone();
     let host = Arc::new(Host {
         state,
         protocol,
@@ -60,10 +62,11 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         event_session,
         fifo,
         request_projection,
+        arrivals,
         reported: Arc::new(AtomicBool::new(false)),
         delivered: Default::default(),
         session: Uuid::new_v4(),
-        bindings: state_bindings,
+        bindings,
     });
     let result = session.run(Box::new(stream), host.clone()).await;
     if let Err(error) = &result
@@ -104,6 +107,7 @@ pub(super) struct Host<P: ReplayProtocolSet> {
     event_session: bool,
     fifo: Option<Arc<FifoConnection>>,
     request_projection: Option<Arc<dyn crate::replay::policy::ValueRuleHost>>,
+    arrivals: Option<request::Arrivals>,
     reported: Arc<AtomicBool>,
     delivered: Arc<
         std::sync::Mutex<
@@ -388,7 +392,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                             epoch: state.admission_epoch,
                             run_owned,
                             storage: Default::default(),
-                            early_read: false,
+                            read_reply: Default::default(),
                             fifo: None,
                         };
                         return Ok(Box::new(Delivery {
@@ -590,8 +594,8 @@ impl<P: ReplayProtocolSet> Host<P> {
         } else {
             message
         };
-        let bytes = message
-            .project()?
+        let projection = message.project()?;
+        let bytes = projection
             .values
             .values()
             .try_fold(0_usize, |size, value| {
@@ -617,25 +621,35 @@ impl<P: ReplayProtocolSet> Host<P> {
             })
             .transpose()?;
         let session_owner = self.session_owner(request_session.as_ref())?;
+        let pending_bytes = projection.retained_bytes();
         let mut request = request::Request {
             protocol: self.protocol,
             endpoint: self.endpoint.clone(),
             message,
+            projection: Some(Arc::new(projection)),
+            evidence: None,
             session: binding.is_some().then_some(self.session),
             lane,
             request_session,
             session_owner,
             admission,
             observed,
-            bytes,
+            pending_bytes,
             diagnostics: Default::default(),
             fifo,
         };
-        let matched = admission::request::execute(
+        let connection = tracing::trace_span!(
+            target: "traffic_replay_runtime::replay::native::request",
+            "native_request",
+            target_connection = %self.session
+        );
+        let matched = request::execute(
             &self.state,
             &mut request,
+            self.arrivals.as_ref(),
             tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         )
+        .instrument(connection)
         .await;
         let matched = match matched {
             Ok(matched) => matched,
@@ -795,8 +809,10 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     (response, prefetch)
                 };
                 let mut prefetched = match &prefetch {
-                    Some(prefetch) => prefetch.take(matched.index).await?,
-                    None => None,
+                    Some(prefetch) if response.stored().is_some() => {
+                        prefetch.take(matched.index).await?
+                    }
+                    _ => None,
                 };
                 let loaded = if prefetched.is_none() && response.stored().is_some() {
                     Some(
@@ -856,7 +872,22 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     .prepare_output(response)
                     .inspect_err(|_| response_preparation_failed = true)?;
                 let mut output = traffic_protocol::output::FramedOutput::new(response, framer);
-                traffic_replay::output::deliver(io, &mut output, matched.ticket.sequence()).await?;
+                let sequence = matched.ticket.sequence();
+                let reserve_tail = sequence
+                    .filter(|sequence| {
+                        matched.read_reply.after_stall && sequence.can_resume_stalled_reply()
+                    })
+                    .map(|sequence| {
+                        let (delivery, storage) = (&*self, &storage);
+                        move |parts| delivery.reserve_early_reply(sequence, storage, Some(parts))
+                    });
+                traffic_replay::output::deliver_with_stall_recovery(
+                    io,
+                    &mut output,
+                    sequence,
+                    reserve_tail,
+                )
+                .await?;
                 let completed_at = tokio::time::Instant::now();
                 let mut state = self.state.lock().await;
                 ensure!(

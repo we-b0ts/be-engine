@@ -76,6 +76,13 @@ lookup, a checkpoint inside the handler runs after authentication. A recording's
 own verified Source authentication dependency. For example, use
 `{"version":1,"recordings":{"RECORDING_ID":[{"primary":61437,"before_request":63866}]}}`.
 Use the actual primary request and first required dependency sequences from
-the recording. Replay retains the dispatch plan with each attempt. When a
-reported gap has a dispatch-only repair, follow the `status` action
-`primary_dispatch_plan_changed` to verify it on the same engine.
+the recording. Replay retains the dispatch plan with each attempt.
+
+When an existing timer or primary dispatch checkpoint can fix concurrent
+request ordering, give the coordinator the Source evidence and recording-local
+plan to use. A changed plan earns one `advance_required` on the same engine for
+the failed sequence, with reason `timer_plan_changed` or
+`primary_dispatch_plan_changed`. Follow that action and check whether Replay
+crosses the failure. Submit `engine_gap` only when no actionable Target or
+plan adjustment remains and the evidence shows which engine capability is
+missing.

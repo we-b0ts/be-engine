@@ -24,8 +24,9 @@ localcache:
 
 `kind` and `formats` describe scalar values. Recognized JSON values use
 `json.fields`. A standalone identity `key_format` describes the complete ID
-in the wildcard segment of a physical key. Replay uses the same typed ID
-mapping for key segments and other declared identity positions. The pattern's
+in the wildcard segment of a physical key or a single explicit RESP2 channel
+being subscribed to or unsubscribed from. Replay uses the same typed ID
+mapping for these segments and other declared identity positions. The pattern's
 fixed text is checked on both sides. The identity format's own prefix stays
 part of the mapped ID. For example, `vnc_session:*` with a `vnc-` identity
 prefix maps the complete `vnc-xxx` value.

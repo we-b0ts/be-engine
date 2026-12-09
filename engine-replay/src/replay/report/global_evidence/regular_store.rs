@@ -148,7 +148,6 @@ impl Inventory {
                     return Err(error.into());
                 }
                 fs::copy(&from, &to)?;
-                fs::File::open(&to)?.sync_all()?;
             }
         }
         Ok(self.clone())

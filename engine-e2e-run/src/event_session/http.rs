@@ -9,13 +9,13 @@ use std::{collections::HashMap, io::ErrorKind, path::Path};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::{Request, body::Incoming, client::conn::http1, header, http};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::{
     net::TcpStream,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{Duration, Instant},
 };
 use traffic_model::session::ENGINE_SHUTDOWN_CANCEL_REASON;
@@ -39,6 +39,7 @@ pub(super) struct Http<'a> {
     rules: RequestRuleRuntime,
     assertions: ResponseAssertionRuntime,
     exchanges: HashMap<Uuid, Exchange>,
+    detached_requests: JoinSet<()>,
     primary_dispatch: PrimaryDispatch,
     ready_probe_seen: bool,
 }
@@ -56,6 +57,7 @@ impl<'a> Http<'a> {
             rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
             assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
             exchanges: HashMap::new(),
+            detached_requests: JoinSet::new(),
             primary_dispatch,
             ready_probe_seen: false,
         })
@@ -128,14 +130,12 @@ impl<'a> Http<'a> {
             self.config.target_request_timeout
         };
         let budget = ResponseBudget::new(timeout, probe);
-        let gate = self
-            .primary_dispatch
-            .take(sequence)
-            .map(|before| (control.clone(), before));
+        let dispatch_before = self.primary_dispatch.take(sequence);
         ensure!(
-            gate.is_none() || !probe,
+            dispatch_before.is_none() || !probe,
             "a readiness probe cannot use deferred dispatch"
         );
+        let gate = dispatch_before.map(|before| (control.clone(), before));
         let deadline = budget.dispatch_deadline;
         let task = tokio::spawn(async move {
             if let Some((control, before)) = gate {
@@ -156,6 +156,7 @@ impl<'a> Http<'a> {
                 sent_at,
                 budget,
                 probe,
+                dispatch_before,
                 incoming: Some(task),
                 response: None,
             },
@@ -264,59 +265,12 @@ impl<'a> Http<'a> {
         Ok(())
     }
 
-    pub(super) async fn cancel(&mut self, id: Uuid, reason: &str) -> Result<()> {
-        let mut exchange = self
-            .exchanges
+    pub(super) async fn cancel(&mut self, id: Uuid, sequence: u64, reason: &str) -> Result<()> {
+        self.exchanges
             .remove(&id)
-            .context("cancellation has no primary request")?;
-        match reason {
-            "client_cancelled" | ENGINE_SHUTDOWN_CANCEL_REASON => Ok(()),
-            "source_request_failed" => {
-                let incoming = exchange
-                    .incoming
-                    .take()
-                    .context("request failure followed response headers")?;
-                let result = exchange
-                    .budget
-                    .wait(wait_task(incoming))
-                    .await
-                    .context("Target primary request remained pending instead of failing")??;
-                ensure!(
-                    result.is_err(),
-                    "Target returned HTTP headers instead of the recorded request failure"
-                );
-                Ok(())
-            }
-            "source_response_reset" => {
-                let response = exchange
-                    .response
-                    .as_mut()
-                    .context("response reset has no observed HTTP headers")?;
-                exchange
-                    .budget
-                    .wait(response.expect_reset())
-                    .await
-                    .context("Target response remained pending instead of resetting")?
-            }
-            "source_response_timeout" => {
-                let result = if let Some(response) = exchange.response.as_mut() {
-                    tokio::time::timeout_at(exchange.budget.dispatch_deadline, response.end())
-                        .await
-                        .is_err()
-                } else {
-                    let incoming = exchange
-                        .incoming
-                        .take()
-                        .context("missing pending HTTP request")?;
-                    tokio::time::timeout_at(exchange.budget.dispatch_deadline, wait_task(incoming))
-                        .await
-                        .is_err()
-                };
-                ensure!(result, "Target response did not time out as recorded");
-                Ok(())
-            }
-            _ => bail!("unsupported primary cancellation reason"),
-        }
+            .context("cancellation has no primary request")?
+            .cancel(sequence, reason, &mut self.detached_requests)
+            .await
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -325,6 +279,7 @@ impl<'a> Http<'a> {
 
     pub(super) fn close_at_stop(&mut self) {
         self.exchanges.clear();
+        self.detached_requests.abort_all();
     }
 }
 
@@ -346,8 +301,78 @@ struct Exchange {
     sent_at: DateTime<Utc>,
     budget: ResponseBudget,
     probe: bool,
+    dispatch_before: Option<u64>,
     incoming: Option<JoinHandle<Result<Opened>>>,
     response: Option<Response>,
+}
+
+impl Exchange {
+    async fn cancel(
+        mut self,
+        sequence: u64,
+        reason: &str,
+        detached_requests: &mut JoinSet<()>,
+    ) -> Result<()> {
+        match reason {
+            "client_cancelled" | ENGINE_SHUTDOWN_CANCEL_REASON => Ok(()),
+            "source_request_failed" => {
+                let incoming = self
+                    .incoming
+                    .take()
+                    .context("request failure followed response headers")?;
+                if let Some(before) = self.dispatch_before
+                    && sequence < before
+                {
+                    incoming.abort();
+                    tracing::info!(
+                        sequence,
+                        before,
+                        "cancelled primary request before dispatch"
+                    );
+                    return Ok(());
+                }
+                // Source can keep issuing dependencies after its gateway
+                // loses the client-facing response. Let Target finish its
+                // handler and discard the unrecorded response.
+                let incoming = wait_task(incoming);
+                while detached_requests.try_join_next().is_some() {}
+                detached_requests.spawn(async move {
+                    if let Ok(Ok(mut opened)) = incoming.await {
+                        while let Some(Ok(_)) = opened.response.body_mut().frame().await {}
+                    }
+                });
+                Ok(())
+            }
+            "source_response_reset" => {
+                let response = self
+                    .response
+                    .as_mut()
+                    .context("response reset has no observed HTTP headers")?;
+                self.budget
+                    .wait(response.expect_reset())
+                    .await
+                    .context("Target response remained pending instead of resetting")?
+            }
+            "source_response_timeout" => {
+                let result = if let Some(response) = self.response.as_mut() {
+                    tokio::time::timeout_at(self.budget.dispatch_deadline, response.end())
+                        .await
+                        .is_err()
+                } else {
+                    let incoming = self
+                        .incoming
+                        .take()
+                        .context("missing pending HTTP request")?;
+                    tokio::time::timeout_at(self.budget.dispatch_deadline, wait_task(incoming))
+                        .await
+                        .is_err()
+                };
+                ensure!(result, "Target response did not time out as recorded");
+                Ok(())
+            }
+            _ => bail!("unsupported primary cancellation reason"),
+        }
+    }
 }
 
 impl Drop for Exchange {
@@ -407,17 +432,19 @@ async fn join(task: JoinHandle<Result<Opened>>, budget: &mut ResponseBudget) -> 
         .context("Target primary HTTP response headers timed out")??
 }
 
-async fn wait_task(task: JoinHandle<Result<Opened>>) -> Result<Result<Opened>> {
-    let abort = task.abort_handle();
+fn wait_task(task: JoinHandle<Result<Opened>>) -> impl Future<Output = Result<Result<Opened>>> {
     struct Abort(tokio::task::AbortHandle);
     impl Drop for Abort {
         fn drop(&mut self) {
             self.0.abort();
         }
     }
-    let _abort = Abort(abort);
-    task.await
-        .context("Target primary HTTP request task failed")
+    let abort = Abort(task.abort_handle());
+    async move {
+        let _abort = abort;
+        task.await
+            .context("Target primary HTTP request task failed")
+    }
 }
 
 async fn request_target(

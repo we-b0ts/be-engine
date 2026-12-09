@@ -55,13 +55,28 @@ fn projection_retains_sql_order_and_exposes_values_without_policy_implementation
 #[test]
 fn native_result_cells_can_be_selected_and_encoded_through_the_shared_value_port() {
     let exchange = Native.recorded_exchange(&event()).unwrap().unwrap();
-    let mut values: std::collections::BTreeMap<String, Bytes> = exchange
-        .response
-        .project()
-        .unwrap()
+    let projection = exchange.response.project().unwrap();
+    let delivery_projection = exchange.response.project_delivery().unwrap();
+    assert!(projection.structure.get("rows").is_some());
+    assert!(delivery_projection.structure.get("rows").is_none());
+    assert_eq!(
+        exchange
+            .response
+            .position_context(&delivery_projection)
+            .unwrap(),
+        exchange.response.position_context(&projection).unwrap()
+    );
+    assert!(
+        delivery_projection
+            .values
+            .keys()
+            .eq(projection.values.keys())
+    );
+    assert!(delivery_projection.values["/rows/0/0"].matches(&projection.values["/rows/0/0"]));
+    let mut values: std::collections::BTreeMap<String, Bytes> = delivery_projection
         .values
-        .into_iter()
-        .map(|(path, value)| (path, value.bytes))
+        .iter()
+        .map(|(path, value)| (path.clone(), value.bytes.clone()))
         .collect();
     assert_eq!(
         exchange
@@ -70,11 +85,36 @@ fn native_result_cells_can_be_selected_and_encoded_through_the_shared_value_port
             .unwrap(),
         ["/rows/0/0"]
     );
+    let source = exchange
+        .response
+        .as_any()
+        .unwrap()
+        .downcast_ref::<response::ResponseMessage>()
+        .unwrap();
+    let mut exact = exchange
+        .response
+        .output_projected(&delivery_projection, &values)
+        .unwrap();
+    assert!(exact.native_payload().is_some());
+    let exact = response::ResponseMessage::read_output(exact.as_mut()).unwrap();
+    assert!(Arc::ptr_eq(&exact.response, &source.response));
+
     values.insert("/rows/0/0".into(), Bytes::from_static(b"99"));
     let bytes = exchange.response.encode(&values).unwrap();
     let response: response::ResponseMessage = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(response.response.rows[0][0].value, Some(json!(99)));
     assert_eq!(response.response.columns[0].sql_type, "INT");
+    let mut rewritten = exchange
+        .response
+        .output_projected(&delivery_projection, &values)
+        .unwrap();
+    let rewritten = response::ResponseMessage::read_output(rewritten.as_mut()).unwrap();
+    assert_eq!(rewritten.response, response.response);
+    assert_eq!(
+        rewritten.source_status_before,
+        response.source_status_before
+    );
+    assert_ne!(source.response.rows[0][0].value, Some(json!(99)));
 }
 
 #[test]
@@ -88,6 +128,38 @@ fn incomplete_capture_and_unimplemented_prepared_commands_fail_at_projection() {
     record = event();
     record["command"] = json!("COM_STMT_EXECUTE");
     assert!(Native.recorded_exchange(&record).is_err());
+}
+
+#[test]
+fn deferred_session_response_retains_rows_and_source_status() -> Result<()> {
+    let mut record = event();
+    record["server_status_before"] = json!(2);
+    let full = Native.recorded_exchange(&record)?.unwrap().response;
+    let decode = Native.session_response_decoder().unwrap();
+    let mut response_only = json!({
+        "event_type": record["event_type"],
+        "server_status_before": record["server_status_before"],
+        "response": record["response"],
+    });
+    let deferred = decode(&response_only)?;
+    let full = full
+        .as_any()
+        .unwrap()
+        .downcast_ref::<response::ResponseMessage>()
+        .unwrap();
+    let deferred = deferred
+        .as_any()
+        .unwrap()
+        .downcast_ref::<response::ResponseMessage>()
+        .unwrap();
+    assert_eq!(deferred.response, full.response);
+    assert_eq!(deferred.source_status_before, full.source_status_before);
+    response_only["response"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rows");
+    assert!(decode(&response_only).is_err());
+    Ok(())
 }
 
 #[test]

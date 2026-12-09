@@ -64,6 +64,9 @@ pub trait RequestAdapter<S: ExecutionState> {
     fn sequence_retry_at(&self, _error: &Self::Error) -> Option<Instant> {
         None
     }
+    fn retry_stalled_read(&self, _error: &Self::Error) -> bool {
+        false
+    }
     fn on_sequence_wait(&mut self, _state: &mut S) {}
     /// Attach evidence to the original observation once its request holds a pending slot.
     fn observe_pending(&self, _state: &S, _observation: &mut S::Observation) {}
@@ -99,16 +102,27 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
     adapter: &mut A,
     deadline: Instant,
 ) -> Result<A::Matched, A::Error> {
+    execute_with_observation(shared, adapter, deadline, A::observe_once).await
+}
+
+/// Attach a previously prepared observation to the current matching state.
+pub async fn execute_with_observation<S: ExecutionState, A: RequestAdapter<S>>(
+    shared: &Arc<Mutex<S>>,
+    adapter: &mut A,
+    deadline: Instant,
+    observe: impl FnOnce(&mut A, &mut S) -> S::Observation,
+) -> Result<A::Matched, A::Error> {
     let mut state = shared.lock().await;
     if state.is_finalized() {
         // Sealed reports and evidence are immutable. Do not observe, select or
         // report this terminal rejection through native mutation hooks.
         return Err(adapter.interrupted("Replay session is finalized"));
     }
-    let mut observation = adapter.observe_once(&mut state);
+    let mut observation = observe(adapter, &mut state);
     let mut sequence_wait = adapter
         .sequence_request_bytes()
         .and_then(|bytes| state.sequence_wait(bytes));
+    let mut last_stall_retry = None;
     let mut result = adapter.try_select(&mut state, &observation);
     'select: while let Err(error) = &result {
         if sequence_wait.as_ref().is_some_and(|wait| wait.failed()) {
@@ -127,12 +141,23 @@ pub async fn execute<S: ExecutionState, A: RequestAdapter<S>>(
                 break;
             }
             adapter.on_sequence_wait(&mut state);
-            let until = adapter
+            let mut until = adapter
                 .sequence_retry_at(error)
                 .map_or(until, |at| until.limit(at));
+            let stall = adapter
+                .retry_stalled_read(error)
+                .then(|| waiter.stalled_read_retry_at())
+                .flatten()
+                .filter(|&at| last_stall_retry != Some(at));
+            if let Some(at) = stall {
+                until = until.limit(at);
+            }
             drop(state);
             let changed = waiter.wait(until).await;
             state = shared.lock().await;
+            if let Some(at) = stall.filter(|&at| at <= Instant::now()) {
+                last_stall_retry = Some(at);
+            }
             if state.is_finalized() {
                 return Err(adapter.interrupted("Replay session is finalized"));
             }

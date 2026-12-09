@@ -24,7 +24,7 @@ pub fn recorded_apis(target_root: &Path, recording_root: &Path) -> Result<Vec<Re
     let catalog = ApiCatalog::load(&target_root.join(api_catalog::PATH))?.unwrap_or_default();
     let patterns = catalog.case_paths();
     let mut apis = BTreeMap::new();
-    for route in session_summary::read(recording_root)?.routes {
+    for route in session_summary::read_for_replay(recording_root)?.routes {
         let pattern = api_catalog::matching_case_pattern(&patterns, &route.path);
         let label = format!("{} {}", route.method, pattern.unwrap_or(&route.path));
         let api = apis.entry(label.clone()).or_insert_with(|| RecordedApi {

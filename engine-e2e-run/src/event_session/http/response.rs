@@ -27,6 +27,7 @@ pub(super) struct Response {
     incoming: Incoming,
     _connection: Connection,
     streaming: bool,
+    sse: bool,
     limit: usize,
     seen_target_bytes: usize,
     seen_source_bytes: usize,
@@ -38,21 +39,18 @@ impl Response {
         let (parts, incoming) = opened.response.into_parts();
         let source_headers: Headers = serde_json::from_value(expected["headers"].clone())
             .context("recorded primary response headers are unavailable")?;
-        let streaming = source_headers
+        let mut media_types = source_headers
             .get(header::CONTENT_TYPE.as_str())
             .into_iter()
             .flatten()
-            .any(|value| {
-                matches!(
-                    value
-                        .split(';')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "text/event-stream" | "application/x-ndjson" | "application/ndjson"
-                )
+            .map(|value| value.split(';').next().unwrap_or_default().trim());
+        let sse = media_types
+            .clone()
+            .any(|value| value.eq_ignore_ascii_case("text/event-stream"));
+        let streaming = sse
+            || media_types.any(|value| {
+                value.eq_ignore_ascii_case("application/x-ndjson")
+                    || value.eq_ignore_ascii_case("application/ndjson")
             });
         Ok(Self {
             expected,
@@ -64,6 +62,7 @@ impl Response {
             target_headers_at: Utc::now(),
             actual_body: BytesMut::new(),
             streaming,
+            sse,
             limit,
             seen_target_bytes: 0,
             seen_source_bytes: 0,
@@ -90,8 +89,10 @@ impl Response {
                     "Target primary stream ended before a recorded body part"
                 );
             }
+            let actual = &self.actual_body[..expected.len()];
             ensure!(
-                &self.actual_body[..expected.len()] == expected,
+                actual == expected
+                    || self.sse && sse_timestamp_ping(expected) && sse_timestamp_ping(actual),
                 "Target primary stream body differs at recorded part {part}"
             );
             self.actual_body.advance(expected.len());
@@ -271,6 +272,17 @@ impl Response {
             deferred_header_differences: proof.deferred_header_differences,
         })
     }
+}
+
+fn sse_timestamp_ping(frame: &[u8]) -> bool {
+    frame
+        .strip_prefix(b": ping - ")
+        .and_then(|value| value.strip_suffix(b"+00:00\r\n\r\n"))
+        .filter(|value| value.len() == 26)
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .is_some_and(|stamp| {
+            chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.6f").is_ok()
+        })
 }
 
 pub(super) struct Verification<'a> {

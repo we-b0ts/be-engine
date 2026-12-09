@@ -33,14 +33,15 @@ and actual wake sequence.
 For the complete registration and wake timeline, enable
 `traffic_replay_runtime::replay::timers::optimistic=debug` in `RUST_LOG`
 for a diagnostic run.
-When Replay is waiting for a Target dependency request, an inferred timer can
-wake once the lower bound is reached. The clock starts from the current Source
-event and includes elapsed wall time while that request remains pending. The
-report records the elapsed part as `stalled_request_micros`. Replay verifies
-the actual Target request at the same sequence. A reviewed `not_before` boundary
-always requires the recorded event. A reviewed `source_clock_only` site advances
-its deadline only with the Source event clock. Older SDKs supply a Tokio deadline for
-unplanned waits and can still reuse an existing recorded wake sequence.
+When Replay is waiting for a Target dependency request or primary HTTP response,
+an inferred timer can wake once the lower bound is reached. The clock starts from
+the current Source event and includes elapsed wall time while that event remains
+pending. The report records the elapsed part as `stalled_request_micros`.
+Replay verifies the actual Target request or response at the same sequence. A
+reviewed `not_before` boundary always requires the recorded event. A reviewed
+`source_clock_only` site advances its deadline only with the Source event clock.
+Older SDKs supply a Tokio deadline for unplanned waits and can still reuse an
+existing recorded wake sequence.
 
 ## Reuse decisions for one recording
 

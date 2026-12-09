@@ -5,11 +5,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::sync::{Arc, Mutex};
 use tokio::{
-    sync::watch,
+    sync::{Notify, watch},
     time::{Duration, Instant},
 };
 
 mod early_reply;
+pub(crate) use early_reply::StalledReadWindow;
 mod frontier;
 mod learned_timer;
 pub use frontier::FrontierWait;
@@ -32,6 +33,7 @@ pub struct SequenceRuntime {
     changed: watch::Sender<u64>,
     requests_changed: watch::Sender<u64>,
     messages_changed: watch::Sender<()>,
+    stream_refill: Notify,
     fast_gap_cap: Option<Duration>,
     session_timing: bool,
     streaming: bool,
@@ -53,16 +55,20 @@ struct State {
     pending: usize,
     pending_bytes: usize,
     progressed_at: Option<Instant>,
+    stalled_read_in_flight: Option<u64>,
+    timer_release_revision: u64,
     session_stopped: bool,
     target_exited: bool,
     frontier_waiters: FrontierWaiters,
     message_batch_reserved: bool,
     requested_buffer_until: Option<(usize, u64)>,
+    refill_threshold: Option<usize>,
 }
 
 struct Notifications {
     requests: bool,
     messages: bool,
+    refill: bool,
     frontier: Vec<Arc<tokio::sync::Notify>>,
 }
 
@@ -79,6 +85,7 @@ impl State {
                 || self.session_stopped
                 || progressed_or_gate_released
                     && expected.is_some_and(|event| event.kind == EventKind::Message),
+            refill: self.take_stream_refill(),
             frontier: if failed
                 || self.session_stopped
                 || progressed_or_gate_released && (expected.is_some() || self.scheduler.complete())
@@ -190,15 +197,19 @@ impl SequenceRuntime {
                 pending: 0,
                 pending_bytes: 0,
                 progressed_at: None,
+                stalled_read_in_flight: None,
+                timer_release_revision: 0,
                 session_stopped: false,
                 target_exited: false,
                 frontier_waiters: FrontierWaiters::default(),
                 message_batch_reserved: false,
                 requested_buffer_until: None,
+                refill_threshold: None,
             }),
             changed: watch::channel(0).0,
             requests_changed: watch::channel(0).0,
             messages_changed: watch::channel(()).0,
+            stream_refill: Notify::new(),
             fast_gap_cap,
             session_timing,
             streaming,
@@ -223,7 +234,9 @@ impl SequenceRuntime {
         let previous = state.scheduler.previous();
         let was_empty = state.scheduler.expected().is_none();
         let result = state.scheduler.push_stream(batch, finished);
-        if previous != state.scheduler.previous() {
+        if previous != state.scheduler.previous()
+            || state.progressed_at.is_none() && state.scheduler.expected().is_some()
+        {
             state.record_progress();
         }
         let mut notifications = state.notifications(true);
@@ -373,6 +386,7 @@ impl SequenceRuntime {
                 | EventKind::ResponseHeadersStarted
                 | EventKind::ResponsePartStarted
                 | EventKind::ResponseEndStarted => crossed_output = true,
+                EventKind::TimerAnchor => {}
                 _ => break,
             }
         }
@@ -507,6 +521,9 @@ impl SequenceRuntime {
         }
         if notifications.messages {
             let _ = self.messages_changed.send(());
+        }
+        if notifications.refill {
+            self.stream_refill.notify_one();
         }
         for waiter in notifications.frontier {
             waiter.notify_one();

@@ -76,7 +76,7 @@ async fn load_state<P: ReplayProtocolSet>(
             (manifest.schema == traffic_model::recording::SESSION_RECORDING_SCHEMA)
                 .then(|| -> Result<_> {
                     Ok((
-                        traffic_recording_store::session_summary::read(&root)?,
+                        traffic_recording_store::session_summary::read_for_replay(&root)?,
                         usize::try_from(manifest.semantic_inventory.total_mandatory)?,
                     ))
                 })

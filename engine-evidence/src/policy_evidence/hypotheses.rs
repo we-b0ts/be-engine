@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    io::Write,
+    io::{BufWriter, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -37,6 +37,7 @@ impl Default for Progress {
 pub struct JournalManifest {
     pub path: PathBuf,
     pub enqueued: u64,
+    /// The appended prefix visible to report readers.
     pub durable: u64,
     pub complete: bool,
     pub error: Option<String>,
@@ -67,10 +68,6 @@ impl Journal {
             .write(true)
             .mode(0o600)
             .open(&path)?;
-        // A durable file also needs a durable directory entry after creation.
-        if let Some(parent) = path.parent() {
-            std::fs::File::open(parent)?.sync_all()?;
-        }
         // Replay can append a burst while it holds its state lock. Bound the
         // queue by the journal's byte budget so producers can keep ordering
         // their records without waiting for filesystem writes under that lock.
@@ -78,16 +75,12 @@ impl Journal {
         let (progress_sender, progress) = watch::channel(Progress::default());
         let handle =
             tokio::runtime::Handle::try_current().context("hypothesis journal requires Tokio")?;
-        // A batch is one blocking filesystem transaction. Tokio's individual
-        // async metadata/open/sync calls each schedule a blocking job; keeping
-        // the bounded writer together avoids those handoffs without relaxing
-        // the acknowledgement's payload, directory or journal durability.
+        // Check the witness paths and flush each batch in one blocking job.
         handle.spawn(async move {
-            let mut file = file;
+            let mut file = BufWriter::with_capacity(64 * 1024, file);
             let mut durable = 0;
             let mut bytes = 0;
             let mut hasher = Sha256::new();
-            let mut published_files = BTreeSet::new();
             while let Some(first) = receiver.recv().await {
                 let mut batch = vec![first];
                 while batch.len() < 64 {
@@ -104,11 +97,11 @@ impl Journal {
                     batch_hasher.update(&message.line);
                 }
                 let transaction = tokio::task::spawn_blocking(move || {
-                    let result = persist_batch(&mut file, &batch, &mut published_files);
-                    (file, published_files, result)
+                    let result = persist_batch(&mut file, &batch);
+                    (file, result)
                 })
                 .await;
-                let (returned_file, returned_published_files, result) = match transaction {
+                let (returned_file, result) = match transaction {
                     Ok(transaction) => transaction,
                     Err(_) => {
                         progress_sender.send_replace(Progress {
@@ -121,7 +114,6 @@ impl Journal {
                     }
                 };
                 file = returned_file;
-                published_files = returned_published_files;
                 if let Err(error) = result {
                     progress_sender.send_replace(Progress {
                         durable,
@@ -245,38 +237,21 @@ impl Journal {
     }
 }
 
-fn persist_batch(
-    file: &mut std::fs::File,
-    batch: &[Message],
-    published_files: &mut BTreeSet<PathBuf>,
-) -> std::io::Result<()> {
+fn persist_batch(file: &mut BufWriter<std::fs::File>, batch: &[Message]) -> std::io::Result<()> {
     let protected = batch
         .iter()
-        .flat_map(|message| message.protected_files.iter().cloned())
+        .flat_map(|message| &message.protected_files)
         .collect::<BTreeSet<_>>();
-    let directories = protected
-        .iter()
-        // Appending an already published segment changes its data, not its
-        // directory entry. A newly rotated segment still syncs its directory.
-        .filter(|path| !published_files.contains(*path))
-        .filter_map(|path| path.parent().map(std::path::Path::to_owned))
-        .collect::<BTreeSet<_>>();
-    for path in &protected {
+    for path in protected {
         let metadata = std::fs::symlink_metadata(path)?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(std::io::Error::other(
                 "protected hypothesis witness must be a regular file",
             ));
         }
-        std::fs::File::open(path)?.sync_all()?;
-    }
-    for directory in directories {
-        std::fs::File::open(directory)?.sync_all()?;
     }
     for message in batch {
         file.write_all(&message.line)?;
     }
-    file.sync_data()?;
-    published_files.extend(protected);
-    Ok(())
+    file.flush()
 }

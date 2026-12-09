@@ -95,6 +95,12 @@ fn warm_global_index_reuses_pages_and_changed_source_is_never_replayed() {
     load_global_index(&path, validate).unwrap();
     assert_eq!(VALIDATIONS.load(Ordering::Relaxed), 1);
     write(dir.path(), &[redis(capture("$3\r\nnew\r\n"))]);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
     assert!(reference.load::<Value>().is_err());
     let (second, _) = load_global_index(&path, validate).unwrap();
     assert_ne!(first.sha256, second.sha256);

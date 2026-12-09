@@ -259,6 +259,39 @@ impl Workflow {
         attempt: &E2eEventSessionResult,
         frontier: Option<u64>,
     ) -> bool {
+        self.retry_covers_batch(frontier, |window, frontier, seq| {
+            self.defer_gap(window, attempt, frontier, seq)
+        })
+    }
+
+    pub fn verified_prefix_retry_covers_batch(
+        &self,
+        attempt: &E2eEventSessionResult,
+        frontier: Option<u64>,
+    ) -> bool {
+        self.retry_covers_batch(frontier, |window, frontier, seq| {
+            // Reverify the prefix before requiring confirmations for later
+            // events. Their coverage stays pending.
+            seq > frontier || self.defer_gap(window, attempt, frontier, seq)
+        })
+    }
+
+    pub fn engine_retry_covers_prefix_regression(
+        &self,
+        attempt: &E2eEventSessionResult,
+        seq: u64,
+    ) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| seq < window.from_seq)
+            && self.verified_prefix_retry_covers_batch(attempt, Some(seq))
+    }
+
+    fn retry_covers_batch(
+        &self,
+        frontier: Option<u64>,
+        defer: impl Fn(&Window, u64, u64) -> bool,
+    ) -> bool {
         !self.policy_checks_pending()
             && !self.window_changes_ready()
             && self
@@ -267,9 +300,8 @@ impl Workflow {
                 .zip(self.pending_confirmation())
                 .is_none_or(|(window, pending)| {
                     pending.iter().all(|&seq| {
-                        frontier.is_some_and(|frontier| {
-                            seq == frontier || self.defer_gap(window, attempt, frontier, seq)
-                        })
+                        frontier
+                            .is_some_and(|frontier| seq == frontier || defer(window, frontier, seq))
                     })
                 })
     }
@@ -318,18 +350,28 @@ impl Workflow {
         self.failure_observed(attempt, seq) && self.groups.gap_for_sequence(seq).is_some()
     }
 
+    pub fn reported_gap_on_attempt(&self, attempt: &E2eEventSessionResult, seq: u64) -> bool {
+        self.groups
+            .gap_for_sequence(seq)
+            .is_some_and(|gap| gap.was_observed_on(attempt))
+    }
+
     pub fn engine_retry_pending_gaps(
         &self,
         attempt: &traffic_e2e::E2eEventSessionResult,
         engine_revision: &str,
         needs_frontier_evidence: bool,
-    ) -> Option<usize> {
-        let failure = self.failure.as_ref()?;
-        if failure.attempt_id != attempt_uuid(attempt).ok()? || self.window_changes_ready() {
-            return None;
+    ) -> Result<Option<usize>> {
+        let (Some(failure), Some(window), Some(pending)) = (
+            self.failure.as_ref(),
+            self.window.as_ref(),
+            self.pending_confirmation(),
+        ) else {
+            return Ok(None);
+        };
+        if attempt_uuid(attempt).ok() != Some(failure.attempt_id) || self.window_changes_ready() {
+            return Ok(None);
         }
-        let window = self.window.as_ref()?;
-        let pending = self.pending_confirmation()?;
         let has_older_gap = |seq| {
             !window.is_unowned(seq)
                 && self.groups.gap_for_sequence(seq).is_some_and(|gap| {
@@ -349,16 +391,24 @@ impl Workflow {
         let evidence_only_frontier = needs_frontier_evidence
             && pending.contains(&failure.seq)
             && !has_older_gap(failure.seq);
-        if !pending
-            .iter()
-            .copied()
-            .all(|seq| has_older_gap(seq) || evidence_only_frontier && seq == failure.seq)
-        {
-            return None;
+        let frontier_has_gap = has_older_gap(failure.seq);
+        let mut count = usize::from(!pending.contains(&failure.seq) && frontier_has_gap);
+        for &seq in pending.iter() {
+            if has_older_gap(seq) {
+                count += 1;
+                continue;
+            }
+            // An unassigned failure outside this window is closed by replay
+            // reaching it. Keep it pending while we verify the earlier gap.
+            let replayed_later = frontier_has_gap
+                && seq > failure.seq
+                && !window.has_window_sequence(seq)
+                && !self.owners.read()?.contains_key(&seq.to_string());
+            if !(evidence_only_frontier && seq == failure.seq || replayed_later) {
+                return Ok(None);
+            }
         }
-        let count = pending.len() - usize::from(evidence_only_frontier)
-            + usize::from(!pending.contains(&failure.seq) && has_older_gap(failure.seq));
-        Some(count)
+        Ok(Some(count))
     }
 
     pub fn window_changes_ready(&self) -> bool {
