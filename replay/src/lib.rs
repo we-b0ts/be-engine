@@ -42,6 +42,12 @@ mod early_reply;
 mod ingress;
 pub use ingress::AdmissionQueue;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordedTimerGate {
+    Registration,
+    Terminal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
@@ -312,7 +318,7 @@ pub struct SequenceScheduler {
     early_replies: HashMap<u64, early_reply::EarlyDelivery>,
     flushed_framing_ends: HashSet<u64>,
     event_gates: std::collections::BTreeSet<u64>,
-    recorded_timer_gates: std::collections::BTreeSet<u64>,
+    recorded_timer_gates: std::collections::BTreeMap<u64, RecordedTimerGate>,
     source_timers: runtime::SourceTimers,
     diagnosis: Option<(usize, u64)>,
     failed: bool,
@@ -394,7 +400,7 @@ impl SequenceScheduler {
 
     fn event_is_gated(&self, event: SourceEvent) -> bool {
         self.event_gates.contains(&event.sequence)
-            || self.recorded_timer_gates.contains(&event.sequence)
+            || self.recorded_timer_gates.contains_key(&event.sequence)
             || self.source_timers.gates(event)
     }
 

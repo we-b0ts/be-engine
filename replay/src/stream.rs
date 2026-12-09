@@ -158,7 +158,9 @@ impl SequenceScheduler {
             );
             for entry in entries {
                 let recorded_timer = entry.source.kind == EventKind::TimerAnchor
-                    && self.recorded_timer_gates.contains(&entry.source.sequence);
+                    && self
+                        .recorded_timer_gates
+                        .contains_key(&entry.source.sequence);
                 stream.push(entry, recorded_timer)?;
             }
             if finished {

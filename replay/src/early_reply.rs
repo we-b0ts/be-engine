@@ -3,7 +3,9 @@
 use anyhow::{Context, Result, ensure};
 use std::collections::{HashSet, VecDeque};
 
-use crate::{DeliveryTicket, EventKind, SequenceScheduler, SlotState, SourceEvent};
+use crate::{
+    DeliveryTicket, EventKind, RecordedTimerGate, SequenceScheduler, SlotState, SourceEvent,
+};
 
 pub(crate) const MAX_EVENTS: usize = 4096;
 pub(crate) const MAX_SOURCE_GAP_MICROS: u64 = 1_000_000;
@@ -214,6 +216,21 @@ impl SequenceScheduler {
                 && event.dependency_sequence != dependency
             {
                 self.source_timers.gates(event)
+            } else if event.kind == EventKind::TimerAnchor
+                && matches!(
+                    order,
+                    ReplyOrder::IndependentRead
+                        | ReplyOrder::ConcurrentRead
+                        | ReplyOrder::StalledRead
+                        | ReplyOrder::StalledReadTail { .. }
+                )
+            {
+                // A registration establishes a wait without releasing application work.
+                // The read may flush early and still retire behind the registration.
+                self.event_gates.contains(&event.sequence)
+                    || self.source_timers.gates(event)
+                    || self.recorded_timer_gates.get(&event.sequence)
+                        == Some(&RecordedTimerGate::Terminal)
             } else {
                 self.event_is_gated(event)
             };

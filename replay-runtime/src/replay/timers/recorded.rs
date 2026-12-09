@@ -15,7 +15,7 @@ use traffic_model::observation::{
     timer::{SourceTimerEvent, TimerTransition},
 };
 use traffic_recording_store::session_timeline::timers_for_replay;
-use traffic_replay::{EventKind, SequenceRuntime};
+use traffic_replay::{EventKind, RecordedTimerGate, SequenceRuntime};
 
 use super::{
     Registration,
@@ -87,10 +87,15 @@ impl Recorded {
         Ok(index)
     }
 
-    pub(super) fn gates(&self) -> impl Iterator<Item = u64> + '_ {
-        self.streams
-            .values()
-            .flat_map(|waits| waits.values().flat_map(|wait| [wait.register, wait.finish]))
+    pub(super) fn gates(&self) -> impl Iterator<Item = (u64, RecordedTimerGate)> + '_ {
+        self.streams.values().flat_map(|waits| {
+            waits.values().flat_map(|wait| {
+                [
+                    (wait.register, RecordedTimerGate::Registration),
+                    (wait.finish, RecordedTimerGate::Terminal),
+                ]
+            })
+        })
     }
 
     pub(super) fn claim(&mut self, request: &Registration) -> Result<Option<Wait>> {
@@ -213,7 +218,12 @@ mod tests {
             let runtime = SequenceRuntime::streaming_session_with_timers(
                 Some(Duration::ZERO),
                 [],
-                [2, 3, 5, 7],
+                [
+                    (2, RecordedTimerGate::Registration),
+                    (3, RecordedTimerGate::Registration),
+                    (5, RecordedTimerGate::Terminal),
+                    (7, RecordedTimerGate::Terminal),
+                ],
             );
             runtime.push_stream(
                 vec![

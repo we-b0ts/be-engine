@@ -22,7 +22,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use tokio::sync::watch;
 use tokio::time::Instant;
-use traffic_replay::{SequencePlan, SequenceRuntime};
+use traffic_replay::{RecordedTimerGate, SequencePlan, SequenceRuntime};
 
 pub(super) use self::checkpoint::settle_cancellation;
 pub(super) use self::plan::Anchor as TimerAnchor;
@@ -108,7 +108,7 @@ impl Timers {
     pub(super) async fn load_recorded(
         &mut self,
         root: &std::path::Path,
-    ) -> Result<impl Iterator<Item = u64> + '_> {
+    ) -> Result<impl Iterator<Item = (u64, RecordedTimerGate)> + '_> {
         let root = root.to_owned();
         self.recorded = tokio::task::spawn_blocking(move || recorded::Recorded::load(&root))
             .await
