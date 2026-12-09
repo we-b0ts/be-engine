@@ -2,12 +2,13 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio::time::timeout;
 use traffic_replay::{LearnedTimerGate, SequenceRuntime, SourceWakeWindow};
 
+use super::super::{ReplayProtocolSet, RuntimeState};
 use super::{
     Registration,
     plan::valid_name,
@@ -185,6 +186,16 @@ impl Learned {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub(in crate::replay) struct PlannedWake {
+    site: String,
+    stream: String,
+    occurrence: u64,
+    planned_seq: u64,
+    pub(super) wake_seq: u64,
+    wake_offset_micros: u64,
+}
+
 pub(super) struct Wait {
     sequence: Arc<SequenceRuntime>,
     scope: watch::Receiver<()>,
@@ -209,11 +220,12 @@ impl Wait {
         }
     }
 
-    pub(super) async fn drive(
+    pub(super) async fn drive<P: ReplayProtocolSet>(
         mut self,
         request: &Registration,
         read: &mut (impl AsyncBufRead + Unpin),
         write: &mut (impl AsyncWrite + Unpin),
+        state: &Arc<Mutex<RuntimeState<P>>>,
     ) -> Result<()> {
         let at = self.action.wake_sequence().unwrap_or(u64::MAX);
         tracing::debug!(site = %request.site, stream = %request.stream, occurrence = request.occurrence,
@@ -248,7 +260,21 @@ impl Wait {
         }
         tracing::debug!(planned_seq = at, current_seq = ?self.sequence.expected().map(|e| e.sequence),
             "delivering learned Replay timer wake");
+        let frontier = self.sequence.expected();
         timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::Wake)).await??;
+        if let Some(event) = frontier
+            && let Some(session) = &mut state.lock().await.session_events
+            && Arc::ptr_eq(&session.runtime, &self.sequence)
+        {
+            session.timer_wakes.push_planned(PlannedWake {
+                site: request.site.clone(),
+                stream: request.stream.clone(),
+                occurrence: request.occurrence,
+                planned_seq: at,
+                wake_seq: event.sequence,
+                wake_offset_micros: event.offset_micros,
+            });
+        }
         let Completion::End = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
         Ok(())
     }

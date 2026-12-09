@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::FrozenPlan;
+use super::{FrozenPlan, Occurrence};
 use crate::event_session::policy_review::read_optional;
 
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
@@ -25,6 +25,12 @@ pub(super) struct Correction {
     observed: Value,
     wake_at: Option<u64>,
     cancelled: Option<Cancelled>,
+}
+
+impl Correction {
+    pub(super) fn occurrence(&self) -> Result<Occurrence> {
+        Ok(Occurrence::deserialize(&self.observed)?)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -116,6 +122,7 @@ struct Overrides {
 pub(super) struct Prepared {
     pub(super) original: Option<Vec<u8>>,
     pub(super) yaml: Option<String>,
+    #[cfg(test)]
     pub(super) rows: Vec<Value>,
 }
 
@@ -240,6 +247,7 @@ pub(super) fn prepare(
     };
     let mut proposed = BTreeSet::new();
     let mut anchors = BTreeSet::new();
+    #[cfg(test)]
     let mut rows = Vec::with_capacity(corrections.len());
     let mut changed = false;
     for correction in corrections {
@@ -269,6 +277,7 @@ pub(super) fn prepare(
             prior.is_none_or(|row| row == &corrected || row == &observed),
             "the reviewed timer occurrence changed since this attempt"
         );
+        #[cfg(test)]
         rows.push(serde_json::to_value(&corrected)?);
         let pins_inferred = prior.is_none()
             && observed.wake_at.is_some()
@@ -298,6 +307,7 @@ pub(super) fn prepare(
     Ok(Prepared {
         original,
         yaml,
+        #[cfg(test)]
         rows,
     })
 }

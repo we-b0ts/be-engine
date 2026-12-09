@@ -1,4 +1,4 @@
-//! Review recording-scoped timer evidence with the first observable mismatch.
+//! Review timer occurrences implicated by the first Replay mismatch.
 mod corrections;
 pub(super) mod delivery;
 
@@ -6,7 +6,7 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{BufRead, BufReader, ErrorKind},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
@@ -28,9 +28,9 @@ pub(super) const JOURNAL: &str = "replay-report-inferred-timers.jsonl";
 pub(crate) struct Checkpoint {
     through_seq: u64,
     evidence: String,
-    known_digest: String,
+    #[serde(default)]
+    attempt_id: String,
     configuration: Option<String>,
-    /// Retain the analyst's evidence even for an empty runtime journal.
     assessment: String,
     disposition: PolicyDisposition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,18 +56,28 @@ impl Submission {
 
 pub(super) struct Pending {
     through_seq: u64,
-    prior_through: u64,
+    attempt_id: String,
     configuration: Option<String>,
-    known_digest: Option<String>,
-    mismatched: bool,
+    occurrences: BTreeSet<Occurrence>,
     pub(super) details: Value,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Delta {
-    count: usize,
-    evidence: String,
-    known_digest: String,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+struct Occurrence {
+    site: String,
+    stream: String,
+    occurrence: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RecentWake {
+    #[serde(flatten)]
+    identity: Occurrence,
+    registered_seq: Option<u64>,
+    planned_seq: Option<u64>,
+    wake_seq: u64,
+    wake_offset_micros: u64,
+    stalled_request_micros: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +86,19 @@ struct FrozenPlan {
     learned: Vec<Value>,
     #[serde(default)]
     inferred: Vec<Value>,
+}
+
+pub(super) fn reviewed_retry(
+    root: &Path,
+    round: &Round,
+    attempt: &E2eEventSessionResult,
+) -> Result<bool> {
+    let Some(review) = &round.workflow.timer_review else {
+        return Ok(false);
+    };
+    Ok(!round.workflow.policy_repairs_pending()
+        && !round.workflow.policy_checks_pending()
+        && review.accepted_corrections(root, &round.recording_id, attempt)?)
 }
 
 fn digest(value: &impl Serialize) -> Result<String> {
@@ -101,90 +124,31 @@ fn publish(path: &Path, value: &impl Serialize) -> Result<()> {
     }
 }
 
-fn file_stamp(path: &Path) -> Result<Option<(u64, i64, i64)>> {
-    match fs::symlink_metadata(path) {
-        Ok(m) => {
-            ensure!(
-                m.is_file(),
-                "expected regular timer evidence at {}",
-                path.display()
-            );
-            Ok(Some((m.len(), m.mtime(), m.mtime_nsec())))
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn known_decisions(dir: &Path, review: Option<&Checkpoint>) -> Result<BTreeSet<String>> {
-    match review {
-        Some(review) => {
-            let path = artifact(dir, &review.known_digest, "known")?;
-            Ok(serde_json::from_reader(BufReader::new(
-                File::open(&path)
-                    .with_context(|| format!("load reviewed timer evidence {}", path.display()))?,
-            ))?)
-        }
-        None => Ok(BTreeSet::new()),
-    }
-}
-
-fn index(
-    reports: &Path,
-    dir: &Path,
-    stamp: &str,
-    prior: Option<&Checkpoint>,
-    has_journal: bool,
-    review_prefix: bool,
-) -> Result<Delta> {
-    let memo = artifact(dir, stamp, "index")?;
-    if memo.try_exists()? {
-        return Ok(serde_json::from_slice(&fs::read(memo)?)?);
-    }
-    let mut known = known_decisions(dir, prior)?;
-    let mut added = Vec::new();
-    let mut observe = |mut row: Value| -> Result<()> {
-        row.sort_all_objects();
-        if known.insert(digest(&row)?) {
-            added.push(row);
+fn related_decisions(reports: &Path, occurrences: &BTreeSet<Occurrence>) -> Result<Vec<Value>> {
+    let plan: FrozenPlan =
+        serde_json::from_reader(BufReader::new(File::open(reports.join(FROZEN))?))
+            .context("read frozen timer plan")?;
+    let mut decisions = Vec::new();
+    let mut observe = |row: Value| -> Result<()> {
+        let identity = Occurrence::deserialize(&row).context("read timer occurrence identity")?;
+        if occurrences.contains(&identity) && !decisions.contains(&row) {
+            decisions.push(row);
         }
         Ok(())
     };
-    let frozen: Value = serde_json::from_reader(BufReader::new(File::open(reports.join(FROZEN))?))?;
-    ensure!(frozen.is_object(), "invalid frozen timer plan");
-    let plan: FrozenPlan = serde_json::from_value(frozen).context("invalid frozen timer plan")?;
     for row in plan.learned.into_iter().chain(plan.inferred) {
         observe(row)?;
     }
-    if has_journal {
-        for line in BufReader::new(File::open(reports.join(JOURNAL))?).lines() {
-            observe(serde_json::from_str(&line?).context("read finalized timer decision")?)?;
+    match File::open(reports.join(JOURNAL)) {
+        Ok(file) => {
+            for line in BufReader::new(file).lines() {
+                observe(serde_json::from_str(&line?).context("read finalized timer decision")?)?;
+            }
         }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
-    // The same observation can move from the journal into the next frozen plan.
-    // One identity hash covers both representations. Omitted timers stay reviewed.
-    let evidence = digest(&(stamp, &added))?;
-    let known_digest = match (added.is_empty(), prior) {
-        (true, Some(review)) => review.known_digest.clone(),
-        _ => digest(&known)?,
-    };
-    let delta = Delta {
-        count: added.len(),
-        evidence,
-        known_digest,
-    };
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(dir)?;
-    if review_prefix || !added.is_empty() {
-        publish(&artifact(dir, &delta.evidence, "changes")?, &added)?;
-        if prior.is_none_or(|review| review.known_digest != delta.known_digest) {
-            publish(&artifact(dir, &delta.known_digest, "known")?, &known)?;
-        }
-    }
-    publish(&memo, &delta)?;
-    Ok(delta)
+    Ok(decisions)
 }
 
 impl Pending {
@@ -195,79 +159,70 @@ impl Pending {
         seq: Option<u64>,
         live: bool,
     ) -> Result<Option<Self>> {
-        let Some(through_seq) = seq else {
+        let Some(through_seq) = seq.filter(|_| !live && !attempt.passed) else {
             return Ok(None);
         };
+        if round.workflow.timer_review.as_ref().is_some_and(|review| {
+            review.through_seq == through_seq
+                && (review.attempt_id == attempt.attempt_id
+                    || review.corrected_this_attempt(attempt))
+        }) {
+            return Ok(None);
+        }
+        let mut wakes = Vec::new();
+        if let Some(failure) = &attempt.events.failure {
+            for kind in ["optimistic_timer_wakes", "planned_timer_wakes"] {
+                if let Some(rows) = failure.get(kind) {
+                    wakes.extend(Vec::<RecentWake>::deserialize(rows)?);
+                }
+            }
+        }
+        wakes.retain(|wake| {
+            wake.wake_seq == through_seq
+                || (wake.wake_seq < through_seq && wake.stalled_request_micros.is_some())
+        });
+        if wakes.is_empty() {
+            return Ok(None);
+        }
         let Some(reports) = registered_reports(root, attempt)? else {
             return Ok(None);
         };
-        let Some(stamp) = file_stamp(&reports.join(FROZEN))? else {
+        if !reports.join(FROZEN).try_exists()? {
             return Ok(None);
-        };
-        let prior = round.workflow.timer_review.as_ref();
-        let prior_through = prior.map_or(0, |review| review.through_seq);
-        let mismatched = !attempt.passed || attempt.events.first_deferred_sequence().is_some();
-        let recheck = mismatched
-            && prior.is_some_and(|review| {
-                review.through_seq == through_seq && review.corrected_previous_attempt(attempt)
-            });
-        let review_prefix = mismatched && (through_seq > prior_through || recheck);
+        }
+        let occurrences = wakes.iter().map(|wake| wake.identity.clone()).collect();
+        let decisions = related_decisions(&reports, &occurrences)?;
         let configuration = attempt.timer_plan_fingerprint.clone();
-        // A published correction changes the next attempt's configuration.
-        // The current attempt keeps its frozen plan while the window drains.
-        let changed_configuration = prior.is_some_and(|review| {
-            review.configuration != configuration && !review.corrected_this_attempt(attempt)
-        });
-        let record_dir = delivery::directory(root, &round.recording_id)?;
-        let mut details = json!({
-            "through_seq":through_seq, "previously_reviewed_through":prior_through,
-            "frozen_plan":reports.join(FROZEN), "inferred_decisions":reports.join(JOURNAL),
-            "recording_id":round.recording_id, "corrections_file":record_dir.join("reviewed.yaml"),
-            "inferred_plan":record_dir.join("inferred.json"),
-        });
-        let known_digest = if live {
-            if !review_prefix && !changed_configuration {
-                return Ok(None);
-            }
-            None
-        } else {
-            let journal = file_stamp(&reports.join(JOURNAL))?;
-            let cache_key = digest(&(
-                round.recording_identity.as_str(),
-                &attempt.attempt_id,
-                through_seq,
-                stamp,
-                journal,
-                &configuration,
-                prior.map(|v| &v.evidence),
-            ))?;
-            let dir = record_dir.join("reviews");
-            let delta = index(
-                &reports,
-                &dir,
-                &cache_key,
-                prior,
-                journal.is_some(),
-                review_prefix || changed_configuration,
-            )?;
-            if delta.count == 0 && !review_prefix && !changed_configuration {
-                return Ok(None);
-            }
-            details["new_decisions"] = json!(delta.count);
-            details["changes_file"] = json!(artifact(&dir, &delta.evidence, "changes")?);
-            details["evidence"] = json!(delta.evidence);
-            if changed_configuration {
-                details["configuration_changed"] = json!(true)
-            }
-            Some(delta.known_digest)
-        };
-        Ok(Some(Self {
-            known_digest,
+        let evidence = digest(&(
+            "timer-failure/v1",
+            &round.recording_identity,
+            &attempt.attempt_id,
             through_seq,
-            prior_through,
+            &configuration,
+            &wakes,
+            &decisions,
+        ))?;
+        let record_dir = delivery::directory(root, &round.recording_id)?;
+        let dir = record_dir.join("reviews");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&dir)?;
+        let changes = artifact(&dir, &evidence, "changes")?;
+        publish(&changes, &decisions)?;
+        Ok(Some(Self {
+            through_seq,
+            attempt_id: attempt.attempt_id.clone(),
             configuration,
-            mismatched,
-            details,
+            occurrences,
+            details: json!({
+                "through_seq":through_seq,
+                "nearby_wakes":wakes,
+                "frozen_plan":reports.join(FROZEN), "inferred_decisions":reports.join(JOURNAL),
+                "recording_id":round.recording_id, "corrections_file":record_dir.join("reviewed.yaml"),
+                "inferred_plan":record_dir.join("inferred.json"),
+                "related_decisions":decisions.len(), "changes_file":changes, "evidence":evidence
+            }),
         }))
     }
 
@@ -290,12 +245,7 @@ impl Pending {
     ) -> Result<(Checkpoint, Option<PolicyFinding>)> {
         self.validate_receipt(&submission)?;
         let finding = match submission.disposition {
-            PolicyDisposition::Approved { .. }
-                if !self.mismatched
-                    || (self.details["new_decisions"] == 0 && !submission.has_corrections()) =>
-            {
-                None
-            }
+            PolicyDisposition::Approved { .. } => None,
             _ => Some(PolicyFinding::new(
                 digest(&("timer_plan", &submission.evidence))?,
                 self.through_seq,
@@ -306,11 +256,9 @@ impl Pending {
         };
         Ok((
             Checkpoint {
-                through_seq: self.through_seq.max(self.prior_through),
+                through_seq: self.through_seq,
                 evidence: submission.evidence,
-                known_digest: self
-                    .known_digest
-                    .context("submit timer review after Replay finalizes")?,
+                attempt_id: self.attempt_id,
                 configuration: self.configuration,
                 assessment: submission.assessment,
                 disposition: submission.disposition,

@@ -10,7 +10,15 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    publish_mismatch(attempt.clone(), 5);
+    publish_mismatch_with_wakes(
+        attempt.clone(),
+        5,
+        &[
+            json!({"site":"poll","stream":"main","occurrence":1,"wake_seq":3,"wake_offset_micros":200,
+            "stalled_request_micros":100}),
+            json!({"site":"reconnect","stream":"main","occurrence":1,"wake_seq":5,"wake_offset_micros":400}),
+        ],
+    );
     let report_path = Path::new(attempt["report"].as_str().unwrap());
     fs::create_dir_all(report_path.parent().unwrap()).unwrap();
     let observed =
@@ -60,22 +68,9 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     }
     let git_state = git(root, &["status", "--porcelain"]);
     let next = successful(plan(root, review.clone()));
-    assert_eq!(next["action"]["role"], "api-implementer");
-    let gated = successful(command(root, &["run"]));
-    assert_eq!(gated["accepted"], false);
-    assert_eq!(gated["next"]["command"], json!(["status"]));
-    let active = register_implementers(root);
-    let startup = group(&active, "startup");
-    let finding = &active["handoff"]["policy_findings"]["items"][0];
-    assert_eq!(finding["strategy"]["kind"], "timer_plan");
-    successful(report(
-        root,
-        json!({"kind":"policy_checks","group":"startup",
-        "assignment_id":startup["assignment_id"], "findings":[finding["id"]],
-        "checks":["Compared Source wake position with Target waits"]}),
-    ));
-    assert!(!command(root, &["run"]).status.success());
-    let ready = successful(report(root, window_confirmation(startup, &[7])));
+    assert!(dispatch["handoff"]["window"].is_null());
+    let ready = next;
+    assert!(assignments(root)["handoff"]["window"].is_null());
     assert_eq!(
         ready["action"]["details"]["reason"],
         "reviewed_timer_corrections"

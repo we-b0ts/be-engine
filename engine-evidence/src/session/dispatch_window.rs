@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use traffic_engine_config::config::api_catalog::{self, ApiCatalog};
 use traffic_recording_store::session::{WindowFailureOwner, primary_dispatch_window};
 
-const WINDOW_MICROS: u64 = 60_000_000;
+const WINDOW_MICROS: u64 = 30_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchWindow {
@@ -51,7 +51,7 @@ pub struct WindowOwner {
     pub group: Option<String>,
 }
 
-/// Find matchable events of business exchanges in a minute of Source time.
+/// Find matchable events of business exchanges in 30 seconds of Source time.
 /// `after_sequence` only filters the legacy API summary.
 pub fn dispatch_window(
     target_root: &Path,

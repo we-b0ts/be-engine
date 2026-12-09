@@ -60,7 +60,10 @@ disposition. Use `target_defect` with `scope` and `group` when the Target
 must change. Use `engine_gap` when evidence shows incorrect Replay behavior.
 Each approval and engine gap can include an `owner` object with the scope
 and group. Supply it when the Source evidence requires API or job ownership
-beyond the engine's existing assignment.
+beyond the engine's existing assignment. Trace inferred ID and timestamp
+patterns to the value-producing code. A fixed field that triggered a
+heuristic needs a field-level `kind: exact` rule at the proven position.
+Keep other fields under their existing comparison rules.
 For parallel requests, compare complete requests and related values as a
 group before attributing a positional mismatch. An approved ID can
 include `patterns` to record its reviewed format in
@@ -75,11 +78,12 @@ The coordinator submits the findings after Replay finalizes.
 
 ## Timer-review
 
-Read `task.timer_review` from the task query. Compare the frozen plan and
-decision journal through `through_seq` with the Source I/O and Target waits.
-Zero new decisions still requires checking for missing registrations. Return
-the evidence digest, assessment, disposition and any corrections in the same
-findings file as any requested value decisions or ownership. Give that file
+Read `task.timer_review` from the task query. Start with the listed
+`nearby_wakes` and the matching occurrences in `changes_file`. Follow the
+Target task and Source I/O that connect those waits to the failed sequence.
+For shared state such as a cache or lease, trace the affected callers.
+Return the evidence digest, assessment, disposition and any corrections in
+the same findings file as any requested value decisions or ownership. Give that file
 to the coordinator. [Target timers review guide](target-timers.md#review-a-managed-recording)
 
 When the task includes `response_repairs` or `http_header_repairs`, use the

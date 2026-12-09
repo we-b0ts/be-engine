@@ -65,31 +65,100 @@ fn submit_timer(
     )
 }
 
+fn report_wake(site: &str, seq: u64, stalled: bool) -> Value {
+    let mut row = json!({
+        "site":site, "stream":"refresh", "occurrence":1, "registered_seq":4,
+        "wake_seq":seq, "wake_offset_micros":5_000
+    });
+    if stalled {
+        row["stalled_request_micros"] = json!(100);
+    }
+    row
+}
+
+fn set_wakes(attempt: &mut E2eEventSessionResult, wakes: &[Value]) {
+    attempt.events.failure.as_mut().unwrap()["optimistic_timer_wakes"] = json!(wakes);
+}
+
 #[test]
-fn empty_timer_evidence_dispatches_at_mismatch_and_shares_the_value_review() -> Result<()> {
+fn value_review_remains_required_without_related_timer_evidence() -> Result<()> {
     let target = tempfile::tempdir()?;
-    let (repo, mut round, attempt) = fixture(target.path(), false);
-    set_reports(&attempt, json!({}), &[])?;
-    let view = |round: &Round| {
-        action(&repo, round, E2eEventSessionState::Failed, &attempt).output["details"]["task"]
-            .clone()
-    };
-    let initial = view(&round);
-    assert_eq!(initial["requirement"], "policy_review_required");
-    assert_eq!(initial["pending_count"], 0);
-    assert_eq!(initial["timer_review"]["new_decisions"], 0);
+    let (repo, round, mut attempt) = fixture(target.path(), false);
+    set_wakes(&mut attempt, &[report_wake("nearby", 9, false)]);
+    set_reports(&attempt, json!({}), &[wake("unrelated", 10)])?;
     write_trace(&policy_inference_path(&attempt.report), &["/id"]);
-    let combined = view(&round);
-    assert_eq!(initial["task_id"], combined["task_id"]);
-    assert_eq!(combined["pending_count"], 1);
-    let evidence = &combined["timer_review"]["evidence"];
+
+    let view = action(&repo, &round, E2eEventSessionState::Failed, &attempt).output;
+    let task = &view["details"]["task"];
+    assert_eq!(task["requirement"], "policy_review_required");
+    assert_eq!(task["pending_count"], 1);
+    assert!(task.get("timer_review").is_none());
+    Ok(())
+}
+
+#[test]
+fn timer_review_only_collects_occurrences_linked_to_the_current_failure() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let (repo, mut round, mut attempt) = fixture(target.path(), false);
+    let related = wake("blocked", 8);
+    let planned = wake("planned", 10);
+    let unrelated = wake("nearby", 9);
+    set_wakes(
+        &mut attempt,
+        &[
+            report_wake("nearby", 9, false),
+            report_wake("blocked", 8, true),
+        ],
+    );
+    let mut planned_wake = report_wake("planned", 10, false);
+    planned_wake["planned_seq"] = json!(10);
+    attempt.events.failure.as_mut().unwrap()["planned_timer_wakes"] = json!([planned_wake]);
+    set_reports(
+        &attempt,
+        json!({"learned":[planned]}),
+        &[related.clone(), unrelated.clone()],
+    )?;
+    write_trace(&policy_inference_path(&attempt.report), &["/id"]);
+
+    let view = action(&repo, &round, E2eEventSessionState::Failed, &attempt).output;
+    let task = &view["details"]["task"];
+    assert_eq!(task["pending_count"], 1);
+    let evidence = &task["timer_review"];
+    assert_eq!(evidence["related_decisions"], 2);
+    let changes = fs::read(evidence["changes_file"].as_str().unwrap())?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&changes)?,
+        json!([planned, related])
+    );
+    let pending = Pending::load(&repo.root, &round, &attempt, Some(10), false)?.unwrap();
+    let correction = serde_json::from_value(json!({
+        "assessment":"Check an unrelated occurrence", "evidence":evidence["evidence"],
+        "disposition":{"kind":"approved"}, "recording_id":round.recording_id,
+        "corrections":[{"observed":unrelated,"wake_at":11}]
+    }))?;
+    let error = pending
+        .stage_corrections(
+            &repo.root,
+            &round.recording_id,
+            &attempt,
+            &correction,
+            Some("receipt"),
+            None,
+        )
+        .err()
+        .expect("reject a correction outside the scoped review");
+    assert!(
+        error
+            .to_string()
+            .contains("occurrence linked to the current failure")
+    );
     assert!(
         submit_timer(
             &repo,
             &mut round,
             &attempt,
             &json!("stale"),
-            json!({"kind":"approved"})
+            json!({"kind":"approved"}),
         )
         .is_err()
     );
@@ -97,88 +166,27 @@ fn empty_timer_evidence_dispatches_at_mismatch_and_shares_the_value_review() -> 
         &repo,
         &mut round,
         &attempt,
-        evidence,
+        &evidence["evidence"],
         json!({"kind":"approved"}),
     )?;
-    assert!(view(&round).get("timer_review").is_none());
-    assert_eq!(view(&round)["pending_count"], 1);
     assert!(!round.workflow.has_policy_findings());
-    Ok(())
-}
+    assert!(Pending::load(&repo.root, &round, &attempt, Some(10), false)?.is_none());
 
-#[test]
-fn timer_review_reopens_only_for_extended_prefix_or_unseen_decisions() -> Result<()> {
-    let target = tempfile::tempdir()?;
-    let (repo, mut round, attempt) = fixture(target.path(), false);
-    let mut initial = wake("refresh", 5);
-    initial["wake_window"] = json!({"earliest_offset_micros":10,"latest_offset_micros":20});
-    set_reports(&attempt, json!({}), std::slice::from_ref(&initial))?;
-    let view = |round: &Round, attempt: &E2eEventSessionResult| {
-        action(&repo, round, E2eEventSessionState::Failed, attempt).output["details"]["task"]["timer_review"].clone()
-    };
-    let initial_view = view(&round, &attempt);
-    assert_eq!(initial_view["new_decisions"], 1);
-    submit_timer(
-        &repo,
-        &mut round,
-        &attempt,
-        &initial_view["evidence"],
-        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
-    )?;
-
-    let mut new = retry(&attempt)?;
-    set_reports(&new, json!({"inferred":[initial]}), &[])?;
-    assert!(view(&round, &new).is_null());
-    new.events.failure.as_mut().unwrap()["expected"]["sequence"] = json!(8);
-    assert!(view(&round, &new).is_null());
-
-    let added = wake("new-site", 5);
-    set_reports(
-        &new,
-        json!({"inferred":[initial]}),
-        std::slice::from_ref(&added),
-    )?;
-    let new_view = view(&round, &new);
-    let changes = fs::read(new_view["changes_file"].as_str().unwrap())?;
-    assert_eq!(serde_json::from_slice::<Value>(&changes)?, json!([added]));
-    submit_timer(
-        &repo,
-        &mut round,
-        &new,
-        &new_view["evidence"],
-        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
-    )?;
-    assert!(view(&round, &new).is_null());
-
-    let revised = wake("refresh", 6);
-    let mut next = retry(&new)?;
-    set_reports(
-        &next,
-        json!({"inferred":[initial],"learned":[added]}),
-        std::slice::from_ref(&revised),
-    )?;
-    let change = view(&round, &next);
-    assert_eq!(change["new_decisions"], 1);
-    submit_timer(
-        &repo,
-        &mut round,
-        &next,
-        &change["evidence"],
-        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
-    )?;
+    let mut next = retry(&attempt)?;
     next.events.failure.as_mut().unwrap()["expected"]["sequence"] = json!(11);
-    let extended = view(&round, &next);
-    assert_eq!(extended["previously_reviewed_through"], 10);
-    assert_eq!(extended["new_decisions"], 0);
+    set_wakes(&mut next, &[report_wake("nearby", 9, false)]);
+    next.events.failure.as_mut().unwrap()["planned_timer_wakes"] = json!([]);
+    set_reports(&next, json!({"learned":[planned]}), &[unrelated])?;
+    assert!(Pending::load(&repo.root, &round, &next, Some(11), false)?.is_none());
     Ok(())
 }
 
 #[test]
-fn published_corrections_do_not_reopen_the_same_frozen_attempt() -> Result<()> {
+fn published_timer_correction_can_retry_before_window_confirmations() -> Result<()> {
     let target = tempfile::tempdir()?;
     let (repo, mut round, mut attempt) = fixture(target.path(), false);
-    attempt.timer_plan_fingerprint = Some("frozen-plan".into());
-    set_reports(&attempt, json!({}), &[wake("refresh", 5)])?;
+    set_wakes(&mut attempt, &[report_wake("refresh", 10, false)]);
+    set_reports(&attempt, json!({}), &[wake("refresh", 10)])?;
     let seq = timer_review_sequence(&attempt);
     let pending = Pending::load(&repo.root, &round, &attempt, seq, false)?.unwrap();
     submit_timer(
@@ -186,58 +194,57 @@ fn published_corrections_do_not_reopen_the_same_frozen_attempt() -> Result<()> {
         &mut round,
         &attempt,
         &pending.details["evidence"],
-        json!({"kind":"approved","owner":{"scope":"startup","group":"startup"}}),
+        json!({"kind":"approved"}),
     )?;
 
-    let mut published = json!(round.workflow.timer_review);
-    published["configuration"] = json!("corrected-plan");
-    published["delivery"] = json!({
+    let local = repo.root.join(".traffic-e2e/local");
+    fs::create_dir_all(&local)?;
+    fs::write(local.join("timer-plan-recording.json"), br#"{"cases":{}}"#)?;
+    let corrected =
+        execution_identity::session_timer_plan_fingerprint(&repo.root, &round.recording_id)?;
+    assert_ne!(corrected, attempt.timer_plan_fingerprint);
+    let mut saved = json!(round.workflow);
+    saved["timer_review"]["configuration"] = json!(corrected);
+    saved["timer_review"]["delivery"] = json!({
         "attempt_id": attempt.attempt_id,
         "receipt": "accepted-receipt",
         "edits_digest": "accepted-correction",
         "corrected": true,
         "publishing": false
     });
-    round.workflow.timer_review = serde_json::from_value(published)?;
+    saved["failure"] = json!({"attempt_id":attempt.attempt_id,"seq":10});
+    saved["window"] = json!({
+        "from_seq":1,"through_seq":20,"coverage":{"required":[1,10,20]}
+    });
+    round.workflow = serde_json::from_value(saved)?;
 
     assert!(Pending::load(&repo.root, &round, &attempt, seq, false)?.is_none());
-    let mut corrected = retry(&attempt)?;
-    corrected.timer_plan_fingerprint = Some("corrected-plan".into());
-    set_reports(&corrected, json!({}), &[wake("refresh", 5)])?;
-    assert!(Pending::load(&repo.root, &round, &corrected, seq, false)?.is_some());
+    let next = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
+    assert_eq!(
+        next.output["details"]["reason"],
+        "reviewed_timer_corrections"
+    );
     Ok(())
 }
 
 #[test]
-fn successful_replay_reviews_new_timer_decisions_and_skips_empty_or_already_reviewed_ones()
--> Result<()> {
+fn passing_replay_accepts_unseen_timer_decisions_without_review() -> Result<()> {
     let target = tempfile::tempdir()?;
-    let (repo, mut round, attempt) = fixture(target.path(), true);
-    set_reports(&attempt, json!({}), &[])?;
-    let view = |round: &Round| {
-        action(&repo, round, E2eEventSessionState::Passed, &attempt).output["details"]["task"]["timer_review"].clone()
-    };
-    assert!(view(&round).is_null());
-    set_reports(&attempt, json!({}), &[wake("new", 5)])?;
-    let pending = view(&round);
-    assert_eq!(pending["new_decisions"], 1);
-    submit_timer(
-        &repo,
-        &mut round,
-        &attempt,
-        &pending["evidence"],
-        json!({"kind":"approved"}),
-    )?;
-    assert!(view(&round).is_null());
+    let (repo, round, attempt) = fixture(target.path(), true);
+    let decisions = [wake("new", 5)];
+    set_reports(&attempt, json!({"learned":decisions}), &decisions)?;
+    assert!(Pending::load(&repo.root, &round, &attempt, Some(10), false)?.is_none());
+    let view = action(&repo, &round, E2eEventSessionState::Passed, &attempt).output;
+    assert!(view["details"]["task"].get("timer_review").is_none());
     Ok(())
 }
 
 #[test]
-fn missing_timer_registration_enters_target_repair_and_requires_a_verified_candidate() -> Result<()>
-{
+fn evidence_linked_timer_defect_requires_a_verified_target_candidate() -> Result<()> {
     let target = tempfile::tempdir()?;
-    let (repo, mut round, attempt) = fixture(target.path(), false);
-    set_reports(&attempt, json!({}), &[])?;
+    let (repo, mut round, mut attempt) = fixture(target.path(), false);
+    set_wakes(&mut attempt, &[report_wake("refresh", 10, false)]);
+    set_reports(&attempt, json!({}), &[wake("refresh", 10)])?;
     let pending = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
     submit_timer(
         &repo,
@@ -283,8 +290,9 @@ fn missing_timer_registration_enters_target_repair_and_requires_a_verified_candi
 #[test]
 fn changed_timer_plan_does_not_hide_a_ready_policy_repair() -> Result<()> {
     let target = tempfile::tempdir()?;
-    let (repo, mut round, attempt) = fixture(target.path(), false);
-    set_reports(&attempt, json!({}), &[])?;
+    let (repo, mut round, mut attempt) = fixture(target.path(), false);
+    set_wakes(&mut attempt, &[report_wake("refresh", 10, false)]);
+    set_reports(&attempt, json!({}), &[wake("refresh", 10)])?;
     let pending = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
     submit_timer(
         &repo,

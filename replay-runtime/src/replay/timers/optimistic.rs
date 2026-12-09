@@ -29,11 +29,14 @@ pub(in crate::replay) struct OptimisticWake {
 }
 
 #[derive(Debug, Default)]
-pub(in crate::replay) struct RecentWakes(VecDeque<OptimisticWake>);
+pub(in crate::replay) struct RecentWakes {
+    optimistic: VecDeque<OptimisticWake>,
+    planned: VecDeque<super::learned::PlannedWake>,
+}
 
 impl RecentWakes {
     pub(in crate::replay) fn all(&self) -> Vec<OptimisticWake> {
-        self.0.iter().cloned().collect()
+        self.optimistic.iter().cloned().collect()
     }
 
     pub(in crate::replay) fn near(
@@ -43,7 +46,7 @@ impl RecentWakes {
     ) -> Vec<OptimisticWake> {
         let through = reported_sequence.map_or(expected.sequence, |seq| seq.min(expected.sequence));
         let mut recent: Vec<_> = self
-            .0
+            .optimistic
             .iter()
             .rev()
             .filter(|wake| {
@@ -61,10 +64,27 @@ impl RecentWakes {
     }
 
     fn push(&mut self, wake: OptimisticWake) {
-        if self.0.len() == RETAINED_WAKES {
-            self.0.pop_front();
+        if self.optimistic.len() == RETAINED_WAKES {
+            self.optimistic.pop_front();
         }
-        self.0.push_back(wake);
+        self.optimistic.push_back(wake);
+    }
+
+    pub(super) fn push_planned(&mut self, wake: super::learned::PlannedWake) {
+        if self.planned.len() == RETAINED_WAKES {
+            self.planned.pop_front();
+        }
+        self.planned.push_back(wake);
+    }
+
+    pub(in crate::replay) fn planned_at(&self, seq: u64) -> Vec<super::learned::PlannedWake> {
+        self.planned
+            .iter()
+            .rev()
+            .filter(|wake| wake.wake_seq == seq)
+            .take(3)
+            .cloned()
+            .collect()
     }
 }
 

@@ -228,7 +228,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
     };
     drop(handshake);
     if let Some(wait) = learned {
-        return wait.drive(&request, read, write).await;
+        return wait.drive(&request, read, write, state).await;
     }
     let Some(mut lease) = lease else {
         let wait = optimistic.expect("wait was scheduled on the Source clock");

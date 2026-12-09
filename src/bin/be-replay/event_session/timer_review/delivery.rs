@@ -114,7 +114,7 @@ fn verify_sequences(recording: &Path, id: &str, sequences: &BTreeSet<u64>) -> Re
 
 impl Pending {
     pub(in crate::event_session) fn stage_corrections(
-        &mut self,
+        &self,
         root: &Path,
         recording_id: &str,
         attempt: &E2eEventSessionResult,
@@ -140,6 +140,12 @@ impl Pending {
             "submit the approved timer corrections or report the outstanding defect"
         );
         self.validate_receipt(submission)?;
+        for correction in &submission.corrections {
+            ensure!(
+                self.occurrences.contains(&correction.occurrence()?),
+                "timer correction must describe an occurrence linked to the current failure"
+            );
+        }
         ensure!(
             execution_identity::session_timer_plan_fingerprint(root, recording_id)?
                 == attempt.timer_plan_fingerprint,
@@ -162,21 +168,6 @@ impl Pending {
             values: values.and_then(PreparedReview::publication),
         };
         let reviews = dir.join("reviews");
-        let known_path = artifact(
-            &reviews,
-            self.known_digest
-                .as_deref()
-                .context("timer review requires a finalized attempt")?,
-            "known",
-        )?;
-        let mut known: BTreeSet<String> = serde_json::from_slice(&fs::read(known_path)?)?;
-        for mut row in patch.rows {
-            row.sort_all_objects();
-            known.insert(digest(&row)?);
-        }
-        let signature = digest(&known)?;
-        publish(&artifact(&reviews, &signature, "known")?, &known)?;
-        self.known_digest = Some(signature);
         let edits_digest = digest(&changes)?;
         publish(&artifact(&reviews, &edits_digest, "delivery")?, &changes)?;
         Ok(Some(Delivery {
@@ -221,13 +212,6 @@ impl Checkpoint {
                 .delivery
                 .as_ref()
                 .is_some_and(|delivery| delivery.corrected && !delivery.publishing)
-    }
-
-    pub(super) fn corrected_previous_attempt(&self, attempt: &E2eEventSessionResult) -> bool {
-        self.delivery
-            .as_ref()
-            .is_some_and(|d| d.corrected && !d.publishing && d.attempt_id != attempt.attempt_id)
-            && self.configuration == attempt.timer_plan_fingerprint
     }
 
     pub(in crate::event_session) fn received(

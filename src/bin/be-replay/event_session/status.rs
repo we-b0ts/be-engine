@@ -90,18 +90,12 @@ pub(super) fn attempt_action(
     }
     if matches!(state, Failed | Passed)
         && let Some(attempt) = attempt
-        && let Some(review) = &round.workflow.timer_review
-        && round
-            .workflow
-            .verified_prefix_retry_covers_batch(attempt, mismatch)
-        && review.accepted_corrections(&repo.root, &round.recording_id, attempt)?
+        && super::timer_review::reviewed_retry(&repo.root, round, attempt)?
     {
         let output = if let Some(candidate) = round.workflow.candidate_commit(attempt)
             && !execution_identity::configuration_only_between(&repo.root, candidate, &repo.head)?
         {
             candidate_action(candidate, &repo.head)
-        } else if round.workflow.policy_repairs_pending() {
-            round.workflow.implementation_action()
         } else if let Some(blocker) = round.workflow.policy_engine_revision_blocker() {
             blocker
         } else {
@@ -711,17 +705,10 @@ struct Expected<'a> {
 }
 
 pub(super) fn timer_review_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {
-    if is_engine_failure(attempt) {
-        return None;
-    }
+    let frontier = mismatch_sequence(attempt)?;
     mismatch(attempt)
         .map(|(_, seq)| seq)
-        .or_else(|| attempt.events.first_deferred_sequence())
-        .or_else(|| {
-            (attempt.passed && attempt.events.complete)
-                .then_some(attempt.events.last_sequence)
-                .flatten()
-        })
+        .filter(|&seq| seq == frontier)
 }
 
 pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::{
     policy_evidence,
-    session::{self, ApiCase, RecordedApi},
+    session::{self, ApiCase, DispatchWindow, RecordedApi},
 };
 
 use super::{WorkItem, Workflow};
@@ -77,6 +77,45 @@ impl Workflow {
         }
         self.enqueue_api_cases(base);
         Ok(true)
+    }
+
+    pub(super) fn prefer_window_api_cases(
+        &mut self,
+        recording: &Path,
+        dispatch: &DispatchWindow,
+    ) -> Result<()> {
+        let Some(api_cases) = self.api_cases.as_mut() else {
+            return Ok(());
+        };
+        let mut coverage = self
+            .window
+            .as_mut()
+            .and_then(|window| window.coverage.as_mut());
+        if let Some(coverage) = &mut coverage {
+            coverage.index_confirmations();
+        }
+        let needed = api_cases
+            .cases
+            .iter()
+            .filter(|case| {
+                !case
+                    .sequences
+                    .iter()
+                    .all(|seq| dispatch.matches.contains_key(seq))
+                    && !coverage.as_deref().is_some_and(|coverage| {
+                        case.sequences.iter().all(|&seq| coverage.acknowledged(seq))
+                    })
+            })
+            .map(|case| case.api.as_str())
+            .collect();
+        let mut complete = session::complete_window_api_cases(recording, dispatch, &needed)?;
+        for case in &mut api_cases.cases {
+            if let Some((request, sequences)) = complete.remove(&case.api) {
+                case.request_seq = request;
+                case.sequences = sequences;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn enqueue_api_cases(&mut self, base: &str) {

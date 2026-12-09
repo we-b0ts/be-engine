@@ -257,7 +257,7 @@ pub(super) fn plan(
         )?;
         let mut correction_delivery = false;
         let timer_finding = match (timers, plan.timer_review) {
-            (Some(mut timers), Some(submission)) => {
+            (Some(timers), Some(submission)) => {
                 let delivery = timers.stage_corrections(
                     &repo.root,
                     &recording.id,
@@ -627,27 +627,15 @@ fn update_round(
     let failed = failed_sequence(current);
     let inventory_changed =
         current.state != E2eEventSessionState::Running && round.needs_api_inventory(&repo.head);
-    let inventory = (inventory_changed || (failed.is_some() && !round.workflow.has_api_cases()))
+    let inventory = inventory_changed
         .then(|| session::recorded_apis(&repo.root, &recording.root))
         .transpose()?;
-    if inventory_changed {
-        round.refresh_api_inventory(
-            inventory.as_deref().expect("reloaded inventory"),
-            &repo.head,
-        );
+    if let Some(inventory) = &inventory {
+        round.refresh_api_inventory(inventory, &repo.head);
     }
     if round.ungrouped_apis() > 0 {
         return Ok(inventory_changed || engine_attempt_recorded);
     }
-    let cases_changed = if failed.is_some()
-        && let Some(inventory) = &inventory
-    {
-        round
-            .workflow
-            .refresh_api_cases(&recording.root, inventory, &repo.head)?
-    } else {
-        false
-    };
     let findings_checked = if matches!(
         current.state,
         E2eEventSessionState::Failed | E2eEventSessionState::Passed
@@ -670,31 +658,58 @@ fn update_round(
     if retired {
         round.workflow.retire_lookahead_work();
     }
-    let mut replayed_failures_checked = false;
-    if let Some(seq) = failed {
-        let attempt = current
-            .attempt
-            .as_ref()
-            .context("a failure has no Replay attempt")?;
-        if !round.workflow.failure_observed(attempt, seq) {
-            round.workflow.observe_failure(
-                &repo.root,
-                &recording.root,
-                &repo.head,
-                attempt,
-                seq,
-            )?;
-            round.workflow.check_replayed_failures(attempt, seq)?;
-            return Ok(true);
-        }
-        replayed_failures_checked = round.workflow.check_replayed_failures(attempt, seq)?;
+    let synced = inventory_changed || retired || findings_checked || engine_attempt_recorded;
+    let Some(seq) = failed else {
+        return Ok(synced);
+    };
+    let attempt = current
+        .attempt
+        .as_ref()
+        .context("a failure has no Replay attempt")?;
+    if super::timer_review::reviewed_retry(&repo.root, round, attempt)?
+        || PendingReview::load(&repo.root, attempt, false, |key| {
+            round.workflow.policy_decided(key)
+        })?
+        .is_some()
+        || super::timer_review::Pending::load(
+            &repo.root,
+            round,
+            attempt,
+            timer_review_sequence(attempt),
+            false,
+        )?
+        .is_some()
+    {
+        let deferred = round.workflow.defer_failure_window(
+            &repo.root,
+            &recording.root,
+            &repo.head,
+            attempt,
+            seq,
+        )?;
+        return Ok(synced || deferred);
     }
-    Ok(inventory_changed
-        || cases_changed
-        || retired
-        || findings_checked
-        || replayed_failures_checked
-        || engine_attempt_recorded)
+    let inventory = match inventory {
+        None if !round.workflow.has_api_cases() => {
+            Some(session::recorded_apis(&repo.root, &recording.root)?)
+        }
+        inventory => inventory,
+    };
+    let cases_changed = if let Some(inventory) = &inventory {
+        round
+            .workflow
+            .refresh_api_cases(&recording.root, inventory, &repo.head)?
+    } else {
+        false
+    };
+    let new_failure = !round.workflow.failure_observed(attempt, seq);
+    if new_failure {
+        round
+            .workflow
+            .observe_failure(&repo.root, &recording.root, &repo.head, attempt, seq)?;
+    }
+    let replayed_failures_checked = round.workflow.check_replayed_failures(attempt, seq)?;
+    Ok(synced || cases_changed || new_failure || replayed_failures_checked)
 }
 
 fn failed_sequence(current: &E2eEventSessionStatus) -> Option<u64> {

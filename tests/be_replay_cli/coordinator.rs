@@ -168,7 +168,7 @@ async fn settled_failure_dispatches_workers_without_reopening_the_window() {
     let replay_report = Path::new(failed["report"].as_str().unwrap());
     fs::write(replay_report.with_file_name("replay-timer-plan.json"), "{}").unwrap();
     let analyst = bare(root);
-    assert_eq!(analyst["action"]["task_type"], "timer-review");
+    assert_eq!(analyst["action"]["task_type"], "event-ownership");
     let mut analyst_receipt = analyst["action"]["next"]["receipt"].clone();
     analyst_receipt["agent_handle"] = json!("fixture-analyst");
     successful(report(root, analyst_receipt));
@@ -232,7 +232,7 @@ async fn settled_failure_dispatches_workers_without_reopening_the_window() {
 }
 
 #[tokio::test]
-async fn timer_review_dispatch_receipts_and_early_delivery_are_independent() {
+async fn timer_diagnosis_precedes_the_target_review_window() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     configure(root);
@@ -251,42 +251,38 @@ async fn timer_review_dispatch_receipts_and_early_delivery_are_independent() {
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    publish_mismatch(failed.clone(), 5);
+    publish_mismatch_with_wakes(
+        failed.clone(),
+        5,
+        &[
+            json!({"site":"poll","stream":"main","occurrence":1,"wake_seq":5,"wake_offset_micros":400}),
+        ],
+    );
     let frozen =
         Path::new(failed["report"].as_str().unwrap()).with_file_name("replay-timer-plan.json");
     fs::create_dir_all(frozen.parent().unwrap()).unwrap();
-    fs::write(frozen, "{}").unwrap();
+    fs::write(frozen, r#"{"learned":[{"site":"poll","stream":"main","occurrence":1,"wake_at":5,"consumed_through":0}]}"#).unwrap();
 
     let analyst = bare(root);
     let action = &analyst["action"];
     assert_eq!(action["task_type"], "timer-review");
-    assert!(action.get("details").is_none());
+    assert!(assignments(root)["handoff"]["window"].is_null());
     let input = role_input(root, action);
-    assert_eq!(input["task"]["timer_review"]["new_decisions"], 0);
+    assert_eq!(input["task"]["timer_review"]["related_decisions"], 1);
     let mut registration = action["next"]["receipt"].clone();
     registration["agent_handle"] = json!("analyst");
     let next = successful(report(root, registration.clone()));
-    assert_eq!(next["action"]["role"], "api-implementer");
-    assert_ne!(next["action_cursor"], analyst["action_cursor"]);
-    let worker = bare(root);
-    assert_eq!(worker["action_cursor"], next["action_cursor"]);
-    assert_eq!(worker["action"], next["action"]);
+    assert_eq!(
+        next["handoff"]["workflow_action"]["details"]["task"]["agent_handle"],
+        "analyst"
+    );
     assert_eq!(
         successful(report(root, registration.clone()))["action_cursor"],
         next["action_cursor"]
     );
     registration["agent_handle"] = json!("other");
     assert!(!report(root, registration).status.success());
-    let worker = role_input(root, &next["action"]);
-    assert_eq!(worker["task"]["assignment_id"], next["action"]["task_id"]);
-    let mut started = next["action"]["next"]["receipt"].clone();
-    started["workers"][0]["agent_handle"] = json!("first-worker");
-    let second = successful(report(root, started));
-    assert_eq!(second["action"]["role"], "api-implementer");
-    assert_ne!(second["action"]["task_id"], next["action"]["task_id"]);
-    assert_eq!(bare(root)["action"], second["action"]);
 
-    // A registered analyst's delivery can interrupt dispatch of the next worker.
     let path = root.join("findings.json");
     let mut observed = json!({"kind":"task_status","state":"delivered","artifact":path,
         "task_id":action["task_id"],"agent_handle":"wrong"});
@@ -297,11 +293,16 @@ async fn timer_review_dispatch_receipts_and_early_delivery_are_independent() {
         delivery["action"]["command"],
         json!(["plan", "--findings", path])
     );
-    let artifact = json!({"task_id":action["task_id"],"agent_handle":"analyst","timer_review":{
+
+    let artifact = json!({"task_id":action["task_id"],"agent_handle":"analyst",
+        "ownership":{"seq":5,"scope":"startup","group":"startup"},"timer_review":{
         "recording_id":RECORDING_ID,"evidence":input["task"]["timer_review"]["evidence"],
-        "assessment":"No Source wait is missing in this fixture","disposition":{"kind":"approved"}}});
-    let resumed = successful(plan(root, artifact));
-    assert_ne!(resumed["action"]["kind"], "submit_delivery");
+        "assessment":"The recorded wake matches the Target polling order.",
+        "disposition":{"kind":"approved"}}});
+    successful(plan(root, artifact));
+    let batch = assignments(root);
+    assert_eq!(batch["handoff"]["window"]["from_seq"], 5);
+    assert_eq!(batch["action"]["role"], "api-implementer");
 }
 
 #[tokio::test]
@@ -454,7 +455,13 @@ async fn an_older_lookahead_gap_is_verified_after_integrating_the_frontier_fix()
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
     allow_engine_retry(root, &mut failed);
-    publish_mismatch(failed.clone(), 5);
+    publish_mismatch_with_wakes(
+        failed.clone(),
+        5,
+        &[
+            json!({"site":"startup","stream":"main","occurrence":1,"wake_seq":5,"wake_offset_micros":400}),
+        ],
+    );
     let frozen =
         Path::new(failed["report"].as_str().unwrap()).with_file_name("replay-timer-plan.json");
     fs::create_dir_all(frozen.parent().unwrap()).unwrap();
