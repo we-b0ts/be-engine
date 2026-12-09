@@ -32,6 +32,14 @@ timestamp effects, separate timestamp validators and their special planners
 are retired. Native signed-input transformations retain their own execution
 owner.
 
+## Outbound request header audit
+
+Managed Event Session Replay uses the native HTTP audit defaults for
+unprotected outbound dependency headers. This includes `User-Agent` and
+recognized tracing headers. Headers selected by an explicit value rule or
+covered by request integrity still participate in comparison. Captured headers
+remain available in protected evidence.
+
 ## Outbound SigV4 requests
 
 Managed Event Session Replay automatically compares outbound `x-amz-date`

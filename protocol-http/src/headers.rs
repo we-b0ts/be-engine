@@ -31,6 +31,16 @@ const IGNORED_HEADERS: &[&str] = &[
 ];
 const IGNORED_PREFIXES: &[&str] = &["x-b3-", "x-datadog-"];
 
+/// Headers whose transport or client metadata is outside the default audit.
+pub fn ignored_by_default(name: &str) -> bool {
+    TRANSPORT_HEADERS.contains(&name)
+        || name.starts_with("x-recorder-")
+        || IGNORED_HEADERS.contains(&name)
+        || IGNORED_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Ignore,
@@ -128,14 +138,7 @@ pub fn native_contract_match(expected: &HeaderSnapshot, actual: &HeaderSnapshot)
 }
 
 pub fn mode(name: &str, connection_headers: &BTreeSet<String>) -> Mode {
-    if TRANSPORT_HEADERS.contains(&name)
-        || name.starts_with("x-recorder-")
-        || connection_headers.contains(name)
-        || IGNORED_HEADERS.contains(&name)
-        || IGNORED_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-    {
+    if ignored_by_default(name) || connection_headers.contains(name) {
         Mode::Ignore
     } else if name == "x-request-id" {
         Mode::SourcePresence
