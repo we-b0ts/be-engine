@@ -41,8 +41,8 @@ response streams and response trailers have recorded events.
    same key encoding in both implementations. Record TTL in milliseconds on
    writes and whether each miss joined an in-flight load. Emit under the same
    ordering as the cache, including shared keys across requests. Omit cached
-   values and raw keys. Lazy expiry is captured by the resulting miss. Capture
-   a separate expiry event when active expiry triggers observable work.
+   values and raw keys. Lazy expiry is captured by the resulting miss. Record
+   active expiry as an invalidation when it triggers observable work.
 3. Build the instrumented Source and an engine that accepts the cache schema.
    Record traffic and verify lookup and write evidence for the affected path in
    `source-observations.jsonl`. Preserve it with the sealed recording. Record

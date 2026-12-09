@@ -40,13 +40,15 @@ and integrate the Target as follows.
    existing coalescing in the application flow. Business code calls `get` and
    `insert`, and uses the cache invalidation API where the Source invalidates.
    Production expiry uses the cache's local monotonic clock.
-2. Install the Replay cache adapter at startup. Keep case/task correlation and
-   access to recorded events in the adapter. Use recorded lookup decisions for
-   Replay instead of injecting a `CacheClock` into business code. A hit must
-   find the value from the corresponding Target write. A miss runs the normal
-   loader or joins an in-flight load according to the recorded miss. Match
-   writes, TTL and invalidations in cache-instance and key order across
-   requests. Keep values until they are no longer needed by recorded hits.
+2. Install the Replay cache adapter at startup. The adapter correlates each
+   operation with its case and task and asks the engine for the recorded lookup
+   decision. The engine returns hit or miss. The Target cache supplies the
+   value from its corresponding write on a hit and reports a mismatch if that
+   value is missing. A miss runs the normal loader or joins an in-flight load
+   according to the recorded miss. Match writes, TTL and invalidations in
+   cache-instance and key order across requests. Keep values until they are no
+   longer needed by recorded hits. The adapter owns the Replay decisions and
+   business code keeps the same cache API in both builds.
 3. Verify that the active Replay engine and adapter consume the cache events
    before accepting the result. An observation-only capture is useful for
    diagnosis and does not yet drive Target cache decisions.
