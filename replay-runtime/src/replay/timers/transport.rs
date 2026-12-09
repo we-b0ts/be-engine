@@ -189,6 +189,13 @@ async fn serve_wait<P: ReplayProtocolSet>(
         }
         return result;
     }
+    if locked.session_events.is_some()
+        && request.case_id != super::super::session::TIMER_SCOPE
+        && uuid::Uuid::parse_str(&request.case_id).is_ok()
+    {
+        drop(locked);
+        return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+    }
     let (lease, learned, optimistic, _pending_wait, managed_session) = {
         let mut state = locked;
         let sequence = timer_sequence(&state, &request.case_id);
