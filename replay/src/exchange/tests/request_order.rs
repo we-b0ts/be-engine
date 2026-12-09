@@ -127,6 +127,52 @@ fn event(sequence: u64, dependency_sequence: u64, kind: EventKind) -> StreamEven
 }
 
 #[test]
+fn streamed_notifications_preserve_the_preceding_request() -> Result<()> {
+    use traffic_protocol::connection::RecordedInput;
+
+    let mut inventory = ExchangeInventory::<PermissiveValues>::default();
+    inventory.enable_streaming()?;
+    let registered_at = "2026-01-01T00:00:00Z";
+    register_request(&mut inventory, 5, 5, "publish", None, registered_at)?;
+    for (sequence, predecessor) in [(6, 5), (7, 5), (9, 8)] {
+        if sequence == 9 {
+            register_request(&mut inventory, 8, 8, "publish", None, registered_at)?;
+        }
+        let publisher = &inventory.exchanges[predecessor];
+        let mut source = publisher.source.clone();
+        let id = Uuid::new_v4();
+        let reference = ProtocolRef::exchange(PROTOCOL.as_str(), id);
+        let capture = source.capture.as_mut().unwrap();
+        capture.sequence = sequence as u64;
+        capture.exchange_id = id;
+        capture.protocol_ref = reference.clone();
+        let after = publisher.native.reference.clone();
+        inventory.register(
+            PROTOCOL,
+            RecordedExchange {
+                reference,
+                endpoint: endpoint(),
+                lane: None,
+                response_delay: Default::default(),
+                input: RecordedInput::Emission {
+                    after,
+                    offset: Default::default(),
+                    allows_independent_reads: false,
+                },
+                response: Arc::new(Message("notification")),
+            },
+            source,
+            ExchangeRules::default(),
+        )?;
+        assert_eq!(
+            inventory.exchanges[sequence].previous_stream_input,
+            Some(predecessor as u64)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_concurrent_exact_request_waits_for_its_source_slot() -> Result<()> {
     for (response_before_second, overlapping_request) in
         [(false, false), (true, false), (true, true)]
