@@ -36,19 +36,17 @@ startup and background events to confirm the relevant loader or refresh.
 For event-driven Replay, use the [Source cache recording steps](coordinator-recording.md#local-cache)
 and integrate the Target as follows.
 
-1. Use `brz_ds::LocalCache` in Rust. Keep the cache key, TTL, loader and
-   existing coalescing in the application flow. Business code calls `get` and
-   `insert`, and uses the cache invalidation API where the Source invalidates.
-   Production expiry uses the cache's local monotonic clock.
-2. Install the Replay cache adapter at startup. The adapter correlates each
-   operation with its case and task and asks the engine for the recorded lookup
-   decision. The engine returns hit or miss. The Target cache supplies the
-   value from its corresponding write on a hit and reports a mismatch if that
-   value is missing. A miss runs the normal loader or joins an in-flight load
-   according to the recorded miss. Match writes, TTL and invalidations in
-   cache-instance and key order across requests. Keep values until they are no
-   longer needed by recorded hits. The adapter owns the Replay decisions and
-   business code keeps the same cache API in both builds.
+1. Use `brz_ds::LocalCache::get_or_try_load(key, loader)` in Rust and call
+   `invalidate` where the Source invalidates. Use the same canonical key and TTL
+   on both sides. Production expiry uses the cache's local monotonic clock.
+2. At startup, use `brz_replay::cache::CacheReplay::from_environment()`. If it
+   returns an adapter, pass `replay.controller(cache_name)` to
+   `LocalCache::with_controller`. Otherwise use `LocalCache::new`. All cache
+   operations use the same API. The adapter correlates operations by case and
+   key, and the engine provides hit or miss in the recorded key order.
+   A hit returns the value already written by Target and reports a mismatch if
+   there is no value. A miss loads or joins an in-flight load as recorded. The
+   cache acknowledges writes, TTL, and invalidations through the adapter.
 3. Verify that the active Replay engine and adapter consume the cache events
    before accepting the result. An observation-only capture is useful for
    diagnosis and does not yet drive Target cache decisions.
