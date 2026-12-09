@@ -9,6 +9,11 @@ Use `be-replay` to verify a Target against a sealed Source recording.
 The recording owner supplies the sealed directory under
 `.traffic-e2e/local/artifacts/recordings/<run-id>/`. [Recording handoff](references/coordinator-recording.md)
 
+When an in-process cache can change which dependencies a request reaches or
+what it returns, evaluate Source instrumentation before recording and plan the
+Target cache integration. [Source recording](references/coordinator-recording.md#local-cache)
+· [Target cache use](references/api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state)
+
 ## Start or resume as coordinator
 
 For an explicit Target initialization, use [Project initialization](references/project-init.md).

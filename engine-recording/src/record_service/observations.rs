@@ -17,6 +17,9 @@ use traffic_model::observation::{RequestObservation, RequestScope};
 
 use crate::{AppState, TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID};
 
+mod local_cache;
+use local_cache::LocalCacheEvent;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Event {
@@ -26,6 +29,25 @@ struct Event {
     monotonic_ns: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent_task_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_cache: Option<LocalCacheEvent>,
+}
+
+impl Event {
+    fn validate_local_cache(&self) -> Result<()> {
+        ensure!(
+            matches!(self.kind, Kind::LocalCache) == self.local_cache.is_some(),
+            "LocalCache observation payload must be present only on LocalCache events"
+        );
+        if let Some(event) = &self.local_cache {
+            ensure!(
+                matches!(self.phase, Phase::Complete),
+                "LocalCache observations must be completed operations"
+            );
+            event.validate()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -36,6 +58,7 @@ enum Kind {
     Wait,
     HttpIn,
     HttpOut,
+    LocalCache,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -118,6 +141,7 @@ async fn receive(
         );
         let event: Event =
             serde_json::from_slice(&bytes[..size]).context("decode Source observation")?;
+        event.validate_local_cache()?;
         if let RequestScope::Case { case_id } = event.context.scope {
             ensure!(
                 state.inner.session_ingress.has_admitted_case(case_id),

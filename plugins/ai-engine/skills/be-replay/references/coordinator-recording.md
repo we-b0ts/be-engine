@@ -28,6 +28,28 @@ separators. A recorded 404 is normal assertion evidence. Selected ingress
 HTTP upgrades, CONNECT, and request trailers fail Session capture. Ordinary
 response streams and response trailers have recorded events.
 
+## Local cache
+
+1. Locate the Source cache used by the selected requests. Check whether a hit,
+   miss, refresh, or invalidation changes a dependency call or the response.
+   Where it does, instrument the cache before recording. Keep the key, TTL,
+   loader, and coalescing behavior intact.
+2. Emit one `local_cache` observation with phase `complete` for each lookup
+   (`hit` or `miss`), successful write, and explicit invalidation. Include the
+   request or process scope, task and operation IDs, the stable cache name,
+   lifetime instance ID, and SHA-256 digest of the canonical UTF-8 key. Use the
+   same key encoding in both implementations. Record TTL in milliseconds on
+   writes and whether each miss joined an in-flight load. Emit under the same
+   ordering as the cache, including shared keys across requests. Omit cached
+   values and raw keys. Lazy expiry is captured by the resulting miss. Capture
+   a separate expiry event when active expiry triggers observable work.
+3. Build the instrumented Source and an engine that accepts the cache schema.
+   Record traffic and verify lookup and write evidence for the affected path in
+   `source-observations.jsonl`. Preserve it with the sealed recording. Record
+   again when the existing capture lacks the cache events needed for Replay.
+
+## Start Replay
+
 Use the exact 14-digit recording ID when starting the approved round with
 `be-replay run --user-confirm --recording-run-id ID`. For missing or incomplete
 evidence, obtain a sealed external recording. The work branch retains its
