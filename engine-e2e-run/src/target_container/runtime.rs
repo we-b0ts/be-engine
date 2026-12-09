@@ -224,6 +224,9 @@ pub(crate) async fn start_target(options: TargetStartOptions<'_>) -> Result<Targ
         command.args(["--mount", replay_ca_mount]);
     }
     command.arg("--env-file").arg(&environment_file);
+    if replay_ca_mount.is_some() {
+        command.args(["--env", &replay_ca_environment_entry()]);
+    }
     if let Some(seed) = options.python_hash_seed {
         command.args(["--env", &python_hash_seed_entry(seed)]);
     }
@@ -364,6 +367,15 @@ pub(crate) async fn verify_runtime_mounts(
             "target managed mount is missing or writable: {expected}"
         );
     }
+    if replay_ca {
+        ensure!(
+            inspection
+                .config
+                .env
+                .contains(&replay_ca_environment_entry()),
+            "target certificate environment does not name the mounted Replay CA"
+        );
+    }
     if replay_timer {
         let timer_env = format!("{TARGET_SOCKET_ENV}={TARGET_SOCKET}");
         ensure!(
@@ -376,6 +388,10 @@ pub(crate) async fn verify_runtime_mounts(
 
 fn python_hash_seed_entry(seed: u32) -> String {
     format!("{}={seed}", traffic_model::recording::PYTHON_HASH_SEED_ENV)
+}
+
+fn replay_ca_environment_entry() -> String {
+    format!("SSL_CERT_FILE={TARGET_REPLAY_CA_PATH}")
 }
 
 pub(crate) async fn verify_startup_environment(
