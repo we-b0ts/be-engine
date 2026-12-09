@@ -4,10 +4,13 @@
 
 pub mod bounds;
 pub mod field_bindings;
+mod hints;
 pub mod insert;
 mod lexical_cache;
 pub mod projection;
 pub mod table_template;
+
+pub use hints::without_join_index_hint;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Token {

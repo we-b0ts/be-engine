@@ -57,16 +57,22 @@ pub trait SessionScopeFacts: Send + Sync {
     fn finish(self: Box<Self>) -> Result<Vec<crate::connection::SessionDecision>>;
 }
 
+/// Sealed admissions selected for transaction reproof on their native connections.
+#[derive(Default)]
+pub struct TransactionReproofAnchors {
+    pub unverified: BTreeSet<u64>,
+    pub transaction_starts: BTreeSet<u64>,
+}
+
 pub trait EvidenceAdapter: Send + Sync {
     fn schema(&self) -> &'static str;
     fn session_scope_facts(&self) -> Option<Box<dyn SessionScopeFacts>> {
         None
     }
-    /// Reprove transactions containing unverified admissions from sealed
-    /// native connection evidence.
+    /// Reprove selected transactions from sealed native connection evidence.
     fn session_transaction_reproof(
         &self,
-        _unverified: &Arc<BTreeSet<u64>>,
+        _anchors: &Arc<TransactionReproofAnchors>,
     ) -> Option<Box<dyn SessionScopeFacts>> {
         None
     }
@@ -220,14 +226,14 @@ impl EvidenceRegistry {
 
     pub fn session_transaction_reproof(
         &self,
-        unverified: &Arc<BTreeSet<u64>>,
+        anchors: &Arc<TransactionReproofAnchors>,
     ) -> BTreeMap<String, Box<dyn SessionScopeFacts>> {
         self.registrations
             .iter()
             .filter_map(|entry| {
                 Some((
                     entry.name.clone(),
-                    entry.adapter.session_transaction_reproof(unverified)?,
+                    entry.adapter.session_transaction_reproof(anchors)?,
                 ))
             })
             .collect()

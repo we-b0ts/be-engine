@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use traffic_model::{attribution::DependencyScope, recording::ProtocolRef};
 use traffic_protocol::connection::{EventSessionPreparation, ReplaySessionStep};
+use traffic_protocol::evidence::TransactionReproofAnchors;
 
 use crate::{recorded::RecordedMysqlExchange, session_control, transaction_source};
 
@@ -95,29 +96,57 @@ pub(super) fn prepare(
 
 struct TransactionReproof<'a> {
     records: &'a BTreeMap<usize, ScopeRecord>,
-    unverified: &'a BTreeSet<u64>,
+    anchors: &'a TransactionReproofAnchors,
     covered: BTreeSet<usize>,
+    read_only_covered: BTreeSet<usize>,
 }
 
 impl TransactionReproof<'_> {
     fn include(&mut self, members: &[usize]) -> bool {
         if !members
             .iter()
-            .any(|&index| self.unverified.contains(&(index as u64)))
-            || !members.iter().all(|index| {
-                let record = &self.records[index];
-                record.complete
-                    && record
-                        .exchange
-                        .capture
-                        .as_ref()
-                        .is_some_and(|capture| capture.semantic_required)
-            })
+            .any(|&index| self.anchors.unverified.contains(&(index as u64)))
+            || !self.complete(members)
         {
             return false;
         }
         self.covered.extend(members);
         true
+    }
+
+    fn read_only_candidate(&self, segment: &transaction_source::Segment) -> bool {
+        !segment.explicit
+            && !segment.strict
+            && segment.first_write.is_none()
+            && self
+                .anchors
+                .transaction_starts
+                .contains(&(segment.members[0] as u64))
+            && self.complete(&segment.members)
+            && self.records[segment.members.last().expect("proved terminal")]
+                .exchange
+                .sql
+                .as_deref()
+                .is_some_and(|sql| sql.trim_ascii().eq_ignore_ascii_case("rollback"))
+            && segment.members.iter().any(|index| {
+                self.records[index]
+                    .exchange
+                    .sql
+                    .as_deref()
+                    .is_some_and(|sql| crate::sql::without_join_index_hint(sql).is_some())
+            })
+    }
+
+    fn complete(&self, members: &[usize]) -> bool {
+        members.iter().all(|index| {
+            let record = &self.records[index];
+            record.complete
+                && record
+                    .exchange
+                    .capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.semantic_required)
+        })
     }
 }
 
@@ -178,9 +207,13 @@ fn prepare_exchanges(
             }
         }
         for segment in plan.transactions {
+            let reprove_read_only = reproof
+                .as_ref()
+                .is_some_and(|proof| proof.read_only_candidate(&segment));
             if reproof
                 .as_mut()
                 .is_some_and(|proof| !proof.include(&segment.members))
+                && !reprove_read_only
             {
                 continue;
             }
@@ -204,8 +237,15 @@ fn prepare_exchanges(
                 && !has_savepoint
                 && !snapshot_sensitive
                 && let Some(semantic) = semantic
-                && semantic.project(&segment, &controls, &mut projection)
+                && semantic.project(&segment, &controls, &mut projection, reprove_read_only)
             {
+                if reprove_read_only && let Some(proof) = reproof.as_mut() {
+                    proof.read_only_covered.extend(&segment.members);
+                }
+                continue;
+            }
+            if reprove_read_only {
+                // Preserve the sealed plan when the complete read-only proof fails.
                 continue;
             }
             let steps = &mut projection.steps;

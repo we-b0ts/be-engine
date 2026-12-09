@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+use traffic_protocol::evidence::TransactionReproofAnchors;
 use traffic_protocol::{connection::SessionDecision, evidence::SessionScopeFacts};
 
 use super::TransactionReproof;
@@ -70,7 +71,7 @@ enum Purpose {
     #[default]
     Recording,
     MetadataRollback(u64, Arc<BTreeSet<u64>>),
-    ReproveTransactions(Arc<BTreeSet<u64>>),
+    ReproveTransactions(Arc<TransactionReproofAnchors>),
 }
 
 impl ScopeFacts {
@@ -84,9 +85,9 @@ impl ScopeFacts {
         }
     }
 
-    pub(crate) fn reprove_transactions(unverified: Arc<BTreeSet<u64>>) -> Self {
+    pub(crate) fn reprove_transactions(anchors: Arc<TransactionReproofAnchors>) -> Self {
         Self {
-            purpose: Purpose::ReproveTransactions(unverified),
+            purpose: Purpose::ReproveTransactions(anchors),
             ..Self::default()
         }
     }
@@ -126,11 +127,12 @@ impl SessionScopeFacts for ScopeFacts {
                 };
                 (plan, Vec::new())
             }
-            Purpose::ReproveTransactions(unverified) => {
+            Purpose::ReproveTransactions(anchors) => {
                 let mut reproof = TransactionReproof {
                     records: &self.records,
-                    unverified: &unverified,
+                    anchors: &anchors,
                     covered: BTreeSet::new(),
+                    read_only_covered: BTreeSet::new(),
                 };
                 let plan = super::prepare_session_facts(&self.records, Some(&mut reproof))?;
                 // A complete write span can prove that a formerly unverified
@@ -138,10 +140,12 @@ impl SessionScopeFacts for ScopeFacts {
                 let cleared = reproof
                     .covered
                     .into_iter()
-                    .filter(|&index| {
-                        unverified.contains(&(index as u64))
-                            && !plan.steps.contains_key(&index)
-                            && !plan.driver_prelude.contains_key(&index)
+                    .filter(|&index| anchors.unverified.contains(&(index as u64)))
+                    .chain(reproof.read_only_covered)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .filter(|index| {
+                        !plan.steps.contains_key(index) && !plan.driver_prelude.contains_key(&index)
                     })
                     .collect();
                 (plan, cleared)
