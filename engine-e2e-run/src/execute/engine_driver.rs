@@ -140,6 +140,7 @@ impl ExecutionDriver for ApplicationDriver<'_> {
                     .as_ref()
                     .context("Replay CA was not prepared")?,
                 None,
+                None,
             )
             .await?;
             super::super::primary_driver::wait_until_ready(config).await?;

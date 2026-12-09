@@ -43,6 +43,7 @@ use super::{
     run_config, runtime, store,
 };
 use crate::engine_binary::PinnedReplayCompanion;
+use crate::replay_cache::ManagedCache;
 use crate::replay_timer::{self, ManagedTimer};
 
 pub async fn run_e2e_event_session(
@@ -250,6 +251,7 @@ async fn run(
     let reports = layout.active_dir.join("reports");
     fs::write(reports.join("replay-timer-plan.json"), &frozen)?;
     let timer = ManagedTimer::stage(Some(&frozen))?;
+    let cache = ManagedCache::start(&layout.case_source, config.replay_case_no_progress_timeout)?;
     drop(frozen);
     let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer, launch.companion)?;
     state.replay_pid = replay.id();
@@ -283,7 +285,7 @@ async fn run(
         }
     };
     result.target_image_id = Some(image.id.clone());
-    let mut target = Target::new(state, config, layout, image, &timer, &ca);
+    let mut target = Target::new(state, config, layout, image, &timer, &ca, cache.as_ref());
     let live = Mutex::new(DriverProgress {
         phase: E2eEventSessionPhase::StartingTarget,
         apis,
@@ -317,6 +319,11 @@ async fn run(
         && result.events.total == Some(result.events.matched);
     if outcome.is_ok() && !complete {
         outcome = Err(anyhow::anyhow!("recorded event session did not complete"));
+    }
+    if outcome.is_ok()
+        && let Some(cache) = &cache
+    {
+        outcome = cache.verify().await;
     }
     if outcome.is_ok()
         && result.events.first_deferred_sequence().is_none()

@@ -42,6 +42,7 @@ pub(crate) struct TargetStartOptions<'a> {
     pub(crate) run_id: String,
     pub(crate) replay_ca_cert: Option<PathBuf>,
     pub(crate) replay_timer_socket: Option<&'a Path>,
+    pub(crate) replay_cache_socket: Option<&'a Path>,
     pub(crate) python_hash_seed: Option<u32>,
     pub(crate) runtime_outputs: &'a [crate::runtime_output::RuntimeOutputConfig],
     pub(crate) runtime_output_root: PathBuf,

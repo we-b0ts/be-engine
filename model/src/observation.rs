@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod local_cache;
+
 /// Managed record/replay ingress sets this header after taking the HTTP snapshot.
 pub const CASE_ID_HEADER: &str = "x-traffic-e2e-case-id";
 

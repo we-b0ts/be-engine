@@ -10,7 +10,7 @@ use super::super::{
     model::{ActiveRunState, ResolvedProjectConfig, RunLayout},
     runtime, store,
 };
-use crate::{TargetImage, replay_timer::ManagedTimer};
+use crate::{TargetImage, replay_cache::ManagedCache, replay_timer::ManagedTimer};
 
 const SIGTERM_EXIT_STATUS: i32 = 128 + libc::SIGTERM;
 
@@ -20,6 +20,7 @@ pub(super) struct Target<'a> {
     layout: &'a RunLayout,
     image: TargetImage,
     timer: &'a ManagedTimer,
+    cache: Option<&'a ManagedCache>,
     ca: &'a Path,
     checks: Option<JoinHandle<Result<()>>>,
     stopping: Option<JoinHandle<(ActiveRunState, Result<()>)>>,
@@ -33,6 +34,7 @@ impl<'a> Target<'a> {
         image: TargetImage,
         timer: &'a ManagedTimer,
         ca: &'a Path,
+        cache: Option<&'a ManagedCache>,
     ) -> Self {
         Self {
             state,
@@ -40,6 +42,7 @@ impl<'a> Target<'a> {
             layout,
             image,
             timer,
+            cache,
             ca,
             checks: None,
             stopping: None,
@@ -54,6 +57,7 @@ impl<'a> Target<'a> {
             &self.image,
             self.ca,
             Some(self.timer),
+            self.cache.map(ManagedCache::socket),
         )
         .await
     }

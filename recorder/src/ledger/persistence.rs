@@ -6,6 +6,7 @@ use crate::{RecordingClock, clock::recorded, writer::RecordStamps};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use traffic_model::observation::local_cache::SOURCE_OBSERVATIONS;
 use traffic_model::trace::{RecordedDependency, RecordedEvent, UNDELIVERED_NOTIFICATION};
 use uuid::Uuid;
 
@@ -661,7 +662,11 @@ impl LedgerWriter {
         for directory in inputs {
             self.case_scope(&directory).await?;
         }
-        for name in ["recording-network.json", "dependencies-debug.jsonl"] {
+        for name in [
+            "recording-network.json",
+            "dependencies-debug.jsonl",
+            SOURCE_OBSERVATIONS,
+        ] {
             let path = self.root.join(name);
             if path.is_file() {
                 identities.push(file_identity(&self.root, &path).await?);

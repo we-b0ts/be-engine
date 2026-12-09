@@ -253,6 +253,7 @@ async fn run_target_runtime(
         run_id: run_id.to_string(),
         replay_ca_cert: Some(ca_cert.to_path_buf()),
         replay_timer_socket: None,
+        replay_cache_socket: None,
         python_hash_seed: None,
         runtime_outputs: &project.target_runtime_outputs,
         runtime_output_root: runtime_dir.join("target-runtime-outputs"),

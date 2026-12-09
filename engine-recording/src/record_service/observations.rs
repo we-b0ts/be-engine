@@ -13,12 +13,13 @@ use tokio::{
     sync::oneshot,
     task::JoinHandle,
 };
+use traffic_model::observation::local_cache::{LocalCacheEvent, SOURCE_OBSERVATIONS};
 use traffic_model::observation::{RequestObservation, RequestScope};
 
 use crate::{AppState, TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID};
 
-mod local_cache;
-use local_cache::LocalCacheEvent;
+#[cfg(test)]
+mod tests;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -94,7 +95,7 @@ impl Collector {
         let file = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
-            .open(state.recorder().run_dir.join("source-observations.jsonl"))?;
+            .open(state.recorder().run_dir.join(SOURCE_OBSERVATIONS))?;
         let (stop, stopped) = oneshot::channel();
         let state = state.clone();
         let task = tokio::spawn(async move {
