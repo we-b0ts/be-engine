@@ -317,8 +317,10 @@ impl ProtocolMessage for RequestMessage {
 
 fn project_sql(sql: &str, values: &mut BTreeMap<String, ProjectedValue>) -> Result<Value> {
     let Some(tokens) = crate::sql::tokens_shared(sql).or_else(|| {
-        crate::sql::without_join_index_hint(sql)
-            .and_then(|statement| crate::sql::tokens_shared(&statement))
+        let statement = crate::sql::without_join_index_hint(sql)?;
+        (crate::read_effect::classify(&statement) == crate::read_effect::Effect::ReadOnly)
+            .then(|| crate::sql::tokens_shared(&statement))
+            .flatten()
     }) else {
         return Ok(json!({"opaque_sql":sql}));
     };
@@ -435,6 +437,9 @@ mod tests {
         let unsafe_hint =
             project("SELECT /*+ SET_VAR(sort_buffer_size=1024) */ id FROM items WHERE id=7");
         assert!(unsafe_hint.0.get("opaque_sql").is_some());
+        let locked =
+            project("SELECT /*+ JOIN_INDEX(items ix_items_id) */ id FROM items FOR UPDATE");
+        assert!(locked.0.get("opaque_sql").is_some());
     }
 
     #[test]
