@@ -64,6 +64,7 @@ pub fn native_event(value: &Value) -> RecorderEvent {
     let connection = value["connection_id"].as_str().unwrap().parse().unwrap();
     match value["event_type"].as_str().unwrap() {
         "redis_exchange" => RecorderEvent::RedisExchange(RedisExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id: connection,
             sequence: value["sequence"].as_u64().unwrap(),

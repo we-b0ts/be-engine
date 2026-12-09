@@ -419,6 +419,65 @@ mod tests {
     }
 
     #[test]
+    fn managed_headers_reuse_default_ignores_without_relaxing_signed_values() -> anyhow::Result<()>
+    {
+        use traffic_protocol_http::{headers::ignored_by_default, message::request_integrity};
+
+        let request = || RequestMessage {
+            method: "GET".into(),
+            uri: "/issues/7".into(),
+            headers: [
+                ("user-agent".into(), vec!["source-sdk".into()]),
+                ("x-business".into(), vec!["source".into()]),
+            ]
+            .into(),
+            body: Default::default(),
+        };
+        let prepare = |request: &RequestMessage| -> anyhow::Result<_> {
+            Ok(
+                defer_headers(crate::value_extensions::prepare_message(request, &[])?)
+                    .with_request_integrity(request_integrity)
+                    .with_ignored_deferred_headers(ignored_by_default),
+            )
+        };
+        let contracts = crate::value_extensions::strict_values();
+        let source = request();
+        let mut target = request();
+        target.headers.remove("user-agent");
+        target
+            .headers
+            .insert("x-business".into(), vec!["target".into()]);
+        let comparison = prepare(&source)?.compare(&target, clocks(), contracts.metadata())?;
+        assert!(comparison.passed());
+        assert_eq!(comparison.deferred_http_request_headers, ["x-business"]);
+
+        target
+            .headers
+            .insert("user-agent".into(), vec!["target-sdk".into()]);
+        let comparison = prepare(&source)?.compare(&target, clocks(), contracts.metadata())?;
+        assert!(comparison.passed());
+        assert_eq!(comparison.deferred_http_request_headers, ["x-business"]);
+
+        let signed_request = || {
+            let mut request = request();
+            request.headers.insert(
+                "signature-input".into(),
+                vec!["sig1=(\"user-agent\")".into()],
+            );
+            request
+        };
+        let source = signed_request();
+        let mut target = signed_request();
+        target
+            .headers
+            .insert("user-agent".into(), vec!["target-sdk".into()]);
+        let comparison = prepare(&source)?.compare(&target, clocks(), contracts.metadata())?;
+        assert!(!comparison.passed());
+        assert!(comparison.deferred_http_request_headers.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn jwt_fallback_pairs_header_and_query_without_accepting_ambiguous_carriers()
     -> anyhow::Result<()> {
         let policy = traffic_engine_policy::policy::parse_and_compile_policy(

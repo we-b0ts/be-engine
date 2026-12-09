@@ -361,7 +361,7 @@ flowchart LR
     catalog --> work[Implementer groups]
     select -->|no required dispatch| replay[Full Replay]
     work -->|first run with confirmed workers| replay
-    replay -->|Target mismatch past prior window| window[Find non-push exchanges in the next 60 seconds of Source time]
+    replay -->|Target mismatch past prior window| window[Find non-push exchanges in the next 30 seconds of Source time]
     replay -->|Target mismatch at or below prior window end| work
     window -->|known owners| work
     window -->|failed event or unassigned matching sequences| analysis[Issue Analyst]
@@ -395,8 +395,11 @@ findings. `session` continues to identify the latest execution attempt.
 `reported_engine_gap`, `action.details.seq` locates the window blocker and
 `action.details.reported_engine_revision` identifies the CLI that received the
 report when available. Use `status --with-assignments` to read its evidence.
-An event failure stops delivery at the first divergence. The engine opens a fixed
-60-second window of Source time starting at the failed sequence. Each non-push
+An event failure stops delivery at the first divergence. Review pending
+ID and timestamp strategies and timer evidence associated with the failed
+sequence. An accepted occurrence-specific timer repair can be reverified
+immediately. For Target and policy work, the engine opens a fixed 30-second
+window of Source time starting at the failed sequence. Each non-push
 sequence linked to a matching Source exchange requires confirmation. Explicit
 request links and lifecycle evidence establish ownership when available. The
 engine assigns the failed event directly when it knows its owner and requests
@@ -408,12 +411,13 @@ On a retry, the previous window remains active when the failed sequence is at
 or below its inclusive `through_seq`, even if the failure precedes its start.
 Existing ownership and confirmations still apply. The current failed sequence
 requires a fresh conclusion. A failure past the inclusive endpoint opens a
-new 60-second window.
+new 30-second window.
 
-From the first sequence failure, the engine also selects the first recorded
-Case for every HTTP method and catalog path pattern in the entire recording.
-The Case includes its primary request, recorded response or cancellation and
-the dependency events linked to its request. Cases still open at Source Stop
+Select one complete Case per recorded HTTP method and catalog path pattern.
+A Case wholly in the active window supplies that sample. For an API without
+one, use its first recorded Case, including events outside the window. The
+Case includes its primary request, recorded response or cancellation and the
+dependency events linked to its request. Cases still open at Source Stop
 include the events recorded through that boundary. The fixed window and
 Cases share confirmations. Case work can extend beyond the window. The
 engine carries completed Case sequences into later windows and reopens a

@@ -123,6 +123,11 @@ impl ProjectedValue {
 /// A protocol supplies locations, intrinsic structure and native encoding. The
 /// framework applies codecs and field rules to the projected byte values.
 pub trait ProtocolMessage: Send + Sync {
+    /// A managed ingress correlation supplied by the application on this request.
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        None
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }

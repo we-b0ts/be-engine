@@ -145,6 +145,7 @@ impl NativeProtocol for Native {
             response_delay: Duration::from_millis(record.duration_ms),
             input: traffic_protocol::connection::RecordedInput::Request(Arc::new(RequestMessage {
                 command: record.command,
+                observation: record.observation,
                 args: decoded.args.into_iter().map(Bytes::from).collect(),
                 resp_version: record.resp_version,
                 database: record.database,

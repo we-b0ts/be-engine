@@ -4,7 +4,9 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::DriverPrelude;
-use traffic_protocol::evidence::{EvidenceAdapter, SessionScopeFacts, SourceTiming};
+use traffic_protocol::evidence::{
+    EvidenceAdapter, SessionScopeFacts, SourceTiming, TransactionReproofAnchors,
+};
 use traffic_protocol::observation::{TrafficInteraction, optional_endpoint};
 
 mod index;
@@ -17,10 +19,10 @@ impl EvidenceAdapter for NativeEvidence {
 
     fn session_transaction_reproof(
         &self,
-        unverified: &Arc<BTreeSet<u64>>,
+        anchors: &Arc<TransactionReproofAnchors>,
     ) -> Option<Box<dyn SessionScopeFacts>> {
         Some(Box::new(
-            crate::native::source_scope::ScopeFacts::reprove_transactions(unverified.clone()),
+            crate::native::source_scope::ScopeFacts::reprove_transactions(anchors.clone()),
         ))
     }
 

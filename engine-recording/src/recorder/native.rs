@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use tokio::net::TcpStream;
-use traffic_model::recording::ProtocolRef;
+use traffic_model::{
+    observation::{RequestObservation, RequestScope},
+    recording::ProtocolRef,
+};
 use traffic_protocol::{
     capture::CaptureSnapshot,
     connection::{
@@ -81,6 +84,29 @@ impl Host {
 }
 
 impl CaptureHost for Host {
+    fn validate_request_observation(&self, observation: Option<&RequestObservation>) -> Result<()> {
+        if !self.state.session_events() {
+            return Ok(());
+        }
+        let observation = observation.context("dependency request is missing REPLAY.META")?;
+        if let RequestScope::Case { case_id } = observation.scope {
+            ensure!(
+                self.state.inner.session_ingress.has_admitted_case(case_id),
+                "dependency observation references an unknown Source case {case_id}"
+            );
+        }
+        Ok(())
+    }
+
+    fn request_observation_failed(&self, error: &anyhow::Error) {
+        if self.state.session_events() {
+            self.state.fail_session_recording(format_args!(
+                "{} observation: {error:#}",
+                self.protocol.as_str()
+            ));
+        }
+    }
+
     fn connection_id(&self) -> uuid::Uuid {
         self.state.recorder().capture.next_connection_id()
     }

@@ -262,6 +262,7 @@ pub(super) async fn start_target_with_replay_ca(
     image: &crate::TargetImage,
     replay_ca_cert_path: &Path,
     timer: Option<&ManagedTimer>,
+    replay_cache_socket: Option<&Path>,
 ) -> Result<()> {
     let replay_timer_socket = timer.map(ManagedTimer::socket_for_target).transpose()?;
     let runtime_id = Uuid::new_v4().simple().to_string();
@@ -315,6 +316,7 @@ pub(super) async fn start_target_with_replay_ca(
             run_id: runtime_id,
             replay_ca_cert: Some(replay_ca_cert_path.to_path_buf()),
             replay_timer_socket,
+            replay_cache_socket,
             python_hash_seed: state.source_python_hash_seed,
             runtime_outputs: &config.target_runtime_outputs,
             runtime_output_root,

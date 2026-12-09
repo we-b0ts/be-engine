@@ -17,6 +17,7 @@ pub(super) struct CompletedRequests {
 
 struct CompletedRequest {
     fingerprint: [u8; 32],
+    observation_scope: Option<RequestScope>,
     protocol: ProtocolId,
     endpoint: Endpoint,
     index: usize,
@@ -43,6 +44,7 @@ impl CompletedRequests {
             fingerprint: exchange
                 .request_fingerprint
                 .unwrap_or_else(|| request_fingerprint(projection, None)),
+            observation_scope: exchange.native.observation_scope(),
             protocol: exchange.protocol,
             endpoint: exchange.native.endpoint.clone(),
             index: exchange.index,
@@ -61,9 +63,11 @@ impl CompletedRequests {
         let fingerprint = candidate
             .request_fingerprint
             .unwrap_or_else(|| request_fingerprint(projection, None));
+        let scope = candidate.native.observation_scope();
         self.entries.iter().rev().any(|prior| {
             prior.index != candidate.index
                 && prior.fingerprint == fingerprint
+                && prior.observation_scope == scope
                 && prior.protocol == candidate.protocol
                 && prior.endpoint == candidate.native.endpoint
                 && prior.process_epoch == capture.process_epoch
@@ -253,6 +257,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         }
         let key = CandidateKey {
             scope: ScopePartition::Run,
+            observation_scope: candidate.native.observation_scope(),
             protocol: candidate.protocol,
             endpoint: candidate.native.endpoint.clone(),
             structure: serde_json::to_vec(R::indexed_structure(prepared))?,

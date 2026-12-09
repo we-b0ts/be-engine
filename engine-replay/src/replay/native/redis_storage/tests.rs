@@ -112,6 +112,7 @@ fn managed_session_reads_reuse_the_set_value_after_exchange_eviction() -> Result
     inventory.core.seal();
 
     let actual = RequestMessage {
+        observation: None,
         command: "SET".into(),
         args: ["key", "target", "PX", "1000", "NX"]
             .into_iter()

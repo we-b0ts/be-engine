@@ -316,7 +316,12 @@ impl ProtocolMessage for RequestMessage {
 }
 
 fn project_sql(sql: &str, values: &mut BTreeMap<String, ProjectedValue>) -> Result<Value> {
-    let Some(tokens) = crate::sql::tokens_shared(sql) else {
+    let Some(tokens) = crate::sql::tokens_shared(sql).or_else(|| {
+        let statement = crate::sql::without_join_index_hint(sql)?;
+        (crate::read_effect::classify(&statement) == crate::read_effect::Effect::ReadOnly)
+            .then(|| crate::sql::tokens_shared(&statement))
+            .flatten()
+    }) else {
         return Ok(json!({"opaque_sql":sql}));
     };
     Ok(project_sql_tokens(&tokens, values))
@@ -407,6 +412,35 @@ pub(crate) fn project_value(value: &MysqlValue) -> Result<ProjectedValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_projection_matches_a_valid_join_index_hint_without_masking_values() {
+        let project = |sql| {
+            let mut values = BTreeMap::new();
+            let structure = project_sql(sql, &mut values).unwrap();
+            (structure, values)
+        };
+        let ordinary = project("SELECT id FROM items WHERE id=7");
+        let hinted =
+            project("SELECT /*+ JOIN_INDEX(items ix_items_id) */ id FROM items WHERE id=7");
+        assert_eq!(hinted.0, ordinary.0);
+        assert_eq!(
+            hinted.1["/literals/0"].bytes,
+            ordinary.1["/literals/0"].bytes
+        );
+        let changed =
+            project("SELECT /*+ JOIN_INDEX(items ix_items_id) */ id FROM items WHERE id=8");
+        assert_ne!(
+            changed.1["/literals/0"].bytes,
+            ordinary.1["/literals/0"].bytes
+        );
+        let unsafe_hint =
+            project("SELECT /*+ SET_VAR(sort_buffer_size=1024) */ id FROM items WHERE id=7");
+        assert!(unsafe_hint.0.get("opaque_sql").is_some());
+        let locked =
+            project("SELECT /*+ JOIN_INDEX(items ix_items_id) */ id FROM items FOR UPDATE");
+        assert!(locked.0.get("opaque_sql").is_some());
+    }
 
     #[test]
     fn protected_request_evidence_includes_sql_shape_without_inlining_literals() {

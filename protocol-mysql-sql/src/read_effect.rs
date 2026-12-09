@@ -17,7 +17,10 @@ pub enum Effect {
 }
 
 pub fn classify(sql: &str) -> Effect {
-    classify_with(sql, usize::MAX, |_| true)
+    match sql::without_join_index_hint(sql) {
+        Some(statement) => classify_with(&statement, usize::MAX, |_| true),
+        None => classify_with(sql, usize::MAX, |_| true),
+    }
 }
 
 /// Restrict speculative Replay to direct table reads with ordinary scalar

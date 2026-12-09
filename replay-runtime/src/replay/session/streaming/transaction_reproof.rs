@@ -1,29 +1,40 @@
 //! Recompute transaction decisions from sealed Source connection records.
 use super::*;
 use traffic_engine_replay::protocols::DependencyProviders;
+use traffic_protocol::evidence::TransactionReproofAnchors;
 use traffic_recording_store::session_records;
 
 pub(super) fn collect(
     root: &Path,
     providers: &DependencyProviders,
 ) -> Result<BTreeMap<u64, SessionDecision>> {
-    let mut unverified = BTreeSet::new();
+    let mut anchors = TransactionReproofAnchors::default();
     for decision in session_schedule::read_for_replay(root)? {
         let decision = decision?;
-        if decision.step == Some(ReplaySessionStep::Unverified) {
-            unverified.insert(decision.sequence);
+        match decision.step {
+            Some(ReplaySessionStep::Unverified) => {
+                anchors.unverified.insert(decision.sequence);
+            }
+            Some(ReplaySessionStep::Start | ReplaySessionStep::ImplicitStart) => {
+                anchors.transaction_starts.insert(decision.sequence);
+            }
+            _ => {}
         }
     }
-    if unverified.is_empty() {
+    if anchors.unverified.is_empty() && anchors.transaction_starts.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let unverified = Arc::new(unverified);
+    let admissions = anchors
+        .unverified
+        .union(&anchors.transaction_starts)
+        .copied()
+        .collect();
     let evidence = providers.evidence();
-    let mut facts = evidence.session_transaction_reproof(&unverified);
+    let mut facts = evidence.session_transaction_reproof(&Arc::new(anchors));
     if facts.is_empty() {
         return Ok(BTreeMap::new());
     }
-    session_records::visit_connections_for_replay(root, &unverified, |record| {
+    session_records::visit_connections_for_replay(root, &admissions, |record| {
         if let Some(facts) = evidence
             .owner(record)
             .and_then(|owner| facts.get_mut(owner))

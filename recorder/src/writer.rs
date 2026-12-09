@@ -270,12 +270,16 @@ impl RecorderWriter {
         Ok(())
     }
 
-    pub(crate) fn try_record_session_event(&self, event: SessionEvent) -> Result<u64> {
+    pub(crate) fn try_record_session_event(
+        &self,
+        build: impl FnOnce(u64) -> SessionEvent,
+    ) -> Result<u64> {
         let permit = self.try_reserve("recording session event queue is full")?;
         self.clock.publish(|batch| {
             let stamp = batch.next()?;
             permit.send(Box::new(WriterCommand::SessionEvent(recorded(
-                &stamp, event,
+                &stamp,
+                build(stamp.sequence),
             ))));
             Ok(stamp.sequence)
         })

@@ -105,6 +105,8 @@ impl Default for Workflow {
 struct Failure {
     attempt_id: Uuid,
     seq: u64,
+    #[serde(default)]
+    triage_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ownership_rejection: Option<OwnershipRejection>,
 }
@@ -325,7 +327,8 @@ impl Workflow {
 
     pub fn failure_observed(&self, attempt: &E2eEventSessionResult, seq: u64) -> bool {
         self.failure.as_ref().is_some_and(|failure| {
-            failure.seq == seq
+            !failure.triage_only
+                && failure.seq == seq
                 && attempt_uuid(attempt).ok() == Some(failure.attempt_id)
                 && self
                     .window
@@ -335,7 +338,6 @@ impl Workflow {
     }
 
     pub fn active_failure_attempt(&self) -> Option<Uuid> {
-        self.window.as_ref()?;
         Some(self.failure.as_ref()?.attempt_id)
     }
 
@@ -365,6 +367,7 @@ impl Workflow {
             self.reuse_window(base, attempt_id, seq, owner)
         } else {
             let window = session::dispatch_window(target, recording, seq, 0)?;
+            self.prefer_window_api_cases(recording, &window)?;
             self.observe_window(base, attempt_id, seq, window)
         }
     }
@@ -385,8 +388,14 @@ impl Workflow {
         } else {
             owners.insert(key, owner.clone());
         }
-        self.enqueue_owner(&owner, base);
-        self.assign_linked(&owner, base)?;
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|failure| !failure.triage_only)
+        {
+            self.enqueue_owner(&owner, base);
+            self.assign_linked(&owner, base)?;
+        }
         Ok(())
     }
 

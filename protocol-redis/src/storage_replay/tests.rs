@@ -5,6 +5,7 @@ use crate::message::ResponseMessage;
 
 fn request(command: &str, args: &[&str]) -> RequestMessage {
     RequestMessage {
+        observation: None,
         command: command.into(),
         args: args
             .iter()

@@ -14,6 +14,9 @@ use super::{NETWORK_ANCHOR_IMAGE, TARGET_REPLAY_CA_PATH, TARGET_USER};
 use super::{runtime_outputs, startup_mounts};
 use crate::replay_timer::{TARGET_SOCKET, TARGET_SOCKET_ENV};
 use crate::{TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID, TRAFFIC_PROCESS_USER};
+use traffic_model::observation::local_cache::{
+    TARGET_SOCKET as TARGET_CACHE_SOCKET, TARGET_SOCKET_ENV as TARGET_CACHE_SOCKET_ENV,
+};
 
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_SECONDS: &str = "15";
@@ -134,6 +137,10 @@ pub(crate) async fn start_target(options: TargetStartOptions<'_>) -> Result<Targ
         .replay_timer_socket
         .map(|socket| bind_mount(socket, TARGET_SOCKET, false))
         .transpose()?;
+    let replay_cache_mount = options
+        .replay_cache_socket
+        .map(|socket| bind_mount(socket, TARGET_CACHE_SOCKET, false))
+        .transpose()?;
     let environment_file = crate::internal_runtime::root(&options.config.target_root)
         .join("target-container")
         .join(format!("{}.env", options.container_name));
@@ -224,12 +231,22 @@ pub(crate) async fn start_target(options: TargetStartOptions<'_>) -> Result<Targ
         command.args(["--mount", replay_ca_mount]);
     }
     command.arg("--env-file").arg(&environment_file);
+    if replay_ca_mount.is_some() {
+        command.args(["--env", &replay_ca_environment_entry()]);
+    }
     if let Some(seed) = options.python_hash_seed {
         command.args(["--env", &python_hash_seed_entry(seed)]);
     }
     if let Some(replay_timer_mount) = &replay_timer_mount {
         command.args(["--mount", replay_timer_mount]);
         command.args(["--env", &format!("{TARGET_SOCKET_ENV}={TARGET_SOCKET}")]);
+    }
+    if let Some(replay_cache_mount) = &replay_cache_mount {
+        command.args(["--mount", replay_cache_mount]);
+        command.args([
+            "--env",
+            &format!("{TARGET_CACHE_SOCKET_ENV}={TARGET_CACHE_SOCKET}"),
+        ]);
     }
     command.arg(&options.image.id);
     let output = docker_output(&mut command, "start target container").await;
@@ -364,6 +381,15 @@ pub(crate) async fn verify_runtime_mounts(
             "target managed mount is missing or writable: {expected}"
         );
     }
+    if replay_ca {
+        ensure!(
+            inspection
+                .config
+                .env
+                .contains(&replay_ca_environment_entry()),
+            "target certificate environment does not name the mounted Replay CA"
+        );
+    }
     if replay_timer {
         let timer_env = format!("{TARGET_SOCKET_ENV}={TARGET_SOCKET}");
         ensure!(
@@ -376,6 +402,10 @@ pub(crate) async fn verify_runtime_mounts(
 
 fn python_hash_seed_entry(seed: u32) -> String {
     format!("{}={seed}", traffic_model::recording::PYTHON_HASH_SEED_ENV)
+}
+
+fn replay_ca_environment_entry() -> String {
+    format!("SSL_CERT_FILE={TARGET_REPLAY_CA_PATH}")
 }
 
 pub(crate) async fn verify_startup_environment(

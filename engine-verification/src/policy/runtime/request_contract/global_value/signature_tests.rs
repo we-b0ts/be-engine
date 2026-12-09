@@ -90,6 +90,7 @@ fn preview(
 ) -> Result<Decision> {
     use crate::replay::policy::ValueRuleHost;
     let request = |key: &str, value: &Value| traffic_protocol_redis::message::RequestMessage {
+        observation: None,
         command: "SET".into(),
         args: vec![
             key.to_owned().into(),

@@ -217,20 +217,22 @@ The top-level `engine_revision` describes the current CLI.
 `session.engine_revision` describes the selected attempt. When the engine
 is already updated, `retry_blocked_by` identifies any remaining retry gate.
 
-On a mismatch, the engine opens a fixed 60-second window of Source time
-starting at the failed sequence. Every non-push sequence in the window with
+Review the automatic value strategies and any timer occurrence linked to the
+first mismatch. A recording-local timer correction can be verified before
+opening a batch. For Target and policy repairs, the engine opens a fixed
+30-second window of Source time starting at the failed sequence. Every non-push sequence in the window with
 a matching Source exchange requires confirmation. Recorded request links and
 lifecycle events establish ownership where available. A dependency can refer
 to an earlier request outside the window. The actual failed event always
 receives a diagnosis. When a retry fails at or below the previous window's
 `through_seq`, the engine keeps that window and revisits the failure without
 repeating the other confirmations. A failure past `through_seq` opens the next
-60-second window. A retry inside the window leaves its end fixed.
+30-second window. A retry inside the window leaves its end fixed.
 
-Each recorded API gets one representative Case from the entire recording.
-The API identity is the HTTP method and catalog path pattern. The Case
-includes the request, recorded primary output and linked dependencies, even
-when they fall outside the active window. A single confirmation can cover work
+Each recorded API gets one complete Case, identified by HTTP method and
+catalog path pattern. A Case wholly inside the window can supply the sample.
+Otherwise the engine selects a Case from the recording, including the
+request, recorded primary output and linked dependencies outside the window. A single confirmation can cover work
 shared by the window and a Case. The engine retains Case confirmations across
 windows. Finish the batch before the next Replay.
 
@@ -319,7 +321,8 @@ or hyphens.
 ### Review automatic strategies
 
 Dispatch `policy_review_required` at the first mismatch when Replay has new
-strategies or timer evidence to review, or when all events have matched with new value strategies or timer decisions. For value strategies the task provides a
+value strategies or timer evidence linked to the failed sequence. After a
+full pass, review new value strategies. For value strategies the task provides a
 local `inference_file`, its `evidence` digest, and `pending_indices` into
 the file's `entries` array. Only the supplied indices require a decision.
 When `ownership_required` is true, the same analyst can also return the
@@ -342,15 +345,11 @@ example routes a missing timer registration to its job owner.
 }
 ```
 
-Use `{"kind":"approved"}` for a reviewed prefix whose I/O-relevant Target
-waits are covered. Review newly reached sequences and the entries in
-`changes_file`, including newly registered timers at previously reviewed
-sequences. The engine remembers the analyst's decisions for this recording.
-After a mismatch, the assigned Target implementer submits `policy_checks`
-for approved new timer inferences and timing corrections. Supply the owning
-API or job when necessary. Include a `policy_review` object only when the task
-also has pending value
-indices. [Timer analysis](issue-analyst.md#review-automatically-inferred-strategies)
+Use `{"kind":"approved"}` after checking the occurrences shown in
+`nearby_wakes` and `changes_file`. A timing correction must name one of those
+occurrences. The next attempt can verify the correction before the broader
+window is confirmed. Include a sibling `policy_review` when the task also
+has pending value indices. [Timer analysis](issue-analyst.md#timer-review)
 
 For a timing correction, include the task's `recording_id` and a
 `corrections` array inside `timer_review`. The following example moves an

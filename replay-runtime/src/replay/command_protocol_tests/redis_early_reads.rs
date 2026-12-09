@@ -1,5 +1,6 @@
 mod concurrent_connections;
 mod http_duplicate;
+mod observation;
 mod publish_echo;
 
 use super::*;

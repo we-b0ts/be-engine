@@ -33,6 +33,24 @@ construction, negative-cache behavior, warmup and readiness, expiry and stale
 behavior, bounds, coalescing, and dependency failure behavior. Use recorded
 startup and background events to confirm the relevant loader or refresh.
 
+For event-driven Replay, use the [Source cache recording steps](coordinator-recording.md#local-cache)
+and integrate the Target as follows.
+
+1. Use `brz_ds::LocalCache::get_or_try_load(key, loader)` in Rust and call
+   `invalidate` where the Source invalidates. Use the same canonical key and TTL
+   on both sides. Production expiry uses the cache's local monotonic clock.
+2. At startup, use `brz_replay::cache::CacheReplay::from_environment()`. If it
+   returns an adapter, pass `replay.controller(cache_name)` to
+   `LocalCache::with_controller`. Otherwise use `LocalCache::new`. All cache
+   operations use the same API. The adapter correlates operations by case and
+   key, and the engine provides hit or miss in the recorded key order.
+   A hit returns the value already written by Target and reports a mismatch if
+   there is no value. A miss loads or joins an in-flight load as recorded. The
+   cache acknowledges writes, TTL, and invalidations through the adapter.
+3. Verify that the active Replay engine and adapter consume the cache events
+   before accepting the result. An observation-only capture is useful for
+   diagnosis and does not yet drive Target cache decisions.
+
 If a generated time affects the runtime branch, establish the Source clock,
 time value, and delivery. Check [rule diagnosis](api-implementer-rule-diagnosis.md)
 and preserve the application expiry and refresh semantics.

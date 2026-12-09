@@ -46,6 +46,8 @@ struct Failure {
     reason: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     optimistic_timer_wakes: Vec<timers::OptimisticWake>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    planned_timer_wakes: Vec<timers::PlannedWake>,
     #[serde(skip_serializing_if = "Option::is_none")]
     later_source_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,6 +136,7 @@ impl Session {
                 later_source_seq: None,
                 origin: None,
                 optimistic_timer_wakes: Vec::new(),
+                planned_timer_wakes: Vec::new(),
             })
         });
         if let Some(failure) = &mut failure
@@ -141,6 +144,12 @@ impl Session {
         {
             failure.optimistic_timer_wakes =
                 self.timer_wakes.near(expected, failure.reported_sequence);
+            if failure
+                .reported_sequence
+                .is_none_or(|reported| expected.sequence <= reported)
+            {
+                failure.planned_timer_wakes = self.timer_wakes.planned_at(expected.sequence);
+            }
         }
         Report {
             progress,
@@ -187,6 +196,7 @@ impl Session {
                 .then_some("pending_request"),
             reason: reason.chars().take(2048).collect(),
             optimistic_timer_wakes: Vec::new(),
+            planned_timer_wakes: Vec::new(),
             later_source_seq,
             origin,
         });

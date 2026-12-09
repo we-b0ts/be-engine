@@ -25,6 +25,7 @@ fn reviewed_sigv4_expiry_uses_signing_time_instead_of_publish_time() -> Result<(
             "data":[{"plugins":[{"download_path":url,"download_url_expires_at":expiry}]}],
         });
         Ok(RequestMessage {
+            observation: None,
             command: "PUBLISH".into(),
             args: [
                 Bytes::from_static(b"socketio"),
@@ -125,6 +126,7 @@ fn redis_eval_classifies_fractional_argv_timestamps_as_time() {
     };
     let clocks = AnchorClocks::for_request(times, times, Default::default());
     let request = |start: &'static str, end: &'static str, id: &'static str| RequestMessage {
+        observation: None,
         command: "EVAL".to_owned(),
         args: [
             Bytes::from_static(b"return {ARGV[1],ARGV[2],ARGV[3]}"),
@@ -187,6 +189,7 @@ fn redis_eval_compares_rust_fractional_epoch_spelling_under_time_rules() -> Resu
     };
     let clocks = AnchorClocks::for_request(times, times, Default::default());
     let request = |now: &'static str, until: &'static str, limit: &'static str| RequestMessage {
+        observation: None,
         command: "EVAL".into(),
         args: [
             "return {ARGV[1],ARGV[2],ARGV[3]}",

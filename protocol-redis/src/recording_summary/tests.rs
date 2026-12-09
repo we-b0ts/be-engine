@@ -18,6 +18,7 @@ fn capture(value: &str) -> BodyCapture {
 
 fn exchange() -> RedisExchangeEvent {
     RedisExchangeEvent {
+        observation: None,
         rpc_callback_capture: None,
         id: uuid::Uuid::new_v4(),
         connection_id: uuid::Uuid::new_v4(),

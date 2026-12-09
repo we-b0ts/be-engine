@@ -95,7 +95,7 @@ impl MessagePreparation<'_> {
                 )?;
                 if managed_http_request {
                     use traffic_protocol_http::{
-                        headers::deferred_request_header_name,
+                        headers::{deferred_request_header_name, ignored_by_default},
                         message::{
                             align_managed_request, managed_request_candidate_structure,
                             request_integrity,
@@ -111,7 +111,8 @@ impl MessagePreparation<'_> {
                             deferred_request_header_name,
                         )
                         .with_request_location_alignment(align_managed_request)
-                        .with_request_integrity(request_integrity);
+                        .with_request_integrity(request_integrity)
+                        .with_ignored_deferred_headers(ignored_by_default);
                 }
                 if !infer_unclaimed {
                     if align_callback {

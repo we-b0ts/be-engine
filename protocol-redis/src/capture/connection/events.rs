@@ -65,6 +65,7 @@ pub(super) async fn record_exchange(
         && response_kind == RedisFrameKind::Array
         && outcome == DependencyExchangeOutcome::Response;
     let event = RedisExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         connection_id,
         sequence: pending.sequence,

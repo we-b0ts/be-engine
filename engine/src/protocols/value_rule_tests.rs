@@ -43,6 +43,7 @@ fn http(id: &str) -> traffic_protocol_http::message::RequestMessage {
 
 fn redis(id: &str) -> traffic_protocol_redis::message::RequestMessage {
     traffic_protocol_redis::message::RequestMessage {
+        observation: None,
         command: "HSET".into(),
         resp_version: 2,
         database: 3,

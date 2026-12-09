@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use traffic_model::recording::{CaptureCoverage, CapturePhase, ProtocolRef};
+use traffic_model::session::SessionEvent;
 use traffic_model::trace::OutputKind;
 
 use super::writer::RecorderWriter;
@@ -134,15 +135,30 @@ impl CaptureRegistry {
         result
     }
 
-    pub fn session_event(
+    pub fn session_event(&self, event: SessionEvent) -> anyhow::Result<u64> {
+        self.publish_session_event(|_| event)
+    }
+
+    /// Allocate the same Case identity the Session reader rebuilds from the primary row.
+    pub fn session_primary_request(&self, request: serde_json::Value) -> anyhow::Result<Uuid> {
+        use traffic_model::recording::identity::IdentityKind;
+        let recording_id = self.recording_id();
+        let case_id = |sequence| IdentityKind::Case.bridge(recording_id, sequence);
+        self.publish_session_event(|sequence| SessionEvent::PrimaryRequest {
+            exchange: case_id(sequence),
+            request,
+        })
+        .map(case_id)
+    }
+
+    fn publish_session_event(
         &self,
-        event: traffic_model::session::SessionEvent,
+        build: impl FnOnce(u64) -> SessionEvent,
     ) -> anyhow::Result<u64> {
-        let result = self.0.writer.try_record_session_event(event);
-        if result.is_err() {
-            self.mark_inventory_gap();
-        }
-        result
+        self.0
+            .writer
+            .try_record_session_event(build)
+            .inspect_err(|_| self.mark_inventory_gap())
     }
 
     pub fn primary_boundary(&self, case_id: Uuid, boundary: traffic_model::trace::PrimaryBoundary) {

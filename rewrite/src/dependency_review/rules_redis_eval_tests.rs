@@ -87,6 +87,7 @@ process_dependencies:
         let now = chrono::Utc::now();
         let endpoint = format!("{host}:6379");
         let exchange = RecorderEvent::RedisExchange(RedisExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id: connection,
             sequence: index as u64 + 1,

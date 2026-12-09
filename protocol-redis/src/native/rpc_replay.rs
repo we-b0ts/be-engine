@@ -136,6 +136,7 @@ mod tests {
             .simple()
             .to_string();
         let publish = |host: &str, sid: &str, id: u64| RequestMessage {
+            observation: None,
             command: "PUBLISH".into(),
             args: vec![
                 Bytes::from_static(b"jobs"),

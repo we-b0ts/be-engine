@@ -34,6 +34,7 @@ fn bindings(
 
 fn request(values: &[&'static str], command: &str) -> RequestMessage {
     RequestMessage {
+        observation: None,
         command: command.into(),
         args: values
             .iter()

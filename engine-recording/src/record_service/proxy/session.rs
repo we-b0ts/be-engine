@@ -37,6 +37,12 @@ impl<R: Redis + Clone + 'static> Relay<R> {
         mut request: Request<Incoming>,
         session: &SessionRelay,
     ) -> Response<RelayBody> {
+        if !session.app.inner.session_ingress.accepting() {
+            return response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session recording is stopping",
+            );
+        }
         let Ok(permit) = self.slot.clone().try_acquire_owned() else {
             return response(StatusCode::SERVICE_UNAVAILABLE, "session recorder busy");
         };

@@ -404,6 +404,7 @@ async fn a_later_rpc_with_a_fresh_request_id_waits_for_the_closer_source_slot() 
     let mut later = recorded_request(&fixture, 4).await;
     let message = |task, callback| {
         std::sync::Arc::new(RequestMessage {
+            observation: None,
             command: "PUBLISH".into(),
             args: vec![
                 "events".into(),
@@ -445,6 +446,7 @@ async fn concurrent_lease_writes_keep_exact_keys_with_fresh_tokens() -> Result<(
         .await?;
     let write = |key: &str, token: &str| {
         std::sync::Arc::new(RequestMessage {
+            observation: None,
             command: "SET".into(),
             args: [key, token, "NX", "PX", "30000"]
                 .into_iter()

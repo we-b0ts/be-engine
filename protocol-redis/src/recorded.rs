@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use traffic_model::DependencyExchangeOutcome;
+use traffic_model::{DependencyExchangeOutcome, observation::RequestObservation};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -30,6 +30,8 @@ pub struct RecordedExchange {
     pub database: i64,
     pub username: Option<String>,
     pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<RequestObservation>,
     pub args: Vec<RecordedCapture>,
     pub response_kind: String,
     pub response: RecordedCapture,

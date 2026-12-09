@@ -40,6 +40,7 @@ mod model;
 mod primary_driver;
 mod progress;
 mod project_validation;
+mod replay_cache;
 mod replay_publication;
 mod replay_timer;
 mod request_feedback;

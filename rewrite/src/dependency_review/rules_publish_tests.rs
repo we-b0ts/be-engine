@@ -48,6 +48,7 @@ process_dependencies:
         let message = json!({"method": method, "sid": sid, "id": index + 1});
         let now = chrono::Utc::now();
         let exchange = RecorderEvent::RedisExchange(RedisExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id: connection,
             sequence: index as u64 + 1,

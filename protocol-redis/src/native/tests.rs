@@ -22,6 +22,24 @@ fn info() -> ConnectionInfo {
     }
 }
 
+#[tokio::test]
+async fn idle_client_reset_preserves_recording_observation_coverage() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let (recorder, _) = listener.accept().await?;
+    let (upstream, _peer) = tokio::io::duplex(4096);
+    client.set_zero_linger()?;
+    drop(client);
+    Native
+        .capture_session(info())?
+        .run(
+            Box::new(recorder),
+            Box::new(upstream),
+            Arc::new(CaptureSink::default()),
+        )
+        .await
+}
+
 struct Host;
 
 impl RequestHost for Host {

@@ -40,19 +40,16 @@ normal failure path.
    or records the cancellation. After finalization, it keeps the verified
    prefix in `.traffic-e2e/local/timer-plans/<recording-id>/inferred.json`.
    Later attempts reuse those decisions and learn additional registrations.
-2. At the first mismatch or after a full pass, `policy_review_required` can
-   include `timer_review`. Check the attempt's
-   frozen plan and decision journal against the observable Source I/O and Target
-   call path. Check for omitted waits even if the journal is empty. With
-   concurrent workers, use the evidence identifying which worker produced the
-   request. Nearby requests with the same shape can belong to another worker.
-3. For a missing SDK wait, return `target_defect` with its owner. The implementer
-   wraps the actual wait, preserves existing site identities and commits the
-   code repair. The next run learns the new registration even inside a
-   previously reviewed prefix. Approve a consistent plan. To correct a position,
-   return the exact observed row, a Source `wake_at` or `cancelled` boundary,
-   and a short reason grounded in the recording. The coordinator submits the
-   receipt with `be-replay plan --findings FILE`. [Review receipt and examples](session-regression.md#review-automatic-strategies)
+2. At the first mismatch, `policy_review_required` can include `timer_review`
+   when a recorded wake occurred at that sequence or while a recent request
+   was stalled. Check the listed site, stream and occurrence against the
+   Source I/O and Target call path. With concurrent workers, verify which
+   task produced the request.
+3. Report a missing SDK registration as a Target defect. For an incorrect
+   wake, supply the exact observed row and the corrected Source boundary.
+   The coordinator can replay past that boundary before opening a broader
+   window. The engine retains automatically learned decisions after a full
+   pass. [Review receipt and examples](session-regression.md#review-automatic-strategies)
 
 The engine saves approved corrections in the same recording directory as
 `reviewed.yaml`. They take precedence over inferred entries for the same wait.

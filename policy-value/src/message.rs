@@ -291,6 +291,21 @@ impl PreparedMessage {
         self
     }
 
+    /// Reuse the protocol's default header audit, preserving explicitly
+    /// selected fields and any headers protected by request integrity.
+    pub fn with_ignored_deferred_headers(mut self, ignore_header: fn(&str) -> bool) -> Self {
+        if let Some(headers) = &mut self.deferred_headers {
+            headers.inherit_ignored_headers(
+                ignore_header,
+                self.values
+                    .iter()
+                    .filter(|(_, bound)| !bound.fields.is_empty())
+                    .map(|(location, _)| location.as_str()),
+            );
+        }
+        self
+    }
+
     pub fn uses_deferred_request_matching(&self) -> bool {
         self.deferred_headers.is_some()
     }

@@ -3,6 +3,9 @@ use super::*;
 use futures_util::{StreamExt, stream};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Semaphore;
+use traffic_model::observation::RequestObservation;
+
+use crate::observation::{Prefix, require_resp2};
 
 pub(super) const FIFO_DEPTH: usize = 256;
 
@@ -26,10 +29,17 @@ pub(super) async fn admit_in_wire_order(
     }
 }
 
+struct IncomingCommand {
+    command: RedisCommand,
+    observation: Option<RequestObservation>,
+    size: usize,
+    input: Box<dyn RequestInput>,
+}
+
 async fn read_command(
     reader: &mut crate::BufferedReader<impl AsyncRead + Unpin>,
     host: &dyn RequestHost,
-) -> Result<Option<(RedisCommand, usize, Box<dyn RequestInput>)>> {
+) -> Result<Option<IncomingCommand>> {
     if reader.buffer.is_empty() {
         let mut first = [0];
         if reader.inner.read(&mut first).await? == 0 {
@@ -38,15 +48,27 @@ async fn read_command(
         reader.buffer.extend_from_slice(&first);
     }
     let input = host.begin_input().await?;
-    let frame = crate::read_frame(reader)
-        .await?
-        .context("Redis input closed during a frame")?;
-    let command = crate::redis_command(&frame.raw)?;
-    ensure!(
-        !crate::builtins::redis_is_unsupported(&command),
-        "Redis command mode is unavailable in native serving"
-    );
-    Ok(Some((command, frame.raw.len(), input)))
+    let mut prefix = Prefix::default();
+    loop {
+        let Some(frame) = crate::read_frame(reader).await? else {
+            prefix.finish()?;
+            anyhow::bail!("Redis input closed during a frame");
+        };
+        let command = crate::redis_command(&frame.raw)?;
+        if prefix.consume(&command)? {
+            continue;
+        }
+        ensure!(
+            !crate::builtins::redis_is_unsupported(&command),
+            "Redis command mode is unavailable in native serving"
+        );
+        return Ok(Some(IncomingCommand {
+            command,
+            observation: prefix.take(),
+            size: frame.raw.len(),
+            input,
+        }));
+    }
 }
 
 async fn wait_written(last: &mut Option<oneshot::Receiver<()>>) -> Result<()> {
@@ -69,7 +91,12 @@ pub(super) async fn read_commands<'a>(
     let mut last = None;
     loop {
         let next = read_command(&mut reader, host).await;
-        let (command, size, input) = match next {
+        let IncomingCommand {
+            command,
+            observation,
+            size,
+            input,
+        } = match next {
             Ok(Some(next)) => next,
             Ok(None) if host.event_session() => {
                 // Parked requests lose their client at EOF. The writer can
@@ -94,6 +121,9 @@ pub(super) async fn read_commands<'a>(
             metadata.version == 2,
             "Redis native serving currently requires RESP2"
         );
+        if observation.is_some() {
+            require_resp2(&command, metadata.version)?;
+        }
         let fifo = host.event_session()
             && !serial
             && anchor.is_none()
@@ -132,6 +162,7 @@ pub(super) async fn read_commands<'a>(
         } else {
             let request = Arc::new(RequestMessage {
                 command: command.name.clone(),
+                observation,
                 args: command.args.iter().cloned().map(Bytes::from).collect(),
                 resp_version: metadata.version,
                 database: metadata.database,

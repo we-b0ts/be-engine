@@ -482,11 +482,15 @@ fn allow_engine_retry(root: &Path, failed: &mut Value) {
     failed["engine_revision"] = json!("fixture-older-engine");
 }
 
-fn publish_mismatch(mut attempt: Value, sequence: u64) {
+fn publish_mismatch(attempt: Value, sequence: u64) {
+    publish_mismatch_with_wakes(attempt, sequence, &[]);
+}
+
+fn publish_mismatch_with_wakes(mut attempt: Value, sequence: u64, wakes: &[Value]) {
     let expected = json!({"sequence":sequence, "kind":"request", "dependency_sequence":sequence});
     attempt["events"] = json!({"total":null, "matched":2, "complete":false,
         "last_sequence":sequence - 1, "expected":expected, "failure":{
-            "expected":expected, "reason":"fixture mismatch",
+            "expected":expected, "reason":"fixture mismatch", "optimistic_timer_wakes":wakes,
             "target_observation_id":uuid::Uuid::from_u128(2)}});
     attempt["phase"] = json!("replaying");
     attempt["apis"] = json!({"verified":1,"total":3});

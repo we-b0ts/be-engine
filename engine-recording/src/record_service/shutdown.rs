@@ -1,4 +1,4 @@
-//! Bounded normal shutdown keeps Source and admitted sessions alive until publication.
+//! Bounded shutdown keeps Source available while admitted sessions drain.
 
 use std::time::{Duration, Instant};
 
@@ -29,14 +29,15 @@ pub(super) async fn drain_session<R: Redis + Clone + 'static>(
     relay: &Relay<R>,
     budget: Duration,
 ) -> Result<()> {
+    let failed = state.inner.recording_lifecycle.snapshot().error.is_some();
     info!(
         timeout_ms = budget.as_millis(),
-        "normal recording shutdown waiting for admitted session ingress"
+        "recording shutdown waiting for admitted session ingress"
     );
     tokio::select! {
         biased;
         _ = state.wait_for_interaction_source_stop() => {},
-        _ = state.inner.active_cases.wait_for_quiescing() => {},
+        _ = state.inner.active_cases.wait_for_quiescing(), if !failed => {},
         _ = relay.drain() => {},
         _ = tokio::time::sleep(budget) => {
             info!("closing remaining session ingress before Source shutdown");

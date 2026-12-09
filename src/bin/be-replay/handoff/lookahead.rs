@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::{
+    E2eEventSessionResult,
     config::api_catalog,
     session::{DispatchWindow, WindowMatchKind, WindowOwner},
 };
@@ -297,6 +298,44 @@ impl Workflow {
         Ok(true)
     }
 
+    pub fn defer_failure_window(
+        &mut self,
+        target: &Path,
+        recording: &Path,
+        base: &str,
+        attempt: &E2eEventSessionResult,
+        seq: u64,
+    ) -> Result<bool> {
+        let attempt_id = super::attempt_uuid(attempt)?;
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.attempt_id == attempt_id && failure.seq == seq)
+        {
+            return Ok(false);
+        }
+        self.failure = Some(super::Failure {
+            attempt_id,
+            seq,
+            triage_only: true,
+            ownership_rejection: None,
+        });
+        if self.failure_owner(seq)?.is_none()
+            && let Some(owner) = traffic_e2e::session::failed_event_owner(target, recording, seq)?
+            && let Some(group) = owner.group
+        {
+            self.set_owner(
+                Ownership {
+                    seq,
+                    scope: owner.scope,
+                    group,
+                },
+                base,
+            )?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn reuse_window(
         &mut self,
         base: &str,
@@ -470,6 +509,7 @@ impl Workflow {
         self.failure = Some(super::Failure {
             attempt_id,
             seq,
+            triage_only: false,
             ownership_rejection: None,
         });
         if let Some(owner) = self.owners.read()?.get(&seq.to_string()).cloned() {
@@ -505,7 +545,8 @@ impl Workflow {
 
     pub fn lookahead_delivery_task(&self, run_key: &str, attempt_id: &str) -> Option<Task> {
         let window = self.window.as_ref()?;
-        if self.failure.as_ref()?.attempt_id != attempt_id.parse::<Uuid>().ok()? {
+        let failure = self.failure.as_ref()?;
+        if failure.triage_only || failure.attempt_id != attempt_id.parse::<Uuid>().ok()? {
             return None;
         }
         Some(window.task(run_key, window.attempt_id?))

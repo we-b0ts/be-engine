@@ -15,6 +15,8 @@ pub(super) struct DeferredHeaders {
     pub(super) shape: Value,
     omit_headers: fn(&Value) -> Option<Value>,
     header_name: fn(&str) -> Option<String>,
+    ignore_header: Option<fn(&str) -> bool>,
+    selected_headers: BTreeSet<String>,
     pub(super) align: Option<fn(&ProjectedMessage, &mut ProjectedMessage)>,
     pub(super) integrity: Option<fn(&ProjectedMessage) -> RequestIntegrity>,
     pub(super) source_integrity: RequestIntegrity,
@@ -30,6 +32,8 @@ impl DeferredHeaders {
             shape: omit_headers(structure)?,
             omit_headers,
             header_name,
+            ignore_header: None,
+            selected_headers: BTreeSet::new(),
             align: None,
             integrity: None,
             source_integrity: RequestIntegrity::default(),
@@ -38,6 +42,15 @@ impl DeferredHeaders {
 
     pub(super) fn matches(&self, structure: &Value) -> bool {
         (self.omit_headers)(structure).is_some_and(|value| value == self.shape)
+    }
+
+    pub(super) fn inherit_ignored_headers<'a>(
+        &mut self,
+        ignore_header: fn(&str) -> bool,
+        selected_locations: impl Iterator<Item = &'a str>,
+    ) {
+        self.ignore_header = Some(ignore_header);
+        self.selected_headers = selected_locations.filter_map(self.header_name).collect();
     }
 
     pub(super) fn target_integrity(&self, target: &ProjectedMessage) -> RequestIntegrity {
@@ -99,7 +112,11 @@ impl DeferredHeaders {
         target: &RequestIntegrity,
     ) -> bool {
         if let Some(name) = self.omit(location, target) {
-            names.insert(name);
+            if !self.ignore_header.is_some_and(|ignore| ignore(&name))
+                || self.selected_headers.contains(&name)
+            {
+                names.insert(name);
+            }
             true
         } else {
             false

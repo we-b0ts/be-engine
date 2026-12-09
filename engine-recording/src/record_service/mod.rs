@@ -4,6 +4,7 @@ mod api_policy;
 mod coordination;
 mod identity;
 mod kubernetes;
+mod observations;
 mod options;
 mod proxy;
 mod shutdown;
@@ -109,6 +110,10 @@ async fn run_prepared(
         Some(options.storage_owner()?),
     )
     .await?;
+    let observations = options
+        .source_observations
+        .then(|| observations::Collector::start(&state, &runtime.path))
+        .transpose()?;
     state.install_recording_upstreams(forwards.routes.clone())?;
     let guard = if options.no_interception {
         None
@@ -170,7 +175,13 @@ async fn run_prepared(
             signal = &mut shutdown => { signal?; normal_shutdown = true; return Ok(()); }
         }
         source::verify_sensitive_state_isolated(&options.data_root, &options.data_root.join(crate::repository::LOCAL_ARTIFACTS_ROOT).join("recordings"), &config.tls.ca_key_path)?;
-        let trust = process::prepare_source_trust(&runtime.path, &config.tls.ca_cert_path, &options.source_workdir, &program)?;
+        let mut trust = process::prepare_source_trust(&runtime.path, &config.tls.ca_cert_path, &options.source_workdir, &program)?;
+        if let Some(observations) = &observations {
+            trust.push(("TRAFFIC_E2E_OBSERVATION_SOCKET".into(), observations.socket_path().into()));
+            if !options.no_interception {
+                trust.push(("TRAFFIC_E2E_OBSERVE_REDIS".into(), config.dns_mock.fake_cidr.clone().into()));
+            }
+        }
         let python_hash_seed = options.python_hash_seed.fixed();
         identity::register(&state, &program, &options.source_workdir, python_hash_seed).await?;
         if state.session_events() {
@@ -235,7 +246,9 @@ async fn run_prepared(
     if let Err(error) = coordination.unregister().await {
         warn!(%error, "recorder unregister failed; address TTL will expire");
     }
-    if normal_shutdown
+    let failed_session =
+        state.session_events() && state.inner.recording_lifecycle.snapshot().error.is_some();
+    if (normal_shutdown || failed_session)
         && let Err(error) = shutdown::drain(&state, &relay).await
         && result.is_ok()
     {
@@ -281,6 +294,12 @@ async fn run_prepared(
     } else {
         Ok(())
     };
+    if let Some(observations) = observations
+        && let Err(error) = observations.finish().await
+        && result.is_ok()
+    {
+        result = Err(error);
+    }
     if source_cleanup.is_ok() && state.inner.active_cases.is_quiescing() {
         reset_dependencies_after_source_exit(&state, managed_session_source_exit);
     }
@@ -304,6 +323,12 @@ async fn run_prepared(
         result = Err(anyhow::anyhow!(
             "run dependency capture did not drain after Source shutdown"
         ));
+    }
+    if result.is_ok()
+        && state.session_events()
+        && let Some(error) = state.inner.recording_lifecycle.snapshot().error
+    {
+        result = Err(anyhow::anyhow!("session capture failed: {error}"));
     }
     let close_limit_case = state.inner.active_cases.socketio_close_limit_case();
     let completion_reason = if close_limit_case.is_some() {

@@ -16,7 +16,7 @@ pub use traffic_recording_store::session_summary::recording_end_sequence_for_rep
 use traffic_recording_store::{session, source::recording};
 
 mod api_cases;
-pub use api_cases::{ApiCase, representative_api_cases};
+pub use api_cases::{ApiCase, complete_window_api_cases, representative_api_cases};
 mod dispatch_window;
 pub use dispatch_window::{
     DispatchWindow, WindowApi, WindowMatch, WindowMatchKind, WindowOwner, dispatch_window,

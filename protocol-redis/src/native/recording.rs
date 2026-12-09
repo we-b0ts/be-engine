@@ -4,7 +4,7 @@ use std::time::Instant;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use tokio::io::AsyncWriteExt;
-use traffic_model::{capture::capture_body, trace::OutputKind};
+use traffic_model::{capture::capture_body, observation::RequestObservation, trace::OutputKind};
 use traffic_protocol::{
     capture::CaptureSnapshot,
     connection::{BuiltinMaintenance, CaptureExchange, CaptureHost, ConnectionIo, NativeFuture},
@@ -13,7 +13,10 @@ use uuid::Uuid;
 
 use super::{notification::CapturedPush, subscription::Subscriptions, *};
 use crate::{
-    RedisCommand, RedisFrame, RedisFrameKind, capture::CaptureSessionState, pubsub::frame,
+    RedisCommand, RedisFrame, RedisFrameKind,
+    capture::CaptureSessionState,
+    observation::{Prefix, require_resp2},
+    pubsub::frame,
 };
 
 pub(super) struct Capture(pub ConnectionInfo);
@@ -21,6 +24,7 @@ pub(super) struct Capture(pub ConnectionInfo);
 struct Pending {
     sequence: u64,
     command: RedisCommand,
+    observation: Option<RequestObservation>,
     capture: PendingCapture,
     started: Instant,
     wall: DateTime<Utc>,
@@ -106,11 +110,32 @@ impl CaptureSession for Capture {
             let mut subscriptions = Subscriptions::<(u64, Option<u64>, Instant)>::default();
             let mut sequence = 0_u64;
             let mut pending = None;
+            let mut prefix = Prefix::default();
             loop {
                 tokio::select! {
                     frame = crate::read_frame(&mut client), if pending.is_none() => {
-                        let Some(frame) = frame? else { break };
-                        let command = crate::redis_command(&frame.raw)?;
+                        let report = |error: &anyhow::Error| host.request_observation_failed(error);
+                        if let Err(error) = &frame
+                            && client.buffer.is_empty()
+                            && error.downcast_ref::<std::io::Error>()
+                                .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset)
+                        {
+                            prefix.finish().inspect_err(report)?;
+                            break;
+                        }
+                        let Some(frame) = frame.inspect_err(report)? else {
+                            prefix.finish().inspect_err(report)?;
+                            break;
+                        };
+                        let command = crate::redis_command(&frame.raw).inspect_err(report)?;
+                        if prefix.consume(&command).inspect_err(report)? {
+                            continue;
+                        }
+                        let observation = prefix.take();
+                        host.validate_request_observation(observation.as_ref()).inspect_err(report)?;
+                        if observation.is_some() {
+                            require_resp2(&command, session.resp_version).inspect_err(report)?;
+                        }
                         sequence = sequence.checked_add(1).context("Redis capture sequence overflow")?;
                         let reference = ProtocolRef::connection("redis", connection_id, sequence);
                         let operation = crate::access::classify_command(&command);
@@ -128,12 +153,13 @@ impl CaptureSession for Capture {
                             };
                             PendingCapture::Exchange(permit)
                         };
-                        pending = Some(Pending {sequence, command, capture, started: Instant::now(), wall: Utc::now()});
+                        pending = Some(Pending {sequence, command, observation, capture, started: Instant::now(), wall: Utc::now()});
                         upstream.inner.write_all(&frame.raw).await?;
                         upstream.inner.flush().await?;
                     }
                     frame = crate::read_frame(&mut upstream), if pending.is_some() || subscriptions.active() => {
                         let Some(frame) = frame? else {
+                            prefix.finish().inspect_err(|error| host.request_observation_failed(error))?;
                             ensure!(pending.is_none(), "Redis upstream ended before a complete response");
                             break;
                         };
@@ -194,6 +220,7 @@ impl CaptureSession for Capture {
                             database: session.database,
                             username: session.username.clone(),
                             command: request.command.name.clone(),
+                            observation: request.observation,
                             args: arguments.iter().map(|value| capture_body(value, value.len())).collect(),
                             response_kind: frame.kind.as_str().into(),
                             response: capture_body(&frame.raw, frame.raw.len()),
@@ -209,6 +236,11 @@ impl CaptureSession for Capture {
                         let dependency_id = permit.dependency_id();
                         permit.complete(CaptureSnapshot::capture(&event)?).await?;
                         if !supported || (crate::is_pubsub_command(&request.command.name) && !replay_safe) {
+                            if request.observation.is_some() {
+                                let error = anyhow::anyhow!("Redis REPLAY.META request produced an unsupported response");
+                                host.request_observation_failed(&error);
+                                return Err(error);
+                            }
                             upstream.inner.write_all(&client.buffer.split()).await?;
                             client.inner.write_all(&upstream.buffer.split()).await?;
                             tokio::io::copy_bidirectional(&mut client.inner, &mut upstream.inner).await?;

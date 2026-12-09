@@ -461,6 +461,41 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
 }
 
 #[tokio::test]
+async fn thirty_second_window_prefers_a_complete_case_inside_its_bounds() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    fs::write(root.join(".traffic-e2e/apis.yaml"), "items: [/items/*]\n").unwrap();
+    commit_catalog(root);
+    seal_events_with_apis(
+        &recording_dir(root),
+        &[
+            (800, "GET", "/items/first"),
+            (3_000_000, "GET", "/items/window"),
+            (33_000_000, "GET", "/items/last"),
+            (33_000_001, "GET", "/items/outside"),
+        ],
+    )
+    .await;
+    let failed = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(failed, 9);
+    let state = assignments(root);
+    assert_eq!(state["handoff"]["window"]["from_seq"], 9);
+    assert_eq!(state["handoff"]["window"]["through_seq"], 10);
+    let assignment = group(&state, "items");
+    let items = assignment["items"].as_array().unwrap();
+    let sequences = items
+        .iter()
+        .flat_map(|item| item["sequences"].as_array().into_iter().flatten())
+        .filter_map(Value::as_u64)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(sequences, [9, 10].into());
+}
+
+#[tokio::test]
 async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     let target = tempfile::tempdir().unwrap();
     let root = target.path();

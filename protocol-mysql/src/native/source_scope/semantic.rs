@@ -81,10 +81,13 @@ impl Scope<'_> {
         segment: &Segment,
         controls: &BTreeMap<usize, SourceControl>,
         result: &mut EventSessionPreparation,
+        reprove_read_only: bool,
     ) -> bool {
         // A partial connection view proves the write span, but cannot prove
         // global isolation for autocommit or add a driver setup omission.
-        if self.admissions.is_none() && (segment.explicit || segment.first_write.is_none()) {
+        if self.admissions.is_none()
+            && (segment.explicit || segment.first_write.is_none() && !reprove_read_only)
+        {
             return false;
         }
         let begin = segment

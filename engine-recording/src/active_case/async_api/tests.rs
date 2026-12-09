@@ -28,6 +28,7 @@ pub(super) fn active(timeout: Duration) -> (ActiveCaseRegistry, ActiveCaseGuard,
 
 pub(super) fn event(failure: bool) -> RecorderEvent {
     RecorderEvent::RedisExchange(RedisExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         connection_id: Uuid::new_v4(),
         sequence: 1,

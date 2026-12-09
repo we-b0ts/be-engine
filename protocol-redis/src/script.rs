@@ -53,6 +53,7 @@ mod tests {
     #[test]
     fn eval_and_evalsha_use_the_same_lua_argv_positions() {
         let request = |command: &str, args: &[&[u8]]| RequestMessage {
+            observation: None,
             command: command.into(),
             args: args
                 .iter()

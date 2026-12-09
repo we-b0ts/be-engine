@@ -575,6 +575,7 @@ mod tests {
 }
 
 pub mod events;
+pub mod observation;
 
 pub mod evidence;
 

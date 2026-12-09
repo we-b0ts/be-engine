@@ -1,6 +1,7 @@
 use super::*;
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::{DriverPrelude, EventSessionPreparation, ReplaySessionStep};
+use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
 use uuid::Uuid;
 
 const READ: &str = "SELECT id FROM items WHERE id=7";
@@ -57,6 +58,47 @@ fn an_implicit_read_span_keeps_queries_and_omits_its_rollback() {
     let incomplete = plan(&rows);
     assert_eq!(incomplete.steps[&0], ReplaySessionStep::ImplicitStart);
     assert!(incomplete.driver_prelude.is_empty());
+}
+
+#[test]
+fn reproof_clears_only_a_complete_hinted_ordinary_read_span() {
+    use std::sync::Arc;
+
+    let reprove = |query: &str, response_complete: bool| {
+        let mut rows = [
+            record(4198, 40, READ, 0, 1),
+            record(4260, 41, query, 1, 1),
+            record(19806, 42, "ROLLBACK", 1, 0),
+        ];
+        rows[1]["capture_complete"] = json!(response_complete);
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(Arc::new(
+                TransactionReproofAnchors {
+                    transaction_starts: [4198].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for row in &rows {
+            facts.observe(row).unwrap();
+        }
+        facts
+            .finish()
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.step != Some(ReplaySessionStep::Unverified))
+            .collect::<Vec<_>>()
+    };
+
+    let plain = "SELECT /*+ JOIN_INDEX(items ix_items_id) */ id FROM items WHERE id=7";
+    let proved = reprove(plain, true);
+    assert_eq!(proved.len(), 3);
+    assert!(proved.iter().all(|decision| decision.step.is_none()));
+    assert!(proved.iter().any(|decision| decision.sequence == 19806
+        && decision.driver_prelude == Some(DriverPrelude::MysqlReadOnlyTransactionEnd)));
+    assert!(reprove(plain, false).is_empty());
+    assert!(reprove(&format!("{plain} FOR UPDATE"), true).is_empty());
+    assert!(reprove(READ, true).is_empty());
 }
 
 #[test]
