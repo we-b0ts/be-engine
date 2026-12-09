@@ -30,6 +30,7 @@ async fn source(subscription_channel: &str) -> (tempfile::TempDir, crate::model:
             channel.len()
         );
         let exchange = RecorderEvent::RedisExchange(RedisExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id: connection,
             sequence,

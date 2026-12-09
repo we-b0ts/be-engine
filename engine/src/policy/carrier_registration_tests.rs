@@ -29,6 +29,7 @@ fn the_same_registered_policy_compares_http_redis_and_mysql_values() {
         };
         let redis = |value: &str| {
             Arc::new(traffic_protocol_redis::message::RequestMessage {
+                observation: None,
                 command: "SET".into(),
                 args: vec!["values".into(), value.to_owned().into()],
                 resp_version: 2,

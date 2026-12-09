@@ -110,6 +110,9 @@ pub struct RecordOptions {
     pub artifact_owner: Option<ArtifactOwner>,
     #[arg(long, env = "TRAFFIC_E2E_SOURCE_WORKDIR", default_value = "/app")]
     pub source_workdir: PathBuf,
+    /// Collect application observations from the managed Source.
+    #[arg(long, env = "TRAFFIC_E2E_SOURCE_OBSERVATIONS")]
+    pub source_observations: bool,
     /// Set Source PYTHONHASHSEED before launch. Fixed seeds are reused in Replay.
     #[arg(long, env = PYTHON_HASH_SEED_ENV, default_value = "1", value_name = "SEED")]
     pub(super) python_hash_seed: PythonHashSeed,

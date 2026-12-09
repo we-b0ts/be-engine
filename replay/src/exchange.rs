@@ -8,7 +8,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use traffic_model::recording::{CaptureMetadata, ProtocolRef};
+use traffic_model::{
+    observation::RequestScope,
+    recording::{CaptureMetadata, ProtocolRef},
+};
 use traffic_protocol::{
     ProtocolId,
     connection::{Endpoint, RecordedExchange, ReplaySessionStep, RequestSession},
@@ -174,6 +177,7 @@ impl<R: RuleRuntime> CommandExchangeScope for PreparedExchange<R> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct CandidateKey {
     scope: ScopePartition,
+    observation_scope: Option<RequestScope>,
     protocol: ProtocolId,
     endpoint: Endpoint,
     structure: Vec<u8>,
@@ -310,6 +314,7 @@ impl<'a> RequestForm<'a> {
 }
 
 struct RequestForms<'a> {
+    observation_scope: Option<RequestScope>,
     primary: RequestForm<'a>,
     read_only_end_alternative: Option<RequestForm<'a>>,
     exact_alternative: Option<RequestForm<'a>>,
@@ -322,6 +327,9 @@ impl<'a> RequestForms<'a> {
         projection: Option<&'a ProjectedMessage>,
     ) -> Result<Self> {
         Ok(Self {
+            observation_scope: request
+                .request_observation()
+                .map(|observation| observation.scope),
             primary: match projection {
                 Some(projected) => RequestForm {
                     message: request,
@@ -345,6 +353,9 @@ impl<'a> RequestForms<'a> {
         prepared: &R::Prepared,
         exchange: &PreparedExchange<R>,
     ) -> Result<Option<&RequestForm<'a>>> {
+        if self.observation_scope != exchange.native.observation_scope() {
+            return Ok(None);
+        }
         let structure = R::structure(prepared);
         if self.primary.projection.structure == *structure {
             return Ok(Some(&self.primary));
@@ -464,6 +475,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             .unwrap_or_else(Uuid::new_v4);
         let key = CandidateKey {
             scope,
+            observation_scope: native.observation_scope(),
             protocol,
             endpoint: native.endpoint.clone(),
             structure,
@@ -579,6 +591,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             let by_shape = |structure: &Value| -> Result<CandidateCursor> {
                 Ok(self.candidates.lookup(&CandidateKey {
                     scope: scope.clone(),
+                    observation_scope: forms.observation_scope,
                     protocol: context.protocol,
                     endpoint: context.endpoint.clone(),
                     structure: serde_json::to_vec(structure)?,

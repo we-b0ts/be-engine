@@ -18,7 +18,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::{Duration, Instant},
 };
-use traffic_model::session::ENGINE_SHUTDOWN_CANCEL_REASON;
+use traffic_model::{observation::CASE_ID_HEADER, session::ENGINE_SHUTDOWN_CANCEL_REASON};
 use uuid::Uuid;
 
 use super::super::model::ResolvedProjectConfig;
@@ -74,7 +74,8 @@ impl<'a> Http<'a> {
     pub(super) fn prepare(
         &self,
         request: &Value,
-        timer_stream: Option<u64>,
+        exchange: Uuid,
+        sequence: u64,
     ) -> Result<PreparedRequest> {
         let sent_at = Utc::now();
         let mut outbound = crate::recorded_request::prepare_session_request(
@@ -87,17 +88,23 @@ impl<'a> Http<'a> {
         .context("could not prepare recorded primary HTTP request")?;
         // A captured client header cannot supply Replay's Source clock.
         outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
+        outbound.headers_mut().remove(CASE_ID_HEADER);
         let headers = snapshot_headers(outbound.headers());
-        if let Some(sequence) = timer_stream {
-            outbound.headers_mut().insert(
-                "x-traffic-e2e-source-sequence",
-                header::HeaderValue::from(sequence),
-            );
-            if let Some(timestamp) = source_timestamp_header(request) {
-                outbound
-                    .headers_mut()
-                    .insert(SOURCE_TIMESTAMP_HEADER, timestamp);
-            }
+        outbound.headers_mut().insert(
+            CASE_ID_HEADER,
+            exchange
+                .to_string()
+                .parse()
+                .expect("UUID is a header value"),
+        );
+        outbound.headers_mut().insert(
+            "x-traffic-e2e-source-sequence",
+            header::HeaderValue::from(sequence),
+        );
+        if let Some(timestamp) = source_timestamp_header(request) {
+            outbound
+                .headers_mut()
+                .insert(SOURCE_TIMESTAMP_HEADER, timestamp);
         }
         Ok(PreparedRequest {
             outbound,

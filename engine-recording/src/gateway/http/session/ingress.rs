@@ -1,6 +1,12 @@
 //! Order shutdown cancellation records before closing the ingress transports.
 
-use std::{collections::BTreeSet, sync::Mutex};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use anyhow::{Result, ensure};
 use tokio::sync::watch;
@@ -17,11 +23,35 @@ struct Connections {
 
 #[derive(Default)]
 pub(crate) struct Ingress {
-    exchanges: Mutex<BTreeSet<Uuid>>,
+    exchanges: Mutex<Exchanges>,
     connections: watch::Sender<Connections>,
+    admission_closed: AtomicBool,
+}
+
+#[derive(Default)]
+struct Exchanges {
+    active: BTreeSet<Uuid>,
+    admitted: HashSet<Uuid>,
 }
 
 impl Ingress {
+    pub(crate) fn accepting(&self) -> bool {
+        !self.admission_closed.load(Ordering::Acquire) && !self.disconnected()
+    }
+
+    pub(crate) fn close_admission(&self) {
+        self.admission_closed.store(true, Ordering::Release);
+    }
+
+    /// A spawned task can keep its Case context after the HTTP response ends.
+    pub(crate) fn has_admitted_case(&self, case_id: Uuid) -> bool {
+        self.exchanges
+            .lock()
+            .expect("session exchanges poisoned")
+            .admitted
+            .contains(&case_id)
+    }
+
     pub(crate) fn connect(&self) -> Option<Connection> {
         self.connections
             .send_if_modified(|connections| {
@@ -46,22 +76,33 @@ impl Ingress {
             .await;
     }
 
+    pub(super) fn admit(&self, state: &AppState, request: serde_json::Value) -> Result<Uuid> {
+        let mut exchanges = self.exchanges.lock().expect("session exchanges poisoned");
+        ensure!(
+            self.accepting(),
+            "session recording is no longer accepting requests"
+        );
+        let exchange = state
+            .recorder()
+            .capture
+            .session_primary_request(request)
+            .inspect_err(|error| state.fail_session_recording(error))?;
+        exchanges.active.insert(exchange);
+        exchanges.admitted.insert(exchange);
+        Ok(exchange)
+    }
+
     pub(super) fn record(&self, state: &AppState, event: SessionEvent) -> Result<()> {
         let mut exchanges = self.exchanges.lock().expect("session exchanges poisoned");
         ensure!(!self.disconnected(), "recording ingress closed at shutdown");
-        let change = match &event {
-            SessionEvent::PrimaryRequest { exchange, .. } => Some((*exchange, false)),
+        let ended = match &event {
             SessionEvent::PrimaryCancel { exchange, .. }
-            | SessionEvent::PrimaryResponseEnd { exchange } => Some((*exchange, true)),
+            | SessionEvent::PrimaryResponseEnd { exchange } => Some(*exchange),
             _ => None,
         };
         state.session_event(event)?;
-        if let Some((exchange, terminal)) = change {
-            if terminal {
-                exchanges.remove(&exchange);
-            } else {
-                exchanges.insert(exchange);
-            }
+        if let Some(exchange) = ended {
+            exchanges.active.remove(&exchange);
         }
         Ok(())
     }
@@ -69,7 +110,7 @@ impl Ingress {
     pub(crate) async fn disconnect(&self, state: &AppState) -> Result<()> {
         let result = {
             let mut exchanges = self.exchanges.lock().expect("session exchanges poisoned");
-            let result = std::mem::take(&mut *exchanges)
+            let result = std::mem::take(&mut exchanges.active)
                 .into_iter()
                 .try_for_each(|exchange| {
                     state.session_event(SessionEvent::PrimaryCancel {

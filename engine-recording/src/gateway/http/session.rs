@@ -9,7 +9,7 @@ use http_body::Body as _;
 use http_body_util::{BodyExt as _, Limited, StreamBody};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, body::Incoming};
 use tokio::time::{Instant, timeout_at};
-use traffic_model::session::SessionEvent;
+use traffic_model::{observation::CASE_ID_HEADER, session::SessionEvent};
 use uuid::Uuid;
 
 use super::rules::{RuleDecision, evaluate_request, request_authority};
@@ -33,6 +33,12 @@ pub(super) async fn handle(
     connection: Uuid,
     client_addr: Option<String>,
 ) -> Response<GatewayBody> {
+    if !state.inner.session_ingress.accepting() {
+        return simple_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session recording is stopping",
+        );
+    }
     let upgrade = request
         .headers_mut()
         .remove(super::SESSION_UPGRADE_HEADER)
@@ -163,15 +169,22 @@ async fn forward(
         super::response::prefer_uncompressed_stream(&mut outbound);
         Ok::<_, anyhow::Error>(outbound)
     };
-    let outbound = build().map_err(|error| ForwardError::capture(state, error))?;
+    let mut outbound = build().map_err(|error| ForwardError::capture(state, error))?;
+    outbound.headers_mut().remove(CASE_ID_HEADER);
     let request = record_request(state, config, &parts, outbound.headers(), &body, origin)
         .map_err(|error| ForwardError::capture(state, error))?;
-    let exchange = state.recorder().capture.next_case_id();
-    state
+    let exchange = state
         .inner
         .session_ingress
-        .record(state, SessionEvent::PrimaryRequest { exchange, request })
+        .admit(state, request)
         .map_err(ForwardError::record)?;
+    outbound.headers_mut().insert(
+        CASE_ID_HEADER,
+        exchange
+            .to_string()
+            .parse()
+            .expect("UUID is a header value"),
+    );
     let mut observation = Exchange {
         state: state.clone(),
         exchange,

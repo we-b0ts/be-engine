@@ -6,6 +6,8 @@ use traffic_model::trace::{CaptureEvent, OutputKind};
 use traffic_model::{DependencyExchangeOutcome, capture::capture_body};
 use traffic_recording_store::{session::PrimaryEventKind, session_timeline::SessionTimelineEvent};
 
+mod observation;
+
 #[test]
 fn session_ingress_opens_while_startup_is_active_and_records_overlapping_responses() {
     runtime().block_on(async {
@@ -348,6 +350,7 @@ async fn verify_session() {
 fn record_redis_read(state: &crate::AppState) {
     let now = chrono::Utc::now();
     state.record_event(RecorderEvent::RedisExchange(RedisExchangeEvent {
+        observation: None,
         id: uuid::Uuid::new_v4(),
         connection_id: uuid::Uuid::new_v4(),
         sequence: 1,

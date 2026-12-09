@@ -38,6 +38,7 @@ fn http(path: &str) -> RecorderEvent {
 
 fn redis() -> RecorderEvent {
     RecorderEvent::RedisExchange(RedisExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         connection_id: Uuid::new_v4(),
         sequence: 1,

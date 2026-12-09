@@ -36,6 +36,7 @@ pub(super) fn decode(event: &Value, payload: &[u8], side: MessageSide) -> Result
     };
     Ok(MessageEvidence {
         request: Some(Arc::new(RequestMessage {
+            observation: serde_json::from_value(event["observation"].clone())?,
             command: event["command"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("Redis evidence command is absent"))?

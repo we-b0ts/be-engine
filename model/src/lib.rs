@@ -1,5 +1,6 @@
 //! Recording identities, ownership and observable dependency outcomes.
 pub mod attribution;
+pub mod observation;
 mod outcome;
 pub mod recording;
 mod reference;

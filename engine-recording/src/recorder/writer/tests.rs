@@ -65,6 +65,7 @@ async fn summary_counts_snapshot_reuse_without_creating_another_consumption_slot
 
 fn redis_exchange(cache_snapshot_hit: bool) -> RecorderEvent {
     RecorderEvent::RedisExchange(RedisExchangeEvent {
+        observation: None,
         rpc_callback_capture: None,
         id: Uuid::new_v4(),
         connection_id: Uuid::new_v4(),

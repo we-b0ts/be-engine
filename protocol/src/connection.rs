@@ -81,6 +81,12 @@ pub enum RecordedInput {
     },
 }
 impl RecordedExchange {
+    pub fn observation_scope(&self) -> Option<traffic_model::observation::RequestScope> {
+        self.request()?
+            .request_observation()
+            .map(|observation| observation.scope)
+    }
+
     pub fn request(&self) -> Option<&dyn ProtocolMessage> {
         match &self.input {
             RecordedInput::Request(request) => Some(request.as_ref()),
@@ -442,6 +448,17 @@ pub struct CaptureTransport {
 }
 
 pub trait CaptureHost: Send + Sync {
+    /// Apply the recording workflow's policy before admitting a business request.
+    fn validate_request_observation(
+        &self,
+        _observation: Option<&traffic_model::observation::RequestObservation>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// A provider could not establish the required application correlation.
+    fn request_observation_failed(&self, _error: &anyhow::Error) {}
+
     fn connection_id(&self) -> uuid::Uuid {
         uuid::Uuid::new_v4()
     }

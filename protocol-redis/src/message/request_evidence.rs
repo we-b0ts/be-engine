@@ -40,6 +40,7 @@ mod tests {
     #[test]
     fn encoded_evidence_preserves_argument_order_and_binary_bytes() -> anyhow::Result<()> {
         let request = RequestMessage {
+            observation: None,
             command: "MGET".into(),
             args: (0..12)
                 .map(|index| Bytes::from(vec![index, 0xff]))

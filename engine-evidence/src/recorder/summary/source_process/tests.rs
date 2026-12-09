@@ -80,6 +80,7 @@ fn redis_exchange(
     outcome: DependencyExchangeOutcome,
 ) -> RecorderEvent {
     RecorderEvent::RedisExchange(RedisExchangeEvent {
+        observation: None,
         rpc_callback_capture: None,
         id: Uuid::new_v4(),
         connection_id: Uuid::new_v4(),

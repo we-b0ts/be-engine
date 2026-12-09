@@ -647,7 +647,7 @@ async fn apply(
                 .expect("Replay driver progress")
                 .apis
                 .identify(&request)?;
-            let prepared = http.prepare(&request, Some(sequence))?;
+            let prepared = http.prepare(&request, exchange, sequence)?;
             control.commit(sequence).await?;
             http.start(exchange, request, prepared, sequence, control)?;
             live.lock()

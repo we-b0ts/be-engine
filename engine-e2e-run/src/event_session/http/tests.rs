@@ -7,6 +7,29 @@ use tokio::{
     net::TcpListener,
 };
 
+#[tokio::test]
+async fn primary_request_carries_observation_case_id() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = crate::test_session::config(root.path());
+    std::fs::write(&config.replay_policy, "format: traffic-policy/v3\n")?;
+    let dispatch =
+        PrimaryDispatch::freeze(root.path(), "recording", &root.path().join("report.json"))?;
+    let http = Http::new(&config, root.path(), root.path(), dispatch)?;
+    let request = json!({
+        "method": "GET", "uri": "/observed",
+        "headers": {"x-traffic-e2e-case-id": ["old-value"]},
+        "body": {"encoding": "utf8", "data": "", "truncated": false}
+    });
+    let case_id = Uuid::new_v4();
+    let prepared = http.prepare(&request, case_id, 20)?;
+    assert_eq!(
+        prepared.outbound.headers()[CASE_ID_HEADER],
+        case_id.to_string()
+    );
+    assert!(!prepared.headers.contains_key(CASE_ID_HEADER));
+    Ok(())
+}
+
 #[test]
 fn source_timestamp_is_normalized_for_replay_targets() {
     let recorded = json!({"timestamp":"2026-12-03T15:34:37.123456+08:00"});

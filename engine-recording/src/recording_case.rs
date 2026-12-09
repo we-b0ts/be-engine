@@ -27,6 +27,7 @@ impl AppState {
     }
 
     pub(crate) fn fail_session_recording(&self, error: impl std::fmt::Display) {
+        self.inner.session_ingress.close_admission();
         self.recorder().capture.mark_inventory_gap();
         self.inner.recording_lifecycle.mark_failed(error);
         self.begin_case_quiescing();

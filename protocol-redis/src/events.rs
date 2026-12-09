@@ -1,7 +1,9 @@
 //! Native capture payloads, independent of recording lifecycle and storage.
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use traffic_model::{DependencyExchangeOutcome, capture::BodyCapture};
+use traffic_model::{
+    DependencyExchangeOutcome, capture::BodyCapture, observation::RequestObservation,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +43,8 @@ pub struct RedisExchangeEvent {
     pub database: i64,
     pub username: Option<String>,
     pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<RequestObservation>,
     pub args: Vec<BodyCapture>,
     pub response_kind: String,
     pub response: BodyCapture,

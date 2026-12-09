@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use traffic_model::observation::RequestObservation;
 use traffic_protocol::connection::Operation;
 use traffic_protocol::message::{
     CacheKeySlot, MessageEncoder, ProjectedMessage, ProjectedValue, ProtocolMessage, ReplayReadKeys,
@@ -17,6 +18,7 @@ mod request_evidence;
 #[derive(Clone)]
 pub struct RequestMessage {
     pub command: String,
+    pub observation: Option<RequestObservation>,
     pub args: Vec<Bytes>,
     pub resp_version: u8,
     pub database: i64,
@@ -34,6 +36,10 @@ pub enum RequestLocation {
 }
 
 impl ProtocolMessage for RequestMessage {
+    fn request_observation(&self) -> Option<&RequestObservation> {
+        self.observation.as_ref()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
