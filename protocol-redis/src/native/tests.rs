@@ -1,6 +1,7 @@
 use super::*;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use traffic_model::observation::RequestObservation;
 use traffic_protocol::{
     capture::CaptureSnapshot,
     connection::{
@@ -136,7 +137,10 @@ fn unsupported_native_evidence_is_rejected_before_inventory_preparation() {
 }
 
 #[derive(Default)]
-struct CaptureSink(Arc<Mutex<Vec<CaptureSnapshot>>>);
+struct CaptureSink(
+    Arc<Mutex<Vec<CaptureSnapshot>>>,
+    Mutex<Vec<RequestObservation>>,
+);
 struct Permit(Arc<Mutex<Vec<CaptureSnapshot>>>);
 struct Receipt;
 impl CaptureOutput for Receipt {
@@ -175,6 +179,19 @@ impl CaptureHost for CaptureSink {
             ))
         })
     }
+
+    fn begin_observed(
+        &self,
+        reference: ProtocolRef,
+        operation: Operation,
+        observation: Option<RequestObservation>,
+    ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>> {
+        if let Some(observation) = observation {
+            self.1.lock().unwrap().push(observation);
+        }
+        self.begin(reference, operation)
+    }
+
     fn observe(&self, event: CaptureSnapshot) -> NativeFuture<'_, ()> {
         Box::pin(async move {
             self.0.lock().unwrap().push(event);
@@ -184,6 +201,49 @@ impl CaptureHost for CaptureSink {
 }
 
 mod pubsub;
+
+#[tokio::test]
+async fn capture_admits_redis_commands_with_the_prefix_observation() -> Result<()> {
+    use traffic_model::observation::RequestScope;
+
+    let (mut client, capture_client) = tokio::io::duplex(4096);
+    let (capture_upstream, mut upstream) = tokio::io::duplex(4096);
+    let sink = Arc::new(CaptureSink::default());
+    let capture = tokio::spawn(Native.capture_session(info())?.run(
+        Box::new(capture_client),
+        Box::new(capture_upstream),
+        sink.clone(),
+    ));
+    let observation = RequestObservation {
+        scope: RequestScope::Case {
+            case_id: uuid::Uuid::new_v4(),
+        },
+        task_id: uuid::Uuid::new_v4(),
+        operation_id: uuid::Uuid::new_v4(),
+    };
+    let command = crate::encode_array(&[b"GET", b"key"]);
+    let mut request = crate::observation::encode_prefix(&observation);
+    request.extend_from_slice(&command);
+    client.write_all(&request).await?;
+
+    let mut forwarded = vec![0; command.len()];
+    upstream.read_exact(&mut forwarded).await?;
+    assert_eq!(forwarded, command);
+    let reply = b"$-1\r\n";
+    upstream.write_all(reply).await?;
+    let mut received = [0; 5];
+    client.read_exact(&mut received).await?;
+    assert_eq!(&received, reply);
+    client.shutdown().await?;
+    capture.await??;
+
+    assert_eq!(*sink.1.lock().unwrap(), [observation]);
+    assert_eq!(
+        sink.0.lock().unwrap()[0].payload()["observation"],
+        serde_json::to_value(observation)?
+    );
+    Ok(())
+}
 
 #[derive(Default)]
 struct MaintenanceSink {
