@@ -23,6 +23,8 @@ struct Correction {
     not_before: Option<Boundary>,
     #[serde(default)]
     source_clock_only: bool,
+    #[serde(default)]
+    case_clock: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,7 +43,10 @@ impl ReviewedPolicy {
         for (site, rule) in &self.sites {
             ensure!(
                 valid_name(site)
-                    && (rule.offset_ms != 0 || rule.not_before.is_some() || rule.source_clock_only),
+                    && (rule.offset_ms != 0
+                        || rule.not_before.is_some()
+                        || rule.source_clock_only
+                        || rule.case_clock),
                 "invalid timer correction for site {site:?}"
             );
             ensure!(
@@ -54,6 +59,14 @@ impl ReviewedPolicy {
 }
 
 impl Timers {
+    pub(super) fn uses_case_clock(&self, site: &str) -> bool {
+        self.plan
+            .reviewed_policy
+            .as_ref()
+            .and_then(|policy| policy.sites.get(site))
+            .is_some_and(|rule| rule.case_clock)
+    }
+
     pub(super) fn has_reviewed_delay(&self, site: &str) -> bool {
         self.plan
             .reviewed_policy

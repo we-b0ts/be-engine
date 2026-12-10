@@ -539,7 +539,16 @@ async fn run_events(
             continue;
         }
         stopped = stopped || matches!(event, ReplayEvent::Event(SessionEvent::Stop));
-        control.wait(sequence).await?;
+        let response_case = match &event {
+            ReplayEvent::Event(
+                SessionEvent::PrimaryResponseHeaders { exchange, .. }
+                | SessionEvent::PrimaryResponseTrailers { exchange, .. }
+                | SessionEvent::PrimaryResponseEnd { exchange },
+            )
+            | ReplayEvent::ResponsePart { exchange, .. } => Some(*exchange),
+            _ => None,
+        };
+        control.wait(sequence, response_case).await?;
         let handling = apply(config, control, sequence, target, http, event, live).await;
         if let Err(error) = handling {
             if let Err(publication) = control.fail(sequence, &short_error(&error)).await {

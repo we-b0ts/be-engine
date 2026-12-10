@@ -527,6 +527,10 @@ async fn control_result<P: ReplayProtocolSet>(
                 }
                 continue;
             }
+            if let Some(case) = request.parameters.get("response_case_id") {
+                let id = case.as_str().context("response_case_id must be a UUID")?;
+                runtime.set_primary_response_case(sequence, Uuid::parse_str(id)?)?;
+            }
             return Ok(());
         }
         if progress.complete

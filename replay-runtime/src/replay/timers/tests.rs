@@ -822,6 +822,65 @@ async fn zero_duration_can_wait_at_a_planned_boundary_without_learning_unplanned
 }
 
 #[tokio::test]
+async fn unrecorded_case_wait_uses_the_source_clock_only_when_reviewed() {
+    let mut fixture = Fixture::for_session(
+        vec![],
+        &[
+            (10, 0, EventKind::SessionSourceStart),
+            (20, 20, EventKind::Request),
+            (30, 20, EventKind::ResponseEnd),
+        ],
+    )
+    .await;
+    let plan = fixture._dir.path().join("reviewed-timers.json");
+    tokio::fs::write(
+        &plan,
+        br#"{"reviewed_policy":{"version":1,"sites":{"socketio.acknowledgement":{"case_clock":true}}}}"#,
+    )
+    .await
+    .unwrap();
+    fixture.runtime.state.lock().await.timers = Timers::load(&ReplayTimerConfig {
+        plan_path: Some(plan),
+        socket_path: fixture._dir.path().join("timers.sock"),
+    })
+    .await
+    .unwrap();
+    fixture.sequence.commit_driver(10).unwrap();
+    let mut request = Registration {
+        version: 1,
+        case_id: uuid::Uuid::new_v4().to_string(),
+        site: "unreviewed".into(),
+        stream: "wait".into(),
+        occurrence: 1,
+        consumed_through: 0,
+        delay_micros: Some(5),
+    };
+    write_frame(fixture.client.get_mut(), &request)
+        .await
+        .unwrap();
+    assert_eq!(fixture.outcome().await, Outcome::WallClock);
+
+    let _old = fixture.replace_client().await;
+    request.site = "socketio.acknowledgement".into();
+    write_frame(fixture.client.get_mut(), &request)
+        .await
+        .unwrap();
+    assert_eq!(fixture.outcome().await, Outcome::Wake);
+    assert!(fixture.sequence.event_is_gated(20));
+    write_frame(fixture.client.get_mut(), &Completion::End)
+        .await
+        .unwrap();
+    let mut changed = fixture.sequence.subscribe();
+    timeout(Duration::from_secs(1), async {
+        while fixture.sequence.event_is_gated(20) {
+            changed.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn stop_releases_pending_wait_and_new_shutdown_wait_uses_wall_clock() {
     let mut fixture = Fixture::for_session(
         vec![serde_json::json!({

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::oneshot;
 use tokio::time::{Duration, Instant};
+use uuid::Uuid;
 
 type Key = (u64, u64); // Source deadline, registration ID
 type Wake = (SourceEvent, Option<Duration>);
@@ -45,6 +46,7 @@ struct Registration {
     send: Option<oneshot::Sender<Wake>>,
     registered_at: Instant,
     earliest_stall_offset: Option<u64>,
+    case: Option<Uuid>,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +54,7 @@ pub(crate) struct SourceTimers {
     next_id: u64,
     waiting: BTreeMap<Key, Registration>,
     stall_deadlines: BTreeMap<Key, Key>,
+    primary_response_case: Option<(u64, Uuid)>,
     pub(super) stopped: bool,
     checking_stalls: bool,
     pub(super) learned: BTreeMap<u64, usize>,
@@ -141,6 +144,18 @@ impl SequenceRuntime {
         cached_window: Option<SourceWakeWindow>,
         delay: impl FnOnce(u64) -> anyhow::Result<u64>,
     ) -> anyhow::Result<Option<SourceTimerWait>> {
+        self.register_source_timer_for_case(None, allow_stall_wake, cached_window, delay)
+    }
+
+    /// A Case-owned wait can interpolate a stationary clock only while the
+    /// driver is waiting for a primary response from that Case.
+    pub fn register_source_timer_for_case(
+        self: &Arc<Self>,
+        case: Option<Uuid>,
+        allow_stall_wake: bool,
+        cached_window: Option<SourceWakeWindow>,
+        delay: impl FnOnce(u64) -> anyhow::Result<u64>,
+    ) -> anyhow::Result<Option<SourceTimerWait>> {
         if !self.session_timing || self.fast_gap_cap.is_none() {
             return Ok(None);
         }
@@ -180,6 +195,7 @@ impl SequenceRuntime {
                 send: Some(wake),
                 registered_at: Instant::now(),
                 earliest_stall_offset,
+                case,
             },
         );
         if let Some(offset) = earliest_stall_offset {
@@ -206,6 +222,25 @@ impl SequenceRuntime {
         state.scheduler.expected().is_some_and(|event| {
             event.sequence == sequence && state.scheduler.source_timers.gates(event)
         })
+    }
+
+    pub fn set_primary_response_case(&self, sequence: u64, case: Uuid) -> anyhow::Result<()> {
+        let mut state = self.state.lock().expect("sequence runtime poisoned");
+        anyhow::ensure!(
+            state.scheduler.expected().is_some_and(|event| {
+                event.sequence == sequence
+                    && matches!(
+                        event.kind,
+                        EventKind::PrimaryResponseHeaders
+                            | EventKind::PrimaryResponsePart
+                            | EventKind::PrimaryResponseTrailers
+                            | EventKind::PrimaryResponseEnd
+                    )
+            }),
+            "primary response Case must be assigned at its own Source event"
+        );
+        state.scheduler.source_timers.primary_response_case = Some((sequence, case));
+        Ok(())
     }
 
     // One sampler per fast Session with active waits. A dependency request or
@@ -249,13 +284,21 @@ impl SequenceRuntime {
             // Look only at deadlines within the measured stationary interval.
             // A fresh registration cannot inherit time spent waiting before it existed.
             let timers = &mut scheduler.source_timers;
+            let case = timers
+                .primary_response_case
+                .filter(|(sequence, _)| *sequence == head.sequence)
+                .map(|(_, case)| case);
             let due: smallvec::SmallVec<[Key; 8]> = timers
                 .stall_deadlines
                 .range(..=(projected, u64::MAX))
                 .filter_map(|(&(offset, _), &key)| {
+                    let registration = &timers.waiting[&key];
+                    if registration.case.is_some_and(|owner| Some(owner) != case) {
+                        return None;
+                    }
                     let remaining =
                         Duration::from_micros(offset.saturating_sub(head.offset_micros));
-                    (now - timers.waiting[&key].registered_at >= remaining).then_some(key)
+                    (now - registration.registered_at >= remaining).then_some(key)
                 })
                 .collect();
             let released = !due.is_empty();
@@ -321,6 +364,45 @@ mod tests {
             },
             receipt_start: None,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_case_deadline_ignores_an_unrelated_stalled_response() {
+        let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+        runtime
+            .push_stream(
+                vec![
+                    driver(10, 1_000_000, EventKind::SessionSourceStart),
+                    driver(20, 1_020_000, EventKind::PrimaryResponseHeaders),
+                    driver(30, 1_030_000, EventKind::PrimaryResponseHeaders),
+                ],
+                true,
+            )
+            .unwrap();
+        runtime.commit_driver(10).unwrap();
+        let case = Uuid::new_v4();
+        let mut timer = runtime
+            .register_source_timer_for_case(Some(case), true, None, |_| Ok(200_000))
+            .unwrap()
+            .unwrap();
+
+        runtime
+            .set_primary_response_case(20, Uuid::new_v4())
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), timer.reached())
+                .await
+                .is_err()
+        );
+
+        runtime.commit_driver(20).unwrap();
+        runtime.set_primary_response_case(30, case).unwrap();
+        let wake = tokio::time::timeout(Duration::from_secs(1), timer.reached())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(wake.sequence, 30);
+        assert!(timer.stalled_for().is_some());
     }
 
     #[tokio::test(start_paused = true)]
