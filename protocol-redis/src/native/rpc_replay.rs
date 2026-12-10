@@ -23,23 +23,37 @@ struct ChannelBindings {
 }
 
 impl RpcBindings {
-    /// Only real, admitted PUBLISH pairs can establish a callback route.
+    /// Only admitted publications can establish a callback route.
     pub fn observe_publish(
         &mut self,
         endpoint: &Endpoint,
         source: &dyn ProtocolMessage,
         target: &dyn ProtocolMessage,
     ) -> Result<()> {
-        let Some((source_channel, source)) = request(source) else {
+        let Some((source_channel, source)) = publication(source) else {
             return Ok(());
         };
-        let Some((target_channel, target)) = request(target) else {
+        let Some((target_channel, target)) = publication(target) else {
             return Ok(());
         };
-        if source_channel != target_channel
-            || source.identity.namespace != target.identity.namespace
-            || !source.envelope_matches(&target)
-        {
+        if source_channel != target_channel {
+            return Ok(());
+        }
+        let (source, target) = match (source, target) {
+            (rpc::Publication::Request(source), rpc::Publication::Request(target))
+                if source.envelope_matches(&target) =>
+            {
+                (source.identity, target.identity)
+            }
+            (
+                rpc::Publication::Callback(source, source_value),
+                rpc::Publication::Callback(target, target_value),
+            ) if source != target && same_callback_body(&source_value, &target_value) => {
+                (source, target)
+            }
+            _ => return Ok(()),
+        };
+        if source.namespace != target.namespace {
             return Ok(());
         }
         // Redis Pub/Sub spans logical databases. The endpoint and channel
@@ -53,18 +67,16 @@ impl RpcBindings {
         ensure!(
             binding
                 .targets
-                .get(&source.identity)
-                .is_none_or(|identity| *identity == target.identity)
+                .get(&source)
+                .is_none_or(|identity| *identity == target)
                 && binding
                     .sources
-                    .get(&target.identity)
-                    .is_none_or(|identity| *identity == source.identity),
+                    .get(&target)
+                    .is_none_or(|identity| *identity == source),
             "Redis RPC callback identities do not map one-to-one"
         );
-        binding
-            .targets
-            .insert(source.identity.clone(), target.identity.clone());
-        binding.sources.insert(target.identity, source.identity);
+        binding.targets.insert(source.clone(), target.clone());
+        binding.sources.insert(target, source);
         Ok(())
     }
 
@@ -108,7 +120,7 @@ impl RpcBindings {
     }
 }
 
-fn request(message: &dyn ProtocolMessage) -> Option<(&Bytes, rpc::Request)> {
+fn publication(message: &dyn ProtocolMessage) -> Option<(&Bytes, rpc::Publication)> {
     let request = message.as_any()?.downcast_ref::<RequestMessage>()?;
     let [channel, payload] = request.args.as_slice() else {
         return None;
@@ -116,16 +128,74 @@ fn request(message: &dyn ProtocolMessage) -> Option<(&Bytes, rpc::Request)> {
     if request.command != "PUBLISH" {
         return None;
     }
-    Some((
-        channel,
-        rpc::request_payload(channel, payload).ok().flatten()?,
-    ))
+    Some((channel, rpc::publication(channel, payload).ok().flatten()?))
+}
+
+fn same_callback_body(source: &serde_json::Value, target: &serde_json::Value) -> bool {
+    let (Some(source), Some(target)) = (source.as_object(), target.as_object()) else {
+        return false;
+    };
+    source.len() == target.len()
+        && source.iter().all(|(key, value)| {
+            matches!(key.as_str(), "host_id" | "sid" | "id") || target.get(key) == Some(value)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn directly_published_callback_can_be_replayed_after_other_requests() -> Result<()> {
+        let source_host = "11111111111141118111111111111111";
+        let target_host = "22222222222242228222222222222222";
+        let channel = Bytes::from_static(b"events");
+        let payload = |host, sid, id, result| {
+            Bytes::from(
+                serde_json::to_vec(&json!({
+                    "method":"callback", "host_id":host, "sid":sid, "namespace":"/work",
+                    "id":id, "args":[result],
+                }))
+                .unwrap(),
+            )
+        };
+        let source = payload(source_host, "source", 1, "ok");
+        let target = payload(target_host, "target", 3, "ok");
+        let publish = |body: Bytes| RequestMessage {
+            observation: None,
+            command: "PUBLISH".into(),
+            args: vec![channel.clone(), body],
+            resp_version: 2,
+            database: 0,
+            username: None,
+        };
+        let source_publish = publish(source.clone());
+        let endpoint = Endpoint {
+            host: "redis.test".into(),
+            port: 6379,
+        };
+        let message = NotificationMessage::decode(
+            crate::encode_array(&[b"message", &channel, &source]).into(),
+        )?;
+        let mut values = BTreeMap::from([("/payload".into(), source.clone())]);
+        let mut bindings = RpcBindings::default();
+        bindings.observe_publish(
+            &endpoint,
+            &source_publish,
+            &publish(payload(target_host, "target", 3, "different")),
+        )?;
+        bindings.translate_callback(&endpoint, &message, &mut values)?;
+        assert_eq!(values["/payload"], source);
+
+        bindings.observe_publish(&endpoint, &source_publish, &publish(target.clone()))?;
+        let mut unrelated = publish(Bytes::new());
+        unrelated.command = "HSCAN".into();
+        bindings.observe_publish(&endpoint, &unrelated, &unrelated)?;
+        bindings.translate_callback(&endpoint, &message, &mut values)?;
+        assert_eq!(rpc::callback(&values["/payload"])?, rpc::callback(&target)?);
+        Ok(())
+    }
 
     #[test]
     fn recorded_callback_uses_the_matching_admitted_publisher_identity() {
