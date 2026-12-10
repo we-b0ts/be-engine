@@ -77,7 +77,7 @@ impl<P: ReplayProtocolSet> Delivery<P> {
                         && state.native.core.reserve_admitted_read_reply(
                             self.matched.index,
                             sequence,
-                            &storage_ready,
+                            storage_ready,
                         )?
                 };
                 if reserved {

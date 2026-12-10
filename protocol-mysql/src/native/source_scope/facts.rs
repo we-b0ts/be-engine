@@ -145,7 +145,7 @@ impl SessionScopeFacts for ScopeFacts {
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .filter(|index| {
-                        !plan.steps.contains_key(index) && !plan.driver_prelude.contains_key(&index)
+                        !plan.steps.contains_key(index) && !plan.driver_prelude.contains_key(index)
                     })
                     .collect();
                 (plan, cleared)

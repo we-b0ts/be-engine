@@ -161,7 +161,13 @@ pub(super) fn action(
     let Some(commit) = failed.target_commit.as_deref() else {
         return Ok(None);
     };
-    if !round.workflow.failure_observed(failed, seq) {
+    let workflow = &round.workflow;
+    // Once a repair has been submitted, the candidate must still satisfy the
+    // integration and window gates even if the Target checkout has advanced.
+    if !workflow.failure_observed(failed, seq)
+        || workflow.window_changes_ready()
+        || workflow.previous_candidate(failed).is_some()
+    {
         return Ok(None);
     }
     let changed_revision =
@@ -210,7 +216,10 @@ pub(super) fn engine_change_allows_retry(
     failed: &E2eEventSessionResult,
     seq: u64,
 ) -> Result<bool> {
-    Ok((round.workflow.reported_gap_on_attempt(failed, seq)
+    // Deferred findings were observed during playback and can be reverified
+    // early. A stopped mismatch still uses the normal window retry gate.
+    Ok((failed.events.first_deferred_sequence() == Some(seq)
+        && round.workflow.reported_gap_on_attempt(failed, seq)
         || round
             .workflow
             .engine_retry_covers_prefix_regression(failed, seq))
