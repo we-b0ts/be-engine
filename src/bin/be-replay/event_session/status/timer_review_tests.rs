@@ -145,8 +145,7 @@ fn timer_review_only_collects_occurrences_linked_to_the_current_failure() -> Res
             Some("receipt"),
             None,
         )
-        .err()
-        .expect("reject a correction outside the scoped review");
+        .expect_err("reject a correction outside the scoped review");
     assert!(
         error
             .to_string()

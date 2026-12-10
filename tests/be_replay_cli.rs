@@ -662,8 +662,20 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
     fs::write(root.join("target-code.rs"), "fn changed() {}\n").unwrap();
     git(root, &["add", "target-code.rs"]);
     git(root, &["commit", "-qm", "change Target code"]);
+    // A committed code change permits a Target retry with its own reason.
+    assert_eq!(
+        status()["action"]["details"]["reason"],
+        "target_code_changed"
+    );
+    fs::write(root.join("target-code.rs"), "fn uncommitted() {}\n").unwrap();
     assert_ne!(status()["action"]["kind"], "advance_required");
-    assert!(!command(root, &["run"]).status.success());
+    let blocked = command(root, &["run"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&blocked.stdout).unwrap()["accepted"],
+        false
+    );
+    assert_eq!(status()["session"]["attempt_id"], first["attempt_id"]);
+    git(root, &["restore", "target-code.rs"]);
     git(root, &["revert", "--no-edit", "HEAD"]);
 
     let current = status();

@@ -196,7 +196,7 @@ impl PositionalIdentities {
 fn hex_bytes(fingerprint: &Fingerprint) -> [u8; 64] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = [0; 64];
-    for (&byte, pair) in fingerprint.iter().zip(output.chunks_exact_mut(2)) {
+    for (&byte, pair) in fingerprint.iter().zip(output.as_chunks_mut::<2>().0) {
         pair[0] = HEX[usize::from(byte >> 4)];
         pair[1] = HEX[usize::from(byte & 0xf)];
     }
