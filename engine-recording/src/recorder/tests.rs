@@ -827,6 +827,7 @@ fn mysql_exchange(
     error_message: Option<&str>,
 ) -> MysqlExchangeEvent {
     MysqlExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         connection_id: Uuid::new_v4(),
         query_sequence: 1,

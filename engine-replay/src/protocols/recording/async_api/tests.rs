@@ -52,6 +52,7 @@ pub fn redis(operation: &str, key: &[u8]) -> RecorderEvent {
 
 fn mysql(actual: &str, parameters: Option<Vec<MysqlValue>>) -> RecorderEvent {
     RecorderEvent::MysqlExchange(MysqlExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         connection_id: Uuid::new_v4(),
         query_sequence: 1,

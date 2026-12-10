@@ -94,6 +94,7 @@ enum CaptureStart {
     Observation,
     Request,
     ObservedHttp(traffic_model::observation::RequestObservation),
+    ObservedRequest(traffic_model::observation::RequestObservation),
     Message { process_owned: bool },
 }
 
@@ -480,7 +481,16 @@ impl ActiveCaseRegistry {
         &self,
         protocol: crate::dependency::observation::ProtocolRef,
     ) -> DependencyTargets {
-        let targets = self.targets_for_request(true, CaptureStart::Request);
+        self.targets_for_observed_start(protocol, None)
+    }
+
+    pub(crate) fn targets_for_observed_start(
+        &self,
+        protocol: crate::dependency::observation::ProtocolRef,
+        observation: Option<traffic_model::observation::RequestObservation>,
+    ) -> DependencyTargets {
+        let start = observation.map_or(CaptureStart::Request, CaptureStart::ObservedRequest);
+        let targets = self.targets_for_request(true, start);
         targets.bind_protocol(protocol);
         targets
     }
@@ -510,7 +520,10 @@ impl ActiveCaseRegistry {
             CaptureStart::ObservedHttp(observation) => Some(observation),
             _ => None,
         };
-        let observed_scope = http_observation.map(|observation| observation.scope);
+        let observed_scope = match start {
+            CaptureStart::ObservedRequest(observation) => Some(observation.scope),
+            _ => http_observation.map(|observation| observation.scope),
+        };
         let explicit_case = match observed_scope {
             Some(RequestScope::Case { case_id }) => Some(case_id),
             _ => None,
@@ -529,13 +542,13 @@ impl ActiveCaseRegistry {
             ),
             _ => (Vec::new(), Vec::new()),
         };
-        let ambiguous_active_cases = if http_observation.is_none() && active_count > 1 {
+        let ambiguous_active_cases = if observed_scope.is_none() && active_count > 1 {
             active_count
         } else {
             0
         };
         let bootstrap_open = state.bootstrap_open && active_count == 0;
-        let observed_case = if http_observation.is_some() {
+        let observed_case = if observed_scope.is_some() {
             explicit_case
         } else {
             state.active.first().map(|r| r.case.id)
@@ -550,7 +563,9 @@ impl ActiveCaseRegistry {
         let admitted_case = explicit_case.or_else(|| cases.first().map(|(case, _)| case.id));
         let capture = self.capture.as_ref().and_then(|registry| match start {
             CaptureStart::Observation => None,
-            CaptureStart::Request | CaptureStart::ObservedHttp(_) => {
+            CaptureStart::Request
+            | CaptureStart::ObservedHttp(_)
+            | CaptureStart::ObservedRequest(_) => {
                 registry.begin(phase, observed_case, admitted_case)
             }
             CaptureStart::Message { .. } => {

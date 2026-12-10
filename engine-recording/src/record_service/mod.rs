@@ -111,6 +111,10 @@ async fn run_prepared(
         Some(options.storage_owner()?),
     )
     .await?;
+    state.inner.require_sql_command_observation.store(
+        state.session_events() && options.source_observations && !options.no_interception,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let observations = options
         .source_observations
         .then(|| observations::Collector::start(&state, &runtime.path))
@@ -184,6 +188,7 @@ async fn run_prepared(
             trust.push(("TRAFFIC_E2E_OBSERVATION_SOCKET".into(), observations.socket_path().into()));
             if !options.no_interception {
                 trust.push(("TRAFFIC_E2E_OBSERVE_REDIS".into(), config.dns_mock.fake_cidr.clone().into()));
+                trust.push(("TRAFFIC_E2E_OBSERVE_MYSQL".into(), config.dns_mock.fake_cidr.clone().into()));
             }
         }
         if let Some(timers) = &source_timers {

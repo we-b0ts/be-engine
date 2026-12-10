@@ -448,6 +448,11 @@ pub struct CaptureTransport {
 }
 
 pub trait CaptureHost: Send + Sync {
+    /// A managed Source has installed the observation adapter for SQL commands.
+    fn requires_sql_command_observation(&self) -> bool {
+        false
+    }
+
     /// Apply the recording workflow's policy before admitting a business request.
     fn validate_request_observation(
         &self,
@@ -485,6 +490,15 @@ pub trait CaptureHost: Send + Sync {
         reference: ProtocolRef,
         operation: Operation,
     ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>>;
+
+    fn begin_observed(
+        &self,
+        reference: ProtocolRef,
+        operation: Operation,
+        _observation: Option<traffic_model::observation::RequestObservation>,
+    ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>> {
+        self.begin(reference, operation)
+    }
 
     fn omit_builtin_maintenance(&self, _operation: Operation) -> bool {
         false

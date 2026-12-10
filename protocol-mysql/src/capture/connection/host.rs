@@ -1,12 +1,12 @@
 //! Protocol facts supplied to the application recording host.
 use super::super::MysqlQueryCompletion;
 use crate::{
-    ClientCommand,
+    ClientCommand, MysqlPacket,
     events::{MysqlConnectionEvent, MysqlQueryEvent},
 };
 use anyhow::Result;
 use std::sync::Arc;
-use traffic_model::trace::OutputKind;
+use traffic_model::{observation::RequestObservation, trace::OutputKind};
 use traffic_protocol::connection::{CaptureOutput, ConnectionIo, NativeFuture};
 use uuid::Uuid;
 
@@ -18,6 +18,7 @@ pub struct CaptureRequest<'a> {
     pub prepared_sql: Option<&'a str>,
     pub database: Option<&'a str>,
     pub username: Option<&'a str>,
+    pub observation: Option<RequestObservation>,
 }
 
 pub enum CaptureDecision {
@@ -33,6 +34,13 @@ pub enum CaptureObservation {
 /// Native transport submits facts. The host owns authorization, capture
 /// lifetimes, attribution, persistence and output receipts.
 pub trait CaptureHost: Send + Sync {
+    fn take_request_observation(
+        &self,
+        _packet: &mut MysqlPacket,
+    ) -> Result<Option<RequestObservation>> {
+        Ok(None)
+    }
+
     fn connection_id(&self) -> uuid::Uuid {
         uuid::Uuid::new_v4()
     }

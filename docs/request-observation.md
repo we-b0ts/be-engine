@@ -77,7 +77,7 @@ same context contract.
 
 | Boundary | Adapter design |
 | --- | --- |
-| MySQL | Add a reserved comment to a text query and have the engine consume it before forwarding and matching the SQL. Prepared executions need per-execution metadata because a prepared SQL comment can only carry preparation context. |
+| MySQL | Instrumented Source recording requires a leading `/*REPLAY.META <case UUID or -> <task UUID> <operation UUID>*/ ` on text SQL commands. Capture validates the Case, records the observation and removes the comment before forwarding. The SQL and connection transaction rules still drive Target matching. Prepared executions need a separate per-execution boundary. |
 | Outbound HTTP | Attach metadata in a reserved header on intercepted requests. The engine consumes it before forwarding and excludes it from header comparison. |
 | Clock reads | Record the returned value and the clock type at the SDK call site. Replay can supply the recorded value to the corresponding SDK call. Wall time and monotonic time have separate semantics. |
 | Sleep and waits | Record start plus the observed outcome, such as wake, timeout or cancellation. The Target SDK exposes the same wait boundary and lets the engine release the matching wait. Record cancellation where it is actually observed, including drop or abort where applicable. |

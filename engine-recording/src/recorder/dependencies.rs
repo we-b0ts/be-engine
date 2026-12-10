@@ -463,6 +463,7 @@ mod tests {
         sql: Option<&str>,
     ) -> MysqlExchangeEvent {
         MysqlExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id,
             query_sequence,

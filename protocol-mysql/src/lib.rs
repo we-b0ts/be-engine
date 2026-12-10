@@ -9,6 +9,7 @@ pub mod isolation_session;
 pub mod message;
 pub mod model;
 pub mod native;
+mod observation;
 pub mod output;
 pub mod prepare;
 pub mod prepared;

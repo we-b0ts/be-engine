@@ -149,6 +149,7 @@ pub fn native_event(value: &Value) -> RecorderEvent {
             },
         ),
         "mysql_exchange" => RecorderEvent::MysqlExchange(MysqlExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id: connection,
             query_sequence: value["query_sequence"].as_u64().unwrap(),

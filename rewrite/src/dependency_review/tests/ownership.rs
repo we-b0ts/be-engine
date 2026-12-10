@@ -10,6 +10,7 @@ fn mysql_tail_event(
 ) -> RecorderEvent {
     let now = chrono::Utc::now();
     RecorderEvent::MysqlExchange(crate::protocols::recording::events::MysqlExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         connection_id,
         query_sequence,

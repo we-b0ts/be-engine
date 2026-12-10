@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use tokio::io::AsyncWriteExt;
-use traffic_model::{recording::ProtocolRef, trace::OutputKind};
+use traffic_model::{observation::RequestObservation, recording::ProtocolRef, trace::OutputKind};
 use traffic_protocol::{
     capture::CaptureSnapshot,
     connection::{CaptureExchange, CaptureHost, CaptureOutput, Endpoint, NativeFuture, Operation},
@@ -38,6 +38,15 @@ impl CaptureExchange for Permit {
 }
 
 impl CaptureHost for Sink {
+    fn requires_sql_command_observation(&self) -> bool {
+        true
+    }
+
+    fn validate_request_observation(&self, observation: Option<&RequestObservation>) -> Result<()> {
+        anyhow::ensure!(observation.is_some(), "missing SQL observation");
+        Ok(())
+    }
+
     fn begin(
         &self,
         _: ProtocolRef,
@@ -106,18 +115,32 @@ async fn successful_ping_is_absent_and_preserves_native_exchange_adjacency() -> 
     )
     .await?;
     crate::read_packet(&mut client).await?.unwrap();
-    for input in [b"\x03SET @x=1".as_slice(), b"\x0e", b"\x03SET @x=2"] {
+    let case = uuid::Uuid::new_v4();
+    let task = uuid::Uuid::new_v4();
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    for (input, expected) in [
+        (
+            format!("\x03/*REPLAY.META {case} {task} {first}*/ SET @x=1").into_bytes(),
+            b"\x03SET @x=1".as_slice(),
+        ),
+        (b"\x0e".to_vec(), b"\x0e"),
+        (
+            format!("\x03/*REPLAY.META - {task} {second}*/ SET @x=2").into_bytes(),
+            b"\x03SET @x=2",
+        ),
+    ] {
         crate::write_packet(
             &mut client,
             &MysqlPacket {
                 sequence_id: 0,
-                payload: input.to_vec(),
+                payload: input,
             },
         )
         .await?;
         assert_eq!(
             crate::read_packet(&mut upstream).await?.unwrap().payload,
-            input
+            expected
         );
         crate::write_packet(
             &mut upstream,
@@ -142,6 +165,15 @@ async fn successful_ping_is_absent_and_preserves_native_exchange_adjacency() -> 
     assert_eq!(exchanges.len(), 2);
     assert_eq!(exchanges[0]["query_sequence"], 1);
     assert_eq!(exchanges[1]["query_sequence"], 2);
+    assert_eq!(
+        exchanges[0]["observation"]["scope"]["case_id"],
+        case.to_string()
+    );
+    assert_eq!(
+        exchanges[0]["observation"]["operation_id"],
+        first.to_string()
+    );
+    assert_eq!(exchanges[1]["observation"]["scope"]["kind"], "process");
     assert_eq!(
         exchanges[1]["server_status_before"],
         crate::types::SERVER_STATUS_AUTOCOMMIT

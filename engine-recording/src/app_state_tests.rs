@@ -637,6 +637,7 @@ async fn background_mysql_scan_enters_global_while_user_query_remains_case_owned
     state.activate_case_dependencies(&guard).unwrap();
     let event = |sql: &str| {
         RecorderEvent::MysqlExchange(MysqlExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id: Uuid::new_v4(),
             query_sequence: 1,

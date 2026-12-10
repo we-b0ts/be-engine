@@ -96,6 +96,7 @@ struct AppStateInner {
     cache_snapshots: CacheSnapshotStore,
     preflight_probe: Option<PreflightProbeKind>,
     preflight_probe_recorded: AtomicBool,
+    require_sql_command_observation: AtomicBool,
 }
 
 impl AppState {
@@ -252,6 +253,7 @@ impl AppState {
                 cache_snapshots,
                 preflight_probe,
                 preflight_probe_recorded: AtomicBool::new(false),
+                require_sql_command_observation: AtomicBool::new(false),
             }),
         })
     }
