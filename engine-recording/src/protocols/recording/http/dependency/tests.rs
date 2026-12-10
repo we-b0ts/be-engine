@@ -53,6 +53,8 @@ async fn ordinary_close_delimited_json_requires_independent_eof() {
             .await
             .unwrap();
         assert!(!crate::protocols::recording::http::stream::is_stream(
+            &hyper::Method::GET,
+            response.status(),
             response.headers()
         ));
         let collected = context.collect_response_body(response.into_body());

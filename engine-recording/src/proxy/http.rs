@@ -429,7 +429,11 @@ async fn forward_and_record(
                 Ok(upstream_response) => {
                     capture_event.upstream_addr =
                         crate::http::client::upstream_addr(&upstream_response);
-                    if stream::is_stream(upstream_response.headers()) {
+                    if stream::is_stream(
+                        &method,
+                        upstream_response.status(),
+                        upstream_response.headers(),
+                    ) {
                         return stream::response(
                             upstream_response,
                             stream::CaptureContext {

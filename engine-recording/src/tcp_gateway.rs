@@ -386,7 +386,11 @@ async fn handle_http_request(
             .await
             {
                 Ok(upstream_response) => {
-                    if stream::is_stream(upstream_response.headers()) {
+                    if stream::is_stream(
+                        &method,
+                        upstream_response.status(),
+                        upstream_response.headers(),
+                    ) {
                         return stream::response(
                             upstream_response,
                             stream::CaptureContext {
@@ -752,7 +756,11 @@ async fn handle_https_request(
             };
             match upstream_response {
                 Ok(upstream_response) => {
-                    if stream::is_stream(upstream_response.headers()) {
+                    if stream::is_stream(
+                        &method,
+                        upstream_response.status(),
+                        upstream_response.headers(),
+                    ) {
                         return stream::response(
                             upstream_response,
                             stream::CaptureContext {

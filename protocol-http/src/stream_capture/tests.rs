@@ -4,6 +4,17 @@ use std::{io, sync::Mutex};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use traffic_model::{DependencyExchangeOutcome, TerminationKind, trace::OutputKind};
 
+#[test]
+fn bodyless_responses_do_not_enter_incremental_capture() {
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", "application/octet-stream".parse().unwrap());
+    headers.insert("content-length", "4096".parse().unwrap());
+    assert!(!is_stream(&Method::HEAD, StatusCode::OK, &headers));
+    assert!(!is_stream(&Method::GET, StatusCode::NOT_MODIFIED, &headers));
+    assert!(!is_stream(&Method::GET, StatusCode::NO_CONTENT, &headers));
+    assert!(is_stream(&Method::GET, StatusCode::OK, &headers));
+}
+
 #[derive(Default)]
 struct Host {
     record: Mutex<Option<crate::events::HttpExchangeEvent>>,

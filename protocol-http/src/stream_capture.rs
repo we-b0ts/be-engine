@@ -5,7 +5,7 @@ use crate::forward::{HostHeaderPolicy, append_end_to_end_headers};
 use bytes::Bytes;
 use chrono::Utc;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
-use hyper::{HeaderMap, Response, StatusCode, body::Incoming};
+use hyper::{HeaderMap, Method, Response, StatusCode, body::Incoming};
 type ProxyBody = BoxBody<Bytes, std::io::Error>;
 use crate::stream::{ResponseChunk, ResponseStream};
 use crate::termination::PrefixDelivery;
@@ -63,25 +63,28 @@ impl CaptureContext {
     }
 }
 
-pub fn is_stream(headers: &HeaderMap) -> bool {
-    headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|value| {
-            matches!(
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "text/event-stream"
-                    | "application/x-ndjson"
-                    | "application/ndjson"
-                    | "application/octet-stream"
-            )
-        })
+pub fn is_stream(method: &Method, status: StatusCode, headers: &HeaderMap) -> bool {
+    method != Method::HEAD
+        && !status.is_informational()
+        && !matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+        && headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|value| {
+                matches!(
+                    value
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "text/event-stream"
+                        | "application/x-ndjson"
+                        | "application/ndjson"
+                        | "application/octet-stream"
+                )
+            })
 }
 
 pub fn response(upstream: Response<Incoming>, mut context: CaptureContext) -> Response<ProxyBody> {
