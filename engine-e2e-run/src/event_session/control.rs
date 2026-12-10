@@ -335,7 +335,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let socket = temp.path().join("control.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let driver = tokio::spawn(async move { SessionControl::new(socket).wait(50).await });
+        let driver = tokio::spawn(async move { SessionControl::new(socket).wait(50, None).await });
 
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
