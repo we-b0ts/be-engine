@@ -67,24 +67,28 @@ pub fn is_stream(method: &Method, status: StatusCode, headers: &HeaderMap) -> bo
     method != Method::HEAD
         && !status.is_informational()
         && !matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
-        && headers
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|value| {
-                matches!(
-                    value
-                        .split(';')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "text/event-stream"
-                        | "application/x-ndjson"
-                        | "application/ndjson"
-                        | "application/octet-stream"
-                )
-            })
+        && has_stream_content_type(headers)
+}
+
+pub fn has_stream_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            matches!(
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "text/event-stream"
+                    | "application/x-ndjson"
+                    | "application/ndjson"
+                    | "application/octet-stream"
+            )
+        })
 }
 
 pub fn response(upstream: Response<Incoming>, mut context: CaptureContext) -> Response<ProxyBody> {
