@@ -12,6 +12,7 @@ const REORDERED_ROWS: &str = "((2,'two'),(1,'one'),(1,'one'))";
 
 fn request(rows: &str) -> RequestMessage {
     RequestMessage {
+        observation: None,
         command: "COM_QUERY".into(),
         sql: Some(format!("{PREFIX}{rows} ORDER BY items.id")),
         params: None,

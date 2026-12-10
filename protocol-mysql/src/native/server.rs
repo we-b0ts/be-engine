@@ -20,6 +20,7 @@ use crate::{
     MysqlPacket,
     message::RequestMessage,
     model::{MysqlColumn, ResultRowEncoding},
+    observation::is_database_observation,
     types::SERVER_STATUS_AUTOCOMMIT,
 };
 use traffic_model::recording::ProtocolRef;
@@ -104,8 +105,17 @@ impl ServerSession for Server {
                 );
                 let sequence_id = packet.sequence_id;
                 let packet_bytes = packet.payload().len();
-                let command =
-                    crate::parse_client_payload(packet.payload()).context("empty MySQL command")?;
+                let code = *packet.payload().first().context("empty MySQL command")?;
+                let mut bytes = &packet.payload()[1..];
+                let observation = if matches!(code, 0x03 | 0x16) {
+                    crate::observation::parse_sql(bytes)?.map(|(observation, sql)| {
+                        bytes = sql;
+                        observation
+                    })
+                } else {
+                    None
+                };
+                let command = crate::parse_client_command_body(code, bytes);
                 if command.command_name == "COM_QUIT" {
                     break;
                 }
@@ -140,6 +150,8 @@ impl ServerSession for Server {
                     read_only_end_alternative: None,
                 };
                 let text_request = || RequestMessage {
+                    observation: observation
+                        .filter(|_| crate::observation::is_application_sql(sql)),
                     command: command.command_name.clone(),
                     sql: command.query.clone(),
                     params: None,
@@ -154,7 +166,7 @@ impl ServerSession for Server {
                                 packet_bytes < crate::continuation::MAX_PACKET_PAYLOAD_LEN,
                                 "fragmented MySQL prepared SQL is unsupported"
                             );
-                            let sql = std::str::from_utf8(&packet.payload()[1..])?;
+                            let sql = std::str::from_utf8(bytes)?;
                             prepare_request = Some(RequestMessage {
                                 sql: Some(sql.to_owned()),
                                 ..text_request()
@@ -373,6 +385,7 @@ impl ServerSession for Server {
                         .take()
                         .context("MySQL autocommit delivery receipt missing")?;
                     let commit = RequestMessage {
+                        observation: None,
                         command: "COM_QUERY".into(),
                         sql: Some("COMMIT".into()),
                         params: None,
@@ -495,11 +508,6 @@ fn session_response(
     } else {
         None
     }
-}
-
-fn is_database_observation(sql: &str) -> bool {
-    !["/*", "--", "#"].iter().any(|marker| sql.contains(marker))
-        && crate::values::normalize_sql(sql) == "select database()"
 }
 
 struct Framer {

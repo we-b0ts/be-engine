@@ -271,6 +271,7 @@ fn only_the_equivalent_next_transaction_isolation_can_use_a_driver_prelude() {
         ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", false),
     ] {
         let request = crate::message::RequestMessage {
+            observation: None,
             command: "COM_QUERY".into(),
             sql: Some(sql.into()),
             params: None,

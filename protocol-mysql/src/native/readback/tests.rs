@@ -4,6 +4,7 @@ use serde_json::json;
 
 fn request(sql: &str) -> RequestMessage {
     RequestMessage {
+        observation: None,
         command: "COM_QUERY".into(),
         sql: Some(sql.into()),
         database: Some("shop".into()),

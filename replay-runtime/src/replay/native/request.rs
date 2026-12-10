@@ -164,6 +164,29 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             });
         }
         let native = &state.native;
+        if self.admission == RequestAdmission::Required
+            && self.message.request_observation().is_none()
+            && let Some(expected) = state
+                .session_events
+                .as_ref()
+                .and_then(|session| session.runtime.expected())
+            && expected.kind == traffic_replay::EventKind::Request
+            && let Some(source) = usize::try_from(expected.dependency_sequence)
+                .ok()
+                .and_then(|index| native.core.exchanges.get(index))
+            && source.protocol == self.protocol
+            && source.native.endpoint == self.endpoint
+            && source.native.observation_scope().is_some()
+        {
+            return Err(Rejected {
+                reason: format!(
+                    "Target {} dependency request is missing Replay ownership metadata (case ID or process scope) at Source seq {}",
+                    self.protocol, expected.sequence
+                ),
+                blocker: None,
+                kind: RejectionKind::Other,
+            });
+        }
         let diagnostics = std::cell::RefCell::new(diagnosis::CandidateDiagnostics::default());
         let clocks = |exchange: &PreparedExchange<ValueRules>| {
             native.clocks(exchange.index, self.observed, false)

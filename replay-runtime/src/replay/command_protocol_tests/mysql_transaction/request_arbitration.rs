@@ -3,6 +3,7 @@ use crate::replay::native::request::{Arrivals, execute};
 use std::sync::Arc;
 use tokio::time::{Instant, advance};
 use traffic_engine_replay::replay::native::request::{Request, RequestAdmission};
+use traffic_model::observation::{RequestObservation, RequestScope};
 use traffic_protocol::{connection::RequestSession, message::ProtocolMessage};
 use traffic_protocol_mysql::message::RequestMessage;
 
@@ -17,6 +18,7 @@ const LATER: &str = concat!(
 
 fn request(sql: &str) -> Result<Request> {
     let message = Arc::new(RequestMessage {
+        observation: None,
         command: "COM_QUERY".into(),
         sql: Some(sql.into()),
         params: None,
@@ -46,6 +48,59 @@ fn request(sql: &str) -> Result<Request> {
         diagnostics: Default::default(),
         fifo: None,
     })
+}
+
+#[tokio::test(start_paused = true)]
+async fn identical_mysql_requests_cannot_consume_another_cases_exchange() -> Result<()> {
+    let fixture = StreamingFixture::load(true).await?;
+    let observations = [(); 2].map(|_| RequestObservation {
+        scope: RequestScope::Case {
+            case_id: Uuid::new_v4(),
+        },
+        task_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+    });
+    let records = observations
+        .iter()
+        .map(|observation| {
+            let mut exchange = read(Uuid::new_v4(), 1, EXPECTED, "id");
+            exchange.0["observation"] = serde_json::to_value(observation).unwrap();
+            exchange
+        })
+        .collect();
+    fixture
+        .install_session_schedule(records, None, |stream| stream)
+        .await?;
+    let make_request = |mut observation: RequestObservation| -> Result<Request> {
+        observation.operation_id = Uuid::new_v4();
+        let mut target = request(EXPECTED)?;
+        let mut message = target
+            .message
+            .as_any()
+            .unwrap()
+            .downcast_ref::<RequestMessage>()
+            .unwrap()
+            .clone();
+        message.observation = Some(observation);
+        target.message = Arc::new(message);
+        Ok(target)
+    };
+    let state = &fixture.runtime.state;
+    let arrivals = Arrivals::streaming(&*state.lock().await).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut second = make_request(observations[1])?;
+    let mut second = Box::pin(execute(state, &mut second, Some(&arrivals), deadline));
+    if let std::task::Poll::Ready(admitted) = futures_util::poll!(&mut second) {
+        assert_eq!(admitted?.index, 4);
+    }
+    let mut first = make_request(observations[0])?;
+    assert_eq!(
+        execute(state, &mut first, Some(&arrivals), deadline)
+            .await?
+            .index,
+        1
+    );
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

@@ -17,9 +17,24 @@ pub(crate) fn take(packet: &mut MysqlPacket) -> Result<Option<RequestObservation
     if !is_sql_command(packet) {
         return Ok(None);
     }
-    let Some(fields_and_sql) = packet.payload[1..].strip_prefix(PREFIX) else {
+    let Some((observation, rest)) = parse_sql(&packet.payload[1..])? else {
+        return Ok(None);
+    };
+    let sql_start = packet.payload.len() - rest.len();
+    if packet.payload.len() == MAX_PACKET_PAYLOAD_LEN {
+        // A full packet indicates continuation. Keep its physical size so
+        // the upstream and client agree on the subsequent packet sequence.
+        packet.payload[1..sql_start].fill(b' ');
+    } else {
+        packet.payload.drain(1..sql_start);
+    }
+    Ok(Some(observation))
+}
+
+pub(crate) fn parse_sql(sql: &[u8]) -> Result<Option<(RequestObservation, &[u8])>> {
+    let Some(fields_and_sql) = sql.strip_prefix(PREFIX) else {
         ensure!(
-            !packet.payload[1..].starts_with(b"/*REPLAY.META"),
+            !sql.starts_with(b"/*REPLAY.META"),
             "malformed MySQL REPLAY.META comment"
         );
         return Ok(None);
@@ -48,23 +63,39 @@ pub(crate) fn take(packet: &mut MysqlPacket) -> Result<Option<RequestObservation
         fields.next().is_none(),
         "MySQL REPLAY.META requires three fields"
     );
-    let sql_start = 1 + PREFIX.len() + end + SUFFIX.len();
+    let rest = &fields_and_sql[end + SUFFIX.len()..];
     ensure!(
-        !packet.payload[sql_start..].starts_with(b"/*REPLAY.META"),
+        !rest.starts_with(b"/*REPLAY.META"),
         "duplicate MySQL REPLAY.META comment"
     );
-    if packet.payload.len() == MAX_PACKET_PAYLOAD_LEN {
-        // A full packet indicates continuation. Keep its physical size so
-        // the upstream and client agree on the subsequent packet sequence.
-        packet.payload[1..sql_start].fill(b' ');
-    } else {
-        packet.payload.drain(1..sql_start);
-    }
-    Ok(Some(RequestObservation {
-        scope,
-        task_id,
-        operation_id,
-    }))
+    Ok(Some((
+        RequestObservation {
+            scope,
+            task_id,
+            operation_id,
+        },
+        rest,
+    )))
+}
+
+/// Connection controls are already owned by the native session proof.
+pub(crate) fn is_application_sql(sql: &str) -> bool {
+    use crate::sql::{Token, tokens_shared};
+    let Some(tokens) = tokens_shared(sql) else {
+        return true;
+    };
+    let Some(Token::Word(keyword)) = tokens.first() else {
+        return true;
+    };
+    !matches!(
+        keyword.as_str(),
+        "set" | "use" | "begin" | "start" | "commit" | "rollback" | "savepoint" | "release"
+    ) && !is_database_observation(sql)
+}
+
+pub(crate) fn is_database_observation(sql: &str) -> bool {
+    !["/*", "--", "#"].iter().any(|marker| sql.contains(marker))
+        && crate::values::normalize_sql(sql) == "select database()"
 }
 
 fn id(value: &[u8]) -> Result<Uuid> {

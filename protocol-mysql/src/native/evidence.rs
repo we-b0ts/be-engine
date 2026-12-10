@@ -39,6 +39,7 @@ pub(super) fn decode(event: &Value, payload: &[u8], side: MessageSide) -> Result
                 .transpose()?,
         },
         request: Some(Arc::new(RequestMessage {
+            observation: serde_json::from_value(event["observation"].clone())?,
             command: request.command,
             sql: request.sql,
             params: request.params,

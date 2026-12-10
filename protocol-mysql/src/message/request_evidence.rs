@@ -58,6 +58,7 @@ mod tests {
         ];
         for sql in statements {
             let request = RequestMessage {
+                observation: None,
                 command: "COM_QUERY".into(),
                 sql: Some(sql),
                 params: None,

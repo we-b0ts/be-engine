@@ -29,6 +29,7 @@ fn concurrent_reads_require_an_ordinary_select_on_named_tables() {
         .chain(stateful.into_iter().map(|sql| (sql, false)))
     {
         let mut request = RequestMessage {
+            observation: None,
             command: "COM_QUERY".into(),
             sql: Some(sql.into()),
             params: None,

@@ -307,8 +307,11 @@ pub fn parse_client_command(packet: &MysqlPacket) -> Option<ClientCommand> {
 
 fn parse_client_payload(payload: &[u8]) -> Option<ClientCommand> {
     let command = *payload.first()?;
-    let rest = &payload[1..];
-    Some(match command {
+    Some(parse_client_command_body(command, &payload[1..]))
+}
+
+fn parse_client_command_body(command: u8, rest: &[u8]) -> ClientCommand {
+    match command {
         0x01 => ClientCommand {
             command_name: "COM_QUIT".to_string(),
             query: None,
@@ -341,7 +344,7 @@ fn parse_client_payload(payload: &[u8]) -> Option<ClientCommand> {
             command_name: format!("COM_UNKNOWN_{other:#04x}"),
             query: None,
         },
-    })
+    }
 }
 
 pub fn parse_server_packet(packet: &MysqlPacket) -> ServerPacketInfo {

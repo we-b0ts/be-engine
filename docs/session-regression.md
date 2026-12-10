@@ -467,6 +467,13 @@ Use `be-replay dependency <seq>` for the protected request and result
 associated with a dependency admission. Use `be-replay target --attempt ID
 OBSERVATION_ID` for the authenticated Target observation named by `failure`.
 Explicit `--report` remains available for reading a specific report file.
+
+When the report says a Target dependency request is missing Replay ownership
+metadata at a Source sequence, inspect that dependency with `be-replay
+dependency <seq>`. Check that the Target client sends the inbound Case ID
+through its request context. A process-owned operation carries a process
+scope instead. MySQL matches this scope on application SQL and uses the
+native connection proof for driver transaction controls.
 The case-pattern query finds the first matching primary request across HTTP
 methods within the inclusive sequence bounds. It returns the actual method,
 request sequence, and exchange. Reuse the bounds and pass its

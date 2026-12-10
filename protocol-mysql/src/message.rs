@@ -17,6 +17,7 @@ mod request_evidence;
 
 #[derive(Clone)]
 pub struct RequestMessage {
+    pub observation: Option<traffic_model::observation::RequestObservation>,
     pub command: String,
     pub sql: Option<String>,
     pub params: Option<Vec<MysqlValue>>,
@@ -53,6 +54,10 @@ pub(crate) fn next_read_committed(sql: &str) -> bool {
 }
 
 impl ProtocolMessage for RequestMessage {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.observation.as_ref()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -97,6 +102,8 @@ impl ProtocolMessage for RequestMessage {
                     source.command == "COM_QUERY"
                         && source.params.is_none()
                         && self.same_session_identity(source)
+                        && self.observation.map(|meta| meta.scope)
+                            == source.observation.map(|meta| meta.scope)
                         && self.sql.as_deref().zip(source.sql.as_deref()).is_some_and(
                             |(template, sql)| {
                                 crate::sql::bounds::statement_shared(sql).is_some()
@@ -445,6 +452,7 @@ mod tests {
     #[test]
     fn protected_request_evidence_includes_sql_shape_without_inlining_literals() {
         let request = RequestMessage {
+            observation: None,
             command: "COM_QUERY".into(),
             sql: Some("SELECT id FROM items WHERE name = 'private value'".into()),
             params: None,
