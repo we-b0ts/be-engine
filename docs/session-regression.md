@@ -87,6 +87,7 @@ headers. An ambiguous delivery fails recording with the affected dependency.
 Dependency outputs can wait for their recorded position while other events
 advance. The Session uses `project.replay.case_no_progress_timeout_ms` for
 stalls in the global sequence.
+
 For a primary HTTP exchange, `project.replay.request_timeout_allowance_seconds`
 bounds the cumulative time spent waiting for its recorded response events.
 The exchange can remain open while the engine delivers other sequences.
@@ -385,6 +386,22 @@ flowchart LR
     replay -->|checked candidate passes| progress
     progress --> complete[Complete]
 ```
+
+## Missing HTTP Case ID
+
+Managed HTTP dependencies carry the Case ID, task ID and operation ID. Source
+and Target HTTP clients read the Case ID from the request context established at
+ingress. Startup and background tasks supply an explicit process scope and task
+ID. Recorder consumes `x-traffic-e2e-request-meta` before forwarding upstream.
+Replay uses the recorded Case ID to distinguish otherwise identical requests.
+
+If Recorder reports `Source seq ... HTTP dependency ... missing Case ID metadata`,
+it closes admission, drains the recording and marks the batch failed. For a
+missing Target header, Replay reports the HTTP method and path with the expected
+Source seq in the failure. Check that the route's client uses `RequestHttp` or
+the context-aware HTTP SDK send path. At a spawn boundary, check that the task
+inherits the request context. A sealed batch missing the metadata must be
+recorded again with an instrumented Source.
 
 ## Inspect evidence
 

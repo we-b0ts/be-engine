@@ -157,6 +157,7 @@ async fn stalled_workspace_read_unblocks_duplicate_mysql_reads_on_other_lanes() 
             json!({
                 "id":http_id, "event_type":"http_exchange", "scheme":"http",
                 "authority":"api.test:80", "method":"POST", "uri":"/messages",
+                "observation":crate::replay::test_support::http_process_observation(),
                 "request_headers":{}, "request_body":capture_json(b""),
                 "response_status":200, "response_headers":{},
                 "response_body":capture_json(b"accepted"),

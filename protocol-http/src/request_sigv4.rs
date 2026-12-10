@@ -269,6 +269,10 @@ struct SigV4Request {
 }
 
 impl ProtocolMessage for SigV4Request {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.raw.request_observation()
+    }
+
     fn replay_has_isolated_storage(&self) -> bool {
         self.raw.replay_has_isolated_storage()
     }

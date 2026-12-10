@@ -85,6 +85,10 @@ struct WebSocketOffer {
 }
 
 impl ProtocolMessage for WebSocketOffer {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.request.request_observation()
+    }
+
     fn replay_has_isolated_storage(&self) -> bool {
         self.request.replay_has_isolated_storage()
     }

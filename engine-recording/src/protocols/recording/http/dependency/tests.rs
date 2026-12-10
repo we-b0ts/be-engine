@@ -83,6 +83,7 @@ async fn ordinary_close_delimited_json_requires_independent_eof() {
 
 fn event() -> HttpExchangeEvent {
     HttpExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         timestamp: Utc::now(),
         request_started_at: Utc::now(),

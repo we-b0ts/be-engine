@@ -264,6 +264,7 @@ async fn associated_shutdown_has_authenticated_scope_without_entering_primary_in
         &app,
         ProtocolRef::exchange("http", id),
         RecorderEvent::HttpExchange(HttpExchangeEvent {
+            observation: None,
             outcome: crate::DependencyExchangeOutcome::Response,
             id,
             timestamp: chrono::Utc::now(),

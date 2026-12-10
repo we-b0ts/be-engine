@@ -266,7 +266,26 @@ async fn forward_and_record(
             "request blocked by recording access policy",
         );
     }
-    let request_headers = req.headers().clone();
+    let mut request_headers = req.headers().clone();
+    let authority = original_uri
+        .authority()
+        .map(ToString::to_string)
+        .or_else(|| fallback_authority.clone())
+        .or_else(|| {
+            request_headers
+                .get(HOST)
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned)
+        });
+    let targets = match state.admit_http_dependency(
+        &method,
+        &original_uri,
+        authority.as_deref(),
+        &mut request_headers,
+    ) {
+        Ok(targets) => targets,
+        Err(error) => return simple_response(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
     let request_headers_for_record =
         match state.recorder().capture_request_headers(&request_headers) {
             Ok(headers) => headers,
@@ -279,18 +298,6 @@ async fn forward_and_record(
             }
         };
 
-    let authority = original_uri
-        .authority()
-        .map(ToString::to_string)
-        .or_else(|| fallback_authority.clone())
-        .or_else(|| {
-            req.headers()
-                .get(HOST)
-                .and_then(|value| value.to_str().ok())
-                .map(ToOwned::to_owned)
-        });
-    let targets =
-        state.capture_http_dependency_request(&method, &original_uri, authority.as_deref());
     let id = targets
         .capture
         .as_ref()
@@ -387,6 +394,7 @@ async fn forward_and_record(
     }
 
     let mut capture_event = HttpExchangeEvent {
+        observation: None,
         outcome: crate::DependencyExchangeOutcome::Response,
         id,
         timestamp: Utc::now(),
@@ -507,6 +515,7 @@ async fn forward_and_record(
                         redact_headers(&response_headers, &state.config().recording.redact_headers);
 
                     let event = HttpExchangeEvent {
+                        observation: None,
                         outcome: crate::DependencyExchangeOutcome::Response,
                         id,
                         timestamp: Utc::now(),
@@ -577,6 +586,7 @@ struct HttpErrorContext {
 async fn record_http_error(ctx: HttpErrorContext) -> Response<ProxyBody> {
     let error = format!("{:#}", ctx.err);
     let event = HttpExchangeEvent {
+        observation: None,
         outcome: crate::DependencyExchangeOutcome::Response,
         id: ctx.id,
         timestamp: Utc::now(),

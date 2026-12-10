@@ -33,6 +33,7 @@ fn record() -> Value {
 
 fn message() -> RequestMessage {
     RequestMessage {
+        observation: None,
         method: "POST".into(),
         uri: PATH.into(),
         headers: BTreeMap::from([

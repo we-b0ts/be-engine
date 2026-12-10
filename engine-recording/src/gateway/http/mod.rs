@@ -662,6 +662,7 @@ async fn record_gateway_error_with_status(
 
     if ctx.should_record {
         let event = HttpExchangeEvent {
+            observation: None,
             outcome: crate::DependencyExchangeOutcome::Response,
             id: ctx.id,
             timestamp: Utc::now(),

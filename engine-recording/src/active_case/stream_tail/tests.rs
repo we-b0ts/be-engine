@@ -20,6 +20,7 @@ fn active(idle: Duration, timeout: Duration) -> (ActiveCaseRegistry, ActiveCaseG
 
 fn exchange() -> RecorderEvent {
     RecorderEvent::HttpExchange(HttpExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         timestamp: chrono::Utc::now(),
         request_started_at: chrono::Utc::now(),

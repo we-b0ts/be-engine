@@ -170,6 +170,10 @@ impl RecordedHost {
 }
 
 impl RequestHost for RecordedHost {
+    fn event_session(&self) -> bool {
+        self.1.is_some()
+    }
+
     fn execute(
         &self,
         request: Arc<dyn ProtocolMessage>,
@@ -509,7 +513,46 @@ fn stopped_sse_event() -> Value {
     event["duration_ms"] = 30.into();
     event["response_stream"]["complete"] = false.into();
     event["response_stream"]["stopped_at_source_exit"] = true.into();
+    event["observation"] = serde_json::json!({
+        "scope": {"kind": "process"},
+        "task_id": "1e475a20-fa43-40b8-8c00-d42039054322",
+        "operation_id": "2c528a04-4f04-402e-872c-e60a9868ca6b"
+    });
     event
+}
+
+const SESSION_HTTP_REQUEST: &[u8] = concat!(
+    "POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n",
+    "x-traffic-e2e-request-meta: - 1e475a20-fa43-40b8-8c00-d42039054322 ",
+    "2c528a04-4f04-402e-872c-e60a9868ca6b\r\n\r\n{}"
+)
+.as_bytes();
+
+#[tokio::test]
+async fn session_rejects_http_request_without_case_metadata_before_body() {
+    let event = stopped_sse_event();
+    let runtime = SequenceRuntime::streaming_session(Some(std::time::Duration::ZERO), []);
+    let host = Arc::new(RecordedHost::with_session(&event, Some(runtime)));
+    let (mut client, io) = tokio::io::duplex(4096);
+    let task = tokio::spawn(
+        Native
+            .server_session(info())
+            .unwrap()
+            .run(Box::new(io), host),
+    );
+    client
+        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 100\r\n\r\n")
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Target HTTP dependency POST /messages is missing Case ID metadata"
+    );
 }
 
 #[test]
@@ -590,10 +633,7 @@ async fn stopped_http_prefix_ends_at_session_stop_without_writing_chunked_eof() 
             .run(Box::new(server), host),
     );
     let mut client = tokio::io::BufReader::new(client);
-    client
-        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
-        .await
-        .unwrap();
+    client.write_all(SESSION_HTTP_REQUEST).await.unwrap();
     let mut line = String::new();
     loop {
         line.clear();
@@ -694,10 +734,7 @@ async fn session_stop_before_headers_emits_no_http_response() {
             .unwrap()
             .run(Box::new(io), host),
     );
-    client
-        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
-        .await
-        .unwrap();
+    client.write_all(SESSION_HTTP_REQUEST).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(20), client.read_u8())
             .await

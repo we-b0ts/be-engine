@@ -9,6 +9,12 @@ when a Replay reaches them. See [evidence queries](session-regression.md#diagnos
 
 ## Diagnose the failure
 
+If an HTTP dependency reports `missing Case ID metadata`, inspect the reported
+Source seq and the HTTP method and path. Check the request's `BrzCtx` at the
+route and task boundaries and the `RequestHttp` binding at the send site.
+Missing metadata on a sealed Source dependency requires a fresh recording.
+[Missing HTTP Case ID](../../../../../docs/session-regression.md#missing-http-case-id)
+
 | Evidence | Reference |
 | --- | --- |
 | Dependency mismatch, missing traffic, or protocol compatibility | [Dependency diagnosis](api-implementer-dependency-diagnosis.md) |

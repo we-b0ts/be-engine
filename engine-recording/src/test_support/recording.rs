@@ -212,6 +212,7 @@ async fn append_http(recorder: &crate::recorder::Recorder, value: &Value, proces
     };
     let event =
         RecorderEvent::HttpExchange(crate::protocols::recording::events::HttpExchangeEvent {
+            observation: None,
             outcome: crate::DependencyExchangeOutcome::Response,
             id: Uuid::new_v4(),
             timestamp: now,

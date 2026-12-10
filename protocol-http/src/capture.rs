@@ -36,6 +36,7 @@ impl CaptureEvidence for HttpExchangeEvent {
                 "authority",
                 "request_headers",
                 "request_body",
+                "observation",
             ],
             response_fields: &[
                 "response_status",

@@ -35,9 +35,16 @@ impl CaptureSession for Capture {
             };
             let mut client = wire::Reader::new(client);
             let mut upstream = wire::Reader::new(upstream);
-            let Some(request) = client.request().await? else {
+            let Some(mut request) = client.request().await? else {
                 return Ok(());
             };
+            let observation = crate::observation::take_snapshot(&mut request.headers);
+            let observation = observation
+                .and_then(|observation| {
+                    host.validate_request_observation(observation.as_ref())?;
+                    Ok(observation)
+                })
+                .inspect_err(|error| host.request_observation_failed(error))?;
             let id = Uuid::new_v4();
             let method: hyper::Method = request.method.parse()?;
             let operation = if method.is_safe() {
@@ -103,6 +110,7 @@ impl CaptureSession for Capture {
                 authority: Some(authority),
                 request_headers: request.headers,
                 request_body: request.body.into(),
+                observation,
                 response_status: Some(response.status),
                 response_headers: Some(response.headers),
                 response_body: Some(response.body.into()),

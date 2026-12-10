@@ -65,10 +65,7 @@ async fn cancelled_http_prefix_waits_for_target_disconnect() {
             .run(Box::new(io), host),
     );
     let mut client = tokio::io::BufReader::new(client);
-    client
-        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
-        .await
-        .unwrap();
+    client.write_all(SESSION_HTTP_REQUEST).await.unwrap();
     let mut line = String::new();
     loop {
         line.clear();
@@ -150,10 +147,7 @@ async fn session_cancel_before_headers_waits_for_target_close() {
             .unwrap()
             .run(Box::new(io), host),
     );
-    client
-        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
-        .await
-        .unwrap();
+    client.write_all(SESSION_HTTP_REQUEST).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(20), client.read_u8())
             .await

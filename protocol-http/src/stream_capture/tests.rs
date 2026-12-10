@@ -56,6 +56,7 @@ fn test_capture(termination: &ClientTermination) -> (Arc<Host>, Capture) {
         drain_timeout: std::time::Duration::from_secs(1),
         requires_complete_body_rewrite: false,
         event: crate::events::HttpExchangeEvent {
+            observation: None,
             outcome: DependencyExchangeOutcome::Response,
             id: uuid::Uuid::new_v4(),
             timestamp: time,

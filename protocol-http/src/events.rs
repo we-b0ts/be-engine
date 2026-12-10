@@ -35,6 +35,8 @@ pub struct HttpExchangeEvent {
     pub authority: Option<String>,
     pub request_headers: HeaderMapSnapshot,
     pub request_body: BodyCapture,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<traffic_model::observation::RequestObservation>,
     pub response_status: Option<u16>,
     pub response_headers: Option<HeaderMapSnapshot>,
     pub response_body: Option<BodyCapture>,

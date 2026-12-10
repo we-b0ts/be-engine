@@ -11,7 +11,9 @@ use uuid::Uuid;
 use super::*;
 use crate::replay::{
     MysqlReplayConfig, ReplayControlRequest, ReplayProtocol, ReplayRuntime, ReplayTarget,
-    session::Session, test_support::serve_native, write_test_recording_network_manifest,
+    session::Session,
+    test_support::{http_process_observation, serve_native, with_http_process_metadata},
+    write_test_recording_network_manifest,
 };
 
 struct PlainHeaders;
@@ -213,7 +215,9 @@ impl Fixture {
 
     async fn send(&self, endpoint: &str, request: &str) -> Result<(String, Result<()>)> {
         let (mut client, task) = self.connect(endpoint).await?;
-        client.write_all(request.as_bytes()).await?;
+        client
+            .write_all(with_http_process_metadata(request).as_bytes())
+            .await?;
         let mut delivered = String::new();
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -242,6 +246,25 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn missing_target_http_case_id_reports_the_current_source_seq() -> Result<()> {
+    let fixture = Fixture::new("/dependency", None).await?;
+    let (mut client, task) = fixture.connect("api.test").await?;
+    client
+        .write_all(b"GET /dependency?secret=hidden HTTP/1.1\r\nHost: api.test\r\n\r\n")
+        .await?;
+    assert!(task.await?.is_err());
+
+    let status = fixture.control("session_status").await?;
+    let failure = &status["session_events"]["failure"];
+    assert_eq!(failure["expected"]["sequence"], SEQUENCE);
+    assert_eq!(
+        failure["reason"],
+        "Replay waiting at Source seq 7: Target HTTP dependency GET /dependency is missing Case ID metadata"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn signing_date_is_compared_at_request_head_before_body_arrives() -> Result<()> {
     let authorization = |date: &str| {
         format!(
@@ -260,9 +283,9 @@ async fn signing_date_is_compared_at_request_head_before_body_arrives() -> Resul
     let authorization = authorization(&signing_time.format("%Y%m%d").to_string());
     client
         .write_all(
-            format!(
+            with_http_process_metadata(&format!(
                 "POST /signed HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-Test-Tag: private-source\r\nX-Amz-Date: {signing_date}\r\nAuthorization: {authorization}\r\n\r\n"
-            )
+            ))
             .as_bytes(),
         )
         .await?;
@@ -398,9 +421,9 @@ async fn overlapping_http_requests_keep_the_response_for_their_exact_headers() -
     let (mut early_client, early_task) = fixture.connect("api.test").await?;
     early_client
         .write_all(
-            format!(
+            with_http_process_metadata(&format!(
                 "GET {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: second\r\n\r\n"
-            )
+            ))
             .as_bytes(),
         )
         .await?;
@@ -544,7 +567,7 @@ request_matching:
     let fixture = Fixture::with_exchanges(vec![source, inbox], true, Some(reviewed), None).await?;
     let (mut early, early_task) = fixture.connect("api.test").await?;
     early
-        .write_all(format!("GET {inbox_uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: private-source\r\n\r\n").as_bytes())
+        .write_all(with_http_process_metadata(&format!("GET {inbox_uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: private-source\r\n\r\n")).as_bytes())
         .await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(100), early.read_u8())
@@ -607,6 +630,7 @@ fn http_exchange(sequence: u64, uri: &str, body: Option<&str>) -> Value {
     json!({
         "event_type":"http_exchange", "id":exchange, "scheme":"http",
         "authority":"api.test:80", "method":if body.is_some() {"POST"} else {"GET"}, "uri":uri,
+        "observation":http_process_observation(),
         "request_headers":headers,
         "request_body":capture_body(body.unwrap_or_default().as_bytes(), usize::MAX), "response_status":200,
         "response_headers":{"content-type":["text/plain"]},

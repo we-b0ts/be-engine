@@ -17,6 +17,29 @@ pub(super) struct RequestHead {
     pub http11: bool,
 }
 
+impl RequestHead {
+    pub fn take_observation(
+        &mut self,
+        required: bool,
+    ) -> Result<Option<traffic_model::observation::RequestObservation>> {
+        let observation =
+            crate::observation::take_snapshot(&mut self.headers).with_context(|| {
+                format!(
+                    "Target HTTP dependency {} {} has invalid Case ID metadata",
+                    self.method,
+                    crate::observation::request_path(&self.uri)
+                )
+            })?;
+        ensure!(
+            !required || observation.is_some(),
+            "Target HTTP dependency {} {} is missing Case ID metadata",
+            self.method,
+            crate::observation::request_path(&self.uri)
+        );
+        Ok(observation)
+    }
+}
+
 impl Reader {
     pub(super) fn has_buffered_input(&self) -> bool {
         !self.buffer.is_empty()
@@ -174,6 +197,7 @@ impl Reader {
             uri: head.uri,
             headers: head.headers,
             body,
+            observation: None,
         })
     }
 

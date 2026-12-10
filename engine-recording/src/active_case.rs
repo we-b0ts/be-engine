@@ -93,6 +93,7 @@ pub enum DependencyDrainResult {
 enum CaptureStart {
     Observation,
     Request,
+    ObservedHttp(traffic_model::observation::RequestObservation),
     Message { process_owned: bool },
 }
 
@@ -105,6 +106,7 @@ pub struct DependencyTargets {
     pub process_rule_ids: Vec<String>,
     pub unattributed_reason: Option<&'static str>,
     pub observed_case: Option<Uuid>,
+    pub http_observation: Option<traffic_model::observation::RequestObservation>,
     pub shutdown_case_id: Option<Uuid>,
     pub phase: crate::dependency::observation::CapturePhase,
     pub capture: Option<crate::recorder::ledger::CaptureReservation>,
@@ -466,6 +468,14 @@ impl ActiveCaseRegistry {
         self.targets_for_request(track_tail, CaptureStart::Request)
     }
 
+    pub fn targets_for_observed_http_request(
+        &self,
+        observation: traffic_model::observation::RequestObservation,
+        track_tail: bool,
+    ) -> DependencyTargets {
+        self.targets_for_request(track_tail, CaptureStart::ObservedHttp(observation))
+    }
+
     pub fn current_targets_for_start(
         &self,
         protocol: crate::dependency::observation::ProtocolRef,
@@ -487,6 +497,7 @@ impl ActiveCaseRegistry {
     }
 
     fn targets_for_request(&self, track_tail: bool, start: CaptureStart) -> DependencyTargets {
+        use traffic_model::observation::RequestScope;
         let state = self.state.lock().expect("active case registry poisoned");
         let active_count = state.active.len();
         let admit_case = !matches!(
@@ -495,18 +506,40 @@ impl ActiveCaseRegistry {
                 process_owned: true
             }
         );
-        let (cases, ambiguous_active_cases, mut reservations) = match state.active.as_slice() {
-            [] => (Vec::new(), 0, Vec::new()),
-            [registration] if admit_case && registration.accepting_dependencies => (
+        let http_observation = match start {
+            CaptureStart::ObservedHttp(observation) => Some(observation),
+            _ => None,
+        };
+        let observed_scope = http_observation.map(|observation| observation.scope);
+        let explicit_case = match observed_scope {
+            Some(RequestScope::Case { case_id }) => Some(case_id),
+            _ => None,
+        };
+        let registration = match (observed_scope, state.active.as_slice()) {
+            (Some(RequestScope::Case { case_id }), active) => active
+                .iter()
+                .find(|registration| registration.case.id == case_id),
+            (None, [registration]) => Some(registration),
+            _ => None,
+        };
+        let (cases, mut reservations) = match registration {
+            Some(registration) if admit_case && registration.accepting_dependencies => (
                 vec![(registration.case.clone(), "active_window")],
-                0,
                 vec![registration.dependencies.reserve()],
             ),
-            [_] => (Vec::new(), 0, Vec::new()),
-            active => (Vec::new(), active.len(), Vec::new()),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let ambiguous_active_cases = if http_observation.is_none() && active_count > 1 {
+            active_count
+        } else {
+            0
         };
         let bootstrap_open = state.bootstrap_open && active_count == 0;
-        let observed_case = state.active.first().map(|r| r.case.id);
+        let observed_case = if http_observation.is_some() {
+            explicit_case
+        } else {
+            state.active.first().map(|r| r.case.id)
+        };
         let phase = if state.quiescing || state.admission_closed {
             crate::dependency::observation::CapturePhase::Shutdown
         } else if bootstrap_open {
@@ -514,10 +547,12 @@ impl ActiveCaseRegistry {
         } else {
             crate::dependency::observation::CapturePhase::Runtime
         };
-        let admitted_case = cases.first().map(|(case, _)| case.id);
+        let admitted_case = explicit_case.or_else(|| cases.first().map(|(case, _)| case.id));
         let capture = self.capture.as_ref().and_then(|registry| match start {
             CaptureStart::Observation => None,
-            CaptureStart::Request => registry.begin(phase, observed_case, admitted_case),
+            CaptureStart::Request | CaptureStart::ObservedHttp(_) => {
+                registry.begin(phase, observed_case, admitted_case)
+            }
             CaptureStart::Message { .. } => {
                 registry.begin_message(phase, observed_case, admitted_case)
             }
@@ -525,8 +560,8 @@ impl ActiveCaseRegistry {
         if bootstrap_open {
             reservations.push(state.bootstrap_dependencies.reserve());
         }
-        let stream_tail = match state.active.as_slice() {
-            [case] if track_tail && case.accepting_dependencies => case
+        let stream_tail = match registration {
+            Some(case) if track_tail && case.accepting_dependencies => case
                 .stream_tail
                 .as_ref()
                 .map(|tail| tail.reserve())
@@ -542,6 +577,7 @@ impl ActiveCaseRegistry {
             process_rule_ids: Vec::new(),
             unattributed_reason: None,
             observed_case,
+            http_observation,
             shutdown_case_id: state.shutdown.and_then(|shutdown| shutdown.case_id),
             phase,
             capture,

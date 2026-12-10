@@ -20,6 +20,7 @@ fn scope() -> ResourceScope {
 
 fn event() -> HttpExchangeEvent {
     HttpExchangeEvent {
+        observation: None,
         outcome: DependencyExchangeOutcome::Response,
         id: uuid::Uuid::new_v4(),
         timestamp: chrono::Utc::now(),

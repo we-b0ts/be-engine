@@ -230,7 +230,18 @@ async fn handle_http_request(
             "request blocked by recording access policy",
         );
     }
-    let request_headers = req.headers().clone();
+    let mut request_headers = req.headers().clone();
+    let authority = request_authority(&original_uri, &request_headers)
+        .or_else(|| Some(format!("{}:{}", entry.domain, fake_addr.port())));
+    let targets = match state.admit_http_dependency(
+        &method,
+        &original_uri,
+        authority.as_deref(),
+        &mut request_headers,
+    ) {
+        Ok(targets) => targets,
+        Err(error) => return simple_response(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
     let request_headers_for_record =
         match state.recorder().capture_request_headers(&request_headers) {
             Ok(headers) => headers,
@@ -242,10 +253,6 @@ async fn handle_http_request(
                 );
             }
         };
-    let authority = request_authority(&original_uri, &request_headers)
-        .or_else(|| Some(format!("{}:{}", entry.domain, fake_addr.port())));
-    let targets =
-        state.capture_http_dependency_request(&method, &original_uri, authority.as_deref());
     let id = targets
         .capture
         .as_ref()
@@ -335,6 +342,7 @@ async fn handle_http_request(
     };
 
     let capture_event = HttpExchangeEvent {
+        observation: None,
         outcome: crate::DependencyExchangeOutcome::Response,
         id,
         timestamp: Utc::now(),
@@ -472,6 +480,7 @@ async fn handle_http_request(
                         redact_headers(&response_headers, &state.config().recording.redact_headers);
 
                     let event = HttpExchangeEvent {
+                        observation: None,
                         outcome: crate::DependencyExchangeOutcome::Response,
                         id,
                         timestamp: Utc::now(),
@@ -571,7 +580,18 @@ async fn handle_https_request(
             "request blocked by recording access policy",
         );
     }
-    let request_headers = req.headers().clone();
+    let mut request_headers = req.headers().clone();
+    let authority =
+        request_authority(&original_uri, &request_headers).or(Some(fallback_authority.clone()));
+    let targets = match state.admit_http_dependency(
+        &method,
+        &original_uri,
+        authority.as_deref(),
+        &mut request_headers,
+    ) {
+        Ok(targets) => targets,
+        Err(error) => return simple_response(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
     let request_headers_for_record =
         match state.recorder().capture_request_headers(&request_headers) {
             Ok(headers) => headers,
@@ -583,10 +603,6 @@ async fn handle_https_request(
                 );
             }
         };
-    let authority =
-        request_authority(&original_uri, &request_headers).or(Some(fallback_authority.clone()));
-    let targets =
-        state.capture_http_dependency_request(&method, &original_uri, authority.as_deref());
     let id = targets
         .capture
         .as_ref()
@@ -681,6 +697,7 @@ async fn handle_https_request(
     };
 
     let capture_event = HttpExchangeEvent {
+        observation: None,
         outcome: crate::DependencyExchangeOutcome::Response,
         id,
         timestamp: Utc::now(),
@@ -829,6 +846,7 @@ async fn handle_https_request(
                         redact_headers(&response_headers, &state.config().recording.redact_headers);
 
                     let event = HttpExchangeEvent {
+                        observation: None,
                         outcome: crate::DependencyExchangeOutcome::Response,
                         id,
                         timestamp: Utc::now(),

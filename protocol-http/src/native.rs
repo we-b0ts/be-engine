@@ -121,6 +121,17 @@ impl Native {
             return Ok(None);
         }
         let mut record: recorded::RecordedExchange = serde_json::from_value(event.clone())?;
+        if event_session && record.observation.is_none() {
+            let sequence = record
+                .capture
+                .as_ref()
+                .map_or_else(|| "unknown".into(), |capture| capture.sequence.to_string());
+            anyhow::bail!(
+                "Source seq {sequence}: recorded HTTP dependency {} {} is missing Case ID metadata",
+                record.method,
+                crate::observation::request_path(&record.uri)
+            );
+        }
         if let Some(secrets) = secrets {
             for (name, values) in &mut record.request_headers {
                 for value in values {
@@ -165,6 +176,7 @@ impl Native {
                 .to_owned(),
             headers: record.request_headers,
             body: recorded::decode_body(&record.request_body)?.into(),
+            observation: record.observation,
         };
         if let Some(boundary) = boundary {
             ensure!(
