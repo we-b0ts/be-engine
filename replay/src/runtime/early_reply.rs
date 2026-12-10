@@ -483,6 +483,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn independent_read_retains_order_across_timer_registration_and_process_wake()
+    -> Result<()> {
+        use crate::RecordedTimerGate;
+        use EventKind::*;
+        for gate in [
+            RecordedTimerGate::Registration,
+            RecordedTimerGate::ProcessWake,
+            RecordedTimerGate::Terminal,
+        ] {
+            let runtime = SequenceRuntime::streaming_session_with_timers(
+                Some(Duration::ZERO),
+                [],
+                [(2, gate)],
+            );
+            runtime.push_stream(
+                vec![
+                    event(1, 1, Request, None),
+                    event(2, 0, TimerAnchor, None),
+                    event(3, 3, Request, None),
+                    event(4, 3, ResponseEndStarted, None),
+                    event(5, 3, ResponseEnd, Some(4)),
+                    event(6, 1, ResponseEndStarted, None),
+                    event(7, 1, ResponseEnd, Some(6)),
+                ],
+                true,
+            )?;
+            let plan = runtime.plan_early_reply(3, ReplyOrder::IndependentRead);
+            if gate == RecordedTimerGate::Terminal {
+                assert!(plan.is_none());
+                continue;
+            }
+            let read = runtime.claim_early_reply(plan.unwrap())?.unwrap();
+            read.wait_delivery(Instant::now() + Duration::from_secs(1))
+                .await?;
+            read.publish()?;
+            assert_eq!(runtime.expected().unwrap().sequence, 1);
+            assert!(runtime.event_is_gated(2));
+            assert_eq!(runtime.progress().matched, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn settles_a_flushed_reply_only_at_its_source_position() -> Result<()> {
         let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
         runtime.push_stream(schedule(), true)?;

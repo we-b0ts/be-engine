@@ -110,6 +110,11 @@ pub(crate) fn split(
             }
             None
         }
+        SourceTimer { timer } => {
+            row.push(b'\t');
+            serde_json::to_writer(&mut row, timer)?;
+            None
+        }
         PrimaryRequest { request, .. } => {
             row.push(b'\t');
             Some(serde_json::to_vec(request)?)

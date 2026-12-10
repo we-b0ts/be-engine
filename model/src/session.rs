@@ -1,8 +1,10 @@
-//! Source process and primary HTTP events in a recording session.
+//! Application and primary HTTP events in a recording session.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+
+use crate::observation::timer::{SOURCE_TIMER_KIND, SourceTimerEvent};
 
 /// The recording engine closed the primary connection during shutdown.
 pub const ENGINE_SHUTDOWN_CANCEL_REASON: &str = "engine_shutdown";
@@ -21,6 +23,9 @@ pub enum SessionEvent {
         /// Recorder sent SIGKILL after its requested graceful stop timed out.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         forced_by_recorder: bool,
+    },
+    SourceTimer {
+        timer: SourceTimerEvent,
     },
     PrimaryRequest {
         exchange: Uuid,
@@ -55,6 +60,7 @@ impl SessionEvent {
             Self::Ready => "ready",
             Self::Stop => "stop",
             Self::SourceExit { .. } => "source_exit",
+            Self::SourceTimer { .. } => SOURCE_TIMER_KIND,
             Self::PrimaryRequest { .. } => "primary_request",
             Self::PrimaryResponseHeaders { .. } => "primary_response_headers",
             Self::PrimaryResponsePart { .. } => "primary_response_part",

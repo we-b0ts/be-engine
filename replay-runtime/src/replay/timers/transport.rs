@@ -146,8 +146,58 @@ async fn serve_wait<P: ReplayProtocolSet>(
             && request.occurrence != 0,
         "invalid Replay timer registration"
     );
+    let mut locked = state.lock().await;
+    let recorded = {
+        if let Some(sequence) = locked
+            .session_events
+            .as_ref()
+            .map(|session| session.runtime.clone())
+        {
+            match locked.timers.recorded.claim(&request) {
+                Ok(wait) => wait.map(|wait| (wait, sequence)),
+                Err(error) => {
+                    if let Some(session) = &mut locked.session_events {
+                        session.fail(None, None, &error.to_string());
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        }
+    };
+    if let Some((wait, sequence)) = recorded {
+        drop(locked);
+        drop(handshake);
+        let result = async {
+            let _permit = pending
+                .try_acquire_owned()
+                .context("too many pending Target timers")?;
+            wait.drive(&sequence, read, write).await
+        }
+        .await;
+        if let Err(error) = &result {
+            let mut state = state.lock().await;
+            if let Some(session) = &mut state.session_events {
+                let at = sequence
+                    .progress()
+                    .last_sequence
+                    .filter(|&last| last >= wait.register)
+                    .map_or(wait.register, |_| wait.finish);
+                session.fail(Some(at), None, &error.to_string());
+            }
+        }
+        return result;
+    }
+    if locked.session_events.is_some()
+        && request.case_id != super::super::session::TIMER_SCOPE
+        && uuid::Uuid::parse_str(&request.case_id).is_ok()
+    {
+        drop(locked);
+        return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+    }
     let (lease, learned, optimistic, _pending_wait, managed_session) = {
-        let mut state = state.lock().await;
+        let mut state = locked;
         let sequence = timer_sequence(&state, &request.case_id);
         if sequence.as_ref().is_some_and(|seq| seq.session_stopped()) {
             drop(state);

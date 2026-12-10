@@ -618,6 +618,9 @@ async fn apply(
     };
     let mut response_values = control::ResponseValues::default();
     let completed = match event {
+        SessionEvent::SourceTimer { .. } => {
+            bail!("Source timers are driven by the Replay runtime")
+        }
         SessionEvent::SourceStart => {
             control.commit(sequence).await?;
             return target.start().await;

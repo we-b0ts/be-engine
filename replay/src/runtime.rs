@@ -1,6 +1,7 @@
 //! Bounded asynchronous admission and real delivery receipts over a prepared cursor.
 use crate::{
-    Admission, DeliveryTicket, EventKind, SequencePlan, SequenceScheduler, SourceEvent, StreamEvent,
+    Admission, DeliveryTicket, EventKind, RecordedTimerGate, SequencePlan, SequenceScheduler,
+    SourceEvent, StreamEvent,
 };
 use anyhow::{Context, Result, ensure};
 use std::sync::{Arc, Mutex};
@@ -173,14 +174,18 @@ impl SequenceRuntime {
         fast_gap_cap: Option<Duration>,
         event_gates: impl IntoIterator<Item = u64>,
     ) -> Arc<Self> {
+        Self::streaming_session_with_timers(fast_gap_cap, event_gates, std::iter::empty())
+    }
+
+    pub fn streaming_session_with_timers(
+        fast_gap_cap: Option<Duration>,
+        event_gates: impl IntoIterator<Item = u64>,
+        recorded_timer_gates: impl IntoIterator<Item = (u64, RecordedTimerGate)>,
+    ) -> Arc<Self> {
         let empty = SequencePlan::compile([]).expect("empty Source plan");
-        Self::new_runtime(
-            SequenceScheduler::streaming(empty),
-            fast_gap_cap,
-            event_gates,
-            true,
-            true,
-        )
+        let mut scheduler = SequenceScheduler::streaming(empty);
+        scheduler.recorded_timer_gates.extend(recorded_timer_gates);
+        Self::new_runtime(scheduler, fast_gap_cap, event_gates, true, true)
     }
 
     fn new_runtime(
@@ -406,6 +411,7 @@ impl SequenceRuntime {
     pub fn event_is_gated(&self, sequence: u64) -> bool {
         let state = self.state.lock().expect("sequence runtime poisoned");
         state.scheduler.event_gates.contains(&sequence)
+            || state.scheduler.recorded_timer_gates.contains_key(&sequence)
             || state
                 .scheduler
                 .source_timers
@@ -430,10 +436,20 @@ impl SequenceRuntime {
                     .scheduler
                     .expected()
                     .is_some_and(|event| event.sequence == sequence)
-                && state.scheduler.event_gates.remove(&sequence),
+                && (state.scheduler.event_gates.remove(&sequence)
+                    || state
+                        .scheduler
+                        .recorded_timer_gates
+                        .remove(&sequence)
+                        .is_some()),
             "event gate is stale or already released"
         );
-        if !state.scheduler.flushed_framing_ends.is_empty() {
+        if !state.scheduler.flushed_framing_ends.is_empty()
+            || state
+                .scheduler
+                .expected()
+                .is_some_and(|event| event.kind == EventKind::TimerAnchor)
+        {
             let previous = state.scheduler.previous();
             state.scheduler.drain_receipts();
             if previous != state.scheduler.previous() && self.tracks_progress() {
@@ -472,7 +488,7 @@ impl SequenceRuntime {
     /// A `None` result means it has reached or passed the sequence, or failed.
     pub fn wait_for_frontier(&self, sequence: u64) -> Option<FrontierWait<'_>> {
         let mut state = self.state.lock().expect("sequence runtime poisoned");
-        if !state.session_stopped
+        if (!state.session_stopped || state.scheduler.recorded_timer_gates.contains_key(&sequence))
             && !state.scheduler.failed()
             && state.scheduler.expected().map_or_else(
                 || !state.scheduler.complete(),

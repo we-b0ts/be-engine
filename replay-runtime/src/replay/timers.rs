@@ -7,6 +7,7 @@ pub(super) use learned::PlannedWake;
 mod optimistic;
 pub(super) use optimistic::{OptimisticWake, RecentWakes};
 mod plan;
+mod recorded;
 mod reviewed;
 mod transport;
 
@@ -21,7 +22,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use tokio::sync::watch;
 use tokio::time::Instant;
-use traffic_replay::{SequencePlan, SequenceRuntime};
+use traffic_replay::{RecordedTimerGate, SequencePlan, SequenceRuntime};
 
 pub(super) use self::checkpoint::settle_cancellation;
 pub(super) use self::plan::Anchor as TimerAnchor;
@@ -67,6 +68,8 @@ pub(super) struct TimerEvent {
 #[derive(Debug, Default)]
 pub(crate) struct Timers {
     plan: Plan,
+    recorded: recorded::Recorded,
+    enabled: bool,
     active: Option<Active>,
     events: Vec<TimerEvent>,
     changed: watch::Sender<()>,
@@ -93,6 +96,7 @@ struct Lease {
 impl Timers {
     pub(super) async fn load(config: &ReplayTimerConfig) -> Result<Self> {
         Ok(Self {
+            enabled: true,
             plan: match &config.plan_path {
                 Some(path) => Plan::load(path).await?,
                 None => Plan::default(),
@@ -101,6 +105,20 @@ impl Timers {
         })
     }
 
+    pub(super) async fn load_recorded(
+        &mut self,
+        root: &std::path::Path,
+    ) -> Result<impl Iterator<Item = (u64, RecordedTimerGate)> + '_> {
+        let root = root.to_owned();
+        self.recorded = tokio::task::spawn_blocking(move || recorded::Recorded::load(&root))
+            .await
+            .context("Source timer index task failed")??;
+        ensure!(
+            self.enabled || self.recorded.gates().next().is_none(),
+            "Source timer events require the Replay timer socket"
+        );
+        Ok(self.recorded.gates())
+    }
     pub(super) fn validate_case(&self, case: &str, plan: Option<&SequencePlan>) -> Result<()> {
         self.plan.validate_case(case, plan)
     }
