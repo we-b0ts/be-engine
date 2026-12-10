@@ -79,6 +79,11 @@ dependency parts as cancelled and still checks the recorded primary response
 prefix. If the upstream has already reached HTTP EOF,
 the downstream HTTP writer still has to flush the response end. A proven
 client cancellation before that flush retains only the delivered prefix.
+For a buffered response that starts after a Source write-half FIN, Recorder
+checks TCP acknowledgments before committing delivery. A confirmed close with
+zero acknowledged response bytes establishes cancellation at the earlier FIN. Replay
+waits for the corresponding Target client close without emitting response
+headers. An ambiguous delivery fails recording with the affected dependency.
 Dependency outputs can wait for their recorded position while other events
 advance. The Session uses `project.replay.case_no_progress_timeout_ms` for
 stalls in the global sequence.

@@ -527,11 +527,7 @@ async fn forward_and_record(
                         duration_ms: started.elapsed().as_millis(),
                         error: None,
                     };
-                    state.record_event_for_targets(
-                        RecorderEvent::HttpExchange(event),
-                        targets.clone(),
-                    );
-
+                    capture_context.record_buffered_response(event);
                     build_downstream_response(status, &response_headers, body_bytes)
                 }
                 Err(err) => {

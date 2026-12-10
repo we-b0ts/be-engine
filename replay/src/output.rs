@@ -40,7 +40,7 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
     let sequence = sequence.filter(|claim| {
         matches!(
             claim.reserved_kind(),
-            Some(EventKind::ResponseHeaders | EventKind::TargetStop)
+            Some(EventKind::ResponseHeaders | EventKind::TargetStop | EventKind::ClientTermination)
         )
     });
     let mut cursor = Cursor::new(
@@ -262,10 +262,17 @@ impl<'a> Cursor<'a> {
                 ensure!(
                     self.sequence.is_none()
                         || self.headers
-                        || (boundary == OutputBoundary::TargetStop
-                            && self.part_count == 0
-                            && self.sequence.is_some_and(
-                                |claim| claim.reserved_kind() == Some(EventKind::TargetStop)
+                        || (self.part_count == 0
+                            && matches!(
+                                (
+                                    boundary,
+                                    self.sequence.and_then(SequenceClaim::reserved_kind)
+                                ),
+                                (OutputBoundary::TargetStop, Some(EventKind::TargetStop))
+                                    | (
+                                        OutputBoundary::ClientTermination,
+                                        Some(EventKind::ClientTermination)
+                                    )
                             )),
                     "native streamed response omitted its headers"
                 );

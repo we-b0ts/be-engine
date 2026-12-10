@@ -803,6 +803,80 @@ async fn session_stop_before_headers_emits_no_http_response() {
 }
 
 #[tokio::test]
+async fn session_cancel_before_headers_waits_for_target_close() {
+    use EventKind::*;
+    use std::time::Duration;
+
+    let mut event = stopped_sse_event();
+    for key in [
+        "response_status",
+        "response_headers",
+        "response_body",
+        "response_stream",
+    ] {
+        event.as_object_mut().unwrap().remove(key);
+    }
+    event["outcome"] = serde_json::to_value(traffic_model::DependencyExchangeOutcome::Terminated(
+        traffic_model::DependencyTermination {
+            side: traffic_model::TerminationSide::Client,
+            kind: traffic_model::TerminationKind::Eof,
+            scope: traffic_model::TerminationScope::WriteHalf,
+        },
+    ))
+    .unwrap();
+    assert!(Native.recorded_exchange(&event).is_err());
+
+    let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
+    runtime
+        .push_stream(
+            [
+                (1, 0, SessionSourceStart, None),
+                (2, 2, Request, None),
+                (3, 2, ClientTerminationStarted, None),
+                (4, 2, ClientTermination, Some(3)),
+            ]
+            .into_iter()
+            .map(
+                |(sequence, dependency_sequence, kind, receipt_start)| StreamEvent {
+                    source: SourceEvent {
+                        sequence,
+                        dependency_sequence,
+                        offset_micros: sequence,
+                        kind,
+                    },
+                    receipt_start,
+                },
+            )
+            .collect(),
+            true,
+        )
+        .unwrap();
+    runtime.commit_driver(1).unwrap();
+    let (mut client, io) = tokio::io::duplex(4096);
+    let host = Arc::new(RecordedHost::with_session(&event, Some(runtime.clone())));
+    let task = tokio::spawn(
+        Native
+            .server_session(info())
+            .unwrap()
+            .run(Box::new(io), host),
+    );
+    client
+        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), client.read_u8())
+            .await
+            .is_err()
+    );
+    assert!(!runtime.complete());
+    client.shutdown().await.unwrap();
+    assert_eq!(client.read(&mut [0; 1]).await.unwrap(), 0);
+    task.await.unwrap().unwrap();
+    assert!(runtime.complete());
+}
+
+#[tokio::test]
 async fn native_capture_still_rejects_upgrades_before_forwarding() {
     let (mut client, io) = tokio::io::duplex(4096);
     client

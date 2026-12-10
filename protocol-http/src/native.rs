@@ -18,7 +18,7 @@ use traffic_protocol::{
 mod evidence;
 mod recording;
 mod server;
-mod stopped;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod websocket_refusal;
@@ -148,6 +148,15 @@ impl Native {
                 .parse()?,
         );
         let uri: hyper::Uri = record.uri.parse()?;
+        let boundary = if record.outcome.is_client_terminated() && record.response_headers.is_none()
+        {
+            record.validate_termination(false)?;
+            Some(traffic_protocol::output::OutputBoundary::ClientTermination)
+        } else if record.outcome == DependencyExchangeOutcome::NoResponse {
+            Some(traffic_protocol::output::OutputBoundary::TargetStop)
+        } else {
+            None
+        };
         let request = RequestMessage {
             method: record.method.to_ascii_uppercase(),
             uri: uri
@@ -157,7 +166,7 @@ impl Native {
             headers: record.request_headers,
             body: recorded::decode_body(&record.request_body)?.into(),
         };
-        if record.outcome == DependencyExchangeOutcome::NoResponse {
+        if let Some(boundary) = boundary {
             ensure!(
                 event_session
                     && record.error.is_none()
@@ -165,7 +174,7 @@ impl Native {
                     && record.response_headers.is_none()
                     && record.response_body.is_none()
                     && record.response_stream.is_none(),
-                "HTTP request stopped without a response requires managed Session evidence"
+                "HTTP termination before a response requires managed Session evidence"
             );
             return Ok(Some(RecordedExchange {
                 reference,
@@ -173,7 +182,7 @@ impl Native {
                 lane: None,
                 response_delay: std::time::Duration::ZERO,
                 input: traffic_protocol::connection::RecordedInput::Request(Arc::new(request)),
-                response: Arc::new(stopped::StoppedResponse),
+                response: Arc::new(terminal::TerminalResponse(boundary)),
             }));
         }
         let response_headers = record
