@@ -89,13 +89,37 @@ fn ownership_isolates_identical_dependencies_from_different_tasks() -> Result<()
             select(&inventory, later_arrives_first)?,
             Selection::NotFound
         ));
-        inventory.bind_task(later_arrives_first, second)?;
+        inventory.bind_task(
+            later_arrives_first.scope,
+            later_arrives_first.task_id,
+            second,
+        )?;
         assert!(
             matches!(select(&inventory, later_arrives_first)?, Selection::Matched(candidate) if candidate.index == 1)
         );
-        assert!(inventory.bind_task(later_arrives_first, first).is_err());
-        assert!(inventory.bind_task(earlier_arrives_second, second).is_err());
-        inventory.bind_task(earlier_arrives_second, first)?;
+        assert!(
+            inventory
+                .bind_task(
+                    later_arrives_first.scope,
+                    later_arrives_first.task_id,
+                    first
+                )
+                .is_err()
+        );
+        assert!(
+            inventory
+                .bind_task(
+                    earlier_arrives_second.scope,
+                    earlier_arrives_second.task_id,
+                    second
+                )
+                .is_err()
+        );
+        inventory.bind_task(
+            earlier_arrives_second.scope,
+            earlier_arrives_second.task_id,
+            first,
+        )?;
         assert!(
             matches!(select(&inventory, earlier_arrives_second)?, Selection::Matched(candidate) if candidate.index == 0)
         );

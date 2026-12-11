@@ -106,35 +106,39 @@ Initialize the Target once with `be-replay init`. Start with `status` on
 `project.delivery.pr_base`, usually `dev-migration`. After the caller approves
 a new round, pass the exact 14-digit recording ID to the confirmed command.
 
-If a sealed recording captured a process-owned dependency that demonstrably
-belongs to a Case, add its Source request sequence to the Target repository's
-`.traffic-e2e/regression.yaml` under that recording ID:
+Source tasks can declare a stable path at start. A named child appends its
+relative name to the enclosing path. The Target registers its full path and
+local task ID before issuing dependency requests. Replay binds the two IDs by
+path within the same Case or process scope. Paths must uniquely identify tasks
+within that scope for the recording. Use a stable instance key for siblings.
+
+Use `.traffic-e2e/regression.yaml` for corrections to one sealed recording:
 
 ```yaml
 version: 1
 recordings:
   "20261123161021":
+    task_paths:
+      - path: background/channel:42
+        source_task_id: 40a14b78-58f9-4317-a9ce-3e8eb7ae16eb
+    task_ownership:
+      - source_task_id: 82c4a078-070e-4647-b482-0e24ee8fde76
+        case_request_seq: 120
     dependency_ownership:
       - case_request_seq: 120
-        task_request_seq: 124
+        case_task_id: 3c93a050-5fd8-4f30-a81d-37a7ff5f6cd8
         dependency_seqs: [128, 131]
-    task_anchors:
-      - source_request_seqs: [35, 37]
-        json_fields: [/worker]
 ```
 
-Use the Case's primary request sequence and the dependencies' admission
-sequences. `task_request_seq` identifies an already attributed request of the
-same Case when the correction also needs to recover its original task.
-`task_anchors` identifies tasks by stable JSON fields in an HTTP request.
-Replay binds the live task by the request's scope, endpoint, method, URI and
-exact field values. Use an anchor available at the start of each task's I/O.
-Each bound task has its own dependency candidates across protocols, including
-when tasks within the same Case or process issue concurrent requests.
+Use `task_paths` when Source captured the task ID before named tasks were
+available. For an already attributed Case task, include `case_request_seq`.
+Use `task_ownership` when a declared process task's dependencies all belong to
+one Case. Use `dependency_ownership` when only the listed admission sequences
+belong to the Case, such as a thread that recorded using a shared fallback ID.
+The optional `case_task_id` identifies the original Source task in that Case.
 Replay freezes the resolved ownership in
 `reports/replay-dependency-ownership.json` and applies it before indexing the
-listed requests. Standard request matching and delivery order still apply.
-The Source recording stays read-only.
+requests. The Source recording stays read-only.
 
 ```sh
 be-replay --target-root /absolute/target status --recording-run-id 20261123161021

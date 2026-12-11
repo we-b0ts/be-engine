@@ -13,6 +13,7 @@ use traffic_recording_store::{
     session::ownership::{CaseOwner, FROZEN_FILE, OwnershipOverrides},
     source::recording,
 };
+use uuid::Uuid;
 
 pub(super) fn load(root: &Path, report: &Path) -> Result<Option<OwnershipOverrides>> {
     let path = report.with_file_name(FROZEN_FILE);
@@ -44,6 +45,27 @@ pub(super) fn take(
         "ownership correction {next} has no mandatory Source request"
     );
     Ok((next == sequence).then(|| pending.pop_first().expect("next correction").1))
+}
+
+pub(super) fn resolve(
+    value: &Value,
+    tasks: &BTreeMap<Uuid, CaseOwner>,
+    dependency: Option<CaseOwner>,
+    sequence: u64,
+) -> Result<Option<CaseOwner>> {
+    if tasks.is_empty() || value["observation"]["scope"]["kind"] != "process" {
+        return Ok(dependency);
+    }
+    let task = value
+        .pointer("/observation/task_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .and_then(|id| tasks.get(&id).copied());
+    ensure!(
+        task.is_none() || dependency.is_none(),
+        "Source dependency {sequence} has both task and sequence ownership corrections"
+    );
+    Ok(dependency.or(task))
 }
 
 pub(super) fn apply(value: &mut Value, owner: CaseOwner, sequence: u64) -> Result<()> {
@@ -138,6 +160,28 @@ mod tests {
         assert!(pending.is_empty());
         assert!(apply(&mut value, owner, 20).is_err());
         assert!(take(&mut [(20, owner)].into(), 21).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn whole_task_correction_preserves_task_and_applies_to_multiple_dependencies() -> Result<()> {
+        let (mut value, owner) = fixture();
+        let source_task = Uuid::from_u128(4);
+        let tasks = [(source_task, owner)].into();
+        let mut another = value.clone();
+        another["capture"]["sequence"] = json!(21);
+        for (sequence, value) in [(20, &mut value), (21, &mut another)] {
+            assert!(resolve(value, &tasks, Some(owner), sequence).is_err());
+            let correction = resolve(value, &tasks, None, sequence)?.unwrap();
+            apply(value, correction, sequence)?;
+            assert_eq!(value["observation"]["task_id"], json!(source_task));
+            assert_eq!(
+                value["observation"]["scope"]["case_id"],
+                json!(owner.case_id)
+            );
+        }
+        another["observation"]["task_id"] = json!(Uuid::new_v4());
+        assert!(resolve(&another, &tasks, None, 21)?.is_none());
         Ok(())
     }
 

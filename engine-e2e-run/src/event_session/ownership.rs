@@ -1,7 +1,7 @@
 //! Resolve recording-local ownership corrections before starting Replay.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::File,
     io::Read,
     path::Path,
@@ -9,13 +9,15 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use traffic_model::session::SessionEvent;
+use traffic_model::{
+    observation::{RequestScope, task::NamedTask},
+    session::SessionEvent,
+};
 use traffic_recording_store::session::{
     self, ReplayEvents,
     ownership::{CaseOwner, FROZEN_FILE, OwnershipOverrides},
 };
-
-mod tasks;
+use uuid::Uuid;
 
 const PATH: &str = ".traffic-e2e/regression.yaml";
 const LIMIT: u64 = 1024 * 1024;
@@ -33,7 +35,45 @@ struct Recording {
     #[serde(default)]
     dependency_ownership: Vec<Ownership>,
     #[serde(default)]
-    task_anchors: Vec<tasks::Anchors>,
+    task_paths: Vec<TaskPathCorrection>,
+    #[serde(default)]
+    task_ownership: Vec<WholeTaskCorrection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WholeTaskCorrection {
+    source_task_id: Uuid,
+    case_request_seq: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    dependencies: BTreeMap<u64, Owner>,
+    task_paths: Vec<TaskPathCorrection>,
+    task_ownership: BTreeMap<Uuid, u64>,
+}
+
+impl Plan {
+    pub(super) fn corrected_task_ids(&self) -> BTreeSet<Uuid> {
+        self.task_ownership
+            .keys()
+            .copied()
+            .chain(
+                self.dependencies
+                    .values()
+                    .filter_map(|owner| owner.case_task_id),
+            )
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskPathCorrection {
+    path: String,
+    source_task_id: Uuid,
+    case_request_seq: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -41,13 +81,13 @@ struct Recording {
 struct Ownership {
     case_request_seq: u64,
     dependency_seqs: Vec<u64>,
-    task_request_seq: Option<u64>,
+    case_task_id: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Owner {
     case_request_seq: u64,
-    task_request_seq: Option<u64>,
+    case_task_id: Option<Uuid>,
 }
 
 pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
@@ -66,53 +106,113 @@ pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+pub(super) fn prepare(target: &Path, recording_id: &str) -> Result<Plan> {
+    match read(target)? {
+        Some(bytes) => plan(&bytes, recording_id),
+        None => Ok(Plan::default()),
+    }
+}
+
 pub(super) fn freeze(
-    target: &Path,
+    plan: Plan,
     recording: &Path,
     tape: &ReplayEvents,
     reports: &Path,
+    observations: &mut crate::source_observations::Plans,
 ) -> Result<()> {
-    let Some(bytes) = read(target)? else {
-        return Ok(());
-    };
-    let (plan, anchors) = plan(&bytes, tape.run_id())?;
-    if plan.is_empty() && anchors.is_empty() {
+    let Plan {
+        dependencies,
+        task_paths,
+        task_ownership,
+    } = plan;
+    let mut named_tasks = std::mem::take(&mut observations.tasks);
+    if dependencies.is_empty()
+        && task_paths.is_empty()
+        && task_ownership.is_empty()
+        && named_tasks.is_empty()
+    {
         return Ok(());
     }
     let ids = case_ids(
         recording,
-        plan.values().map(|owner| owner.case_request_seq).collect(),
+        dependencies
+            .values()
+            .map(|owner| owner.case_request_seq)
+            .chain(task_paths.iter().filter_map(|task| task.case_request_seq))
+            .chain(task_ownership.values().copied())
+            .collect(),
     )?;
-    let mut tasks = BTreeMap::new();
+    let task_ownership = task_ownership
+        .into_iter()
+        .map(|(task_id, case_request_seq)| {
+            ensure!(
+                observations.declared_process_tasks.contains(&task_id),
+                "task ownership correction requires a declared Source process task {task_id}"
+            );
+            let case_id = ids[&case_request_seq];
+            ensure!(
+                observations
+                    .cases_by_task
+                    .get(&task_id)
+                    .is_none_or(|cases| cases.len() == 1 && cases.contains(&case_id)),
+                "Source task {task_id} already belongs to another Case"
+            );
+            Ok((
+                task_id,
+                CaseOwner {
+                    case_request_seq,
+                    case_id,
+                    task_id: None,
+                },
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    named_tasks.extend(task_paths.into_iter().map(|task| {
+        NamedTask {
+            scope: task
+                .case_request_seq
+                .map_or(RequestScope::Process, |seq| RequestScope::Case {
+                    case_id: ids[&seq],
+                }),
+            task_id: task.source_task_id,
+            path: task.path,
+        }
+    }));
+    for task in &mut named_tasks {
+        if task.scope == RequestScope::Process
+            && let Some(owner) = task_ownership.get(&task.task_id)
+        {
+            task.scope = RequestScope::Case {
+                case_id: owner.case_id,
+            };
+        }
+    }
+    validate_paths(&named_tasks)?;
     let overrides = OwnershipOverrides {
         recording_id: tape.run_id().to_owned(),
         recording_epoch: tape.recording_epoch(),
-        dependencies: plan
+        dependencies: dependencies
             .into_iter()
             .map(|(sequence, owner)| {
                 let case_id = ids[&owner.case_request_seq];
-                let task_id = owner
-                    .task_request_seq
-                    .map(|task_seq| {
-                        if let Some(&id) = tasks.get(&(case_id, task_seq)) {
-                            return Ok::<_, anyhow::Error>(id);
-                        }
-                        let id = tasks::case_task(recording, case_id, task_seq)?;
-                        tasks.insert((case_id, task_seq), id);
-                        Ok(id)
-                    })
-                    .transpose()?;
+                if let Some(task_id) = owner.case_task_id {
+                    ensure!(
+                        observations.cases_by_task.get(&task_id).is_some_and(|cases| cases.contains(&case_id)),
+                        "ownership correction {sequence} references task {task_id} outside its Source Case"
+                    );
+                }
                 Ok((
                     sequence,
                     CaseOwner {
                         case_request_seq: owner.case_request_seq,
                         case_id,
-                        task_id,
+                        task_id: owner.case_task_id,
                     },
                 ))
             })
             .collect::<Result<_>>()?,
-        task_anchors: tasks::resolve(recording, anchors)?,
+        task_paths: named_tasks,
+        task_ownership,
     };
     std::fs::write(
         reports.join(FROZEN_FILE),
@@ -146,12 +246,37 @@ fn case_ids(recording: &Path, mut cases: BTreeSet<u64>) -> Result<BTreeMap<u64, 
     Ok(ids)
 }
 
-fn plan(bytes: &[u8], recording_id: &str) -> Result<(BTreeMap<u64, Owner>, Vec<tasks::Anchors>)> {
+fn validate_paths(tasks: &[NamedTask]) -> Result<()> {
+    let mut paths = HashSet::new();
+    let mut ids = HashSet::new();
+    for task in tasks {
+        task.validate()?;
+        ensure!(
+            paths.insert((task.scope, task.path.as_str())),
+            "duplicate Source task path {} in {:?}",
+            task.path,
+            task.scope
+        );
+        ensure!(
+            ids.insert((task.scope, task.task_id)),
+            "duplicate Source task ID {} in {:?}",
+            task.task_id,
+            task.scope
+        );
+    }
+    Ok(())
+}
+
+fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
     let mut plan: Regression = serde_yaml::from_slice(bytes).context("parse regression plan")?;
     ensure!(plan.version == 1, "unsupported regression plan version");
-    let mut dependencies = BTreeMap::new();
+    let mut result = Plan::default();
     if let Some(recording) = plan.recordings.remove(recording_id) {
         for correction in recording.dependency_ownership {
+            ensure!(
+                correction.case_task_id.is_none_or(|task| !task.is_nil()),
+                "ownership correction requires a valid Case task ID"
+            );
             ensure!(
                 !correction.dependency_seqs.is_empty(),
                 "empty ownership correction"
@@ -163,28 +288,37 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<(BTreeMap<u64, Owner>, Vec<t
                     "dependency {sequence} must follow its Case {primary}"
                 );
                 ensure!(
-                    dependencies
+                    result
+                        .dependencies
                         .insert(
                             sequence,
                             Owner {
                                 case_request_seq: primary,
-                                task_request_seq: correction.task_request_seq,
+                                case_task_id: correction.case_task_id,
                             }
                         )
                         .is_none(),
                     "duplicate ownership correction for dependency {sequence}"
                 );
-                if let Some(task) = correction.task_request_seq {
-                    ensure!(
-                        primary < task && task < sequence,
-                        "task anchor {task} must follow Case {primary} and precede dependency {sequence}"
-                    );
-                }
             }
         }
-        return Ok((dependencies, recording.task_anchors));
+        result.task_paths = recording.task_paths;
+        for task in recording.task_ownership {
+            ensure!(
+                !task.source_task_id.is_nil() && task.case_request_seq > 0,
+                "task ownership correction requires a task ID and Case request"
+            );
+            ensure!(
+                result
+                    .task_ownership
+                    .insert(task.source_task_id, task.case_request_seq)
+                    .is_none(),
+                "duplicate ownership correction for Source task {}",
+                task.source_task_id
+            );
+        }
     }
-    Ok((dependencies, Vec::new()))
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -196,10 +330,13 @@ mod tests {
         let yaml = b"version: 1\nrecordings:\n  '123':\n    dependency_ownership:\n      - case_request_seq: 10\n        dependency_seqs: [12, 14]\n";
         let owner = Owner {
             case_request_seq: 10,
-            task_request_seq: None,
+            case_task_id: None,
         };
-        assert_eq!(plan(yaml, "123")?.0, [(12, owner), (14, owner)].into());
-        assert!(plan(yaml, "456")?.0.is_empty());
+        assert_eq!(
+            plan(yaml, "123")?.dependencies,
+            [(12, owner), (14, owner)].into()
+        );
+        assert!(plan(yaml, "456")?.dependencies.is_empty());
         Ok(())
     }
 

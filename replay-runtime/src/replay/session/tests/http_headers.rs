@@ -2,10 +2,10 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use traffic_model::observation::task::{Acknowledgement, NamedTask, Registration};
 use traffic_model::recording::{CaptureMetadata, ProtocolRef};
 use traffic_protocol::evidence::EvidenceSecrets;
 use traffic_protocol::{ProtocolId, connection::Endpoint};
-use traffic_recording_store::session::ownership::TaskAnchor;
 use traffic_replay::{ReplaySource, SequenceBinding, SequencePlan, SourceEvent, StreamEvent};
 use uuid::Uuid;
 
@@ -53,15 +53,15 @@ impl Fixture {
         reviewed: Option<&str>,
         stream: Option<Vec<StreamEvent>>,
     ) -> Result<Self> {
-        Self::with_task_anchors(exchanges, use_policy, reviewed, stream, &[]).await
+        Self::with_task_paths(exchanges, use_policy, reviewed, stream, &[]).await
     }
 
-    async fn with_task_anchors(
+    async fn with_task_paths(
         exchanges: Vec<Value>,
         use_policy: bool,
         reviewed: Option<&str>,
         stream: Option<Vec<StreamEvent>>,
-        task_anchors: &[TaskAnchor],
+        task_paths: &[NamedTask],
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
@@ -144,8 +144,7 @@ impl Fixture {
             )
         };
         let mut session = Session::new(timeline.clone(), Duration::from_secs(5));
-        session.task_anchors =
-            crate::replay::session::task_anchors::TaskAnchors::new(task_anchors)?;
+        session.task_paths = crate::replay::session::task_paths::TaskPaths::new(task_paths);
         session.prepare_evidence(&report).await?;
         {
             let mut state = runtime.state.lock().await;
@@ -161,11 +160,8 @@ impl Fixture {
             state
                 .native
                 .configure_event_session_request_projection(Some(projection));
-            for anchor in task_anchors {
-                state
-                    .native
-                    .core
-                    .protect_task(anchor.scope, anchor.source_task_id);
+            for task in task_paths {
+                state.native.core.protect_task(task.scope, task.task_id);
             }
             for exchange in &exchanges {
                 state.native.register(
@@ -267,27 +263,21 @@ impl Fixture {
 #[tokio::test]
 async fn ownership_binds_reversed_http_requests_to_their_process_tasks() -> Result<()> {
     let uri = "/dependency";
-    let bodies = [r#"{"clientId":"app-a"}"#, r#"{"clientId":"app-b"}"#];
-    let fields = vec!["/clientId".to_owned()];
+    let body = r#"{"message":"same"}"#;
+    let outputs = ["first response", "second response"];
     let mut exchanges = Vec::new();
-    let mut anchors = Vec::new();
-    for (offset, body) in bodies.into_iter().enumerate() {
+    let mut source_tasks = Vec::new();
+    for (offset, output) in outputs.iter().enumerate() {
         let observation = http_process_observation();
         let sequence = SEQUENCE + offset as u64;
         let mut exchange = http_exchange(sequence, uri, Some(body));
         exchange["observation"] = json!(observation);
-        exchange["response_body"] = json!(capture_body(body.as_bytes(), usize::MAX));
+        exchange["response_body"] = json!(capture_body(output.as_bytes(), usize::MAX));
         exchanges.push(exchange);
-        anchors.push(TaskAnchor {
-            sequence,
+        source_tasks.push(NamedTask {
             scope: observation.scope,
-            source_task_id: observation.task_id,
-            host: "api.test".to_owned(),
-            port: 80,
-            method: "POST".to_owned(),
-            uri: uri.to_owned(),
-            fields: fields.clone(),
-            fingerprint: TaskAnchor::fingerprint(&fields, body.as_bytes())?,
+            task_id: observation.task_id,
+            path: format!("workers/worker-{offset}"),
         });
     }
     let stream = [
@@ -307,31 +297,61 @@ async fn ownership_binds_reversed_http_requests_to_their_process_tasks() -> Resu
         receipt_start: None,
     })
     .collect();
-    // Even with the client ID declared mappable, each task has a distinct anchor.
-    let reviewed = "version: 2\ncodecs:\n  json:\n    /clientId:\n    - kind: identity\n      patterns: 'app-[ab]'\n";
     let fixture =
-        Fixture::with_task_anchors(exchanges, true, Some(reviewed), Some(stream), &anchors).await?;
+        Fixture::with_task_paths(exchanges, true, None, Some(stream), &source_tasks).await?;
+    let socket = fixture._directory.path().join("tasks.sock");
+    let listener = crate::replay::timers::transport::Listener::bind(&socket)?;
+    let server = tokio::spawn(listener.run(fixture.runtime.state.clone()));
+    let targets = [http_process_observation(), http_process_observation()];
+    for index in [1, 0] {
+        let mut stream = tokio::net::UnixStream::connect(&socket).await?;
+        let request = Registration {
+            version: 1,
+            task: NamedTask {
+                task_id: targets[index].task_id,
+                ..source_tasks[index].clone()
+            },
+        };
+        let mut frame = serde_json::to_vec(&request)?;
+        frame.push(b'\n');
+        stream.write_all(&frame).await?;
+        let mut reply = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut reply)).await??;
+        assert_eq!(
+            serde_json::from_slice::<Acknowledgement>(&reply)?,
+            Acknowledgement::Registered
+        );
+    }
+
+    let send = |target: traffic_model::observation::RequestObservation| {
+        format!(
+            "POST {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: private-source\r\nx-traffic-e2e-request-meta: - {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            target.task_id,
+            target.operation_id,
+            body.len()
+        )
+    };
     let (mut second, second_task) = fixture.connect("api.test").await?;
-    let body = bodies[1];
-    let request = with_http_process_metadata(&format!(
-        "POST {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: private-source\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    ));
-    second.write_all(request.as_bytes()).await?;
+    second.write_all(send(targets[1]).as_bytes()).await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(120), second.read_u8())
             .await
             .is_err()
     );
-    let (first, first_task) = fixture
-        .request("api.test", "POST", uri, "private-source", Some(bodies[0]))
-        .await?;
-    first_task?;
-    let mut response = String::new();
-    tokio::time::timeout(Duration::from_secs(3), second.read_to_string(&mut response)).await??;
-    second_task.await??;
-    assert!(first.ends_with(bodies[0]));
-    assert!(response.ends_with(bodies[1]));
+
+    let (mut first, first_task) = fixture.connect("api.test").await?;
+    first.write_all(send(targets[0]).as_bytes()).await?;
+    for (mut socket, task, expected) in [
+        (first, first_task, outputs[0]),
+        (second, second_task, outputs[1]),
+    ] {
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(3), socket.read_to_string(&mut response))
+            .await??;
+        task.await??;
+        assert!(response.ends_with(expected));
+    }
+    server.abort();
     assert_eq!(
         fixture.control("session_status").await?["session_events"]["complete"],
         true

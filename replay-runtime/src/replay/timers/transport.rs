@@ -13,6 +13,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+use traffic_model::observation::task;
 
 use super::super::{FAST_CASE_TIMEOUT, ReplayProtocolSet, RuntimeState};
 use super::{Lease, TimerEventKind, plan::valid_name};
@@ -34,6 +35,13 @@ pub(super) struct Registration {
     pub(super) consumed_through: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) delay_micros: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Task(task::Registration),
+    Timer(Registration),
 }
 
 #[derive(Debug, Serialize)]
@@ -134,7 +142,22 @@ async fn serve_wait<P: ReplayProtocolSet>(
     handshake: OwnedSemaphorePermit,
     pending: Arc<Semaphore>,
 ) -> Result<()> {
-    let request: Registration = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
+    let request = match timeout(FRAME_TIMEOUT, read_frame(read)).await?? {
+        Request::Timer(request) => request,
+        Request::Task(request) => {
+            ensure!(
+                request.version == 1,
+                "unsupported Replay task protocol version"
+            );
+            super::super::session::task_paths::register(&mut *state.lock().await, &request.task)?;
+            drop(handshake);
+            return timeout(
+                FRAME_TIMEOUT,
+                write_frame(write, &task::Acknowledgement::Registered),
+            )
+            .await?;
+        }
+    };
     ensure!(
         request.version == 1,
         "unsupported Replay timer protocol version"

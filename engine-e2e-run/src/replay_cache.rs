@@ -1,6 +1,6 @@
 //! Run the Target-only LocalCache control socket for a managed Replay.
 
-mod plan;
+pub(crate) mod plan;
 #[cfg(test)]
 mod tests;
 
@@ -36,8 +36,7 @@ pub(crate) struct ManagedCache {
 }
 
 impl ManagedCache {
-    pub(crate) fn start(recording_root: &Path, timeout: Duration) -> Result<Option<Self>> {
-        let plan = plan::load(recording_root)?;
+    pub(crate) fn start(plan: Plan, timeout: Duration) -> Result<Option<Self>> {
         if plan.is_empty() {
             return Ok(None);
         }

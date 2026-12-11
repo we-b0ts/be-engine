@@ -20,12 +20,12 @@ impl TaskBindings {
         self.protected.insert((scope, source));
     }
 
-    pub(super) fn bind(&mut self, target: RequestObservation, source: Uuid) -> Result<()> {
-        let source_key = (target.scope, source);
-        let target_key = (target.scope, target.task_id);
+    pub(super) fn bind(&mut self, scope: RequestScope, target: Uuid, source: Uuid) -> Result<()> {
+        let source_key = (scope, source);
+        let target_key = (scope, target);
         ensure!(
             self.protected.contains(&source_key),
-            "Source task anchor is not registered"
+            "Source task path is not registered"
         );
         ensure!(
             self.target_to_source
@@ -34,11 +34,11 @@ impl TaskBindings {
                 && self
                     .source_to_target
                     .get(&source_key)
-                    .is_none_or(|&prior| prior == target.task_id),
-            "Replay task anchor conflicts with an existing task binding"
+                    .is_none_or(|&prior| prior == target),
+            "Replay task registration conflicts with an existing task binding"
         );
         self.target_to_source.insert(target_key, source);
-        self.source_to_target.insert(source_key, target.task_id);
+        self.source_to_target.insert(source_key, target);
         Ok(())
     }
 
@@ -68,7 +68,7 @@ impl<R: crate::rules::RuleRuntime> super::ExchangeInventory<R> {
         self.tasks.protect(scope, source);
     }
 
-    pub fn bind_task(&mut self, target: RequestObservation, source: Uuid) -> Result<()> {
-        self.tasks.bind(target, source)
+    pub fn bind_task(&mut self, scope: RequestScope, target: Uuid, source: Uuid) -> Result<()> {
+        self.tasks.bind(scope, target, source)
     }
 }

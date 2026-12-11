@@ -9,7 +9,7 @@ pub(super) use optimistic::{OptimisticWake, RecentWakes};
 mod plan;
 mod recorded;
 mod reviewed;
-mod transport;
+pub(super) mod transport;
 
 #[cfg(test)]
 mod tests;

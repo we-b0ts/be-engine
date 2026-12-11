@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod local_cache;
+pub mod task;
 pub mod timer;
 
 /// Managed record/replay ingress sets this header after taking the HTTP snapshot.

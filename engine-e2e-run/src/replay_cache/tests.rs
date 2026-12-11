@@ -160,7 +160,7 @@ fn replay_reads_only_sealed_local_cache_observations() -> Result<()> {
     fs::write(root.path().join(traffic_recording_store::session::FILE), [])?;
     fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
     assert!(
-        plan::load(root.path())
+        crate::source_observations::load(root.path(), &Default::default())
             .unwrap_err()
             .to_string()
             .contains("not sealed")
@@ -173,14 +173,14 @@ fn replay_reads_only_sealed_local_cache_observations() -> Result<()> {
         chunk_root: None,
     });
     fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
-    let plan = plan::load(root.path())?;
-    assert_eq!(plan.get(&key()).unwrap()[0].case_id, Some(case));
+    let plan = crate::source_observations::load(root.path(), &Default::default())?;
+    assert_eq!(plan.cache.get(&key()).unwrap()[0].case_id, Some(case));
     fs::write(
         &observations,
         bytes.replace("\"sequence\":5", "\"sequence\":6"),
     )?;
     assert!(
-        plan::load(root.path())
+        crate::source_observations::load(root.path(), &Default::default())
             .unwrap_err()
             .to_string()
             .contains("sealed recording")

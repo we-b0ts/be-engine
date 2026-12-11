@@ -4,7 +4,7 @@ mod locations;
 pub(super) mod pending_requests;
 pub(super) mod prefetch;
 pub(super) mod streaming;
-mod task_anchors;
+pub(super) mod task_paths;
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +32,7 @@ pub(super) struct Session {
     pub(super) timer_wakes: timers::RecentWakes,
     pub(super) timer_decisions: Option<timers::InferenceJournal>,
     pub(super) pending_requests: pending_requests::PendingRequests,
-    pub(super) task_anchors: task_anchors::TaskAnchors,
+    pub(super) task_paths: task_paths::TaskPaths,
     first_deferred_response: Option<u64>,
     http_header_findings: Option<http_header_findings::Findings>,
     pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
@@ -94,7 +94,7 @@ impl Session {
             timer_wakes: Default::default(),
             timer_decisions: None,
             pending_requests: Default::default(),
-            task_anchors: Default::default(),
+            task_paths: Default::default(),
             first_deferred_response: None,
             http_header_findings: None,
             policy_inferences: Default::default(),

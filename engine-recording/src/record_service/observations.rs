@@ -14,7 +14,7 @@ use tokio::{
     task::JoinHandle,
 };
 use traffic_model::observation::local_cache::{LocalCacheEvent, SOURCE_OBSERVATIONS};
-use traffic_model::observation::{RequestObservation, RequestScope};
+use traffic_model::observation::{RequestObservation, RequestScope, task::NamedTask};
 
 use crate::{AppState, TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID};
 
@@ -32,9 +32,27 @@ struct Event {
     parent_task_id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_cache: Option<LocalCacheEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_path: Option<String>,
 }
 
 impl Event {
+    fn validate_task(&self) -> Result<()> {
+        if let Some(path) = &self.task_path {
+            ensure!(
+                matches!((&self.kind, &self.phase), (Kind::Task, Phase::Start)),
+                "task path must be declared on a Source task start"
+            );
+            NamedTask {
+                scope: self.context.scope,
+                task_id: self.context.task_id,
+                path: path.clone(),
+            }
+            .validate()?;
+        }
+        Ok(())
+    }
+
     fn validate_local_cache(&self) -> Result<()> {
         ensure!(
             matches!(self.kind, Kind::LocalCache) == self.local_cache.is_some(),
@@ -143,6 +161,7 @@ async fn receive(
         let event: Event =
             serde_json::from_slice(&bytes[..size]).context("decode Source observation")?;
         event.validate_local_cache()?;
+        event.validate_task()?;
         if let RequestScope::Case { case_id } = event.context.scope {
             ensure!(
                 state.inner.session_ingress.has_admitted_case(case_id),
