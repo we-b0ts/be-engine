@@ -142,10 +142,12 @@ pub trait RequestHost: Send + Sync {
         Box::pin(async { anyhow::bail!("native autocommit completion is unavailable") })
     }
     /// Try an expected Source control before a protocol emits a safe local reply.
+    /// Controls that close a local lifetime can restrict matching to the current head.
     fn try_execute_session_control(
         &self,
         _request: Arc<dyn ProtocolMessage>,
         _session: RequestSession,
+        _wait_for_later_match: bool,
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(async { Ok(None) })
     }

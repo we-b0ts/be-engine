@@ -89,6 +89,15 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     }
 
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {
+        if matches!(
+            self.admission,
+            RequestAdmission::SessionControl {
+                wait_for_later_match: false
+            }
+        ) && error.kind == RejectionKind::NoMatch
+        {
+            return false;
+        }
         if matches!(error.kind, RejectionKind::PreferRequest(_)) {
             return true;
         }
@@ -114,7 +123,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let Some(expected) = session.runtime.expected() else {
             return session.runtime.is_streaming() && !session.runtime.complete();
         };
-        if self.admission == RequestAdmission::SessionControl
+        if matches!(self.admission, RequestAdmission::SessionControl { .. })
             && state.native.core.independent_request_at_head(
                 self.protocol,
                 &self.endpoint,

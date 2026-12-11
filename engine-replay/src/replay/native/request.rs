@@ -26,7 +26,7 @@ pub enum RequestAdmission {
     Required,
     LegacyControl,
     DriverObservation,
-    SessionControl,
+    SessionControl { wait_for_later_match: bool },
     ProvenSessionControl,
     AutocommitCompletion,
 }
@@ -35,7 +35,7 @@ impl RequestAdmission {
     pub fn allows_local_response(self) -> bool {
         matches!(
             self,
-            Self::LegacyControl | Self::DriverObservation | Self::SessionControl
+            Self::LegacyControl | Self::DriverObservation | Self::SessionControl { .. }
         )
     }
 }

@@ -603,6 +603,37 @@ async fn semantic_session_allows_local_rollback_before_the_recorded_lock() -> Re
 }
 
 #[tokio::test]
+async fn semantic_session_local_rollback_does_not_wait_for_a_later_recorded_rollback() -> Result<()>
+{
+    const LOCKED_READ: &str = "SELECT id FROM notes WHERE id = 7 FOR UPDATE";
+    let fixture = SessionFixture::new(&[
+        (READ, 2, 2),
+        ("BEGIN", 2, 3),
+        (LOCKED_READ, 3, 3),
+        ("ROLLBACK", 3, 2),
+        ("ROLLBACK", 2, 2),
+    ])
+    .await?;
+    let (mut client, task) = connect_mysql(&fixture.runtime).await;
+    assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut client, READ).await & 3, 3);
+    assert_eq!(ok_status(&mut client, "ROLLBACK").await & 3, 2);
+    assert_eq!(
+        fixture.control("session_status", 0).await["session_events"]["expected"]["sequence"],
+        7
+    );
+
+    assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut client, LOCKED_READ).await & 3, 3);
+    assert_eq!(ok_status(&mut client, "ROLLBACK").await & 3, 2);
+    assert_eq!(ok_status(&mut client, "ROLLBACK").await & 3, 2);
+    fixture.finish().await;
+    drop(client);
+    task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn semantic_session_keeps_a_local_begin_ahead_of_a_later_strict_begin() -> Result<()> {
     const LOCKED_READ: &str = "SELECT id FROM notes WHERE id = 7 FOR UPDATE";
     let fixture = SessionFixture::new(&[

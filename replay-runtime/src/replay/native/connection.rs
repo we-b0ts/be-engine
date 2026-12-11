@@ -232,11 +232,14 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &self,
         message: Arc<dyn ProtocolMessage>,
         session: RequestSession,
+        wait_for_later_match: bool,
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         let admission = if self.event_session {
             // Retained Source controls can match in order. Otherwise an
             // unbound, safe native control can update the local connection.
-            request::RequestAdmission::SessionControl
+            request::RequestAdmission::SessionControl {
+                wait_for_later_match,
+            }
         } else {
             request::RequestAdmission::LegacyControl
         };

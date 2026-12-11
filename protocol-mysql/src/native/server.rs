@@ -317,8 +317,15 @@ impl ServerSession for Server {
                         host.try_execute_proven_session_control(request, target_session)
                             .await?
                     } else {
-                        host.try_execute_session_control(request, target_session)
-                            .await?
+                        // A safe ROLLBACK must release this connection before the
+                        // application can issue its next dependency request.
+                        let wait_for_later_match = !is_plain(sql, &["rollback"]);
+                        host.try_execute_session_control(
+                            request,
+                            target_session,
+                            wait_for_later_match,
+                        )
+                        .await?
                     };
                     match delivery {
                         Some(delivery) => delivery,
