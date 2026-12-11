@@ -526,6 +526,7 @@ async fn load_state<P: ReplayProtocolSet>(
                 mandatory_count,
                 session_reader.expect("Session dependency reader"),
                 lifecycle.case_no_progress_timeout,
+                &regular_report,
             )
             .await?,
         )

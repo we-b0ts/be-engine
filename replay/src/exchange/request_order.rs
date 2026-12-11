@@ -313,6 +313,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             context.request,
             context.request_session,
             context.request_projection,
+            &self.tasks,
         )?;
         if let Some(prepared) = &head.request
             && let Some(form) = forms.matching(prepared, head)?

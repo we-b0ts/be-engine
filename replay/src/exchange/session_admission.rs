@@ -44,7 +44,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return None;
         }
         let prepared = exchange.request.as_ref()?;
-        let forms = RequestForms::new(message, Some(session), None).ok()?;
+        let forms = RequestForms::new(message, Some(session), None, &self.tasks).ok()?;
         forms.matching(prepared, exchange).ok().flatten()?;
         Some(step)
     }

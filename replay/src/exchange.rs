@@ -48,6 +48,7 @@ mod fifo_reply;
 mod pending_read;
 mod read_witness;
 mod stalled_read;
+mod task_bindings;
 use crate::early_reply::EarlyReply;
 pub use early_read::AdmittedRead;
 use read_witness::ReadWitnesses;
@@ -178,6 +179,7 @@ impl<R: RuleRuntime> CommandExchangeScope for PreparedExchange<R> {
 struct CandidateKey {
     scope: ScopePartition,
     observation_scope: Option<RequestScope>,
+    task: Option<Uuid>,
     protocol: ProtocolId,
     endpoint: Endpoint,
     structure: Vec<u8>,
@@ -198,6 +200,7 @@ pub struct ExchangeInventory<R: RuleRuntime = ExactRules> {
     references: BTreeMap<String, BTreeMap<ProtocolRef, Option<usize>>>,
     emissions: BTreeMap<ProtocolRef, Vec<usize>>,
     transaction_starts: BTreeSet<usize>,
+    tasks: task_bindings::TaskBindings,
 }
 
 impl<R: RuleRuntime> Default for ExchangeRules<R> {
@@ -224,6 +227,7 @@ impl<R: RuleRuntime> Default for ExchangeInventory<R> {
             references: Default::default(),
             emissions: Default::default(),
             transaction_starts: Default::default(),
+            tasks: Default::default(),
         }
     }
 }
@@ -315,6 +319,8 @@ impl<'a> RequestForm<'a> {
 
 struct RequestForms<'a> {
     observation_scope: Option<RequestScope>,
+    task: Option<Uuid>,
+    task_bindings: &'a task_bindings::TaskBindings,
     primary: RequestForm<'a>,
     read_only_end_alternative: Option<RequestForm<'a>>,
     exact_alternative: Option<RequestForm<'a>>,
@@ -325,11 +331,14 @@ impl<'a> RequestForms<'a> {
         request: &'a dyn ProtocolMessage,
         session: Option<&'a RequestSession>,
         projection: Option<&'a ProjectedMessage>,
+        task_bindings: &'a task_bindings::TaskBindings,
     ) -> Result<Self> {
         Ok(Self {
             observation_scope: request
                 .request_observation()
                 .map(|observation| observation.scope),
+            task: task_bindings.target_task(request.request_observation()),
+            task_bindings,
             primary: match projection {
                 Some(projected) => RequestForm {
                     message: request,
@@ -353,7 +362,13 @@ impl<'a> RequestForms<'a> {
         prepared: &R::Prepared,
         exchange: &PreparedExchange<R>,
     ) -> Result<Option<&RequestForm<'a>>> {
-        if self.observation_scope != exchange.native.observation_scope() {
+        let observation = exchange
+            .native
+            .request()
+            .and_then(ProtocolMessage::request_observation);
+        if self.observation_scope != observation.map(|meta| meta.scope)
+            || self.task != self.task_bindings.source_task(observation)
+        {
             return Ok(None);
         }
         let structure = R::structure(prepared);
@@ -476,6 +491,11 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         let key = CandidateKey {
             scope,
             observation_scope: native.observation_scope(),
+            task: self.tasks.source_task(
+                native
+                    .request()
+                    .and_then(ProtocolMessage::request_observation),
+            ),
             protocol,
             endpoint: native.endpoint.clone(),
             structure,
@@ -592,6 +612,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 Ok(self.candidates.lookup(&CandidateKey {
                     scope: scope.clone(),
                     observation_scope: forms.observation_scope,
+                    task: forms.task,
                     protocol: context.protocol,
                     endpoint: context.endpoint.clone(),
                     structure: serde_json::to_vec(structure)?,
@@ -719,6 +740,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             context.request,
             context.request_session,
             context.request_projection,
+            &self.tasks,
         )?;
         let candidates = self.request_candidates(context, ScopePartition::Run, &forms)?;
         for (position, index) in candidates.enumerate() {
@@ -953,7 +975,13 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if matches!(result, Finish::Committed(_)) && self.exchanges.is_streaming() {
             let exchange = &self.exchanges[index];
             self.read_witnesses.remember(exchange);
-            self.completed_requests.remember(exchange);
+            let task = self.tasks.source_task(
+                exchange
+                    .native
+                    .request()
+                    .and_then(ProtocolMessage::request_observation),
+            );
+            self.completed_requests.remember(exchange, task);
         }
         result
     }

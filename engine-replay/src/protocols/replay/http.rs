@@ -2,7 +2,26 @@
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::path::Path;
+pub use traffic_protocol_http::recorded::{
+    RecordedExchange as RecordedHttpExchange, decode_body as decode_recorded_body,
+};
 pub use traffic_protocol_http::{multipart, request_contract::uri_mismatch_reason};
+
+pub fn task_anchor_request(
+    message: &dyn traffic_protocol::message::ProtocolMessage,
+) -> Option<(&str, &str, &[u8])> {
+    let request = message
+        .as_any()?
+        .downcast_ref::<traffic_protocol_http::message::RequestMessage>()?;
+    let uri = if let Some((_, absolute)) = request.uri.split_once("://")
+        && !request.uri.starts_with('/')
+    {
+        absolute.find('/').map_or("/", |start| &absolute[start..])
+    } else {
+        request.uri.as_str()
+    };
+    Some((&request.method, uri, &request.body))
+}
 pub mod diagnosis;
 pub mod request_headers {
     pub use traffic_protocol_http::headers::exact_contract_match;

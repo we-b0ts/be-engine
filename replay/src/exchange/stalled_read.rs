@@ -18,6 +18,7 @@ pub(super) struct CompletedRequests {
 struct CompletedRequest {
     fingerprint: [u8; 32],
     observation_scope: Option<RequestScope>,
+    task: Option<Uuid>,
     protocol: ProtocolId,
     endpoint: Endpoint,
     index: usize,
@@ -27,7 +28,11 @@ struct CompletedRequest {
 }
 
 impl CompletedRequests {
-    pub(super) fn remember<R: RuleRuntime>(&mut self, exchange: &PreparedExchange<R>) {
+    pub(super) fn remember<R: RuleRuntime>(
+        &mut self,
+        exchange: &PreparedExchange<R>,
+        task: Option<Uuid>,
+    ) {
         let (Some(capture), Some(projection)) = (
             exchange.source.capture.as_ref(),
             exchange.request.as_ref().and_then(R::projection),
@@ -45,6 +50,7 @@ impl CompletedRequests {
                 .request_fingerprint
                 .unwrap_or_else(|| request_fingerprint(projection, None)),
             observation_scope: exchange.native.observation_scope(),
+            task,
             protocol: exchange.protocol,
             endpoint: exchange.native.endpoint.clone(),
             index: exchange.index,
@@ -59,6 +65,7 @@ impl CompletedRequests {
         candidate: &PreparedExchange<R>,
         capture: &CaptureMetadata,
         projection: &ProjectedMessage,
+        task: Option<Uuid>,
     ) -> bool {
         let fingerprint = candidate
             .request_fingerprint
@@ -68,6 +75,7 @@ impl CompletedRequests {
             prior.index != candidate.index
                 && prior.fingerprint == fingerprint
                 && prior.observation_scope == scope
+                && prior.task == task
                 && prior.protocol == candidate.protocol
                 && prior.endpoint == candidate.native.endpoint
                 && prior.process_epoch == capture.process_epoch
@@ -126,6 +134,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             context.request,
             context.request_session,
             context.request_projection,
+            &self.tasks,
         )?;
         let candidates = self.request_candidates(&context, ScopePartition::Run, &forms)?;
         for index in candidates
@@ -249,15 +258,22 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         else {
             return Ok(false);
         };
+        let task = self.tasks.source_task(
+            candidate
+                .native
+                .request()
+                .and_then(ProtocolMessage::request_observation),
+        );
         if self
             .completed_requests
-            .contains(candidate, capture, projection)
+            .contains(candidate, capture, projection, task)
         {
             return Ok(true);
         }
         let key = CandidateKey {
             scope: ScopePartition::Run,
             observation_scope: candidate.native.observation_scope(),
+            task,
             protocol: candidate.protocol,
             endpoint: candidate.native.endpoint.clone(),
             structure: serde_json::to_vec(R::indexed_structure(prepared))?,

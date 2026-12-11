@@ -106,6 +106,36 @@ Initialize the Target once with `be-replay init`. Start with `status` on
 `project.delivery.pr_base`, usually `dev-migration`. After the caller approves
 a new round, pass the exact 14-digit recording ID to the confirmed command.
 
+If a sealed recording captured a process-owned dependency that demonstrably
+belongs to a Case, add its Source request sequence to the Target repository's
+`.traffic-e2e/regression.yaml` under that recording ID:
+
+```yaml
+version: 1
+recordings:
+  "20261123161021":
+    dependency_ownership:
+      - case_request_seq: 120
+        task_request_seq: 124
+        dependency_seqs: [128, 131]
+    task_anchors:
+      - source_request_seqs: [35, 37]
+        json_fields: [/worker]
+```
+
+Use the Case's primary request sequence and the dependencies' admission
+sequences. `task_request_seq` identifies an already attributed request of the
+same Case when the correction also needs to recover its original task.
+`task_anchors` identifies tasks by stable JSON fields in an HTTP request.
+Replay binds the live task by the request's scope, endpoint, method, URI and
+exact field values. Use an anchor available at the start of each task's I/O.
+Each bound task has its own dependency candidates across protocols, including
+when tasks within the same Case or process issue concurrent requests.
+Replay freezes the resolved ownership in
+`reports/replay-dependency-ownership.json` and applies it before indexing the
+listed requests. Standard request matching and delivery order still apply.
+The Source recording stays read-only.
+
 ```sh
 be-replay --target-root /absolute/target status --recording-run-id 20261123161021
 be-replay --target-root /absolute/target run --user-confirm --recording-run-id 20261123161021

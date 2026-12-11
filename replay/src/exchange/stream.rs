@@ -158,6 +158,12 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
                 let key = CandidateKey {
                     scope: scope.clone(),
                     observation_scope: exchange.native.observation_scope(),
+                    task: self.tasks.source_task(
+                        exchange
+                            .native
+                            .request()
+                            .and_then(|message| message.request_observation()),
+                    ),
                     protocol: exchange.protocol,
                     endpoint: exchange.native.endpoint.clone(),
                     structure: serde_json::to_vec(R::indexed_structure(&request))?,

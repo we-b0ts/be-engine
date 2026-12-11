@@ -153,6 +153,13 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         state: &mut RuntimeState<P>,
         observation: &admission::RequestAdmission,
     ) -> Result<Matched, Rejected> {
+        if let Some((target, source)) = state.session_events.as_ref().and_then(|session| {
+            session
+                .task_anchors
+                .owner(&self.endpoint, self.message.as_ref())
+        }) {
+            state.native.core.bind_task(target, source)?;
+        }
         if let Some(reason) = observation.cancel_reason(state) {
             return Err(Rejected {
                 reason: reason.into(),

@@ -4,6 +4,7 @@ mod api_progress;
 mod control;
 mod deferred_findings;
 mod http;
+pub(crate) mod ownership;
 pub(crate) mod primary_dispatch;
 mod state;
 mod target;
@@ -129,11 +130,13 @@ pub async fn run_registered_event_session_with_timer_plan(
         registered(&result)?;
         let recording = layout.case_source.clone();
         let target = layout.target_root.clone();
+        let reports = layout.active_dir.join("reports");
         let (tape, mut apis) = tokio::task::spawn_blocking(move || {
             let apis = ApiProgress::load(&target, &recording)?;
             // SAFETY: Replay leaves the sealed segments unchanged while the
             // reader and delivery slices are live.
             let tape = unsafe { session::read_for_replay(&recording) }?;
+            ownership::freeze(&target, &recording, &tape, &reports)?;
             Ok::<_, anyhow::Error>((tape, apis))
         })
         .await

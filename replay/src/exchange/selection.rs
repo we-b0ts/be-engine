@@ -90,6 +90,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             context.request,
             context.request_session,
             context.request_projection,
+            &self.tasks,
         )?;
         let case = match case {
             Some(expected) => CandidateCursor::new(expected),

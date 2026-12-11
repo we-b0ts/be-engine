@@ -28,6 +28,7 @@ use crate::{
 
 pub const FILE: &str = "events.tsv";
 
+pub mod ownership;
 mod request_lookup;
 pub use request_lookup::{
     PrimaryRequestLocation, PrimaryRoute, first_primary_request, primary_completion_offsets,

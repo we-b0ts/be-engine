@@ -5,6 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use traffic_model::recording::{CaptureMetadata, ProtocolRef};
 use traffic_protocol::evidence::EvidenceSecrets;
 use traffic_protocol::{ProtocolId, connection::Endpoint};
+use traffic_recording_store::session::ownership::TaskAnchor;
 use traffic_replay::{ReplaySource, SequenceBinding, SequencePlan, SourceEvent, StreamEvent};
 use uuid::Uuid;
 
@@ -51,6 +52,16 @@ impl Fixture {
         use_policy: bool,
         reviewed: Option<&str>,
         stream: Option<Vec<StreamEvent>>,
+    ) -> Result<Self> {
+        Self::with_task_anchors(exchanges, use_policy, reviewed, stream, &[]).await
+    }
+
+    async fn with_task_anchors(
+        exchanges: Vec<Value>,
+        use_policy: bool,
+        reviewed: Option<&str>,
+        stream: Option<Vec<StreamEvent>>,
+        task_anchors: &[TaskAnchor],
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
@@ -133,6 +144,8 @@ impl Fixture {
             )
         };
         let mut session = Session::new(timeline.clone(), Duration::from_secs(5));
+        session.task_anchors =
+            crate::replay::session::task_anchors::TaskAnchors::new(task_anchors)?;
         session.prepare_evidence(&report).await?;
         {
             let mut state = runtime.state.lock().await;
@@ -148,6 +161,12 @@ impl Fixture {
             state
                 .native
                 .configure_event_session_request_projection(Some(projection));
+            for anchor in task_anchors {
+                state
+                    .native
+                    .core
+                    .protect_task(anchor.scope, anchor.source_task_id);
+            }
             for exchange in &exchanges {
                 state.native.register(
                     exchange,
@@ -243,6 +262,81 @@ impl Fixture {
         let task = tokio::spawn(serve_native(server, target, self.runtime.state.clone()));
         Ok((client, task))
     }
+}
+
+#[tokio::test]
+async fn ownership_binds_reversed_http_requests_to_their_process_tasks() -> Result<()> {
+    let uri = "/dependency";
+    let bodies = [r#"{"clientId":"app-a"}"#, r#"{"clientId":"app-b"}"#];
+    let fields = vec!["/clientId".to_owned()];
+    let mut exchanges = Vec::new();
+    let mut anchors = Vec::new();
+    for (offset, body) in bodies.into_iter().enumerate() {
+        let observation = http_process_observation();
+        let sequence = SEQUENCE + offset as u64;
+        let mut exchange = http_exchange(sequence, uri, Some(body));
+        exchange["observation"] = json!(observation);
+        exchange["response_body"] = json!(capture_body(body.as_bytes(), usize::MAX));
+        exchanges.push(exchange);
+        anchors.push(TaskAnchor {
+            sequence,
+            scope: observation.scope,
+            source_task_id: observation.task_id,
+            host: "api.test".to_owned(),
+            port: 80,
+            method: "POST".to_owned(),
+            uri: uri.to_owned(),
+            fields: fields.clone(),
+            fingerprint: TaskAnchor::fingerprint(&fields, body.as_bytes())?,
+        });
+    }
+    let stream = [
+        (7, 7, EventKind::Request),
+        (8, 8, EventKind::Request),
+        (9, 8, EventKind::ResponseEnd),
+        (10, 7, EventKind::ResponseEnd),
+    ]
+    .into_iter()
+    .map(|(sequence, dependency_sequence, kind)| StreamEvent {
+        source: SourceEvent {
+            sequence,
+            dependency_sequence,
+            kind,
+            offset_micros: 0,
+        },
+        receipt_start: None,
+    })
+    .collect();
+    // Even with the client ID declared mappable, each task has a distinct anchor.
+    let reviewed = "version: 2\ncodecs:\n  json:\n    /clientId:\n    - kind: identity\n      patterns: 'app-[ab]'\n";
+    let fixture =
+        Fixture::with_task_anchors(exchanges, true, Some(reviewed), Some(stream), &anchors).await?;
+    let (mut second, second_task) = fixture.connect("api.test").await?;
+    let body = bodies[1];
+    let request = with_http_process_metadata(&format!(
+        "POST {uri} HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nX-Test-Tag: private-source\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ));
+    second.write_all(request.as_bytes()).await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), second.read_u8())
+            .await
+            .is_err()
+    );
+    let (first, first_task) = fixture
+        .request("api.test", "POST", uri, "private-source", Some(bodies[0]))
+        .await?;
+    first_task?;
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(3), second.read_to_string(&mut response)).await??;
+    second_task.await??;
+    assert!(first.ends_with(bodies[0]));
+    assert!(response.ends_with(bodies[1]));
+    assert_eq!(
+        fixture.control("session_status").await?["session_events"]["complete"],
+        true
+    );
+    Ok(())
 }
 
 #[tokio::test]
