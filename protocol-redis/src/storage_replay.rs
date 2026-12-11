@@ -134,6 +134,14 @@ impl RequestMessage {
     }
 
     pub fn storage_mutation(&self, response: &ProjectedMessage) -> Mutation<'_> {
+        self.storage_mutation_with_script(response, None)
+    }
+
+    pub(super) fn storage_mutation_with_script(
+        &self,
+        response: &ProjectedMessage,
+        script_key_count: Option<usize>,
+    ) -> Mutation<'_> {
         if let Some(write) = self.direct_write() {
             let kind = response.structure["kind"].as_str();
             if kind == Some("error") {
@@ -172,7 +180,7 @@ impl RequestMessage {
                 Mutation::Endpoint
             }
             "PUBLISH" | "SPUBLISH" | "TOUCH" => Mutation::None,
-            "EVAL" | "EVALSHA" => script_effect::mutation(self),
+            "EVAL" | "EVALSHA" => script_effect::mutation(self, script_key_count),
             "FCALL" | "EXEC" => Mutation::Endpoint,
             "PEXPIRE" | "EXPIREAT" | "PEXPIREAT" | "HEXPIRE" | "HPEXPIRE" | "HEXPIREAT"
             | "HPEXPIREAT" | "HPERSIST" | "HGETDEL" | "HGETEX" | "HSETEX"

@@ -10,6 +10,12 @@ pub const GLOBAL_REDIS_ID: &str = "global.redis";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedisPolicy {
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "super::strict_map::unique_map"
+    )]
+    pub script_key_counts: BTreeMap<String, usize>,
     #[serde(default, deserialize_with = "super::strict_map::unique_map")]
     pub keys: BTreeMap<String, GlobalField>,
     #[serde(
@@ -28,6 +34,17 @@ pub struct RedisKeyIdentity<'a> {
 
 impl RedisPolicy {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.script_key_counts.len() <= 4096
+                && self.script_key_counts.iter().all(|(sha, count)| {
+                    sha.len() == 40
+                        && sha
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                        && (1..=64).contains(count)
+                }),
+            "redis.script_key_counts requires lowercase SHA-1 digests and counts from 1 to 64"
+        );
         let identity_only = self
             .key_identities
             .keys()

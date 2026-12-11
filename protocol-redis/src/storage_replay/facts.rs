@@ -97,12 +97,16 @@ pub struct SourceFacts {
     pub read_has_values: bool,
 }
 
-pub fn source_facts(request: &RequestMessage, response: &ProjectedMessage) -> SourceFacts {
+pub fn source_facts(
+    request: &RequestMessage,
+    response: &ProjectedMessage,
+    script_key_count: Option<usize>,
+) -> SourceFacts {
     let read = request.storage_read();
     let mutation = if read {
         request.storage_absence(response)
     } else {
-        request.storage_mutation(response)
+        request.storage_mutation_with_script(response, script_key_count)
     };
     SourceFacts {
         effects: effects(request.database, mutation),
@@ -115,8 +119,12 @@ pub fn delivered_writes(
     target: &RequestMessage,
     response: &ProjectedMessage,
     retain_values: bool,
+    script_key_count: Option<usize>,
 ) -> Vec<WriteEffect> {
-    let mut writes = effects(target.database, target.storage_mutation(response));
+    let mut writes = effects(
+        target.database,
+        target.storage_mutation_with_script(response, script_key_count),
+    );
     if retain_values {
         for effect in &mut writes {
             if let Some(argument) = effect.argument

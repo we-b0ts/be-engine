@@ -1,7 +1,7 @@
 //! Finite Redis reads use the latest successfully delivered write to their slot.
 use super::*;
 use std::collections::HashMap;
-use traffic_policy_value::{PreparedMessage, StoredValue};
+use traffic_policy_value::{PreparedMessage, StoredValue, host::ValueRuleHost};
 use traffic_protocol::message::ProtocolMessage;
 use traffic_protocol_redis::{
     message::RequestMessage,
@@ -59,6 +59,14 @@ fn messages(exchange: &Exchange) -> Option<(&RequestMessage, &PreparedMessage)> 
     ))
 }
 
+fn script_key_count(policy: Option<&dyn ValueRuleHost>, request: &RequestMessage) -> Option<usize> {
+    if request.command != "EVALSHA" {
+        return None;
+    }
+    let sha = std::str::from_utf8(request.args.first()?).ok()?;
+    policy?.redis_script_key_count(sha)
+}
+
 impl Storage {
     fn case(&mut self, case: &str) -> &mut CaseStorage {
         self.cases.entry(case.to_owned()).or_default()
@@ -82,7 +90,13 @@ impl Storage {
         }
     }
 
-    pub(super) fn register(&mut self, exchange: &Exchange, event: &Value, event_session: bool) {
+    pub(super) fn register(
+        &mut self,
+        exchange: &Exchange,
+        event: &Value,
+        event_session: bool,
+        policy: Option<&dyn ValueRuleHost>,
+    ) {
         let Some((request, response)) = messages(exchange) else {
             return;
         };
@@ -93,7 +107,7 @@ impl Storage {
             .case_id
             .as_deref()
             .filter(|_| exchange.source.source == ReplaySource::Case);
-        let facts = source_facts(request, response);
+        let facts = source_facts(request, response, script_key_count(policy, request));
         let has_read_slots = (event_session || case.is_some()) && facts.read_has_values;
         if facts.effects.is_empty() && !has_read_slots {
             return;
@@ -203,7 +217,13 @@ impl Inventory {
             }
         } else {
             RedisDelivery {
-                writes: delivered_writes(source, actual, projection, self.event_session || is_case),
+                writes: delivered_writes(
+                    source,
+                    actual,
+                    projection,
+                    self.event_session || is_case,
+                    script_key_count(self.event_session_request_projection.as_deref(), actual),
+                ),
                 reads: Vec::new(),
             }
         }

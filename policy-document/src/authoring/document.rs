@@ -49,6 +49,8 @@ pub struct Document {
 pub struct RedisDocument {
     #[serde(default, deserialize_with = "redis_keys")]
     pub keys: Option<std::collections::BTreeMap<String, redis_keys::Entry>>,
+    #[serde(default, deserialize_with = "crate::strict_map::unique_map")]
+    pub script_key_counts: std::collections::BTreeMap<String, usize>,
     #[serde(default, deserialize_with = "redis_rules")]
     pub rules: Option<Vec<Value>>,
 }
@@ -150,8 +152,9 @@ pub fn redis_document(
     let Some(value) = value else {
         return Ok((None, vec![]));
     };
-    let has_settings = value.keys.is_some();
-    let (policy, generated) = redis_keys::expand(value.keys.unwrap_or_default(), context)?;
+    let has_settings = value.keys.is_some() || !value.script_key_counts.is_empty();
+    let (mut policy, generated) = redis_keys::expand(value.keys.unwrap_or_default(), context)?;
+    policy.script_key_counts = value.script_key_counts;
     let policy = if !has_settings && value.rules.is_some() {
         None
     } else {

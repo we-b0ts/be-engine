@@ -112,6 +112,10 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn storage_row_key(&self, _protocol: ProtocolId, _table: &str) -> Option<&[String]> {
         None
     }
+    /// Declared key count for an audited Redis script identified by SHA-1.
+    fn redis_script_key_count(&self, _sha: &str) -> Option<usize> {
+        None
+    }
     fn native_request_projection(
         &self,
         _protocol: ProtocolId,

@@ -38,6 +38,12 @@ infers equal Source instants internally without authored clock groups. EVALSHA
 requires its exact `script: {sha1: ...}`; EVAL requires `script: {sha256: ...}`.
 Scripts, numkeys, KEYS and unselected ARGV remain strict.
 
+When Source code proves that an `EVALSHA` script can access only its declared
+keys, list its lowercase SHA-1 and exact key count under
+`redis.script_key_counts`. Replay then invalidates stored values for those keys.
+Unknown digests and different key counts retain endpoint-wide invalidation.
+This declaration does not change how the script invocation is matched.
+
 Finite Replay delivers the actual Target write bytes for supported string and
 hash operations. See [Redis write-to-read delivery](redis-read-back.md).
 

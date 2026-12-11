@@ -35,6 +35,12 @@ pub struct GlobalMysqlTable {
 pub struct RedisPolicy {
     #[serde(
         default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "traffic_policy_schema::strict_map::unique_map"
+    )]
+    pub script_key_counts: BTreeMap<String, usize>,
+    #[serde(
+        default,
         deserialize_with = "traffic_policy_schema::strict_map::unique_map"
     )]
     pub keys: BTreeMap<String, GlobalField>,

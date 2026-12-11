@@ -30,6 +30,7 @@ fn view(policy: &TrafficPolicy) -> document::TrafficPolicy {
         redis: policy.redis.as_ref().map(|value| document::RedisPolicy {
             keys: value.keys.clone(),
             key_identities: value.key_identities.clone(),
+            script_key_counts: value.script_key_counts.clone(),
         }),
         http: policy.http.as_ref().map(|value| document::HttpPolicy {
             headers: value.headers.clone(),
@@ -56,6 +57,7 @@ fn from_document(value: document::TrafficPolicy) -> TrafficPolicy {
         redis: value.redis.map(|value| RedisPolicy {
             keys: value.keys,
             key_identities: value.key_identities,
+            script_key_counts: value.script_key_counts,
         }),
         http: value.http.map(|value| HttpPolicy {
             headers: value.headers,

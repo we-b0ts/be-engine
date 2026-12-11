@@ -224,6 +224,15 @@ impl ValueRuleHost for RequestContracts {
         self.global_json()
             .is_some_and(|policy| !policy.fields.is_empty())
     }
+    fn redis_script_key_count(&self, sha: &str) -> Option<usize> {
+        self.compiled
+            .as_ref()?
+            .redis
+            .as_ref()?
+            .script_key_counts
+            .get(sha)
+            .copied()
+    }
     fn begin_case(&self, case: &str) {
         Self::begin_case(self, case);
     }
