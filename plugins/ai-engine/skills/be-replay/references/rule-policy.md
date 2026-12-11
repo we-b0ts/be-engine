@@ -21,6 +21,12 @@ MySQL request literals use the shared scalar and document codecs. Known
 timestamps preserve their offset to the request clock with a two-second
 tolerance. A date-only value has one day of tolerance at calendar precision.
 
+When a timestamp mismatch reports the Source and Target observation offsets,
+trace which event produced each value and what influences their difference.
+For a field whose instant can vary, propose the explicit `dynamic_timestamp`
+policy and choose whether to set `max_difference_ms` from the business context.
+[Dynamic timestamp policy](../../../../../docs/time-policy.md#dynamic-timestamps)
+
 MySQL can read back a matched Target assignment when the recorded result
 contains the same physical row, column and Source value. A single-row UPDATE
 can supply the row key from its equality predicates. For a known unique key,

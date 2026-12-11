@@ -75,6 +75,38 @@ request-window/signature/JWT checks and calendar relations keep their own
 validation. Calendar values preserve their exact local-day distance from the
 corresponding event's date.
 
+## Dynamic timestamps
+
+Use `dynamic_timestamp` for a field whose instant may vary for reasons established
+by the Target implementer. Declare the field and representation explicitly.
+
+```yaml
+json:
+  fields:
+    /completed_at:
+      kind: policy
+      id: dynamic_timestamp
+      options:
+        format: unix_seconds
+        max_difference_ms: 5000
+```
+
+The policy validates each timestamp against the declared format and preserves the
+Source representation. Equal, valid timestamps pass directly. A configured
+`max_difference_ms` compares differing timestamps using their own Source and
+Target observation clocks. Replay computes each timestamp's offset from its clock
+and compares the absolute difference between those offsets with the inclusive
+limit. Integer epochs use the declared timestamp precision. When omitted, the
+policy checks the format alone. Source values outside the declared format retain
+exact comparison.
+
+Timestamp mismatch evidence reports these offsets when the timestamps parse and
+both observations are available. The Target implementer uses that evidence and
+the business behavior to decide whether to declare this policy and what bound to
+use. Redis `EX` and `PX` still use the [protocol expiry contract](resource-field-contracts.md#protocol-expiry).
+
+## Dependency delivery and review
+
 Automatic recognition grants comparison semantics only. Ordinary dependency
 payloads retain their original recorded bytes, including standard date strings.
 An explicitly authorized input/time rewrite uses its selected contract and

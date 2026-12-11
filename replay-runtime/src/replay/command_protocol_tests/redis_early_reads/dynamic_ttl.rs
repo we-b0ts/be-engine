@@ -32,6 +32,30 @@ async fn redis_dynamic_ttl_preserves_scope_and_the_other_redis_arguments() -> Re
     Ok(())
 }
 
+#[tokio::test]
+async fn a_declared_dynamic_timestamp_composes_with_redis_ttl_matching() -> Result<()> {
+    let now = chrono::Utc::now().timestamp();
+    let source = json!({"event_at":now + 593,"tag":"original"}).to_string();
+    for (target, matched) in [
+        (json!({"event_at":now + 598,"tag":"original"}), true),
+        (json!({"event_at":now + 660,"tag":"original"}), false),
+        (
+            json!({"event_at":(now + 598).to_string(),"tag":"original"}),
+            false,
+        ),
+        (json!({"event_at":now + 598,"tag":"changed"}), false),
+    ] {
+        check(
+            "session:item",
+            &source,
+            &["session:item", &target.to_string(), "EX", "598", "NX"],
+            matched,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn check(
     source_key: &str,
     source_value: &str,
@@ -42,7 +66,17 @@ async fn check(
     let path = fixture.directory.path().join(".traffic-e2e/policy.yaml");
     std::fs::write(
         &path,
-        "format: traffic-policy/v3\nredis:\n  dynamic_ttl_keys: ['session:*']\njson:\n  fields:\n    /tag: {kind: exact}\n",
+        "format: traffic-policy/v3
+redis:
+  dynamic_ttl_keys: ['session:*']
+json:
+  fields:
+    /tag: {kind: exact}
+    /event_at:
+      kind: policy
+      id: dynamic_timestamp
+      options: {format: unix_seconds, max_difference_ms: 15000}
+",
     )?;
     let policy =
         traffic_engine_verification::policy::runtime::ReplayPolicyRuntime::load_with_sources(
