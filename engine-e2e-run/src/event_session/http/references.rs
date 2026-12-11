@@ -5,13 +5,23 @@ use anyhow::Result;
 use hyper::Uri;
 use serde_json::Value;
 use traffic_contract::identity::{IdentityPair, PositionalIdentities};
+use url::Url;
+
+use crate::request_rules::jwt::url_query;
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_REFERENCES: usize = 16_384;
+const MAX_SIGNED_REFERENCE_BYTES: usize = 4096;
+
+#[derive(PartialEq, Eq)]
+struct Reference {
+    target: String,
+    query_name: Option<String>,
+}
 
 #[derive(Default)]
 pub(super) struct ResponseReferences {
-    targets: BTreeMap<String, Option<String>>,
+    targets: BTreeMap<String, Option<Reference>>,
 }
 
 impl ResponseReferences {
@@ -50,27 +60,71 @@ impl ResponseReferences {
                     self.observe_json(source, target, proofs);
                 }
             }
-            (Value::String(source), Value::String(target))
-                if is_reference(source) && is_reference(target) =>
-            {
-                let fingerprint = PositionalIdentities::string_fingerprint;
-                let source_key = fingerprint(source);
-                let target_key = fingerprint(target);
-                if proofs.contains(&(source_key.as_str(), target_key.as_str())) {
-                    self.remember(source_key, target);
+            (Value::String(source), Value::String(target)) => {
+                if is_reference(source) && is_reference(target) {
+                    self.observe_pair(source, target, None, proofs);
+                } else if source.contains('?') && target.contains('?') {
+                    self.observe_url(source, target, proofs);
                 }
             }
             _ => {}
         }
     }
 
-    fn remember(&mut self, source: String, target: &str) {
+    fn observe_url(&mut self, source: &str, target: &str, proofs: &BTreeSet<(&str, &str)>) {
+        let (Ok(source), Ok(target)) = (Url::parse(source), Url::parse(target)) else {
+            return;
+        };
+        if !matches!(source.scheme(), "http" | "https")
+            || source.origin() != target.origin()
+            || source.path() != target.path()
+            || !source.username().is_empty()
+            || !target.username().is_empty()
+            || source.password().is_some()
+            || target.password().is_some()
+        {
+            return;
+        }
+        for ((source_name, source), (target_name, target)) in
+            source.query_pairs().zip(target.query_pairs())
+        {
+            if source_name == target_name
+                && is_signed_reference(&source)
+                && is_signed_reference(&target)
+                && url_query::validate_parameter(&source_name).is_ok()
+            {
+                self.observe_pair(&source, &target, Some(&source_name), proofs);
+            }
+        }
+    }
+
+    fn observe_pair(
+        &mut self,
+        source: &str,
+        target: &str,
+        query_name: Option<&str>,
+        proofs: &BTreeSet<(&str, &str)>,
+    ) {
+        let fingerprint = PositionalIdentities::string_fingerprint;
+        let source = fingerprint(source);
+        let target_key = fingerprint(target);
+        if !proofs.contains(&(source.as_str(), target_key.as_str())) {
+            return;
+        }
         let room = self.targets.len() < MAX_REFERENCES;
+        let reference = || Reference {
+            target: target.to_owned(),
+            query_name: query_name.map(str::to_owned),
+        };
         match self.targets.entry(source) {
             Entry::Vacant(entry) if room => {
-                entry.insert(Some(target.to_owned()));
+                entry.insert(Some(reference()));
             }
-            Entry::Occupied(mut entry) if entry.get().as_deref() != Some(target) => {
+            Entry::Occupied(mut entry)
+                if entry.get().as_ref().is_some_and(|known| {
+                    known.target != target || known.query_name.as_deref() != query_name
+                }) =>
+            {
                 entry.insert(None);
             }
             _ => {}
@@ -81,13 +135,40 @@ impl ResponseReferences {
         if !is_reference(value) {
             return None;
         }
-        self.targets
-            .get(&PositionalIdentities::string_fingerprint(value))?
-            .as_deref()
-            .filter(|target| *target != value)
+        let reference = self.lookup(value)?;
+        (reference.query_name.is_none() && reference.target != value)
+            .then_some(reference.target.as_str())
     }
 
-    pub(super) fn rewrite(&self, uri: &mut Uri) -> Result<()> {
+    fn lookup(&self, value: &str) -> Option<&Reference> {
+        self.targets
+            .get(&PositionalIdentities::string_fingerprint(value))?
+            .as_ref()
+    }
+
+    fn signed_query_replacement(
+        &self,
+        name: &str,
+        current: &str,
+        original_uri: &str,
+        outbound_uri: &str,
+    ) -> Option<&str> {
+        // Request rules may have re-signed the Source token. Match its
+        // original value before replacing it with the verified Target token.
+        let (_, source) = url_query::query_token_range(original_uri, name).ok()??;
+        if !is_signed_reference(&source) {
+            return None;
+        }
+        let reference = self.lookup(&source)?;
+        if reference.query_name.as_deref() != Some(name) {
+            return None;
+        }
+        // A repeated parameter has ambiguous input semantics.
+        url_query::query_token_range(outbound_uri, name).ok()??;
+        (reference.target != current).then_some(reference.target.as_str())
+    }
+
+    pub(super) fn rewrite(&self, uri: &mut Uri, original_uri: Option<&str>) -> Result<()> {
         if self.targets.is_empty() {
             return Ok(());
         }
@@ -106,14 +187,20 @@ impl ResponseReferences {
         }
         if let Some(query) = uri.query() {
             rewritten.push('?');
+            let outbound_uri = uri.path_and_query().map(|path| path.as_str());
             for (index, part) in query.split('&').enumerate() {
                 if index != 0 {
                     rewritten.push('&');
                 }
-                if let Some((key, replacement)) = part
-                    .split_once('=')
-                    .and_then(|(key, value)| self.replacement(value).map(|value| (key, value)))
-                {
+                let replacement = part.split_once('=').and_then(|(key, value)| {
+                    let replacement = if is_signed_reference(value) {
+                        self.signed_query_replacement(key, value, original_uri?, outbound_uri?)
+                    } else {
+                        self.replacement(value)
+                    };
+                    replacement.map(|value| (key, value))
+                });
+                if let Some((key, replacement)) = replacement {
                     rewritten.push_str(key);
                     rewritten.push('=');
                     rewritten.push_str(replacement);
@@ -130,6 +217,22 @@ impl ResponseReferences {
         }
         Ok(())
     }
+}
+
+fn is_signed_reference(value: &str) -> bool {
+    if !(32..=MAX_SIGNED_REFERENCE_BYTES).contains(&value.len()) {
+        return false;
+    }
+    let mut parts = value.splitn(3, '.');
+    let base64url = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    };
+    parts.next().is_some_and(base64url)
+        && parts.next().is_some_and(base64url)
+        && parts.next().is_some_and(base64url)
 }
 
 fn is_reference(value: &str) -> bool {
@@ -175,7 +278,7 @@ mod tests {
             "/sessions/{source_id}/poll?token={source_token}&filter=a%2Bb&x=pre{source_token}"
         )
         .parse()?;
-        references.rewrite(&mut uri)?;
+        references.rewrite(&mut uri, None)?;
         assert_eq!(
             uri.to_string(),
             format!(
@@ -200,8 +303,56 @@ mod tests {
             );
         }
         let mut uri = format!("/sessions/{source}").parse()?;
-        references.rewrite(&mut uri)?;
+        references.rewrite(&mut uri, None)?;
         assert_eq!(uri.path(), format!("/sessions/{source}"));
+        Ok(())
+    }
+
+    #[test]
+    fn verified_url_token_reuses_target_value_after_request_rules() -> Result<()> {
+        let source = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InNvdXJjZSJ9.source_sig";
+        let target = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InRhcmdldCJ9.target_sig";
+        let reissued = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InNvdXJjZSJ9.reissued_sig";
+        let body = |token| {
+            json!({"authorization_url":format!("https://example.test/open?state={token}")})
+                .to_string()
+        };
+        let original = format!("/callback?state={source}&code=a%2Bb");
+        let outbound = format!("/callback?state={reissued}&code=a%2Bb");
+        let expected = format!("/callback?state={target}&code=a%2Bb");
+        let mut references = ResponseReferences::default();
+        let mut uri: Uri = outbound.parse()?;
+        references.observe(
+            body(source).as_bytes(),
+            body(target).as_bytes(),
+            &[proof("another-source", target)],
+        );
+        references.rewrite(&mut uri, Some(&original))?;
+        assert_eq!(uri.to_string(), outbound);
+
+        references.observe(
+            body(source).as_bytes(),
+            body(target).as_bytes(),
+            &[proof(source, target)],
+        );
+        references.rewrite(&mut uri, Some(&original))?;
+        assert_eq!(uri.to_string(), expected);
+
+        for (original, outbound) in [
+            (
+                format!("/callback?other={source}"),
+                format!("/callback?other={reissued}"),
+            ),
+            (
+                format!("/callback?state={source}&state=another"),
+                format!("/callback?state={reissued}&state=another"),
+            ),
+            (original, format!("{outbound}&state=another")),
+        ] {
+            let mut uri: Uri = outbound.parse()?;
+            references.rewrite(&mut uri, Some(&original))?;
+            assert_eq!(uri.to_string(), outbound);
+        }
         Ok(())
     }
 }

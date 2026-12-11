@@ -238,7 +238,7 @@ async fn complete_primary_response_returns_validated_identity_pairs() -> Result<
             &mut references,
         );
         let mut next = format!("/sessions/{source_id}/poll").parse()?;
-        references.rewrite(&mut next)?;
+        references.rewrite(&mut next, None)?;
         let next_id = if stable == "yes" {
             expected_id
         } else {

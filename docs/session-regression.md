@@ -594,6 +594,9 @@ path segment or query value. For example, a create response can supply the
 generated session ID and token for a later poll. Replay retains those
 connections in memory, skips ambiguous values, and keeps the original Source
 request and each dependency's case ID as matching evidence.
+For a signed token inside a verified response URL, a later request can reuse
+the Target token under the same query parameter. Replay finds this mapping
+using the original Source token even when a request rule re-signed that token.
 
 Each recorded ingress request contributes one case to its HTTP method and
 route in `.traffic-e2e/apis.yaml`. For requests absent from the catalog, the
