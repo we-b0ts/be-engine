@@ -2,6 +2,7 @@
 pub mod body_capture;
 pub mod client;
 pub mod content_encoding;
+pub mod form;
 pub mod forward;
 pub mod headers;
 pub mod index;

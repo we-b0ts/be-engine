@@ -137,6 +137,28 @@ impl ValueState {
             )
     }
 
+    pub fn session_string_identity_match(&self, source: &str, target: &str) -> Option<bool> {
+        self.session_scope.get()?;
+        if source.len().max(target.len()) > traffic_contract::identity::MAX_STRING_BYTES {
+            return None;
+        }
+        let pair = IdentityPair {
+            position: None,
+            source: serde_json::to_string(source).ok()?,
+            target: serde_json::to_string(target).ok()?,
+        };
+        let decision =
+            IdentityDecision::prepare_in_scope(IdentityScope::Session, vec![pair]).ok()?;
+        let identities = self.identities.lock().expect("identity contracts");
+        if identities.prefetched_session_identity_is_committed(&decision) {
+            Some(true)
+        } else if identities.prefetched_session_identity_is_current(&decision) {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
     pub fn observed_strings<'a>(
         &self,
         scope: &str,

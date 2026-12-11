@@ -71,6 +71,22 @@ pub trait DocumentPolicy: Send + Sync {
         self.infers_positional_identities()
     }
 
+    /// Check committed Session correspondences in both directions. Unknown
+    /// pairs can still be evaluated by an explicit field declaration.
+    fn session_string_identity_match(&self, _source: &str, _target: &str) -> Option<bool> {
+        None
+    }
+
+    fn compare_declared_string_identity(
+        &self,
+        _field: &str,
+        _source: &str,
+        _target: &str,
+        _clocks: AnchorClocks,
+    ) -> Option<Comparison> {
+        None
+    }
+
     fn authenticated_paths(
         &self,
         _source: &traffic_value::Value,

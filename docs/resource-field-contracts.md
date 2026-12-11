@@ -77,6 +77,14 @@ fall back to byte comparison. Typed Protobuf still requires a known numeric
 schema; its decoded logical fields can reuse the global policy, while unknown
 wire fields remain exact. Arbitrary bytes are not guessed to be Protobuf.
 
+In Session Replay, ordinary URL query parameters and unsigned UTF-8 URL-encoded
+forms can reuse a complete string identity by its value, including identities
+committed by a different protocol or field name. A field with an explicit
+identity declaration at its root pointer in `json.fields` can establish the
+correspondence if no mapping exists. Both directions must remain consistent.
+Form field names, order, and unchanged values retain their original bytes.
+Forms with repeated field names stay exact.
+
 Each field's `formats` list is ordered. Source chooses a matching format
 independently for each observed leaf; Target must satisfy that same format and
 scalar type. If several numeric epoch units match, the engine chooses the

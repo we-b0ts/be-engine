@@ -83,6 +83,52 @@ impl DocumentPolicy for GlobalDocumentPolicy {
             && (!self.http_request || matches!(source, Value::Object(_) | Value::Array(_)))
     }
 
+    fn session_string_identity_match(&self, source: &str, target: &str) -> Option<bool> {
+        self.owner
+            .values
+            .session_string_identity_match(source, target)
+    }
+
+    fn compare_declared_string_identity(
+        &self,
+        field: &str,
+        source: &str,
+        target: &str,
+        clocks: AnchorClocks,
+    ) -> Option<Comparison> {
+        let pointer = format!("/{}", field.replace('~', "~0").replace('/', "~1"));
+        if !matches!(
+            policy(&self.owner).fields.get(&pointer),
+            Some(crate::policy::GlobalField::Identity { .. })
+        ) {
+            return None;
+        }
+        let document = |text: &str| {
+            Value::Object(
+                [(field.to_owned(), Value::String(text.to_owned()))]
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        let mut result = self
+            .compare(&document(source), &document(target), &[], clocks)
+            .unwrap_or_default();
+        if result.passed()
+            && !result
+                .identity_pairs()
+                .iter()
+                .any(|pair| pair.position.is_none() && pair.source != pair.target)
+        {
+            result
+                .differences
+                .push(traffic_contract::compare::Difference {
+                    pointer,
+                    reason: "value does not satisfy its declared identity format".into(),
+                });
+        }
+        Some(result)
+    }
+
     fn authenticated_paths(
         &self,
         source: &Value,

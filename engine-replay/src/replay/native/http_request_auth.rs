@@ -10,7 +10,10 @@ use traffic_policy_value::{
     host::NativeRequestFallback,
 };
 use traffic_protocol::{connection::Endpoint, message::ProjectedMessage};
-use traffic_protocol_http::message::{has_presigned_query_marker, header_signature_covers_uri};
+use traffic_protocol_http::{
+    form,
+    message::{has_presigned_query_marker, header_signature_covers_uri},
+};
 
 mod inferred_values;
 use inferred_values::UriValues;
@@ -22,6 +25,7 @@ const PATH: &str = "/uri/path/";
 pub(super) struct Fallback {
     matcher: Matcher,
     uri_values: Option<UriValues>,
+    form_identities: Option<Arc<dyn DocumentPolicy>>,
 }
 
 impl NativeRequestFallback for Fallback {
@@ -33,6 +37,12 @@ impl NativeRequestFallback for Fallback {
         clocks: AnchorClocks,
     ) -> Comparison {
         let mut result = Comparison::default();
+        if unmatched.contains(&"/body")
+            && let Some(compared) = self.compare_form(source, target, clocks)
+        {
+            unmatched.retain(|location| *location != "/body");
+            result.merge_and_validate(compared);
+        }
         if source.structure["headers"]["authorization"].as_u64() == Some(1) {
             unmatched.retain(|location| {
                 if *location != AUTHORIZATION {
@@ -122,7 +132,41 @@ impl Fallback {
         Self {
             matcher,
             uri_values: None,
+            form_identities: None,
         }
+    }
+
+    pub(super) fn with_form_identities(mut self, policy: Option<Arc<dyn DocumentPolicy>>) -> Self {
+        self.form_identities = policy;
+        self
+    }
+
+    fn compare_form(
+        &self,
+        source: &ProjectedMessage,
+        target: &ProjectedMessage,
+        clocks: AnchorClocks,
+    ) -> Option<Comparison> {
+        let policy = self.form_identities.as_ref()?;
+        let mut result = Comparison::default();
+        let matched = form::matches_values(source, target, |field, before, after| {
+            if let Some(matched) = policy.session_string_identity_match(before, after) {
+                return matched;
+            }
+            let Some(compared) =
+                policy.compare_declared_string_identity(field, before, after, clocks)
+            else {
+                return false;
+            };
+            result.merge_and_validate(compared);
+            result.passed()
+        });
+        if !matched {
+            return None;
+        }
+        result.scope_observations("/body");
+        result.evaluated.insert("builtin.http.form_identity".into());
+        Some(result)
     }
 
     pub(super) fn with_inferred_uri_values(

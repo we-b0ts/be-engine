@@ -140,10 +140,16 @@ impl MessagePreparation<'_> {
                         contracts.native_request_auth().unwrap_or_default(),
                     );
                     let fallback = if managed_http_request {
-                        fallback.with_inferred_uri_values(
-                            &exchange.endpoint,
-                            contracts.document_policy(clocks),
-                        )
+                        let policy = contracts.document_policy(clocks);
+                        let form_policy =
+                            if traffic_protocol_http::form::is_urlencoded(prepared.projection()) {
+                                policy.clone()
+                            } else {
+                                None
+                            };
+                        fallback
+                            .with_inferred_uri_values(&exchange.endpoint, policy)
+                            .with_form_identities(form_policy)
                     } else {
                         fallback
                     };
