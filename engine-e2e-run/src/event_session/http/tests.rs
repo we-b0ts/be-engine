@@ -224,15 +224,27 @@ async fn complete_primary_response_returns_validated_identity_pairs() -> Result<
         .await;
         response.part(1, source.as_bytes()).await?;
         response.end().await?;
-        let verified = response.verify(Verification {
-            id: Uuid::new_v4(),
-            request: &request,
-            request_headers: &Default::default(),
-            request_sent_at: Utc::now(),
-            source: directory.path(),
-            policy: &policy,
-            assertions: &assertions,
-        });
+        let mut references = ResponseReferences::default();
+        let verified = response.verify(
+            Verification {
+                id: Uuid::new_v4(),
+                request: &request,
+                request_headers: &Default::default(),
+                request_sent_at: Utc::now(),
+                source: directory.path(),
+                policy: &policy,
+                assertions: &assertions,
+            },
+            &mut references,
+        );
+        let mut next = format!("/sessions/{source_id}/poll").parse()?;
+        references.rewrite(&mut next)?;
+        let next_id = if stable == "yes" {
+            expected_id
+        } else {
+            source_id
+        };
+        assert_eq!(next.path(), format!("/sessions/{next_id}/poll"));
         if stable == "yes" {
             let verified = verified?;
             assert_eq!(verified.inferences.is_empty(), source_id == expected_id);

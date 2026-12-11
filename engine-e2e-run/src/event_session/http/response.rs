@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::primary_protocol::assertion::{ResponseAssertionOptions, ResponseAssertionRuntime};
 
+use super::references::ResponseReferences;
 use super::{Connection, Opened, ResponseValues};
 
 pub(super) type Headers = BTreeMap<String, Vec<String>>;
@@ -198,7 +199,11 @@ impl Response {
         Ok(self.assert(verification, true)?.deferred_header_differences)
     }
 
-    pub(super) fn verify(mut self, verification: Verification<'_>) -> Result<ResponseValues> {
+    pub(super) fn verify(
+        mut self,
+        verification: Verification<'_>,
+        references: &mut ResponseReferences,
+    ) -> Result<ResponseValues> {
         if !self.streaming {
             let source_headers: Headers = serde_json::from_value(self.expected["headers"].clone())?;
             self.source_body = decoded_body(&self.source_body, &source_headers, self.limit)?;
@@ -207,7 +212,11 @@ impl Response {
             );
         }
         self.expected["body"] = capture_body(&self.source_body);
-        self.assert(verification, false)
+        let values = self.assert(verification, false)?;
+        if !self.streaming {
+            references.observe(&self.source_body, &self.actual_body, &values.identities);
+        }
+        Ok(values)
     }
 
     fn assert(&self, verification: Verification<'_>, headers_only: bool) -> Result<ResponseValues> {

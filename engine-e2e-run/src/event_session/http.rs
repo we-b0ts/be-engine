@@ -1,5 +1,6 @@
 //! Independently launched primary HTTP exchanges across one Source timeline.
 
+mod references;
 mod response;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,7 @@ use super::{
 use crate::{
     primary_protocol::assertion::ResponseAssertionRuntime, request_rules::RequestRuleRuntime,
 };
+use references::ResponseReferences;
 use response::{Response, Verification, snapshot_headers};
 
 const SOURCE_TIMESTAMP_HEADER: &str = "x-traffic-e2e-source-timestamp";
@@ -38,6 +40,7 @@ pub(super) struct Http<'a> {
     source: &'a Path,
     rules: RequestRuleRuntime,
     assertions: ResponseAssertionRuntime,
+    references: ResponseReferences,
     exchanges: HashMap<Uuid, Exchange>,
     detached_requests: JoinSet<()>,
     primary_dispatch: PrimaryDispatch,
@@ -56,6 +59,7 @@ impl<'a> Http<'a> {
             source,
             rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
             assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
+            references: ResponseReferences::default(),
             exchanges: HashMap::new(),
             detached_requests: JoinSet::new(),
             primary_dispatch,
@@ -86,6 +90,7 @@ impl<'a> Http<'a> {
             sent_at,
         )
         .context("could not prepare recorded primary HTTP request")?;
+        self.references.rewrite(outbound.uri_mut())?;
         // A captured client header cannot supply Replay's Source clock.
         outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
         outbound.headers_mut().remove(CASE_ID_HEADER);
@@ -253,15 +258,18 @@ impl<'a> Http<'a> {
             .wait(response.end())
             .await
             .context("Target primary HTTP response did not end before its deadline")??;
-        response.verify(Verification {
-            id,
-            request: &exchange.request,
-            request_headers: &exchange.headers,
-            request_sent_at: exchange.sent_at,
-            source: self.source,
-            policy: &self.config.replay_policy,
-            assertions: &self.assertions,
-        })
+        response.verify(
+            Verification {
+                id,
+                request: &exchange.request,
+                request_headers: &exchange.headers,
+                request_sent_at: exchange.sent_at,
+                source: self.source,
+                policy: &self.config.replay_policy,
+                assertions: &self.assertions,
+            },
+            &mut self.references,
+        )
     }
 
     pub(super) fn admits_disconnect(&self, id: Uuid) -> Result<()> {

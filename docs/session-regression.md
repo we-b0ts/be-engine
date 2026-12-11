@@ -588,6 +588,13 @@ Replay keeps identity mappings for the full session so later events can
 refer to the same translated values. The sealed mandatory dependency count sets the
 identity count budget, and retained values share a fixed memory limit.
 
+When a verified JSON response establishes a correspondence for an opaque
+identifier, a later ingress request can reuse the Target value in an exact URL
+path segment or query value. For example, a create response can supply the
+generated session ID and token for a later poll. Replay retains those
+connections in memory, skips ambiguous values, and keeps the original Source
+request and each dependency's case ID as matching evidence.
+
 Each recorded ingress request contributes one case to its HTTP method and
 route in `.traffic-e2e/apis.yaml`. For requests absent from the catalog, the
 label uses the literal path. A case is verified when its response or recorded
