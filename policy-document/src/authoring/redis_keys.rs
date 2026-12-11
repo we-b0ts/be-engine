@@ -255,6 +255,12 @@ pub fn compact_settings(policy: &crate::RedisPolicy) -> Result<Value> {
         key_entry(&mut keys, pattern)?.insert("key_format".into(), serde_yaml::to_value(identity)?);
     }
     let mut settings = Mapping::from_iter([("keys".into(), Value::Mapping(keys))]);
+    if !policy.dynamic_ttl_keys.is_empty() {
+        settings.insert(
+            "dynamic_ttl_keys".into(),
+            serde_yaml::to_value(&policy.dynamic_ttl_keys)?,
+        );
+    }
     if !policy.script_key_counts.is_empty() {
         settings.insert(
             "script_key_counts".into(),

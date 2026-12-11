@@ -255,11 +255,21 @@ lifecycle is required.
 
 ## Protocol expiry
 
-Redis and Memcached TTLs belong to their protocol adapters and need no field
-strategy. Redis relative expirations (`EX`, `PX`, `EXPIRE`, `PEXPIRE`, `SETEX`,
-`PSETEX`) remain exact durations. Absolute `EXAT`, `PXAT`, `EXPIREAT` and
-`PEXPIREAT` compare remaining TTL using independent request clocks, preserving
-units, options, expiry state and finite consumption.
+Redis and Memcached TTLs belong to their protocol adapters. Redis relative
+expirations (`EX`, `PX`, `EXPIRE`, `PEXPIRE`, `SETEX`, `PSETEX`) are exact
+by default. A declared `redis.dynamic_ttl_keys` key or single-wildcard pattern
+allows a different positive TTL in the same unit on Replay. The declaration
+selects the physical Source key, and the ordinary contract still checks the
+command, key, value, other options, and any explicit argument rules. Relative
+expirations outside the declaration remain exact. Absolute `EXAT`, `PXAT`,
+`EXPIREAT` and `PEXPIREAT` compare remaining TTL using independent request
+clocks, preserving units, options, expiry state and finite consumption.
+
+```yaml
+redis:
+  dynamic_ttl_keys:
+    - 'session:*'
+```
 
 Memcached store, touch, gat/gats, flush and supported binary arithmetic commands
 retain their protocol expiration semantics. The binary arithmetic `ffffffff`

@@ -233,6 +233,12 @@ impl ValueRuleHost for RequestContracts {
             .get(sha)
             .copied()
     }
+    fn redis_dynamic_ttl(&self, source_key: &[u8]) -> bool {
+        self.compiled
+            .as_ref()
+            .and_then(|compiled| compiled.redis.as_ref())
+            .is_some_and(|redis| redis.has_dynamic_ttl(source_key))
+    }
     fn begin_case(&self, case: &str) {
         Self::begin_case(self, case);
     }

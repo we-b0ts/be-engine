@@ -1,7 +1,7 @@
 //! Authoring section data independent of runtime preparation and key snapshots.
 use crate::{GlobalField, POLICY_FORMAT};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +33,8 @@ pub struct GlobalMysqlTable {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedisPolicy {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dynamic_ttl_keys: BTreeSet<String>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",

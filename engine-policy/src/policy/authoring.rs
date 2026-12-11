@@ -31,6 +31,7 @@ fn view(policy: &TrafficPolicy) -> document::TrafficPolicy {
             keys: value.keys.clone(),
             key_identities: value.key_identities.clone(),
             script_key_counts: value.script_key_counts.clone(),
+            dynamic_ttl_keys: value.dynamic_ttl_keys.clone(),
         }),
         http: policy.http.as_ref().map(|value| document::HttpPolicy {
             headers: value.headers.clone(),
@@ -58,6 +59,7 @@ fn from_document(value: document::TrafficPolicy) -> TrafficPolicy {
             keys: value.keys,
             key_identities: value.key_identities,
             script_key_counts: value.script_key_counts,
+            dynamic_ttl_keys: value.dynamic_ttl_keys,
         }),
         http: value.http.map(|value| HttpPolicy {
             headers: value.headers,

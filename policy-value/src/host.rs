@@ -116,6 +116,10 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn redis_script_key_count(&self, _sha: &str) -> Option<usize> {
         None
     }
+    /// A recorded Redis key whose positive relative TTL may vary in Replay.
+    fn redis_dynamic_ttl(&self, _source_key: &[u8]) -> bool {
+        false
+    }
     fn native_request_projection(
         &self,
         _protocol: ProtocolId,

@@ -273,6 +273,6 @@ impl RequestMessage {
     }
 }
 
-fn location(index: usize) -> String {
+pub(crate) fn location(index: usize) -> String {
     format!("/args/{index}")
 }

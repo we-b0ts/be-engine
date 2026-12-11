@@ -8,6 +8,8 @@ use traffic_policy_value::PreparedMessage;
 use traffic_protocol::connection::RecordedExchange;
 use traffic_protocol::message::MessageEncoder;
 
+mod redis_expiration;
+
 pub(super) type PreparedPair = (Option<PreparedMessage>, Option<PreparedMessage>);
 
 pub(super) struct MessagePreparation<'a> {
@@ -93,6 +95,11 @@ impl MessagePreparation<'_> {
                     &request_bindings,
                     request_policy,
                 )?;
+                if exchange.reference.protocol() == "redis"
+                    && let Some(fallback) = redis_expiration::Fallback::select(request, contracts)
+                {
+                    prepared = prepared.with_request_fallback(fallback);
+                }
                 if managed_http_request {
                     use traffic_protocol_http::{
                         headers::{deferred_request_header_name, ignored_by_default},
