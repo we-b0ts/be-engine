@@ -277,8 +277,8 @@ async fn newly_grouped_apis_are_dispatched_before_an_optional_engine_retry() {
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    allow_engine_retry(root, &mut failed);
     publish_mismatch(failed.clone(), 5);
+    register_implementers(root);
     let before = assignments(root);
     assert_dispatch(&before, "ownership_required", "issue-analyst");
     let analyst = register_task(root, &before, "ownership-analyst");
@@ -314,14 +314,22 @@ async fn newly_grouped_apis_are_dispatched_before_an_optional_engine_retry() {
     assert_eq!(launch_implementers(root)["action"]["kind"], "check_agent");
     assert_eq!(confirm_running(root)["action"], Value::Null);
     let active = assignments(root);
+    let startup = group(&active, "startup");
+    successful(report(root, window_confirmation(startup, &[7])));
     successful(report(
         root,
-        window_confirmation(group(&active, "startup"), &[5, 7]),
+        json!({
+            "kind":"engine_gap","group":"startup","assignment_id":startup["assignment_id"],
+            "sequences":[5],"evidence":"The startup request was assigned to another engine task."
+        }),
     ));
-    let retry = successful(report(
+    successful(report(
         root,
         window_confirmation(group(&active, "onboard"), &[8]),
     ));
+    allow_engine_retry(root, &mut failed);
+    publish_mismatch(failed, 5);
+    let retry = assignments(root);
     assert_eq!(retry["action"]["kind"], "advance_required");
     assert_eq!(retry["action"]["details"]["reason"], "engine_changed");
 }

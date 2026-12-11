@@ -33,6 +33,15 @@ pub fn primary_case_sequences(
                 }
             }
             _ => match kind {
+                kind if kind == SOURCE_TIMER_KIND.as_bytes() => {
+                    let timer: SourceTimerEvent = serde_json::from_slice(fields)?;
+                    if let RequestScope::Case { case_id } = timer.context.scope
+                        && let Some(request) = IdentityKind::Case.sequence(scanner.epoch, case_id)
+                        && let Some(sequences) = cases.get_mut(&request)
+                    {
+                        sequences.insert(sequence);
+                    }
+                }
                 b"capture_started"
                     if scanner.target_admission_required(sequence)?
                         && !(fields.starts_with(b"runtime\t") && fields.ends_with(b"\t-"))

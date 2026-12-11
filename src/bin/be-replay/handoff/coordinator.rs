@@ -244,6 +244,8 @@ struct Specialist {
     id: String,
     role: String,
     task_type: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prefer_case_workers: bool,
 }
 
 impl WorkIntent {
@@ -251,7 +253,15 @@ impl WorkIntent {
         let kind = raw["kind"].as_str()?;
         let task = &raw["details"]["task"];
         let allow_workers = task["requirement"] != "api_grouping_required";
-        if matches!(kind, "wait_required" | "implementation_required") {
+        if matches!(
+            kind,
+            "wait_required"
+                | "implementation_required"
+                | "dispatch_required"
+                | "worker_status_required"
+        ) || raw["role"] == "api-implementer"
+            && matches!(kind, "dispatch_agent" | "notify_agent" | "check_agent")
+        {
             return Some(Self(Intent::Workers {
                 allowed: allow_workers,
             }));
@@ -263,6 +273,7 @@ impl WorkIntent {
             id: task["task_id"].as_str()?.to_owned(),
             role: task["role"].as_str()?.to_owned(),
             task_type: task_type(task).to_owned(),
+            prefer_case_workers: task["prefer_case_workers"] == true,
         };
         Some(Self(if kind == "dispatch_task" {
             Intent::Dispatch(specialist)
@@ -287,17 +298,24 @@ impl WorkIntent {
                 id,
                 role,
                 task_type,
-            }) => json!({
-                "kind":"dispatch_agent","role":role,"task_type":task_type,"task_id":id,
-                "query":["task",id], "next":{"when":"agent_handle_received","command":["report","--file","<receipt.json>"],
-                "receipt":{"kind":"task_dispatch","task_id":id,"state":"started","agent_handle":"<agent_handle>"}}
-            }),
+                prefer_case_workers,
+            }) => {
+                if *prefer_case_workers && let Some(worker) = next_worker() {
+                    return worker;
+                }
+                json!({
+                    "kind":"dispatch_agent","role":role,"task_type":task_type,"task_id":id,
+                    "query":["task",id], "next":{"when":"agent_handle_received","command":["report","--file","<receipt.json>"],
+                    "receipt":{"kind":"task_dispatch","task_id":id,"state":"started","agent_handle":"<agent_handle>"}}
+                })
+            }
             Intent::Await {
                 specialist:
                     Specialist {
                         id,
                         role,
                         task_type,
+                        ..
                     },
                 agent_handle,
                 submission_ready,

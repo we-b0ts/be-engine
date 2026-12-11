@@ -20,12 +20,14 @@ use super::policy_review::{PendingReview, REVIEWED_POLICY_PATH};
 #[cfg(test)]
 use crate::handoff::AssignmentDetail;
 
+mod case_gate;
 mod coordinator_view;
 mod diagnostic_retry;
 mod engine_failure;
 mod input_stamps;
 mod recording_retry;
 mod settled_work;
+use case_gate::{blocked_engine_replay, engine_retry_action};
 pub(super) use coordinator_view::{
     coordinator_snapshot, publish_action, show, task_detail, watch_timeout,
 };
@@ -47,10 +49,33 @@ pub(super) fn attempt_action(
     attempt: Option<&E2eEventSessionResult>,
     setup_failure: Option<&E2eEventSessionResult>,
 ) -> Result<AttemptAction> {
+    use E2eEventSessionState::Running;
+
+    let pending = if state != Running {
+        round.workflow.pending_case_deliveries()
+    } else {
+        Default::default()
+    };
+    if let Some(action) =
+        case_gate::engine_retry(repo, round, state, setup_failure.or(attempt), pending.len())
+    {
+        return Ok(action);
+    }
+    let result = workflow_action(repo, round, state, attempt, setup_failure)?;
+    Ok(case_gate::hold_run(round, state, attempt, result, &pending))
+}
+
+fn workflow_action(
+    repo: &Repository,
+    round: &Round,
+    state: E2eEventSessionState,
+    attempt: Option<&E2eEventSessionResult>,
+    setup_failure: Option<&E2eEventSessionResult>,
+) -> Result<AttemptAction> {
     use E2eEventSessionState::{Failed, Interrupted, NotStarted, Passed, Running};
 
     let mut state_label = json!(state);
-    let mismatch = attempt.and_then(mismatch_sequence);
+    let mismatch = attempt.and_then(|attempt| case_gate::frontier(round, state, attempt));
     if let (Failed, Some(failed), Some(seq)) = (state, attempt, mismatch)
         && let Some(action) = diagnostic_retry::action(repo, round, failed, seq)?
     {
@@ -157,7 +182,10 @@ pub(super) fn attempt_action(
         && recording_retry.is_none()
     {
         let seq = mismatch;
-        if state == Passed || matches!(state, Running | Failed) && seq.is_some() {
+        if state == Passed
+            || state == Running && attempt.events.failure.is_some()
+            || state == Failed && seq.is_some()
+        {
             let review = PendingReview::load(&repo.root, attempt, state == Running, |key| {
                 round.workflow.policy_decided(key)
             })?;
@@ -190,6 +218,7 @@ pub(super) fn attempt_action(
                     "pending_count": 0,
                     "ownership_required": ownership_required,
                     "submission_ready": state != Running,
+                    "prefer_case_workers": round.workflow.case_batch_active(),
                 });
                 if let Some(review) = review {
                     details["evidence"] = json!(review.evidence());
@@ -297,7 +326,11 @@ pub(super) fn attempt_action(
                         .workflow
                         .lookahead_task(&round.run_key, &last.attempt_id)
                     {
-                        return Ok(delegated_action(round, task, state_label));
+                        let mut dispatch = delegated_action(round, task, state_label);
+                        if round.workflow.case_batch_active() {
+                            dispatch.output["details"]["task"]["prefer_case_workers"] = json!(true);
+                        }
+                        return Ok(dispatch);
                     }
                     let mut repair = round.workflow.repair_action(&owner);
                     if repair["details"]["reason"] == "unresolved_window_ownership"
@@ -413,58 +446,6 @@ fn wait_for_replay(phase: E2eEventSessionPhase) -> Value {
         Finalizing | Complete => "Wait for Replay results to be published.",
     };
     json!({"kind":"wait_required", "summary":summary, "query":["status"]})
-}
-
-fn blocked_engine_replay(
-    repo: &Repository,
-    mut action: Value,
-    blocker: Option<EngineRetryBlocker>,
-) -> Value {
-    use EngineRetryBlocker::*;
-
-    let (kind, summary) = match blocker {
-        Some(CurrentEngine | EngineAlreadyTried) => (
-            "engine_update_required",
-            "Follow up on the engine failure and install the revision that addresses it.",
-        ),
-        Some(TargetRevisionChanged) => (
-            "setup_required",
-            "Resolve the Target revision change before retrying this engine failure.",
-        ),
-        Some(MissingAttemptIdentity) => (
-            "setup_required",
-            "Resolve the missing engine or Target revision in the failed attempt.",
-        ),
-        Some(RegisteredCandidate) => (
-            "setup_required",
-            "Verify the registered Target candidate before retrying this engine failure.",
-        ),
-        None => (
-            "setup_required",
-            "Finish the pending window work before replaying the reported engine gap.",
-        ),
-    };
-    action["kind"] = json!(kind);
-    action["summary"] = json!(summary);
-    action["details"]["retry_blocked_by"] =
-        blocker.map_or_else(|| json!("pending_window_work"), |blocker| json!(blocker));
-    if matches!(blocker, Some(TargetRevisionChanged)) {
-        action["details"]["head"] = json!(repo.head);
-    }
-    action
-}
-
-fn engine_retry_action(target_commit: &str, pending_engine_gaps: Option<usize>) -> Value {
-    let mut action = json!({
-        "kind":"advance_required",
-        "summary":"Replay the current Target HEAD once with the updated engine.",
-        "details":{"reason":"engine_changed", "target_commit":target_commit},
-        "command":["run"]
-    });
-    if let Some(count) = pending_engine_gaps {
-        action["details"]["pending_engine_gaps"] = json!(count);
-    }
-    action
 }
 
 fn timer_plan_changed(
@@ -600,7 +581,13 @@ fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {
         "engine_revision": build_info::ENGINE_FINGERPRINT,
         "phase": attempt.map(|attempt| attempt.phase),
         "progress": progress,
-        "session": attempt.map(E2eEventSessionResult::identity),
+        "session": attempt.map(|attempt| {
+            let mut session = json!(attempt.identity());
+            if let Some(attempts) = status.attempts {
+                session["attempts"] = json!(attempts);
+            }
+            session
+        }),
     });
     if let Some(failure) = attempt.and_then(failure_view) {
         let mut view = json!(failure);
@@ -715,10 +702,9 @@ pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> 
     if is_engine_failure(attempt) {
         return None;
     }
-    attempt
-        .events
-        .first_deferred_sequence()
-        .or_else(|| mismatch(attempt).map(|(_, seq)| seq))
+    mismatch(attempt)
+        .map(|(_, seq)| seq)
+        .or_else(|| attempt.events.first_deferred_sequence())
 }
 
 pub(super) fn execution_failure(status: &E2eEventSessionStatus) -> Option<&E2eEventSessionResult> {
@@ -906,6 +892,7 @@ mod tests {
             "engine_revision":"previous-engine"
         });
         let mut status = E2eEventSessionStatus {
+            attempts: None,
             state: E2eEventSessionState::Failed,
             progress: None,
             attempt: Some(attempt),

@@ -323,7 +323,8 @@ impl Repository {
         } else {
             (BTreeMap::new(), ApiBacklog::default())
         };
-        let mut round = if let Some(round) = inactive.remove(&recording.id) {
+        let mut round = if let Some(mut round) = inactive.remove(&recording.id) {
+            round.workflow.load_case_dispatch()?;
             round.validate_recording(&recording)?;
             round.validate_run_key(run_key.as_deref())?;
             round
@@ -477,6 +478,20 @@ impl Round {
         attempt: &E2eEventSessionResult,
     ) -> Result<bool> {
         Ok(self.engine_retry_blocker(repo, attempt, 0, None)?.is_none())
+    }
+
+    pub fn fresh_engine_for_case_batch(
+        &self,
+        repo: &Repository,
+        attempt: &E2eEventSessionResult,
+    ) -> bool {
+        let installed = build_info::ENGINE_FINGERPRINT;
+        attempt.target_commit.as_deref() == Some(repo.head.as_str())
+            && attempt
+                .engine_revision
+                .as_deref()
+                .is_some_and(|previous| previous != installed)
+            && !self.attempted_engines.contains(installed)
     }
 
     pub fn engine_retry_blocker(
@@ -645,6 +660,7 @@ fn read_rounds(path: &Path) -> Result<Option<BranchRounds>> {
     };
     let mut rounds: BranchRounds = parse_round(&bytes, path)?;
     action_checkpoint::load(path, &snapshot, &mut rounds.active)?;
+    rounds.active.workflow.load_case_dispatch()?;
     Ok(Some(rounds))
 }
 
@@ -683,7 +699,7 @@ fn persist_branch_rounds(path: &Path, rounds: &BranchRounds) -> Result<()> {
     Ok(())
 }
 
-fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(crate) fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
     let directory = path.parent().context("round path has no parent")?;
     fs::create_dir_all(directory)?;
     let temporary = directory.join(format!(".round-{}.tmp", Uuid::new_v4().simple()));

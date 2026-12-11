@@ -1,15 +1,15 @@
 # Implementer
 
-Use the engine-assigned group, `assignment_id`, scopes, and Source sequences.
-Use the Target attempt when the coordinator supplies one.
+Use the engine-assigned group, `assignment_id`, and Case or process task scope.
+The coordinator binds the assignment to the recording and Target attempt.
 Edit and test within the assigned `.traffic-e2e/local/rewrite-worktrees/api-implementer-<n>`
 worktree under the canonical Target root. Keep its name and base for work
 under the same reservation.
 
-1. Read the assigned sequences with `be-replay sequences --assignment-id UUID`.
-   For a lookahead scope, use its case pattern to locate primary requests.
-   Claim additional dependency admissions only when Source evidence links them
-   to the assigned scope. For first-run `apis` rows, implement each assigned
+1. Read the assigned Case sequences with `be-replay sequences --assignment-id UUID`.
+   To limit the list to an API, use `--scope 'api:/case/pattern'`. The engine
+   already selected the Case, including its deferred findings. Use an ownership
+   claim only if a required dependency has no recorded or corrected owner. For first-run `apis` rows, implement each assigned
    HTTP method and case pattern using the catalog group.
    [Diagnosis and request lookup](api-implementer-diagnosis.md)
 2. Before editing, read the [Target code rules](target-code-rules.md) and apply
@@ -17,8 +17,9 @@ under the same reservation.
    Return any Source-proven [startup inputs](api-implementer-startup-inputs.md)
    to the coordinator.
    For observable waits and shared deadlines, follow [Target timers](target-timers.md).
-3. Confirm every assigned window sequence by comparing the event's input and
-   output formats and checking its Target branch. Implement missing or
+3. Compare the assigned Case's Source inputs, outputs and downstream dependencies
+   against the Target path, including the seqs after the failure and any
+   deferred findings linked to the Case. Implement missing or
    mismatched behavior. Replay evaluates automatic value strategies from
    its own evidence. Prepare a rule proposal when evidence establishes that
    Replay needs an explicit policy change.
@@ -26,9 +27,10 @@ under the same reservation.
    Target entrypoints. [Confirm assigned events](api-implementer-diagnosis.md#confirm-assigned-events)
 4. Return the `assignment_id`, a file with the exact Source sequences addressed,
    and the result for those sequences. Include the commit ID and tests for a
-   code fix or the format and rule result for unchanged window sequences.
-   For a recording-local plan adjustment, include the plan and the verified
-   Source boundaries. Submit an engine gap when actionable work for the
+   code fix or the format and rule result for unchanged sequences.
+   Submit explicit rules through the rule-plan workflow. For a recording-local
+   dependency ownership or task binding correction, include the recording ID,
+   the corrected Case or task, the evidence sequences, and the config commit. Submit an engine gap when actionable work for the
    failure is exhausted and the engine needs a new capability or repair.
    [Implementation delivery](api-implementer-delivery.md)
 

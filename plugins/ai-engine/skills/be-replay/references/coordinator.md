@@ -1,8 +1,9 @@
 # Rewrite Coordinator
 
 Own the canonical Target, orchestration, candidate publication, and Replay.
-Delegate grouping, unresolved ownership, and automatic strategy review to the
-Issue Analyst. Implementers own diagnosis and repairs. The code integrator
+Route known API Cases and named process tasks directly to their implementers.
+Delegate new route grouping, unresolved ownership, and automatic strategy
+review to the Issue Analyst. Implementers own diagnosis and repairs. The code integrator
 assembles the candidate.
 
 ## Run and inspect
@@ -17,6 +18,15 @@ use `status --after ACTION_CURSOR --wait 30s` alongside runtime notifications.
 A timeout retains the cursor and sets `timed_out: true`; resume the watch.
 Replay progress alone leaves the cursor unchanged.
 
+- During Replay, keep deferred findings in the attempt and show their counts
+  with progress. At a failure, route the failed Case or task and the deferred
+  findings. The first failure also selects the first unconfirmed Case per API
+  from the failed sequence through the end of the recording. A later failure
+  opens another window only after the previous minute in Source time has
+  elapsed. Select the first unconfirmed Case per API inside that new minute.
+  Resolve ownership from the sealed Case/task identity and any frozen
+  recording-local correction. Dispatch implementation without a separate
+  ownership-analysis task for known owners.
 - For missing or incomplete recordings, coordinate with the external owner.
   See the [recording handoff](coordinator-recording.md).
 - For `configuration_commit_required`, review and commit the intended files
@@ -36,8 +46,10 @@ Replay progress alone leaves the cursor unchanged.
   `failure.seq` and `session.engine_revision` when routing it.
 - For `advance_required`, run Replay on the canonical Target. An
   `engine_changed` reason authorizes one retry on the eligible engine
-  revision. If `pending_engine_gaps` is positive, follow the retry while
-  retaining the reported gaps for the new attempt to verify. A
+  revision. This retry can proceed with pending Case deliveries. Keep those
+  assignments active and continue collecting their receipts. Normal Replay
+  waits for all assigned work to deliver. If `pending_engine_gaps` is positive,
+  retain the reported gaps for the new attempt to verify. A
   `reviewed_request_policy_changed` reason verifies a committed request
   contract against the reviewed Source sample. The default `run` returns
   a JSON start receipt pointing to `status`.
@@ -59,6 +71,7 @@ When the runtime returns the handle, fill in `action.next.receipt` and run
 `action.next.command` immediately. Keep the receipt for retries. If registration
 was interrupted, recover the handle from the runtime. Each acknowledgement
 points to `status`, which may dispatch another agent while the first is working.
+Continue registering ready dispatches while active implementers work.
 
 At `notify_agent`, forward the updated task query to the named handle and
 acknowledge that update. At `check_agent`, inspect the handle and report

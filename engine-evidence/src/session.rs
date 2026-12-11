@@ -12,11 +12,14 @@ use traffic_model::{
     session::SessionEvent,
     trace::{CaptureEvent, OutputKind, RecordedEvent},
 };
+pub use traffic_recording_store::session::primary_case_sequences;
 pub use traffic_recording_store::session_summary::recording_end_sequence_for_replay as recording_end_sequence;
 use traffic_recording_store::{session, source::recording};
 
 mod api_cases;
+mod case_dispatch;
 pub use api_cases::{ApiCase, complete_window_api_cases, representative_api_cases};
+pub use case_dispatch::{CaseAssignment, CaseDispatch, case_dispatch};
 mod dispatch_window;
 pub use dispatch_window::{
     DispatchWindow, WindowApi, WindowMatch, WindowMatchKind, WindowOwner, dispatch_window,
@@ -28,7 +31,7 @@ pub use progress::{
     session_progress_publication,
 };
 mod request_lookup;
-pub use request_lookup::{ApiRequest, first_api_request};
+pub use request_lookup::{ApiRequest, case_sequences, first_api_request};
 mod recorded_apis;
 pub use recorded_apis::{RecordedApi, recorded_apis};
 

@@ -1,0 +1,419 @@
+//! Queue Case references and admit sequence receipts against sealed membership.
+
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader},
+};
+
+use super::*;
+use serde::{Deserialize, Serialize};
+use traffic_e2e::{
+    E2eEventSessionDeferredFindings, policy_evidence,
+    session::{self, CaseAssignment, case_dispatch},
+};
+
+impl Workflow {
+    pub fn case_batch_active(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.case_assignments.is_some())
+    }
+
+    pub fn pending_case_deliveries(&self) -> BTreeSet<u64> {
+        if !self.case_batch_active() {
+            return BTreeSet::new();
+        }
+        self.pending_confirmation()
+            .into_iter()
+            .flat_map(|pending| pending.into_owned())
+            .filter(|seq| self.groups.gap_for_sequence(*seq).is_none())
+            .collect()
+    }
+
+    pub fn load_case_dispatch(&mut self) -> Result<()> {
+        if let Some(window) = &mut self.window
+            && let Some(index) = &window.case_index
+        {
+            window.case_assignments = Some(index.read()?);
+        }
+        Ok(())
+    }
+
+    pub fn case_catalog_changed(&self, target: &Path) -> Result<bool> {
+        let Some(index) = self
+            .window
+            .as_ref()
+            .and_then(|window| window.case_index.as_ref())
+        else {
+            return Ok(false);
+        };
+        Ok(index.catalog != catalog_fingerprint(target)?)
+    }
+
+    pub fn case_failure_observed(&self, attempt: &E2eEventSessionResult, seq: u64) -> bool {
+        self.failure_observed(attempt, seq)
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.case_assignments.is_some())
+    }
+
+    pub fn observe_case_failure(
+        &mut self,
+        target: &Path,
+        recording: &Path,
+        base: &str,
+        attempt: &E2eEventSessionResult,
+        seq: u64,
+    ) -> Result<()> {
+        self.rule_plans.retire_incompatible(target, base)?;
+        let attempt_id = super::super::attempt_uuid(attempt)?;
+        let same_failure = self.failure_observed(attempt, seq);
+        let mut observed = BTreeSet::from([seq]);
+        for summary in [
+            attempt.events.deferred_findings.as_ref(),
+            attempt.events.deferred_http_header_findings.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            observed.extend(deferred_sequences(summary)?);
+        }
+        let mut findings = self.pending_case_deliveries();
+        findings.extend(&observed);
+        let mut confirmed_cases = self
+            .window
+            .as_ref()
+            .map(|window| {
+                let mut confirmed = window.confirmed_cases.clone();
+                if let Some(coverage) = &window.coverage {
+                    confirmed.extend(
+                        window
+                            .case_assignments
+                            .iter()
+                            .flatten()
+                            .filter(|case| coverage.acknowledged(case.request_seq))
+                            .map(|case| case.request_seq),
+                    );
+                }
+                confirmed
+            })
+            .unwrap_or_default();
+        let batch = case_dispatch(
+            target,
+            recording,
+            seq,
+            &findings,
+            &confirmed_cases,
+            self.case_window_end_micros,
+            &attempt.report,
+        )?;
+        // New evidence can reopen a previously confirmed Case.
+        for case in &batch.cases {
+            if !case.findings.is_disjoint(&observed) {
+                confirmed_cases.remove(&case.request_seq);
+            }
+        }
+        let policy = self.policy_findings.pending_sequences();
+        self.groups.retain_lookahead(|seq| policy.contains(&seq));
+        self.api_cases = None;
+
+        let required: BTreeSet<_> = batch
+            .cases
+            .iter()
+            .map(|case| case.request_seq)
+            .chain(batch.findings.keys().copied())
+            .collect();
+        let index = CaseIndex::save(
+            &attempt.progress,
+            &batch.cases,
+            catalog_fingerprint(target)?,
+        )?;
+        let mut window = Window {
+            from_seq: seq,
+            through_seq: batch.through_sequence,
+            attempt_id: Some(attempt_id),
+            coverage: Some(WindowCoverage::new(required.clone())),
+            replayed_coverage_attempt: None,
+            exchanges: batch.exchanges,
+            requests: BTreeMap::new(),
+            unmatched: BTreeMap::new(),
+            unresolved: BTreeMap::new(),
+            proofs: Vec::new(),
+            registration: None,
+            disputes: Vec::new(),
+            case_index: Some(index),
+            case_assignments: Some(batch.cases),
+            confirmed_cases,
+        };
+        if let Some(prior) = self
+            .window
+            .as_ref()
+            .and_then(|window| window.coverage.as_ref())
+        {
+            window
+                .coverage
+                .as_mut()
+                .expect("Case work coverage")
+                .carry(prior, &required);
+        }
+        let coverage = window.coverage.as_mut().expect("Case work coverage");
+        if let Some(candidate) = self
+            .candidate
+            .as_ref()
+            .filter(|candidate| candidate.attempt_id == attempt_id && candidate.commit == base)
+        {
+            coverage.mark_applied(
+                self.groups
+                    .integrated_sequences(&candidate.included_fixes)
+                    .chain(
+                        self.rule_plans
+                            .integrated_sequences(&candidate.included_rule_plans),
+                    ),
+            );
+        }
+        if !same_failure {
+            for &finding in &observed {
+                coverage.reopen(finding);
+            }
+        }
+        for case in window.case_assignments.iter().flatten() {
+            if !same_failure && !case.findings.is_disjoint(&observed) {
+                coverage.reopen(case.request_seq);
+            }
+            window.requests.insert(
+                case.request_seq,
+                WindowOwner {
+                    scope: case.scope.clone(),
+                    group: Some(case.group.clone()),
+                },
+            );
+            window.exchanges.insert(case.request_seq, case.request_seq);
+            for &finding in &case.findings {
+                window.exchanges.entry(finding).or_insert(case.request_seq);
+            }
+            if !coverage.acknowledged(case.request_seq) {
+                self.groups.reopen(
+                    &case.group,
+                    WorkItem {
+                        scope: case.scope.clone(),
+                        sequences: [case.request_seq].into(),
+                        apis: Vec::new(),
+                    },
+                    base,
+                );
+            }
+        }
+        for (finding, owner) in &batch.findings {
+            window.exchanges.entry(*finding).or_insert(*finding);
+            if coverage.acknowledged(*finding) {
+                continue;
+            }
+            if let Some(owner) = owner
+                && let Some(group) = &owner.group
+            {
+                self.groups.reopen(
+                    group,
+                    WorkItem {
+                        scope: owner.scope.clone(),
+                        sequences: [*finding].into(),
+                        apis: Vec::new(),
+                    },
+                    base,
+                );
+            } else if *finding != seq {
+                // Individual evidence with no known owner remains a review item.
+                window
+                    .unmatched
+                    .insert(*finding, WindowMatchKind::DependencyRequest);
+            }
+        }
+        let owner = batch.findings.get(&seq).cloned().flatten();
+        let repeated = self
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.seq == seq && failure.attempt_id != attempt_id);
+        let delivered = coverage.acknowledged(seq);
+        self.case_window_end_micros = Some(batch.window_end_micros);
+        self.window = Some(window);
+        if same_failure && delivered {
+            self.groups.release_empty_lookahead_assignments();
+            return Ok(());
+        }
+        self.observe_failed_seq(base, attempt_id, seq, owner, repeated)
+    }
+
+    pub fn case_assignment_sequences(
+        &self,
+        recording: &Path,
+        assignment: Uuid,
+        scope: Option<&str>,
+    ) -> Result<BTreeSet<u64>> {
+        let mut sequences = self.assignment_sequences(assignment, scope)?;
+        let Some(cases) = self
+            .window
+            .as_ref()
+            .and_then(|window| window.case_assignments.as_ref())
+        else {
+            return Ok(sequences);
+        };
+        let requests = cases
+            .iter()
+            .filter(|case| sequences.contains(&case.request_seq))
+            .map(|case| case.request_seq)
+            .collect();
+        for members in session::primary_case_sequences(recording, &requests)?.into_values() {
+            sequences.extend(members);
+        }
+        Ok(sequences)
+    }
+
+    /// Load sealed Case membership only for the worker's submitted sequences.
+    /// Existing receipt validation still checks the assignment and delivery type.
+    pub fn admit_case_receipt(
+        &mut self,
+        recording: &Path,
+        group: &str,
+        assignment: Uuid,
+        submitted: &BTreeSet<u64>,
+    ) -> Result<()> {
+        let Some(window) = self.window.as_mut() else {
+            return Ok(());
+        };
+        let Some(cases) = window.case_assignments.as_ref() else {
+            return Ok(());
+        };
+        // The receipt handler checks the saved delivery when the lease has
+        // already been released. A new delivery still needs a live assignment.
+        let Ok(assigned) = self.groups.assignment_sequences(assignment, None) else {
+            return Ok(());
+        };
+        let cases: Vec<_> = cases
+            .iter()
+            .filter(|case| case.group == group && assigned.contains(&case.request_seq))
+            .collect();
+        if cases.is_empty() {
+            return Ok(());
+        }
+        let requested = cases.iter().map(|case| case.request_seq).collect();
+        let mut members = session::primary_case_sequences(recording, &requested)?;
+        let coverage = window
+            .coverage
+            .as_mut()
+            .context("missing Case work coverage")?;
+        coverage.index_confirmations();
+        let delivered: BTreeSet<_> = self
+            .groups
+            .ready_fixes()
+            .flat_map(|fix| fix.sequences.iter().copied())
+            .chain(
+                self.rule_plans
+                    .pending()
+                    .flat_map(|plan| plan.sequences().iter().copied()),
+            )
+            .collect();
+        for CaseAssignment {
+            request_seq,
+            scope,
+            findings,
+            ..
+        } in cases
+        {
+            let mut case_members = members
+                .remove(request_seq)
+                .context("missing assigned Source Case")?;
+            case_members.extend(findings);
+            if submitted.contains(request_seq) {
+                ensure!(
+                    case_members.iter().all(|seq| submitted.contains(seq)
+                        || coverage.acknowledged(*seq)
+                        || delivered.contains(seq)
+                        || self
+                            .groups
+                            .gap_for_sequence(*seq)
+                            .is_some_and(|gap| gap.group == group)),
+                    "complete the Source sequences for Case {request_seq} before reporting its primary request"
+                );
+            }
+            let checked: BTreeSet<_> = submitted.intersection(&case_members).copied().collect();
+            self.groups
+                .admit_members(group, assignment, scope, &checked)?;
+            coverage.require(&checked);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct CaseIndex {
+    path: PathBuf,
+    fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog: Option<String>,
+}
+
+impl CaseIndex {
+    fn save(progress: &Path, cases: &[CaseAssignment], catalog: Option<String>) -> Result<Self> {
+        let bytes = serde_json::to_vec(cases)?;
+        let fingerprint = policy_evidence::digest(&bytes);
+        let path = progress.with_file_name(format!("api-cases-{}.json", &fingerprint[7..]));
+        if !path.exists() {
+            crate::round::persist(&path, &cases)?;
+        }
+        Ok(Self {
+            path,
+            fingerprint,
+            catalog,
+        })
+    }
+
+    fn read(&self) -> Result<Vec<CaseAssignment>> {
+        let bytes = fs::read(&self.path)
+            .with_context(|| format!("read Case assignments {}", self.path.display()))?;
+        // Round persistence appends a newline. The identity covers the JSON.
+        let json = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        ensure!(
+            policy_evidence::digest(json) == self.fingerprint,
+            "Case assignment index changed at {}",
+            self.path.display()
+        );
+        Ok(serde_json::from_slice(json)?)
+    }
+}
+
+fn catalog_fingerprint(target: &Path) -> Result<Option<String>> {
+    match fs::read(target.join(api_catalog::PATH)) {
+        Ok(bytes) => Ok(Some(policy_evidence::digest(&bytes))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("read the API catalog for Case dispatch"),
+    }
+}
+
+#[derive(Deserialize)]
+struct DeferredEvent {
+    sequence: u64,
+}
+
+fn deferred_sequences(summary: &E2eEventSessionDeferredFindings) -> Result<BTreeSet<u64>> {
+    let reader = BufReader::new(
+        File::open(&summary.evidence)
+            .with_context(|| format!("open deferred evidence {}", summary.evidence.display()))?,
+    );
+    let mut captured = 0;
+    let mut sequences = BTreeSet::from([summary.first_sequence]);
+    for row in reader.lines().take(summary.retained) {
+        let event: DeferredEvent = serde_json::from_str(&row?)?;
+        ensure!(
+            event.sequence > 0,
+            "deferred evidence has an invalid Source sequence"
+        );
+        sequences.insert(event.sequence);
+        captured += 1;
+    }
+    ensure!(
+        captured == summary.retained,
+        "deferred evidence {} is incomplete",
+        summary.evidence.display()
+    );
+    Ok(sequences)
+}

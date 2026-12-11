@@ -173,6 +173,8 @@ pub enum E2eEventSessionState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct E2eEventSessionStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u64>,
     pub state: E2eEventSessionState,
     pub progress: Option<E2eEventSessionStatusProgress>,
     pub attempt: Option<E2eEventSessionResult>,

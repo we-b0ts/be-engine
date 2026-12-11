@@ -451,6 +451,27 @@ impl Groups {
             .collect())
     }
 
+    pub(super) fn admit_members(
+        &mut self,
+        group: &str,
+        assignment: Uuid,
+        scope: &str,
+        sequences: &BTreeSet<u64>,
+    ) -> Result<()> {
+        if sequences.is_empty() {
+            return Ok(());
+        }
+        self.active(group, assignment)?.require_worker(group)?;
+        let work = self.work.get_mut(group).expect("validated group");
+        let item = work
+            .items
+            .iter_mut()
+            .find(|item| item.apis.is_empty() && item.scope == scope)
+            .context("the Source Case is no longer pending in this assignment")?;
+        item.sequences.extend(sequences);
+        Ok(())
+    }
+
     pub(super) fn validate_delivery_sequences(
         &self,
         group: &str,

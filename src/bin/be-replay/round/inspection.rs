@@ -160,6 +160,7 @@ impl Repository {
             round
         };
         action_checkpoint::load(&path, &stamp, &mut round)?;
+        round.workflow.load_case_dispatch()?;
         cache.input = Some(InspectionInput {
             path,
             snapshot: stamp,

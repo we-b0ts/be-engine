@@ -35,7 +35,8 @@ pub use request_lookup::{
 };
 mod window;
 pub use window::{
-    PrimaryDispatchWindow, WindowFailureOwner, primary_case_sequences, primary_dispatch_window,
+    CaseWorkOwner, PrimaryDispatchWindow, SourceCaseWork, WindowFailureOwner,
+    primary_case_sequences, primary_dispatch_window, source_case_work,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

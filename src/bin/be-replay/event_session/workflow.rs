@@ -1,6 +1,6 @@
 //! Round mutations for Replay, reviewed findings and delivery receipts.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::Path,
@@ -75,6 +75,16 @@ pub(super) async fn replay(
     }
     round = sync_round(&repo, &lock, round, &recording, current.observations())?;
     let action = current.action(&repo, &round)?;
+    if retry_engine && !round.workflow.pending_case_deliveries().is_empty() {
+        ensure!(
+            current
+                .latest
+                .attempt
+                .as_ref()
+                .is_some_and(|attempt| { round.fresh_engine_for_case_batch(&repo, attempt) }),
+            "finish the pending Case deliveries before Replay; inspect status"
+        );
+    }
     let kind = action.output["kind"].as_str();
     if !retry_engine
         && (action.task.as_ref().is_some_and(|task| task.is_grouping())
@@ -512,6 +522,18 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
     } else {
         None
     };
+    let mut case_deliveries = BTreeMap::<_, BTreeSet<_>>::new();
+    for (group, assignment, sequences) in receipt.case_deliveries() {
+        case_deliveries
+            .entry((group, assignment))
+            .or_default()
+            .extend(sequences);
+    }
+    for ((group, assignment), sequences) in case_deliveries {
+        round
+            .workflow
+            .admit_case_receipt(&recording.root, group, assignment, &sequences)?;
+    }
     let completed = round.workflow.report(
         &repo.root,
         &repo.head,
@@ -554,13 +576,24 @@ pub(super) fn sequences(
         "select the active recording to query assignments"
     );
     let seqs = if let Some(id) = assignment_id {
-        round.workflow.assignment_sequences(id, scope)?
+        let recording = round_recording(&repo, &round, None)?;
+        round
+            .workflow
+            .case_assignment_sequences(&recording.root, id, scope)?
     } else {
         round.workflow.lookahead_task_sequences(
             &round.run_key,
             task_id.context("supply a task or assignment ID")?,
         )?
     };
+    write_sequences(&seqs, after_seq, limit)
+}
+
+pub(super) fn write_sequences(
+    seqs: &BTreeSet<u64>,
+    after_seq: u64,
+    limit: Option<usize>,
+) -> Result<()> {
     let mut out = io::stdout().lock();
     for seq in seqs
         .range((
@@ -587,12 +620,10 @@ pub(super) fn needs_round_sync(round: &Round, current: &E2eEventSessionStatus, h
             .as_ref()
             .is_some_and(|attempt| round.workflow.policy_findings_need_check(attempt)))
         || (round.ungrouped_apis() == 0
-            && ((current.state == E2eEventSessionState::Passed
-                && round.workflow.has_lookahead_work())
+            && ((current.state == E2eEventSessionState::Passed && can_retire_lookahead(round))
                 || failed_sequence(current).is_some_and(|seq| {
                     current.attempt.as_ref().is_some_and(|attempt| {
-                        !round.workflow.has_api_cases()
-                            || !round.workflow.failure_observed(attempt, seq)
+                        !round.workflow.case_failure_observed(attempt, seq)
                             || round.workflow.replayed_failures_need_check(attempt)
                     })
                 })))
@@ -653,8 +684,7 @@ fn update_round(
     } else {
         false
     };
-    let retired =
-        current.state == E2eEventSessionState::Passed && round.workflow.has_lookahead_work();
+    let retired = current.state == E2eEventSessionState::Passed && can_retire_lookahead(round);
     if retired {
         round.workflow.retire_lookahead_work();
     }
@@ -666,50 +696,26 @@ fn update_round(
         .attempt
         .as_ref()
         .context("a failure has no Replay attempt")?;
-    if super::timer_review::reviewed_retry(&repo.root, round, attempt)?
-        || PendingReview::load(&repo.root, attempt, false, |key| {
-            round.workflow.policy_decided(key)
-        })?
-        .is_some()
-        || super::timer_review::Pending::load(
-            &repo.root,
-            round,
-            attempt,
-            timer_review_sequence(attempt),
-            false,
-        )?
-        .is_some()
-    {
-        let deferred = round.workflow.defer_failure_window(
+    let new_failure = !round.workflow.case_failure_observed(attempt, seq)
+        || inventory_changed && round.workflow.case_catalog_changed(&repo.root)?;
+    if new_failure {
+        round.workflow.observe_case_failure(
             &repo.root,
             &recording.root,
             &repo.head,
             attempt,
             seq,
         )?;
-        return Ok(synced || deferred);
-    }
-    let inventory = match inventory {
-        None if !round.workflow.has_api_cases() => {
-            Some(session::recorded_apis(&repo.root, &recording.root)?)
-        }
-        inventory => inventory,
-    };
-    let cases_changed = if let Some(inventory) = &inventory {
-        round
-            .workflow
-            .refresh_api_cases(&recording.root, inventory, &repo.head)?
-    } else {
-        false
-    };
-    let new_failure = !round.workflow.failure_observed(attempt, seq);
-    if new_failure {
-        round
-            .workflow
-            .observe_failure(&repo.root, &recording.root, &repo.head, attempt, seq)?;
     }
     let replayed_failures_checked = round.workflow.check_replayed_failures(attempt, seq)?;
-    Ok(synced || cases_changed || new_failure || replayed_failures_checked)
+    Ok(synced || new_failure || replayed_failures_checked)
+}
+
+fn can_retire_lookahead(round: &Round) -> bool {
+    let workflow = &round.workflow;
+    workflow.has_lookahead_work()
+        && (!workflow.case_batch_active()
+            || (workflow.pending_case_deliveries().is_empty() && !workflow.window_changes_ready()))
 }
 
 fn failed_sequence(current: &E2eEventSessionStatus) -> Option<u64> {

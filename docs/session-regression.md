@@ -139,6 +139,21 @@ Replay freezes the resolved ownership in
 `reports/replay-dependency-ownership.json` and applies it before indexing the
 requests. The Source recording stays read-only.
 
+A failed attempt creates a compact Case assignment index. The coordinator
+uses the failed request or task and the retained deferred findings. The first
+failure also selects the first unconfirmed Case per API from the frontier
+through the end of the recording. Later failures open a one-minute window in
+Source time after the previous window expires, starting at that failure.
+Each new window selects the first unconfirmed Case per API. Known ownership
+routes work directly to its implementer. A worker expands the assigned Case's
+Source sequences with `be-replay sequences --assignment-id UUID`, and
+submits confirmations, fix commits, rule proposals, and recording-local
+ownership or task binding changes as appropriate.
+
+Normal Replay requires all assigned deliveries. An eligible new engine can
+run once with deliveries still pending. `status` publishes the optional
+`session.attempts` counter without reading previous attempts.
+
 ```sh
 be-replay --target-root /absolute/target status --recording-run-id 20261123161021
 be-replay --target-root /absolute/target run --user-confirm --recording-run-id 20261123161021

@@ -82,6 +82,25 @@ async fn status_reuses_an_observed_target_code_retry_until_its_inputs_change() {
         json!(traffic_e2e::execution_identity::repository_fingerprint(root).unwrap());
     publish_mismatch(failed, 5);
 
+    let analyst = register_task(root, &bare(root), "fixture-analyst");
+    successful(plan(
+        root,
+        bind_delivery(
+            json!({"ownership":{"seq":5,"scope":"startup","group":"startup"}}),
+            &analyst,
+        ),
+    ));
+    let active = register_implementers(root);
+    let worker = group(&active, "startup");
+    successful(report(root, window_confirmation(worker, &[7])));
+    successful(report(
+        root,
+        json!({
+            "kind":"engine_gap","group":"startup","assignment_id":worker["assignment_id"],
+            "sequences":[5],"evidence":"The run consumed the dependency on the wrong connection."
+        }),
+    ));
+
     let code = root.join("target.rs");
     fs::write(&code, "fn repaired() {}\n").unwrap();
     git(root, &["add", "target.rs"]);
@@ -167,12 +186,6 @@ async fn settled_failure_dispatches_workers_without_reopening_the_window() {
     publish_mismatch(failed.clone(), 5);
     let replay_report = Path::new(failed["report"].as_str().unwrap());
     fs::write(replay_report.with_file_name("replay-timer-plan.json"), "{}").unwrap();
-    let analyst = bare(root);
-    assert_eq!(analyst["action"]["task_type"], "event-ownership");
-    let mut analyst_receipt = analyst["action"]["next"]["receipt"].clone();
-    analyst_receipt["agent_handle"] = json!("fixture-analyst");
-    successful(report(root, analyst_receipt));
-
     let worker = bare(root);
     let action = &worker["action"];
     assert_eq!(action["kind"], "dispatch_agent");
@@ -232,7 +245,7 @@ async fn settled_failure_dispatches_workers_without_reopening_the_window() {
 }
 
 #[tokio::test]
-async fn timer_diagnosis_precedes_the_target_review_window() {
+async fn timer_diagnosis_can_run_alongside_case_implementers() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     configure(root);
@@ -263,10 +276,12 @@ async fn timer_diagnosis_precedes_the_target_review_window() {
     fs::create_dir_all(frozen.parent().unwrap()).unwrap();
     fs::write(frozen, r#"{"learned":[{"site":"poll","stream":"main","occurrence":1,"wake_at":5,"consumed_through":0}]}"#).unwrap();
 
+    assert_eq!(bare(root)["action"]["role"], "api-implementer");
+    register_implementers(root);
     let analyst = bare(root);
     let action = &analyst["action"];
     assert_eq!(action["task_type"], "timer-review");
-    assert!(assignments(root)["handoff"]["window"].is_null());
+    assert_eq!(assignments(root)["handoff"]["window"]["from_seq"], 5);
     let input = role_input(root, action);
     assert_eq!(input["task"]["timer_review"]["related_decisions"], 1);
     let mut registration = action["next"]["receipt"].clone();
@@ -371,7 +386,7 @@ async fn supplemental_ownership_reopens_a_finished_group_and_disputes_reopen_onl
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    publish_mismatch(failed.clone(), 2);
+    publish_mismatch_with_deferred(&failed, 2, &[10, 12]);
     register_implementers(root);
     let assigned = assignments(root);
     let old = group(&assigned, "one");
@@ -450,11 +465,10 @@ async fn an_older_lookahead_gap_is_verified_after_integrating_the_frontier_fix()
     fs::write(root.join(".traffic-e2e/apis.yaml"), "later: [/later]\n").unwrap();
     commit_catalog(root);
     seal_events_with_apis(&recording_dir(root), &[(800, "GET", "/later")]).await;
-    let mut failed = run_attempt_with_invalid_source(
+    let failed = run_attempt_with_invalid_source(
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    allow_engine_retry(root, &mut failed);
     publish_mismatch_with_wakes(
         failed.clone(),
         5,
@@ -466,6 +480,7 @@ async fn an_older_lookahead_gap_is_verified_after_integrating_the_frontier_fix()
         Path::new(failed["report"].as_str().unwrap()).with_file_name("replay-timer-plan.json");
     fs::create_dir_all(frozen.parent().unwrap()).unwrap();
     fs::write(frozen, "{}").unwrap();
+    register_implementers(root);
     let review = assignments(root);
     let timer = &review["handoff"]["workflow_action"]["details"]["task"]["timer_review"];
     let analyst = register_task(root, &review, "fixture-analyst");
@@ -526,7 +541,7 @@ async fn an_older_lookahead_gap_is_verified_after_integrating_the_frontier_fix()
     assert_eq!(ready["handoff"]["window"]["pending_confirmations"], 1);
     let retry = run_attempt_with_invalid_source(root, &["run"]);
     assert_eq!(retry["target_commit"], fix);
-    assert_ne!(retry["engine_revision"], failed["engine_revision"]);
+    assert_eq!(retry["engine_revision"], failed["engine_revision"]);
     check_build_recovery(root, &fix, retry);
 }
 
@@ -688,5 +703,112 @@ async fn setup_recovery_keeps_the_diagnostic_retry_bound_to_its_frozen_plan() {
     assert_eq!(
         bare(root)["session"]["attempt_id"],
         setup_failure["attempt_id"]
+    );
+}
+
+#[tokio::test]
+async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    fs::write(
+        root.join(".traffic-e2e/apis.yaml"),
+        "one: [/one]\ntwo: [/two]\n",
+    )
+    .unwrap();
+    commit_catalog(root);
+    seal_event_fixture(
+        &recording_dir(root),
+        &[
+            (800, "GET", "/one"),
+            (900, "GET", "/two"),
+            (1000, "GET", "/two"),
+        ],
+        &[],
+        true,
+    )
+    .await;
+    let attempt = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    publish_mismatch(attempt.clone(), 8);
+    let terminal =
+        Path::new(attempt["progress"].as_str().unwrap()).with_file_name("event-result.json");
+    let mut failure: Value = serde_json::from_slice(&fs::read(&terminal).unwrap()).unwrap();
+    let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
+    fs::write(&evidence, "{\"sequence\":13,\"pointer\":\"/optional\"}\n").unwrap();
+    failure["events"]["deferred_findings"] = json!({
+        "first_sequence": 13, "count": 1, "retained": 1, "evidence": evidence
+    });
+    persist_attempt(&failure);
+
+    let status = bare(root);
+    assert_eq!(status["session"]["attempts"], 1);
+    assert_eq!(status["failure"]["seq"], 8);
+    assert_eq!(status["action"]["role"], "api-implementer");
+    assert_eq!(status["action"]["group"], "one");
+    let path = active_round_file(root);
+    let checkpoint: Value =
+        serde_json::from_slice(&fs::read(path.with_extension("actions")).unwrap()).unwrap();
+    assert!(checkpoint["settled_work"].is_object());
+    let mut registered = status["action"]["next"]["receipt"].clone();
+    registered["workers"][0]["agent_handle"] = json!("agent-one");
+    successful(report(root, registered));
+    let next = bare(root);
+    assert_eq!(next["action"]["kind"], "dispatch_agent");
+    assert_eq!(next["action"]["group"], "two");
+
+    let _ = command(root, &["run", "--wait"]);
+    assert_eq!(bare(root)["session"]["attempts"], 1);
+    let same_engine = command(root, &["run", "--wait", "--retry-engine"]);
+    assert!(!same_engine.status.success());
+
+    let saved: Value = serde_json::from_slice(&fs::read(active_round_file(root)).unwrap()).unwrap();
+    let index = &saved["workflow"]["window"]["case_index"];
+    let cases: Value =
+        serde_json::from_slice(&fs::read(index["path"].as_str().unwrap()).unwrap()).unwrap();
+    let case_anchors: Vec<_> = cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| case["request_seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(case_anchors, [8, 9, 10]);
+    assert_eq!(cases[2]["findings"], json!([13]));
+    assert!(cases[2].get("sequences").is_none());
+    assert_eq!(
+        saved["workflow"]["window"]["coverage"]["required"],
+        json!([8, 9, 10, 13])
+    );
+    assert!(
+        saved["workflow"]["window"]["coverage"]
+            .get("unconfirmed")
+            .is_none()
+    );
+
+    let found = command(
+        root,
+        &["sequences", "--case-pattern", "/two", "--after-seq", "9"],
+    );
+    assert!(found.status.success(), "{:?}", found);
+    assert_eq!(String::from_utf8(found.stdout).unwrap(), "10\n11\n12\n13\n");
+
+    allow_engine_retry(root, &mut failure);
+    persist_attempt(&failure);
+    let upgraded = bare(root);
+    assert_eq!(upgraded["action"]["command"], json!(["run"]));
+    assert_eq!(upgraded["action"]["details"]["reason"], "engine_changed");
+    assert_eq!(upgraded["action"]["details"]["pending_case_deliveries"], 4);
+
+    let retry = run_attempt_with_invalid_source(root, &["run"]);
+    publish_mismatch(retry, 9);
+    let stopped = bare(root);
+    assert_eq!(stopped["session"]["attempts"], 2);
+    assert_ne!(stopped["action"]["command"], json!(["run"]));
+    let saved: Value = serde_json::from_slice(&fs::read(active_round_file(root)).unwrap()).unwrap();
+    assert_eq!(
+        saved["workflow"]["window"]["coverage"]["required"],
+        json!([8, 9, 10, 13])
     );
 }
