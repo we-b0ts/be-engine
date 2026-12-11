@@ -536,6 +536,73 @@ async fn semantic_session_matches_implicit_reads_over_two_autocommit_connections
 }
 
 #[tokio::test]
+async fn semantic_session_allows_local_rollback_before_the_recorded_lock() -> Result<()> {
+    const LOCKED_READ: &str = "SELECT seen FROM notes WHERE id = 7 FOR UPDATE";
+    let fixture = SessionFixture::with_sealed_schedule(
+        &[
+            (READ, 0, 1),
+            (READ_AFTER_WRITE, 1, 1),
+            (LOCKED_READ, 1, 1),
+            (WRITE, 1, 1),
+            ("COMMIT", 1, 0),
+        ],
+        None,
+        |decisions| {
+            let Some(ReplaySessionStep::Continue { after, .. }) = &decisions[1].step else {
+                panic!("new schedule must start the write tail at the lock");
+            };
+            let connection =
+                serde_json::from_value(after.fields()["connection_id"].clone()).unwrap();
+            // Simulate an existing recording that pins the entire transaction.
+            decisions[0].step = Some(ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", connection, 2),
+                end: false,
+            });
+            decisions.insert(
+                0,
+                SessionDecision {
+                    sequence: 7,
+                    step: Some(ReplaySessionStep::Continue {
+                        after: ProtocolRef::connection("mysql", connection, 1),
+                        end: false,
+                    }),
+                    driver_prelude: None,
+                },
+            );
+            decisions.insert(
+                0,
+                SessionDecision {
+                    sequence: 3,
+                    step: Some(ReplaySessionStep::Start),
+                    driver_prelude: None,
+                },
+            );
+        },
+    )
+    .await?;
+    let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+    let (mut second, second_task) = connect_mysql(&fixture.runtime).await;
+    assert_eq!(ok_status(&mut first, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut first, READ).await & 3, 3);
+    assert_eq!(ok_status(&mut first, "ROLLBACK").await & 3, 2);
+    assert_eq!(
+        fixture.control("session_status", 0).await["session_events"]["expected"]["sequence"],
+        7
+    );
+
+    assert_eq!(select_status(&mut second, READ_AFTER_WRITE).await & 3, 2);
+    assert_eq!(ok_status(&mut second, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut second, LOCKED_READ).await & 3, 3);
+    assert_eq!(update_status(&mut second).await & 3, 3);
+    assert_eq!(ok_status(&mut second, "COMMIT").await & 3, 2);
+    fixture.finish().await;
+    drop((first, second));
+    first_task.await??;
+    second_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn semantic_session_keeps_a_local_begin_ahead_of_a_later_strict_begin() -> Result<()> {
     const LOCKED_READ: &str = "SELECT id FROM notes WHERE id = 7 FOR UPDATE";
     let fixture = SessionFixture::new(&[

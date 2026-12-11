@@ -10,9 +10,9 @@ use traffic_protocol::connection::{
 use super::ScopeRecord;
 use crate::{
     recorded::RecordedMysqlExchange,
-    session_control::{SourceControl, successful_begin, successful_end},
+    session_control::{SourceControl, read, successful_begin, successful_end},
     session_identity::target_from_exchange,
-    transaction_source::{Segment, update_outcome},
+    transaction_source::{Segment, locking_read, requires_source_setup, update_outcome},
 };
 
 const ORDINARY_STATUS_BITS: u16 = 1 | 2 | 16 | 32 | 2048;
@@ -76,12 +76,39 @@ fn admission_order(records: &BTreeMap<usize, &ScopeRecord>) -> BTreeMap<u64, boo
 }
 
 impl Scope<'_> {
+    pub(super) fn first_lock_after_ordinary_reads(&self, segment: &Segment) -> Option<usize> {
+        let first_write = segment.first_write?;
+        if !segment.strict || segment.explicit || first_write < 2 {
+            return None;
+        }
+        let first_lock = segment.members[..first_write].iter().position(|index| {
+            self.records[index]
+                .exchange
+                .sql
+                .as_deref()
+                .is_none_or(|sql| read::classify(sql) != read::Effect::ReadOnly)
+        })?;
+        let lock = &self.records[&segment.members[first_lock]].exchange;
+        // Only the ordinary prefix can be independent. Keep the first lock,
+        // all following SQL, and the actual end on one Target connection.
+        (first_lock > 0
+            && lock
+                .sql
+                .as_deref()
+                .is_some_and(locking_read::transaction_local)
+            && segment.members[first_lock + 1..]
+                .iter()
+                .all(|index| !requires_source_setup(&self.records[index].exchange)))
+        .then_some(first_lock)
+    }
+
     pub(super) fn project(
         &self,
         segment: &Segment,
         controls: &BTreeMap<usize, SourceControl>,
         result: &mut EventSessionPreparation,
         reprove_read_only: bool,
+        first_lock: Option<usize>,
     ) -> bool {
         // A partial connection view proves the write span, but cannot prove
         // global isolation for autocommit or add a driver setup omission.
@@ -114,8 +141,8 @@ impl Scope<'_> {
             return false;
         }
 
-        if let Some(first_write) = segment.first_write {
-            self.project_write_span(segment, first_write, result);
+        if let Some(first_effect) = first_lock.or(segment.first_write) {
+            self.project_transaction_tail(segment, first_effect, result);
         } else if controls.get(&end) == Some(&SourceControl::ReadOnlyEnd) {
             for index in &segment.members {
                 result.steps.remove(index);
@@ -134,18 +161,18 @@ impl Scope<'_> {
         true
     }
 
-    fn project_write_span(
+    fn project_transaction_tail(
         &self,
         segment: &Segment,
-        first_write: usize,
+        first_effect: usize,
         result: &mut EventSessionPreparation,
     ) {
-        for index in &segment.members[..first_write] {
+        for index in &segment.members[..first_effect] {
             result.steps.remove(index);
         }
-        let members = &segment.members[first_write..];
-        let first = members[0];
         // The preceding nonlocking reads already compare independently.
+        let members = &segment.members[first_effect..];
+        let first = members[0];
         let autocommit = if let [write, commit] = members {
             self.autocommit_equivalent(*write, *commit)
         } else {
