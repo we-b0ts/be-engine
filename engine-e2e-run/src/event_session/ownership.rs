@@ -49,22 +49,14 @@ struct WholeTaskCorrection {
 
 #[derive(Default)]
 pub(super) struct Plan {
-    dependencies: BTreeMap<u64, Owner>,
+    dependencies: BTreeMap<u64, u64>,
     task_paths: Vec<TaskPathCorrection>,
     task_ownership: BTreeMap<Uuid, u64>,
 }
 
 impl Plan {
     pub(super) fn corrected_task_ids(&self) -> BTreeSet<Uuid> {
-        self.task_ownership
-            .keys()
-            .copied()
-            .chain(
-                self.dependencies
-                    .values()
-                    .filter_map(|owner| owner.case_task_id),
-            )
-            .collect()
+        self.task_ownership.keys().copied().collect()
     }
 }
 
@@ -81,13 +73,6 @@ struct TaskPathCorrection {
 struct Ownership {
     case_request_seq: u64,
     dependency_seqs: Vec<u64>,
-    case_task_id: Option<Uuid>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Owner {
-    case_request_seq: u64,
-    case_task_id: Option<Uuid>,
 }
 
 pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
@@ -137,7 +122,7 @@ pub(super) fn freeze(
         recording,
         dependencies
             .values()
-            .map(|owner| owner.case_request_seq)
+            .copied()
             .chain(task_paths.iter().filter_map(|task| task.case_request_seq))
             .chain(task_ownership.values().copied())
             .collect(),
@@ -162,7 +147,6 @@ pub(super) fn freeze(
                 CaseOwner {
                     case_request_seq,
                     case_id,
-                    task_id: None,
                 },
             ))
         })
@@ -193,24 +177,16 @@ pub(super) fn freeze(
         recording_epoch: tape.recording_epoch(),
         dependencies: dependencies
             .into_iter()
-            .map(|(sequence, owner)| {
-                let case_id = ids[&owner.case_request_seq];
-                if let Some(task_id) = owner.case_task_id {
-                    ensure!(
-                        observations.cases_by_task.get(&task_id).is_some_and(|cases| cases.contains(&case_id)),
-                        "ownership correction {sequence} references task {task_id} outside its Source Case"
-                    );
-                }
-                Ok((
+            .map(|(sequence, case_request_seq)| {
+                (
                     sequence,
                     CaseOwner {
-                        case_request_seq: owner.case_request_seq,
-                        case_id,
-                        task_id: owner.case_task_id,
+                        case_request_seq,
+                        case_id: ids[&case_request_seq],
                     },
-                ))
+                )
             })
-            .collect::<Result<_>>()?,
+            .collect(),
         task_paths: named_tasks,
         task_ownership,
     };
@@ -274,10 +250,6 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
     if let Some(recording) = plan.recordings.remove(recording_id) {
         for correction in recording.dependency_ownership {
             ensure!(
-                correction.case_task_id.is_none_or(|task| !task.is_nil()),
-                "ownership correction requires a valid Case task ID"
-            );
-            ensure!(
                 !correction.dependency_seqs.is_empty(),
                 "empty ownership correction"
             );
@@ -288,16 +260,7 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
                     "dependency {sequence} must follow its Case {primary}"
                 );
                 ensure!(
-                    result
-                        .dependencies
-                        .insert(
-                            sequence,
-                            Owner {
-                                case_request_seq: primary,
-                                case_task_id: correction.case_task_id,
-                            }
-                        )
-                        .is_none(),
+                    result.dependencies.insert(sequence, primary).is_none(),
                     "duplicate ownership correction for dependency {sequence}"
                 );
             }
@@ -328,15 +291,32 @@ mod tests {
     #[test]
     fn corrections_are_scoped_to_one_recording() -> Result<()> {
         let yaml = b"version: 1\nrecordings:\n  '123':\n    dependency_ownership:\n      - case_request_seq: 10\n        dependency_seqs: [12, 14]\n";
-        let owner = Owner {
-            case_request_seq: 10,
-            case_task_id: None,
-        };
-        assert_eq!(
-            plan(yaml, "123")?.dependencies,
-            [(12, owner), (14, owner)].into()
-        );
+        assert_eq!(plan(yaml, "123")?.dependencies, [(12, 10), (14, 10)].into());
         assert!(plan(yaml, "456")?.dependencies.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn ownership_entries_accept_only_one_source_selector() -> Result<()> {
+        let task = Uuid::new_v4();
+        let yaml = format!(
+            "version: 1\nrecordings:\n  '123':\n    task_ownership:\n      - source_task_id: {task}\n        case_request_seq: 10\n"
+        );
+        assert_eq!(
+            plan(yaml.as_bytes(), "123")?.task_ownership,
+            [(task, 10)].into()
+        );
+        assert!(
+            plan(
+                format!("{yaml}        dependency_seqs: [12]\n").as_bytes(),
+                "123"
+            )
+            .is_err()
+        );
+        let yaml = format!(
+            "version: 1\nrecordings:\n  '123':\n    dependency_ownership:\n      - case_request_seq: 10\n        dependency_seqs: [12]\n        source_task_id: {task}\n"
+        );
+        assert!(plan(yaml.as_bytes(), "123").is_err());
         Ok(())
     }
 

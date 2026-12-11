@@ -126,7 +126,6 @@ recordings:
         case_request_seq: 120
     dependency_ownership:
       - case_request_seq: 120
-        case_task_id: 3c93a050-5fd8-4f30-a81d-37a7ff5f6cd8
         dependency_seqs: [128, 131]
 ```
 
@@ -135,7 +134,7 @@ available. For an already attributed Case task, include `case_request_seq`.
 Use `task_ownership` when a declared process task's dependencies all belong to
 one Case. Use `dependency_ownership` when only the listed admission sequences
 belong to the Case, such as a thread that recorded using a shared fallback ID.
-The optional `case_task_id` identifies the original Source task in that Case.
+Each correction uses one selector and preserves the recorded task ID.
 Replay freezes the resolved ownership in
 `reports/replay-dependency-ownership.json` and applies it before indexing the
 requests. The Source recording stays read-only.

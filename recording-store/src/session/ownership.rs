@@ -25,6 +25,4 @@ pub struct OwnershipOverrides {
 pub struct CaseOwner {
     pub case_request_seq: u64,
     pub case_id: Uuid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<Uuid>,
 }

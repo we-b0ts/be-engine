@@ -103,13 +103,6 @@ pub(super) fn apply(value: &mut Value, owner: CaseOwner, sequence: u64) -> Resul
     value["observation"]["scope"] = serde_json::to_value(RequestScope::Case {
         case_id: owner.case_id,
     })?;
-    if let Some(task_id) = owner.task_id {
-        ensure!(
-            !task_id.is_nil(),
-            "ownership correction {sequence} has a zero task ID"
-        );
-        value["observation"]["task_id"] = serde_json::to_value(task_id)?;
-    }
     Ok(())
 }
 
@@ -125,7 +118,6 @@ mod tests {
         let owner = CaseOwner {
             case_request_seq: 10,
             case_id: Uuid::from_u128(3),
-            task_id: None,
         };
         let value = json!({
             "capture": {
