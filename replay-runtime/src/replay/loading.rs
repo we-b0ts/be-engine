@@ -452,6 +452,7 @@ async fn load_state<P: ReplayProtocolSet>(
         native.install_contracts(contracts)?;
     }
     let mut state = RuntimeState {
+        provider_states: Default::default(),
         providers,
         native,
         admission_epoch: 0,

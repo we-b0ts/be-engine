@@ -260,6 +260,29 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 });
             }
             Selection::NotFound => {
+                if self.admission == RequestAdmission::CachedObservation
+                    && let Some(session) = self.request_session.as_ref()
+                    && session.after.is_some()
+                    && let Some(next) = native.core.expected_request(
+                        self.protocol,
+                        &self.endpoint,
+                        observation.case.as_deref(),
+                        session,
+                    )
+                    && let Some(source) = next.native.request()
+                    && check_request_owner(self.session_owner.as_ref(), next).is_ok()
+                    && native
+                        .core
+                        .same_observation_owner(self.message.as_ref(), source)
+                    && self.message.same_session_identity(source)
+                    && self.message.can_reuse_before(source)
+                {
+                    return Err(Rejected {
+                        reason: "extra observation covered by a prior delivery".into(),
+                        blocker: None,
+                        kind: RejectionKind::LocalControl,
+                    });
+                }
                 if self.admission == RequestAdmission::ProvenSessionControl
                     && let Some(session) = self.request_session.as_ref()
                     && let Some(next) = native.core.expected_request(

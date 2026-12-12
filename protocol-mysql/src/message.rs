@@ -62,6 +62,19 @@ impl ProtocolMessage for RequestMessage {
         Some(self)
     }
 
+    fn can_reuse_before(&self, next: &dyn ProtocolMessage) -> bool {
+        next.as_any()
+            .and_then(|m| m.downcast_ref::<Self>())
+            .is_some_and(|msg| {
+                msg.command == "COM_QUERY"
+                    && msg.sql.as_deref().is_some_and(|sql| {
+                        crate::sql::tokens_shared(sql)
+                            .and_then(|t| t.first().map(|k| !k.is("show")))
+                            .unwrap_or(false)
+                    })
+            })
+    }
+
     fn same_session_identity(&self, other: &dyn ProtocolMessage) -> bool {
         other
             .as_any()

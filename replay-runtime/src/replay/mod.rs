@@ -308,6 +308,13 @@ async fn validate_replay_request_headers(config: &RuntimeConfig) -> Result<()> {
 
 #[derive(Debug)]
 pub(crate) struct RuntimeState<P: ReplayProtocolSet> {
+    provider_states: std::collections::HashMap<
+        (
+            traffic_protocol::ProtocolId,
+            traffic_protocol::connection::Endpoint,
+        ),
+        Arc<traffic_protocol::connection::ProviderState>,
+    >,
     pub(crate) protocols: P,
     pub(crate) replay_policy: Option<P::Policy>,
     pub(crate) providers: Arc<crate::protocols::DependencyProviders>,

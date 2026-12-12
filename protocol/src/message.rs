@@ -136,6 +136,11 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
+    /// Can this observation be answered locally before a different statement?
+    fn can_reuse_before(&self, _next: &dyn ProtocolMessage) -> bool {
+        false
+    }
+
     fn same_session_identity(&self, _other: &dyn ProtocolMessage) -> bool {
         false
     }

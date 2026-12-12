@@ -451,6 +451,17 @@ the context-aware HTTP SDK send path. At a spawn boundary, check that the task
 inherits the request context. A sealed batch missing the metadata must be
 recorded again with an instrumented Source.
 
+## Repeated MySQL schema inspection
+
+In event replay a Target pool can issue an extra text `SHOW CREATE TABLE`
+when the Source reused connection metadata. Recorded requests take priority.
+Only an already delivered, complete table definition can supply a local reply.
+The endpoint, database, user, connection settings and SQL must agree. The next
+recorded statement must belong to the same transaction and observation owner
+and must not itself be a SHOW statement. The reply preserves the current
+transaction and consumes no Source event. DDL invalidates the endpoint cache.
+This does not cover ordinary SELECTs or missing Target inspections.
+
 ## Inspect evidence
 
 The coordinator handles `setup_required`, including unreadable Source
