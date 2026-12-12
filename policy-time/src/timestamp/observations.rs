@@ -3,7 +3,7 @@ use std::{any::Any, collections::BTreeMap};
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use traffic_policy::{ObservationState, ScopeKey};
+use traffic_policy::{ObservationState, ObservationUpdate, ScopeKey};
 
 const MAX_OBSERVATIONS: usize = 4096;
 type Group = (String, Option<String>, ScopeKey);
@@ -28,10 +28,10 @@ impl TimestampObservations {
         }
     }
 
-    fn insert(&mut self, group: &Group, pair: (i128, i128)) -> Result<()> {
+    fn validate_insert(&self, group: &Group, pair: (i128, i128)) -> Result<bool> {
         let existing = self.groups.get(group);
         if existing.is_some_and(|pairs| pairs.contains(&pair)) {
-            return Ok(());
+            return Ok(false);
         }
         let count = if group.2.is_shared() {
             existing.map_or(0, Vec::len)
@@ -45,9 +45,12 @@ impl TimestampObservations {
         for other in existing.into_iter().flatten() {
             traffic_time::validate_relationships(&[*other, pair])?;
         }
-        self.groups.entry(group.clone()).or_default().push(pair);
+        Ok(true)
+    }
+
+    fn insert_validated(&mut self, group: Group, pair: (i128, i128)) {
         self.scoped_count += usize::from(!group.2.is_shared());
-        Ok(())
+        self.groups.entry(group).or_default().push(pair);
     }
 }
 
@@ -71,10 +74,40 @@ impl ObservationState for TimestampObservations {
             .context("timestamp observation implementation changed")?;
         for (group, pairs) in &other.groups {
             for pair in pairs {
-                self.insert(group, *pair)?;
+                if self.validate_insert(group, *pair)? {
+                    self.insert_validated(group.clone(), *pair);
+                }
             }
         }
         Ok(())
+    }
+
+    fn prepare_update(&self, other: &dyn ObservationState) -> Result<Option<ObservationUpdate>> {
+        let other = other
+            .as_any()
+            .downcast_ref::<Self>()
+            .context("timestamp observation implementation changed")?;
+        let mut groups = other.groups.iter();
+        let Some((group, pairs)) = groups.next() else {
+            return Ok(None);
+        };
+        let [pair] = pairs.as_slice() else {
+            return Ok(None);
+        };
+        if groups.next().is_some() {
+            return Ok(None);
+        }
+        let pair = *pair;
+        if !self.validate_insert(group, pair)? {
+            return Ok(Some(Box::new(|_| {})));
+        }
+        let group = group.clone();
+        Ok(Some(Box::new(move |state| {
+            let state = (state as &mut dyn Any)
+                .downcast_mut::<Self>()
+                .expect("prepared timestamp observation state");
+            state.insert_validated(group, pair);
+        })))
     }
 
     fn scope(&mut self, context: &str) {

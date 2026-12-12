@@ -8,7 +8,7 @@ mod observations;
 mod registry;
 mod scope;
 pub use definition::PolicyDefinition;
-pub use observations::{ObservationState, Observations};
+pub use observations::{ObservationState, ObservationUpdate, Observations, PreparedObservation};
 pub use registry::{PolicyRegistry, PreparedPolicy, PreparedPolicySelection, PreparedTransform};
 pub use scope::{ScopeKey, ValueScope};
 mod transform;

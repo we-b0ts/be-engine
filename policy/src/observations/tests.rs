@@ -46,6 +46,11 @@ fn snapshots_and_failed_merges_are_isolated() {
         .observe(&descriptor("b"), Box::new(Counter(3)))
         .unwrap();
     let checkpoint = state.clone();
+    let prepared = state
+        .prepare(&descriptor("a"), Box::new(Counter(1)))
+        .unwrap();
+    assert_eq!(count(&state, "a"), 2);
+    drop(prepared);
     assert!(
         state
             .observe(&descriptor("a"), Box::new(Counter(8)))
