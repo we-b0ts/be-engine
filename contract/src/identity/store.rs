@@ -20,6 +20,7 @@ const MAX_PROPOSAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CASE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
 type Fingerprint = [u8; 32];
+const FINGERPRINT_HEX_LEN: usize = 2 * std::mem::size_of::<Fingerprint>();
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IdentityScope {
@@ -67,18 +68,20 @@ struct PreparedPair {
     target: Fingerprint,
 }
 
+fn valid_fingerprint(value: &str) -> bool {
+    value.len() == FINGERPRINT_HEX_LEN
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl PreparedPair {
     fn prepare(pair: IdentityPair) -> Result<Self> {
         let exact = pair.source == pair.target;
         if let Some(position) = &pair.position {
             let at_position = |scalar: &str| -> Result<Fingerprint> {
                 ensure!(
-                    [position.as_str(), scalar].into_iter().all(|digest| {
-                        digest.len() == 64
-                            && digest
-                                .bytes()
-                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-                    }),
+                    valid_fingerprint(position) && valid_fingerprint(scalar),
                     "invalid positional identity fingerprint"
                 );
                 let mut digest = Sha256Context::new(&SHA256);
@@ -171,6 +174,25 @@ impl IdentityDecision {
                 .iter()
                 .map(|pair| pair.pair.source.capacity() + pair.pair.target.capacity())
                 .sum::<usize>()
+    }
+
+    /// Check a single response in isolation, before it is sent to the session.
+    /// Equal positional pairs can never contradict one another in an empty
+    /// store. Keep every pair for the independent check against session state.
+    pub fn response_is_consistent(case: &str, pairs: &[IdentityPair]) -> Result<bool> {
+        if pairs.len() <= MAX_CASE_POSITIONS
+            && pairs.len() <= MAX_PROPOSAL_BYTES / (2 * FINGERPRINT_HEX_LEN)
+            && pairs.iter().all(|pair| {
+                pair.position.as_deref().is_some_and(valid_fingerprint)
+                    && pair.source == pair.target
+                    && valid_fingerprint(&pair.source)
+            })
+        {
+            IdentityScope::Case(case.into()).validate()?;
+            return Ok(true);
+        }
+        let proposal = Self::prepare(case, pairs.to_vec())?;
+        Ok(IdentityStore::default().validate(&proposal).is_ok())
     }
 
     pub fn prepare(case: &str, pairs: Vec<IdentityPair>) -> Result<Self> {

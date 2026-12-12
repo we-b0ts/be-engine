@@ -547,3 +547,44 @@ fn ranking_counts_only_distinct_unproven_unequal_bindings() -> Result<()> {
     assert_eq!(store.inferred_request_mapping_cost(&candidate, None)?, 2);
     Ok(())
 }
+
+#[test]
+fn isolated_response_checks_keep_exact_positions_and_reject_conflicts() {
+    let exact = IdentityPair {
+        position: Some("a".repeat(64)),
+        source: "b".repeat(64),
+        target: "b".repeat(64),
+    };
+    let changed = IdentityPair {
+        target: "c".repeat(64),
+        ..exact.clone()
+    };
+    let exacts = vec![exact.clone(), exact.clone()];
+    assert!(IdentityDecision::response_is_consistent("case", &exacts).unwrap());
+    assert!(IdentityDecision::response_is_consistent("", &exacts).is_err());
+    assert!(
+        !IdentityDecision::response_is_consistent("case", &[exact.clone(), changed.clone()])
+            .unwrap()
+    );
+
+    let mut store = IdentityStore::default();
+    store.commit(decision("case", vec![changed])).unwrap();
+    assert!(store.validate(&decision("case", exacts)).is_err());
+    for invalid in [
+        IdentityPair {
+            position: Some("A".repeat(64)),
+            ..exact.clone()
+        },
+        IdentityPair {
+            source: "xx".into(),
+            target: "xx".into(),
+            ..exact.clone()
+        },
+        IdentityPair {
+            target: "0".repeat(63),
+            ..exact
+        },
+    ] {
+        assert!(IdentityDecision::response_is_consistent("case", &[invalid]).is_err());
+    }
+}
