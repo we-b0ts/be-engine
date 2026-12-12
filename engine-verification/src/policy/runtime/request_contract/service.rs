@@ -18,6 +18,8 @@ use traffic_protocol::{
 
 mod document_policy;
 #[cfg(test)]
+mod mysql_identity_tests;
+#[cfg(test)]
 mod mysql_response_time_tests;
 mod redis_eval_time;
 mod redis_key_identity;
@@ -149,10 +151,25 @@ impl ValueRuleHost for RequestContracts {
         &self,
         source: &dyn ProtocolMessage,
     ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
-        match self.compiled.as_deref() {
-            Some(policy) => redis_key_identity::bindings(policy, source),
-            None => Ok(Vec::new()),
+        let Some(policy) = self.compiled.as_deref() else {
+            return Ok(Vec::new());
+        };
+        if let Some(mysql) = policy.mysql.as_ref()
+            && let Some(request) = source.as_any().and_then(|request| {
+                request.downcast_ref::<traffic_protocol_mysql::message::RequestMessage>()
+            })
+            && mysql
+                .tables
+                .values()
+                .any(|table| table.fields.values().any(|field| field.is_identity()))
+        {
+            return traffic_protocol_mysql::native::request_identity_bindings(
+                request,
+                self.metadata(),
+                |origin| mysql.field(&origin.table, &origin.column),
+            );
         }
+        redis_key_identity::bindings(policy, source)
     }
     fn reviewed_http_query_bindings(
         &self,
@@ -160,7 +177,7 @@ impl ValueRuleHost for RequestContracts {
     ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
         reviewed_requests::http_query_bindings(&self.reviewed_requests, exchange)
     }
-    fn response_time_bindings(
+    fn response_field_bindings(
         &self,
         source: &dyn ProtocolMessage,
         clock: Option<DateTime<Utc>>,
@@ -172,7 +189,7 @@ impl ValueRuleHost for RequestContracts {
         else {
             return Ok(Vec::new());
         };
-        traffic_protocol_mysql::native::response_time_bindings(
+        traffic_protocol_mysql::native::response_field_bindings(
             source,
             clock,
             self.metadata(),

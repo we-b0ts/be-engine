@@ -5,7 +5,7 @@ use serde_json::json;
 use traffic_contract::{compare::AnchorClocks, time::ClockPair};
 use traffic_policy_value::{PreparedMessage, StoredValue};
 use traffic_protocol::connection::NativeProtocol;
-use traffic_protocol_mysql::native::{Native, response_time_bindings};
+use traffic_protocol_mysql::native::{Native, response_field_bindings};
 
 #[test]
 fn declared_mysql_deadline_keeps_its_remaining_time_on_the_target_clock() -> anyhow::Result<()> {
@@ -39,7 +39,7 @@ fn declared_mysql_deadline_keeps_its_remaining_time_on_the_target_clock() -> any
     let metadata = &crate::value_contract::json::PolicyMetadata;
     let response = exchange.response.as_ref();
     let bindings =
-        response_time_bindings(response, clocks.dependency.source, metadata, |origin| {
+        response_field_bindings(response, clocks.dependency.source, metadata, |origin| {
             mysql.field(&origin.table, &origin.column)
         })?;
     assert_eq!(bindings.len(), 1);

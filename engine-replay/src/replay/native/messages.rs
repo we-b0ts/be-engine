@@ -222,13 +222,14 @@ pub(super) fn prepare_response(
 ) -> Result<PreparedMessage> {
     let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
     let rules = providers.bindings().for_protocol(protocol);
-    let time_bindings = contracts.response_time_bindings(response, clocks.dependency.source)?;
-    let time_rebases = time_bindings
+    let field_bindings = contracts.response_field_bindings(response, clocks.dependency.source)?;
+    let time_rebases = field_bindings
         .iter()
+        .filter(|binding| binding.rule.contract.time().is_some())
         .map(|binding| binding.rule.id.clone())
         .collect();
     let mut bindings = rules.response;
-    bindings.extend(time_bindings);
+    bindings.extend(field_bindings);
     Ok(PreparedMessage::compile_delivery(
         response,
         &bindings,

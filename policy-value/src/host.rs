@@ -97,8 +97,8 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     ) -> Result<Vec<RuleBinding>> {
         Ok(Vec::new())
     }
-    /// Physical response fields whose declared clock offsets govern live delivery.
-    fn response_time_bindings(
+    /// Physical response fields with declared identity or time rules for delivery.
+    fn response_field_bindings(
         &self,
         _source: &dyn ProtocolMessage,
         _clock: Option<DateTime<Utc>>,

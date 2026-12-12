@@ -17,12 +17,12 @@ use crate::{
 };
 
 mod evidence;
+mod field_rules;
 mod prepared;
 pub mod readback;
 mod recording;
 mod response;
-mod response_time;
-pub use response_time::response_time_bindings;
+pub use field_rules::{request_identity_bindings, response_field_bindings};
 mod server;
 pub(crate) mod source_scope;
 #[cfg(test)]

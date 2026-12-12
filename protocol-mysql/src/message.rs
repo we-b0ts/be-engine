@@ -236,7 +236,7 @@ impl ProtocolMessage for RequestMessage {
                 let count = self
                     .sql
                     .as_deref()
-                    .and_then(crate::sql::tokens)
+                    .and_then(crate::sql::tokens_shared)
                     .map_or(0, |tokens| {
                         tokens.iter().filter(|token| token.is_value()).count()
                     });
