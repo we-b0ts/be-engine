@@ -67,10 +67,17 @@ fn nested_standard_times_compare_without_authored_paths_and_keep_strict_remainde
     assert!(check.evaluated.contains(RULE_ID));
     assert!(!check.evaluated.contains(crate::policy::GLOBAL_JSON_ID));
     assert!(check.pre_matches.is_empty());
+    let mut wider = target.clone();
+    wider["rows"][0]["when"] = json!("2021-01-01T00:00:02.123000Z");
+    assert!(
+        global::compare_logical(&source, &wider, &plan(), &[], clocks())
+            .unwrap()
+            .passed()
+    );
     for target in [
         json!({"rows":[{"id":8,"when":"2021-01-01T00:00:02.123Z"}],"nested":{"sql":"2021-01-01 08:00:02","date":"2021-01-01"},"counter":17}),
         json!({"rows":[],"nested":{"sql":"2021-01-01 08:00:02","date":"2021-01-01"},"counter":17}),
-        json!({"rows":[{"id":7,"when":"2021-01-01T00:00:02.123000Z"}],"nested":{"sql":"2021-01-01 08:00:02","date":"2021-01-01"},"counter":17}),
+        json!({"rows":[{"id":7,"when":"2021-01-01T00:00:02.123+00:00"}],"nested":{"sql":"2021-01-01 08:00:02","date":"2021-01-01"},"counter":17}),
         json!({"rows":[{"id":7,"when":"2021-01-01T00:00:02.123Z"}],"nested":{"sql":"2021-01-01 08:00:02"},"counter":17}),
     ] {
         assert!(

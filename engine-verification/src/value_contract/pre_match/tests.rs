@@ -78,14 +78,25 @@ fn builtins_never_become_provisional_rule_hints_even_when_another_field_needs_on
             .iter()
             .all(|attempt| matches!(attempt.candidate.pointer.as_str(), "/old_epoch" | "/id"))
     );
-    let invalid =
+    let wider =
         br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123000Z","old_epoch":1031622400}"#;
-    let preview = super::super::hypothesis::preview_json("case", source, invalid, &plan, clocks);
-    assert!(preview.comparison.is_none());
+    let preview = super::super::hypothesis::preview_json("case", source, wider, &plan, clocks);
+    assert_eq!(preview.comparison.unwrap().pre_matches.len(), 2);
     assert!(
         preview
             .attempts
             .iter()
             .all(|attempt| matches!(attempt.candidate.pointer.as_str(), "/old_epoch" | "/id"))
+    );
+    let changed_zone =
+        br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123+00:00","old_epoch":1031622400}"#;
+    let rejected =
+        super::super::hypothesis::preview_json("case", source, changed_zone, &plan, clocks);
+    assert!(rejected.comparison.is_none());
+    assert!(
+        rejected
+            .attempts
+            .iter()
+            .all(|attempt| attempt.candidate.pointer != "/at")
     );
 }

@@ -3,8 +3,11 @@
 Standard textual dates are ordinary engine value semantics. RFC3339, AMZ Date,
 ISO8601 naive datetime, SQL datetime and calendar dates require no field rule,
 Source-code proof or provisional match. Successful checks do not produce rule
-suggestions or dirty dependencies. Source alone selects the format; Target must
-retain its scalar type, precision, separators and timezone representation.
+suggestions or dirty dependencies. Source alone selects the format. Target
+retains its scalar type, separators and timezone representation. RFC3339
+comparison accepts variable fractional widths, including an omitted fraction,
+and uses the full parsed precision. Other timestamp formats retain their
+Source precision checks.
 Other content, member presence, array order and native protocol constraints stay
 strict. Malformed or incompatible Target dates fail the original comparison.
 Exact equal values retain their ordinary strict-equality result without needing
@@ -91,8 +94,8 @@ json:
         max_difference_ms: 5000
 ```
 
-The policy validates each timestamp against the declared format and preserves the
-Source representation. Equal, valid timestamps pass directly. A configured
+The policy validates each timestamp against the declared format and applies the
+representation rules above. Equal, valid timestamps pass directly. A configured
 `max_difference_ms` compares differing timestamps using their own Source and
 Target observation clocks. Replay computes each timestamp's offset from its clock
 and compares the absolute difference between those offsets with the inclusive
