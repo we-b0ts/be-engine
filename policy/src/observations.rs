@@ -20,7 +20,7 @@ pub trait ObservationState: Any + Send + Sync {
 
 #[derive(Default)]
 pub struct Observations {
-    states: BTreeMap<String, (u32, Box<dyn ObservationState>)>,
+    states: BTreeMap<&'static str, (u32, Box<dyn ObservationState>)>,
 }
 
 /// A validated change to one policy's observation state.
@@ -42,7 +42,7 @@ impl Clone for Observations {
             states: self
                 .states
                 .iter()
-                .map(|(id, (version, state))| (id.clone(), (*version, state.clone_state())))
+                .map(|(&id, (version, state))| (id, (*version, state.clone_state())))
                 .collect(),
         }
     }
@@ -78,10 +78,19 @@ impl Observations {
         descriptor: &PolicyDescriptor,
         incoming: Box<dyn ObservationState>,
     ) -> Result<PreparedObservation> {
-        let change = match self.states.get(descriptor.id) {
-            Some((version, existing)) => {
+        self.prepare_policy(descriptor.id, descriptor.version, incoming)
+    }
+
+    fn prepare_policy(
+        &self,
+        id: &'static str,
+        version: u32,
+        incoming: Box<dyn ObservationState>,
+    ) -> Result<PreparedObservation> {
+        let change = match self.states.get(id) {
+            Some((existing_version, existing)) => {
                 ensure!(
-                    *version == descriptor.version,
+                    *existing_version == version,
                     "policy observation versions differ"
                 );
                 if let Some(update) = existing.prepare_update(incoming.as_ref())? {
@@ -95,8 +104,8 @@ impl Observations {
             None => ObservationChange::Replace(incoming),
         };
         Ok(PreparedObservation {
-            id: descriptor.id,
-            version: descriptor.version,
+            id,
+            version,
             change,
         })
     }
@@ -105,8 +114,7 @@ impl Observations {
     pub fn commit(&mut self, prepared: PreparedObservation) {
         match prepared.change {
             ObservationChange::Replace(state) => {
-                self.states
-                    .insert(prepared.id.into(), (prepared.version, state));
+                self.states.insert(prepared.id, (prepared.version, state));
             }
             ObservationChange::Update(update) => {
                 let (_, state) = self
@@ -119,19 +127,24 @@ impl Observations {
     }
 
     pub fn merge(&mut self, other: Self) -> Result<()> {
-        let mut staged = self.clone();
-        for (id, (version, state)) in other.states {
-            if let Some((existing_version, existing)) = staged.states.get_mut(&id) {
-                ensure!(
-                    *existing_version == version,
-                    "policy observation versions differ"
-                );
-                existing.merge(state.as_ref())?;
-            } else {
-                staged.states.insert(id, (version, state));
-            }
+        if other.is_empty() {
+            return Ok(());
         }
-        *self = staged;
+        if self.is_empty() {
+            *self = other;
+            return Ok(());
+        }
+
+        // Each policy occurs at most once. Validate all changes against the
+        // original states so a later rejection cannot commit an earlier update.
+        let changes = other
+            .states
+            .into_iter()
+            .map(|(id, (version, state))| self.prepare_policy(id, version, state))
+            .collect::<Result<Vec<_>>>()?;
+        for change in changes {
+            self.commit(change);
+        }
         Ok(())
     }
 
