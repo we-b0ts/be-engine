@@ -194,3 +194,46 @@ fn redis_bindings(
     }
     Ok(Some(bindings))
 }
+
+pub(super) fn bind_hash_fields(
+    policies: &RequestPolicies,
+    source: &dyn ProtocolMessage,
+    bindings: &mut Vec<RuleBinding>,
+) -> Result<()> {
+    let Some(request) = source
+        .as_any()
+        .and_then(|m| m.downcast_ref::<RequestMessage>())
+    else {
+        return Ok(());
+    };
+    if !request.command.starts_with('H') {
+        return Ok(());
+    }
+    for (id, policy) in policies {
+        let RequestPolicy::RedisHashField {
+            field_prefix,
+            identity,
+            ..
+        } = policy
+        else {
+            continue;
+        };
+        for index in policy.hash_field_indices(&request.command, &request.args) {
+            let selector = json!({"kind":"argument","index":index});
+            ensure!(
+                !bindings.iter().any(|binding| binding.selector == selector),
+                "overlapping reviewed Redis hash policies for argument {index} ({id})"
+            );
+            bindings.push(RuleBinding {
+                rule: Arc::new(ValueRule {
+                    id: format!("reviewed-request:{id}:{index}"),
+                    contract: identity.clone(),
+                }),
+                selector,
+                codec: Codec::registered("string", json!({"prefix":field_prefix,"suffix":""}))?,
+                pointer: String::new(),
+            });
+        }
+    }
+    Ok(())
+}

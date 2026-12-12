@@ -169,7 +169,9 @@ impl ValueRuleHost for RequestContracts {
                 |origin| mysql.field(&origin.table, &origin.column),
             );
         }
-        redis_key_identity::bindings(policy, source)
+        let mut bindings = redis_key_identity::bindings(policy, source)?;
+        reviewed_requests::bind_hash_fields(&self.reviewed_requests, source, &mut bindings)?;
+        Ok(bindings)
     }
     fn reviewed_http_query_bindings(
         &self,

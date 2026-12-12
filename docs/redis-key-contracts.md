@@ -196,3 +196,23 @@ Authentication, database, case ownership, connection/transaction lanes and
 finite consumption are enforced by the ordinary Replay matcher. Extra SETs,
 changed prefixes, identity mismatches and reordered/duplicate commands remain
 failures. These rules do not accept target-only writes or generated responses.
+
+### Generated IDs in hash field names
+
+Use a reviewed request policy in `.traffic-e2e/policy-reviewed.yaml` when a
+hash field embeds a generated ID shared with other requests.
+
+```yaml
+version: 2
+request_matching:
+  item-index:
+    kind: redis_hash_field
+    key_prefix: 'index:'
+    field_prefix: 'item:'
+    identity: {kind: identity, prefix: obj_, format: {hex: 8}}
+```
+
+For `HSET index:1 item:obj_0123abcd 5` the mapped ID is `obj_0123abcd`.
+The key, field wrapper and value retain their existing checks. Only field
+positions in HGET, HMGET, HDEL, HEXISTS, HSTRLEN, HSET, HMSET and HSETNX
+qualify. Overlapping selectors for the same field are rejected.
