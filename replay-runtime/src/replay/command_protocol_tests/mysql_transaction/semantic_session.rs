@@ -343,7 +343,16 @@ fn exchange(
         effect_index: 0,
         semantic_required: true,
     };
-    let response = if sql.starts_with("SELECT ") {
+    let response = if sql == SHOW_SCHEMA {
+        json!({
+            "status":"resultset", "server_status":after, "row_count":1,
+            "columns":[
+                {"name":"Table","family":"string","sql_type":"VARCHAR","column_type_code":253},
+                {"name":"Create Table","family":"string","sql_type":"VARCHAR","column_type_code":253}
+            ],
+            "rows":[[{"kind":"string","value":"notes"},{"kind":"string","value":"CREATE TABLE notes (id INT)"}]]
+        })
+    } else if sql.starts_with("SELECT ") {
         json!({
             "status":"resultset", "server_status":after,
             "columns":[{"name":"id","family":"integer","sql_type":"INT","column_type_code":3}],
@@ -359,6 +368,9 @@ fn exchange(
         "query_sequence":query_sequence, "target_host":"mysql.test", "target_port":3306,
         "database":"app", "username":"reader", "command":"COM_QUERY", "sql":sql,
         "timestamp":observed, "request_started_at":observed, "server_status_before":before,
+        "observation":matches!(sql, SHOW_SCHEMA | CHECK_SCHEMA).then(|| json!({
+            "scope":{"kind":"process"}, "task_id":connection, "operation_id":Uuid::new_v4()
+        })),
         "response":response,
     })
 }
@@ -801,5 +813,52 @@ async fn semantic_session_rejects_autocommitting_an_update_that_source_rolled_ba
             ),
         "{response}"
     );
+    Ok(())
+}
+
+const SHOW_SCHEMA: &str = "SHOW CREATE TABLE notes";
+const CHECK_SCHEMA: &str = "SELECT id FROM notes WHERE id = 8";
+
+#[tokio::test]
+async fn extra_show_create_reuses_a_prior_result_without_consuming_a_later_show() -> Result<()> {
+    let mut statements = Vec::new();
+    for recorded_show in [true, false, true] {
+        statements.push((WRITE, 0, 1));
+        if recorded_show {
+            statements.push((SHOW_SCHEMA, 1, 1));
+        }
+        statements.extend([(CHECK_SCHEMA, 1, 1), ("COMMIT", 1, 0)]);
+    }
+    let fixture = SessionFixture::new(&statements).await?;
+    let worker = Uuid::new_v4();
+    let observed = |sql: &str| format!("/*REPLAY.META - {worker} {}*/ {sql}", Uuid::new_v4());
+    for _ in 0..3 {
+        let (mut client, task) = connect_mysql(&fixture.runtime).await;
+        assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
+        assert_eq!(update_status(&mut client).await & 3, 3);
+        assert_eq!(
+            query(&mut client, &observed(SHOW_SCHEMA))
+                .await
+                .unwrap()
+                .payload,
+            [2]
+        );
+        for _ in 0..3 {
+            packet(&mut client).await.unwrap();
+        }
+        let row = packet(&mut client).await.unwrap().payload;
+        assert!(row.ends_with(b"CREATE TABLE notes (id INT)"));
+        let end = packet(&mut client).await.unwrap().payload;
+        assert_eq!(end[0], 0xfe);
+        assert_eq!(end[3] & 3, 3);
+        assert_eq!(
+            select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
+            3
+        );
+        assert_eq!(ok_status(&mut client, "COMMIT").await & 3, 2);
+        drop(client);
+        task.await??;
+    }
+    fixture.finish().await;
     Ok(())
 }
