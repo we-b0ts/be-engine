@@ -122,6 +122,7 @@ async fn command(state: &Arc<Mutex<ReplayState>>, command: &str) -> Value {
             case_id: Some("case-a".into()),
             fail_on_dirty: false,
             fail_on_incomplete: false,
+            identity_pairs: None,
             parameters: Default::default(),
             derived_input: None,
             native_event: None,

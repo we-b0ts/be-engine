@@ -11,7 +11,6 @@ mod tests;
 use super::*;
 use std::time::Duration;
 use tokio::time::Instant;
-use traffic_contract::identity::IdentityPair;
 use traffic_recording_store::{
     session::PrimaryEventKind,
     session_timeline::{self, SessionTimelineEvent},
@@ -441,15 +440,12 @@ async fn control_result<P: ReplayProtocolSet>(
                 },
             )
             .transpose()?;
-        let pairs = request.parameters.get("identity_pairs");
+        let pairs = request.identity_pairs.as_deref();
         let mut stopping = false;
         let committed = if pairs.is_some() || inferences.is_some() || deferred {
             // The driver already asserted the complete response and its formats.
-            let pairs: Vec<IdentityPair> = pairs
-                .map(|pairs| serde_json::from_value(serde_json::to_value(pairs)?))
-                .transpose()?
-                .unwrap_or_default();
-            crate::value_contract::response_constraints::validate_pair_count(&pairs)?;
+            let pairs = pairs.unwrap_or_default();
+            crate::value_contract::response_constraints::validate_pair_count(pairs)?;
             session.runtime.commit_driver_with(sequence, |event| {
                 ensure!(
                     event.kind == EventKind::PrimaryResponseEnd
@@ -460,7 +456,7 @@ async fn control_result<P: ReplayProtocolSet>(
                     "response value observations require a response end or deferred headers"
                 );
                 if !pairs.is_empty() {
-                    native.commit_session_response_identities(&pairs)?;
+                    native.commit_session_response_identities(pairs)?;
                 }
                 Ok(())
             })

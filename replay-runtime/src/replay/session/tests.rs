@@ -48,9 +48,10 @@ fn engine_failure_preserves_the_first_expected_event() -> Result<()> {
 #[tokio::test]
 async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
     use super::{
-        IdentityPair, MysqlReplayConfig, ReplayControlRequest, ReplayRuntime, SequencePlan,
-        Session, SourceEvent, control, write_test_recording_network_manifest,
+        MysqlReplayConfig, ReplayControlRequest, ReplayRuntime, SequencePlan, Session, SourceEvent,
+        control, write_test_recording_network_manifest,
     };
+    use traffic_contract::identity::IdentityPair;
 
     let directory = tempfile::tempdir()?;
     let root = directory.path();
