@@ -27,7 +27,9 @@ pub(super) struct ResponseReferences {
 impl ResponseReferences {
     pub(super) fn observe(&mut self, source: &[u8], target: &[u8], proofs: &[IdentityPair]) {
         if source.len().max(target.len()) > MAX_RESPONSE_BYTES
-            || !proofs.iter().any(|pair| pair.position.is_some())
+            || !proofs
+                .iter()
+                .any(|pair| pair.position.is_some() || decimal_token(&pair.source).is_some())
             || self.targets.is_empty() && !proofs.iter().any(|pair| pair.source != pair.target)
         {
             return;
@@ -38,30 +40,50 @@ impl ResponseReferences {
         ) else {
             return;
         };
+        // Declared identities use canonical JSON tokens. A positional match
+        // alone must never turn an arbitrary count into a URI reference.
+        let decimals: BTreeSet<_> = proofs
+            .iter()
+            .filter(|pair| pair.position.is_none())
+            .filter_map(|pair| Some((decimal_token(&pair.source)?, decimal_token(&pair.target)?)))
+            .collect();
         let proofs: BTreeSet<_> = proofs
             .iter()
             .filter(|pair| pair.position.is_some())
             .map(|pair| (pair.source.as_str(), pair.target.as_str()))
             .collect();
-        self.observe_json(&source, &target, &proofs);
+        if !proofs.is_empty() || !decimals.is_empty() {
+            self.observe_json(&source, &target, &proofs, &decimals);
+        }
     }
 
-    fn observe_json(&mut self, source: &Value, target: &Value, proofs: &BTreeSet<(&str, &str)>) {
+    fn observe_json(
+        &mut self,
+        source: &Value,
+        target: &Value,
+        proofs: &BTreeSet<(&str, &str)>,
+        decimals: &BTreeSet<(&str, &str)>,
+    ) {
         match (source, target) {
             (Value::Object(source), Value::Object(target)) => {
                 for (key, source) in source {
                     if let Some(target) = target.get(key) {
-                        self.observe_json(source, target, proofs);
+                        self.observe_json(source, target, proofs, decimals);
                     }
                 }
             }
             (Value::Array(source), Value::Array(target)) => {
                 for (source, target) in source.iter().zip(target) {
-                    self.observe_json(source, target, proofs);
+                    self.observe_json(source, target, proofs, decimals);
                 }
             }
             (Value::String(source), Value::String(target)) => {
-                if is_reference(source) && is_reference(target) {
+                if !decimals.is_empty() && decimals.contains(&(source.as_str(), target.as_str())) {
+                    let key = PositionalIdentities::string_fingerprint(source);
+                    if source != target || self.targets.contains_key(&key) {
+                        self.remember(key, target, None);
+                    }
+                } else if is_reference(source) && is_reference(target) {
                     self.observe_pair(source, target, None, proofs);
                 } else if source.contains('?') && target.contains('?') {
                     self.observe_url(source, target, proofs);
@@ -111,6 +133,10 @@ impl ResponseReferences {
         if !proofs.contains(&(source.as_str(), target_key.as_str())) {
             return;
         }
+        self.remember(source, target, query_name);
+    }
+
+    fn remember(&mut self, source: String, target: &str, query_name: Option<&str>) {
         let room = self.targets.len() < MAX_REFERENCES;
         let reference = || Reference {
             target: target.to_owned(),
@@ -132,7 +158,7 @@ impl ResponseReferences {
     }
 
     fn replacement(&self, value: &str) -> Option<&str> {
-        if !is_reference(value) {
+        if !is_reference(value) && !positive_decimal(value) {
             return None;
         }
         let reference = self.lookup(value)?;
@@ -235,6 +261,15 @@ fn is_signed_reference(value: &str) -> bool {
         && parts.next().is_some_and(base64url)
 }
 
+fn positive_decimal(value: &str) -> bool {
+    (1..=20).contains(&value.len())
+        && !value.starts_with('0')
+        && value.bytes().all(|b| b.is_ascii_digit())
+}
+fn decimal_token(value: &str) -> Option<&str> {
+    let digits = value.strip_prefix('"')?.strip_suffix('"')?;
+    positive_decimal(digits).then_some(digits)
+}
 fn is_reference(value: &str) -> bool {
     (32..=256).contains(&value.len())
         && value
@@ -255,6 +290,34 @@ mod tests {
             target: PositionalIdentities::string_fingerprint(target),
             position: Some("verified-position".into()),
         }
+    }
+
+    #[test]
+    fn only_declared_decimal_strings_rewrite_complete_segments() -> Result<()> {
+        let mut refs = ResponseReferences::default();
+        let a = "1234567890123456789";
+        let b = "98765432101234567";
+        let source = json!({"nested":[a],"count":"10"}).to_string();
+        let target = json!({"nested":[b],"count":"11"}).to_string();
+        let mut uri = format!("/orders/{a}/10?ref={a}&suffix=x{a}").parse()?;
+        refs.observe(
+            source.as_bytes(),
+            target.as_bytes(),
+            &[
+                IdentityPair {
+                    source: json!(a).to_string(),
+                    target: json!(b).to_string(),
+                    position: None,
+                },
+                proof("10", "11"),
+            ],
+        );
+        refs.rewrite(&mut uri, None)?;
+        assert_eq!(
+            uri.to_string(),
+            format!("/orders/{b}/10?ref={b}&suffix=x{a}")
+        );
+        Ok(())
     }
 
     #[test]

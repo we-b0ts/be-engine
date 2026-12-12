@@ -196,15 +196,30 @@ async fn source_ingress_failure_cancels_a_request_held_until_a_later_dependency(
 
 #[tokio::test]
 async fn complete_primary_response_returns_validated_identity_pairs() -> Result<()> {
+    check_response_reference(
+        "60d38eef-8268-4731-8f59-3cba44648a10",
+        "d0989564-070d-450a-ae69-f98c2110ed25",
+        false,
+    )
+    .await?;
+    check_response_reference("1234567890123456789", "2345678901234567890", true).await
+}
+
+async fn check_response_reference(source_id: &str, target_id: &str, declared: bool) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let policy = directory.path().join("policy.yaml");
+    let rule = if declared {
+        "    /session_id: {kind: identity, formats: [decimal]}"
+    } else {
+        ""
+    };
     std::fs::write(
         &policy,
-        "format: traffic-policy/v3\njson:\n  fields:\n    /stable: {kind: exact}\n",
+        format!(
+            "format: traffic-policy/v3\njson:\n  fields:\n    /stable: {{kind: exact}}\n{rule}\n"
+        ),
     )?;
     let assertions = ResponseAssertionRuntime::load(&policy)?;
-    let source_id = "60d38eef-8268-4731-8f59-3cba44648a10";
-    let target_id = "d0989564-070d-450a-ae69-f98c2110ed25";
     let request = json!({"method":"POST", "uri":"/sessions", "timestamp":Utc::now()});
     let source = json!({"session_id":source_id, "stable":"yes"}).to_string();
     for (expected_id, stable) in [(target_id, "yes"), (source_id, "yes"), (target_id, "bad")] {
@@ -247,12 +262,15 @@ async fn complete_primary_response_returns_validated_identity_pairs() -> Result<
         assert_eq!(next.path(), format!("/sessions/{next_id}/poll"));
         if stable == "yes" {
             let verified = verified?;
-            assert_eq!(verified.inferences.is_empty(), source_id == expected_id);
+            assert_eq!(
+                verified.inferences.is_empty(),
+                declared || source_id == expected_id
+            );
             assert_eq!(verified.identities.len(), 1);
             let pair = &verified.identities[0];
-            assert!(pair.position.is_some());
+            assert_eq!(pair.position.is_none(), declared);
             assert_eq!(pair.source == pair.target, source_id == expected_id);
-            assert!(!pair.source.contains(source_id));
+            assert_eq!(pair.source.contains(source_id), declared);
         } else {
             let message = verified.err().unwrap().to_string();
             assert!(
