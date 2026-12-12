@@ -1,4 +1,6 @@
 //! Carry verified primary response identifiers into later primary requests.
+mod body;
+pub(super) use body::ALIASES;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use anyhow::Result;

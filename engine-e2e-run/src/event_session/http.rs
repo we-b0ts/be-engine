@@ -75,7 +75,7 @@ impl<'a> Http<'a> {
         self.primary_dispatch.require_reached()
     }
 
-    pub(super) fn prepare(
+    pub(super) async fn prepare(
         &self,
         request: &Value,
         exchange: Uuid,
@@ -97,7 +97,11 @@ impl<'a> Http<'a> {
         // A captured client header cannot supply Replay's Source clock.
         outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
         outbound.headers_mut().remove(CASE_ID_HEADER);
+        let aliases = self.references.rewrite_body(&mut outbound).await?;
         let headers = snapshot_headers(outbound.headers());
+        if let Some(value) = aliases {
+            outbound.headers_mut().insert(references::ALIASES, value);
+        }
         outbound.headers_mut().insert(
             CASE_ID_HEADER,
             exchange
