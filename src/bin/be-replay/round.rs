@@ -324,7 +324,7 @@ impl Repository {
             (BTreeMap::new(), ApiBacklog::default())
         };
         let mut round = if let Some(mut round) = inactive.remove(&recording.id) {
-            round.workflow.load_case_dispatch()?;
+            round.workflow.load_case_dispatch(&path)?;
             round.validate_recording(&recording)?;
             round.validate_run_key(run_key.as_deref())?;
             round
@@ -415,7 +415,7 @@ impl Repository {
     }
 
     fn rounds_dir(&self) -> PathBuf {
-        internal_runtime::root(&self.root).join("replay-rounds")
+        rounds_dir(&self.root)
     }
 
     fn round_path(&self, branch: &str) -> PathBuf {
@@ -638,6 +638,19 @@ fn validate_run_key(run_key: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) struct MissingCaseIndex(pub PathBuf);
+
+impl std::fmt::Display for MissingCaseIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "missing Case assignments {}", self.0.display())
+    }
+}
+
+pub(crate) fn rounds_dir(target: &Path) -> PathBuf {
+    internal_runtime::root(target).join("replay-rounds")
+}
+
 fn recording_directory(target: &Path) -> PathBuf {
     target.join(LOCAL_ARTIFACTS_ROOT).join("recordings")
 }
@@ -660,7 +673,7 @@ fn read_rounds(path: &Path) -> Result<Option<BranchRounds>> {
     };
     let mut rounds: BranchRounds = parse_round(&bytes, path)?;
     action_checkpoint::load(path, &snapshot, &mut rounds.active)?;
-    rounds.active.workflow.load_case_dispatch()?;
+    rounds.active.workflow.load_case_dispatch(path)?;
     Ok(Some(rounds))
 }
 

@@ -191,7 +191,37 @@ fn coordinator_snapshot_once(
     {
         return Ok(view);
     }
-    let (location, switching) = repo.inspect_round(id, cache)?;
+    let (location, switching) = match repo.inspect_round(id, cache) {
+        Ok(selected) => selected,
+        Err(error) => {
+            // A lost legacy index blocks dispatch, but the session still owns
+            // authoritative progress. Never issue receipts against partial data.
+            let Some(missing) = error.downcast_ref::<crate::round::MissingCaseIndex>() else {
+                return Err(error);
+            };
+            if detail != AssignmentDetail::Summary {
+                return Err(error);
+            }
+            let Some(location) = repo.inspect_round_location(id)? else {
+                return Err(error);
+            };
+            let recording = location.load_recording(repo)?;
+            let status = status_e2e_event_session(
+                &repo.root,
+                &recording.root,
+                Some(&location.run_key),
+                None,
+            )?;
+            let mut view = attempt_fields(&status, &recording.root);
+            view["recording_id"] = json!(recording.id);
+            view["branch"] = json!(repo.branch);
+            view["state"] = json!(status.state);
+            view["action"] = Value::Null;
+            view["warning"] = json!({"kind": "missing_case_index", "path": missing.0});
+            summarize_failure(&mut view);
+            return Ok(entry_cursor(view));
+        }
+    };
     let Some(mut round) = location else {
         return Ok(entry_cursor(entry_status(repo, id, switching)?));
     };

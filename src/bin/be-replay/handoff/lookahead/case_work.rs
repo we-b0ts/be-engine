@@ -30,11 +30,11 @@ impl Workflow {
             .collect()
     }
 
-    pub fn load_case_dispatch(&mut self) -> Result<()> {
+    pub fn load_case_dispatch(&mut self, round_path: &Path) -> Result<()> {
         if let Some(window) = &mut self.window
-            && let Some(index) = &window.case_index
+            && let Some(index) = &mut window.case_index
         {
-            window.case_assignments = Some(index.read()?);
+            window.case_assignments = Some(index.load(round_path)?);
         }
         Ok(())
     }
@@ -125,7 +125,7 @@ impl Workflow {
             .chain(batch.findings.keys().copied())
             .collect();
         let index = CaseIndex::save(
-            &attempt.progress,
+            &crate::round::rounds_dir(target),
             &batch.cases,
             catalog_fingerprint(target)?,
         )?;
@@ -353,10 +353,10 @@ pub(super) struct CaseIndex {
 }
 
 impl CaseIndex {
-    fn save(progress: &Path, cases: &[CaseAssignment], catalog: Option<String>) -> Result<Self> {
+    fn save(rounds: &Path, cases: &[CaseAssignment], catalog: Option<String>) -> Result<Self> {
         let bytes = serde_json::to_vec(cases)?;
         let fingerprint = policy_evidence::digest(&bytes);
-        let path = progress.with_file_name(format!("api-cases-{}.json", &fingerprint[7..]));
+        let path = Self::location(rounds, &fingerprint)?;
         if !path.exists() {
             crate::round::persist(&path, &cases)?;
         }
@@ -367,9 +367,45 @@ impl CaseIndex {
         })
     }
 
+    fn location(rounds: &Path, fingerprint: &str) -> Result<PathBuf> {
+        let key = fingerprint
+            .strip_prefix("sha256:")
+            .context("invalid Case index digest")?;
+        ensure!(
+            key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid Case index digest"
+        );
+        Ok(rounds.join("api-cases").join(format!("{key}.json")))
+    }
+
+    // Older rounds kept their index in disposable attempt directories.
+    // Promote verified legacy data and use the durable copy on subsequent reads.
+    fn load(&mut self, round_path: &Path) -> Result<Vec<CaseAssignment>> {
+        let durable = Self::location(
+            round_path.parent().context("no round directory")?,
+            &self.fingerprint,
+        )?;
+        if self.path == durable || durable.try_exists()? {
+            self.path = durable;
+            return self.read();
+        }
+        let cases = self.read()?;
+        crate::round::persist(&durable, &cases)?;
+        self.path = durable;
+        Ok(cases)
+    }
+
     fn read(&self) -> Result<Vec<CaseAssignment>> {
-        let bytes = fs::read(&self.path)
-            .with_context(|| format!("read Case assignments {}", self.path.display()))?;
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(error).context(crate::round::MissingCaseIndex(self.path.clone()));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("read Case assignments {}", self.path.display()));
+            }
+        };
         // Round persistence appends a newline. The identity covers the JSON.
         let json = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
         ensure!(
@@ -416,4 +452,48 @@ fn deferred_sequences(summary: &E2eEventSessionDeferredFindings) -> Result<BTree
         summary.evidence.display()
     );
     Ok(sequences)
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_assignments_survive_attempt_cleanup_and_reject_corruption() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let round = root.path().join("replay-rounds/branch.json");
+        let attempt = root.path().join("attempt");
+        let mut index = CaseIndex::save(
+            &attempt,
+            &[CaseAssignment {
+                api: "GET /a".into(),
+                scope: "api:/a".into(),
+                group: "a".into(),
+                request_seq: 45,
+                findings: [48].into(),
+            }],
+            None,
+        )?;
+        let original = index.path.clone();
+        assert_eq!(index.load(&round)?[0].request_seq, 45);
+        fs::remove_dir_all(attempt)?;
+        index.path = original;
+        assert!(index.load(&round)?[0].findings.contains(&48));
+        fs::remove_file(&index.path)?;
+        assert!(
+            index
+                .load(&round)
+                .unwrap_err()
+                .is::<crate::round::MissingCaseIndex>()
+        );
+        fs::write(&index.path, b"[]")?;
+        assert!(
+            index
+                .load(&round)
+                .unwrap_err()
+                .to_string()
+                .contains("index changed")
+        );
+        Ok(())
+    }
 }
