@@ -230,12 +230,12 @@ pub(super) fn prepare_response(
         .collect();
     let mut bindings = rules.response;
     bindings.extend(field_bindings);
-    Ok(PreparedMessage::compile_delivery(
+    Ok(PreparedMessage::compile_response(
         response,
         &bindings,
         policy,
         crate::value_extensions::codecs(),
+        event_session,
     )?
-    .with_response_time_rebases(time_rebases)
-    .with_unchanged_delivery_coverage(event_session))
+    .with_response_time_rebases(time_rebases))
 }

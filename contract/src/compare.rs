@@ -385,7 +385,9 @@ pub fn compare_all(
     )
 }
 
-pub(crate) fn compare_delivery_times(
+/// Validate only the selected clock leaves of an engine-generated Source copy.
+/// The caller owns all edits and must separately authorize the encoded paths.
+pub fn compare_delivery_times(
     source: &Value,
     target: &Value,
     fields: &[Field<'_>],

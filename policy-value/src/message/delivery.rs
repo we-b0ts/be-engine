@@ -29,19 +29,6 @@ pub trait PreparedDeliveryGuard: Send + Sync {
     }
 }
 
-impl RenderedMessage {
-    fn from_projection(projection: ProjectedMessage, comparison: Comparison) -> Self {
-        Self {
-            values: projection
-                .values
-                .into_iter()
-                .map(|(location, value)| (location, value.bytes))
-                .collect(),
-            comparison,
-        }
-    }
-}
-
 /// Source-only delivery selection. The owner applies it with live state.
 pub trait PreparedDocumentDelivery: Send + Sync {
     fn retained_bytes(&self) -> usize;
@@ -137,7 +124,7 @@ impl PreparedMessage {
         if !source_comparison.passed() || !self.response_time_rebases.is_empty() {
             return Ok(None);
         }
-        let mut updates = Vec::new();
+        let mut updates = BTreeMap::new();
         let mut guards = Vec::with_capacity(self.values.len());
         for (location, bound) in &self.values {
             if bound.codec != Codec::Json
@@ -168,24 +155,23 @@ impl PreparedMessage {
             };
             guards.push(guard);
             if let Cow::Owned(document) = delivered {
-                updates.push((location, document));
+                updates.insert(location, document);
             }
         }
         let rendered = if updates.is_empty() {
             self.unchanged_delivery(std::mem::take(source_comparison))
         } else {
-            let (output, comparison) = self.render_projection(
-                updates.iter().map(|(location, value)| (*location, value)),
-                clocks,
-                metadata,
-                &BTreeMap::new(),
-            )?;
-            RenderedMessage::from_projection(output, comparison)
+            self.output_values(clocks, metadata, &BTreeMap::new(), |location, bound| {
+                let value = updates
+                    .remove(location)
+                    .map_or_else(|| Cow::Borrowed(bound.source.view().logical()), Cow::Owned);
+                Ok((value, None))
+            })?
         };
         Ok(Some(PrefetchedMessage { rendered, guards }))
     }
 
-    fn unchanged_delivery(&self, comparison: Comparison) -> RenderedMessage {
+    pub(super) fn unchanged_delivery(&self, comparison: Comparison) -> RenderedMessage {
         RenderedMessage {
             values: self
                 .projection
@@ -288,6 +274,73 @@ impl PreparedMessage {
             Option<&dyn PreparedDocumentDelivery>,
         ) -> Result<()>,
     ) -> Result<RenderedMessage> {
+        self.render_generated(
+            clocks,
+            metadata,
+            rebase_time,
+            delivered_by_protocol,
+            resolve_identities,
+            |bound, document| {
+                translate_document(
+                    bound.source.view().logical(),
+                    document,
+                    bound.prepared_delivery.as_deref(),
+                )?;
+                Ok(None)
+            },
+        )
+    }
+
+    /// Let the installed document owner generate a checked clock-only copy.
+    /// Other documents keep their native and global identity/format contracts.
+    pub fn render_native_delivery(
+        &self,
+        clocks: AnchorClocks,
+        host: &dyn crate::host::ValueRuleHost,
+        scope: &str,
+        rebase_time: &BTreeSet<String>,
+        delivered_by_protocol: &BTreeMap<String, StoredValue>,
+    ) -> Result<RenderedMessage> {
+        self.render_generated(
+            clocks,
+            host.metadata(),
+            rebase_time,
+            delivered_by_protocol,
+            |selected| {
+                host.identity_deliveries(scope, selected)
+                    .map(|(values, _)| values)
+            },
+            |bound, document| {
+                let source = bound.source.view().logical();
+                if self.unchanged_delivery_coverage
+                    && bound.fields.is_empty()
+                    && bound.codec == Codec::Json
+                    && let Some(prepared) = &bound.prepared_comparison
+                    && let Some((value, evidence)) = prepared.derive_times(source, clocks)?
+                {
+                    *document = Cow::Owned(value);
+                    return Ok(Some(evidence));
+                }
+                if let Some(prepared) = &bound.prepared_delivery
+                    && prepared.apply(scope, source, document, clocks)?
+                {
+                    return Ok(None);
+                }
+                host.translate_delivery_document(scope, source, document, clocks)?;
+                Ok(None)
+            },
+        )
+    }
+
+    fn render_generated(
+        &self,
+        clocks: AnchorClocks,
+        metadata: &dyn RuleMetadata,
+        rebase_time: &BTreeSet<String>,
+        delivered_by_protocol: &BTreeMap<String, StoredValue>,
+        resolve_identities: impl FnOnce(&[IdentityDelivery<'_>]) -> Result<Vec<Value>>,
+        translate: impl Fn(&BoundValue, &mut Cow<'_, Value>) -> Result<Option<Comparison>>,
+    ) -> Result<RenderedMessage> {
         let mut updates = BTreeMap::new();
         let mut identity_fields = Vec::new();
         let mut identities = Vec::new();
@@ -349,7 +402,7 @@ impl PreparedMessage {
                 // Other codecs still own their own delivery serialization.
                 delivered = Cow::Owned(delivered.into_owned());
             }
-            updates.insert(location.clone(), (bound, delivered));
+            updates.insert(location, delivered);
         }
         let values = resolve_identities(&identities)?;
         ensure!(
@@ -357,7 +410,7 @@ impl PreparedMessage {
             "identity resolver changed field cardinality"
         );
         for ((location, pointer), value) in identity_fields.into_iter().zip(values) {
-            let (_, document) = updates
+            let document = updates
                 .get_mut(&location)
                 .context("derived identity field disappeared")?;
             if document.pointer(&pointer) != Some(&value) {
@@ -367,41 +420,15 @@ impl PreparedMessage {
                     .context("derived identity field disappeared")? = value;
             }
         }
-        for (bound, document) in updates.values_mut() {
-            translate_document(
-                bound.source.view().logical(),
-                document,
-                bound.prepared_delivery.as_deref(),
-            )?;
-        }
-        let mut edited = updates
-            .iter()
-            .filter_map(|(location, (bound, document))| {
-                if bound.codec == Codec::Json
-                    && std::ptr::eq(bound.source.view().logical(), document.as_ref())
-                {
-                    None
-                } else {
-                    Some((location, document.as_ref()))
-                }
-            })
-            .peekable();
-        if delivered_by_protocol.is_empty() && edited.peek().is_none() {
-            let comparison = self.compare_projection(
-                &self.projection,
-                clocks,
-                metadata,
-                delivered_by_protocol,
-                self.unchanged_delivery_coverage,
-            );
-            ensure!(
-                comparison.passed(),
-                "derived native values violate their field contracts"
-            );
-            return Ok(self.unchanged_delivery(comparison));
-        }
-        let (projection, comparison) =
-            self.render_projection(edited, clocks, metadata, delivered_by_protocol)?;
-        Ok(RenderedMessage::from_projection(projection, comparison))
+        self.output_values(
+            clocks,
+            metadata,
+            delivered_by_protocol,
+            |location, bound| {
+                let mut document = updates.remove(location).context("missing delivery value")?;
+                let evidence = translate(bound, &mut document)?;
+                Ok((document, evidence))
+            },
+        )
     }
 }

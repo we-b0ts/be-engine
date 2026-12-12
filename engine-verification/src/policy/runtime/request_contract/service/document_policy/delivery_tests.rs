@@ -370,3 +370,133 @@ fn prepared_json_reuses_native_matches_with_the_same_comparison_results() {
         assert_eq!(actual.identity_pairs(), expected.identity_pairs());
     }
 }
+
+impl traffic_protocol::message::MessageEncoder for Body {
+    fn encode(&self, values: &BTreeMap<String, bytes::Bytes>) -> Result<bytes::Bytes> {
+        Ok(values["payload"].clone())
+    }
+}
+
+#[test]
+fn session_delivery_omits_only_unselected_scalar_positions() -> Result<()> {
+    let mut owner = owner();
+    let mut policy = crate::policy::parse_and_compile_policy(
+        "format: traffic-policy/v3\njson:\n  fields:\n    /created_at: {kind: time, formats: [unix_seconds]}\n",
+    )?;
+    policy
+        .global_json
+        .as_mut()
+        .unwrap()
+        .enable_positional_identities();
+    owner.configure_compiled(Some(Arc::new(policy)))?;
+    let source = Body(b"untouched");
+    for session in [false, true] {
+        let message = PreparedMessage::compile_response(
+            &source,
+            &[],
+            owner.document_policy(clock(1000)),
+            crate::value_extensions::codecs(),
+            session,
+        )?;
+        assert_eq!(message.has_bound_values(), !session);
+        let rendered = message.render_native_delivery(
+            clock(2000),
+            &owner,
+            "session",
+            &Default::default(),
+            &BTreeMap::new(),
+        )?;
+        assert_eq!(rendered.values["payload"], "untouched");
+        assert!(
+            rendered
+                .comparison
+                .dependency_delivery_identity_pairs()
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_times_keep_wire_bytes_and_evidence_with_and_without_ids() -> Result<()> {
+    let owner = owner();
+    commit_identity(&owner, "id-aaaa", "id-bbbb");
+    for body in [
+        Body(br#"{ "created_at": 1000, "keep": [42, "same"] }"#),
+        Body(br#"{ "created_at": 1000, "session_id": "id-aaaa" }"#),
+    ] {
+        let mut message = PreparedMessage::compile_response(
+            &body,
+            &[],
+            owner.document_policy(clock(1000)),
+            crate::value_extensions::codecs(),
+            true,
+        )?;
+        for prefetch in [false, true] {
+            if prefetch {
+                message.prepare_delivery()?;
+            }
+            let clocks = clock(2000);
+            let rendered = message.render_native_delivery(
+                clocks,
+                &owner,
+                "session",
+                &Default::default(),
+                &BTreeMap::new(),
+            )?;
+            let reference = message.render_delivery_with_lazy_documents(
+                clocks,
+                owner.metadata(),
+                &Default::default(),
+                &BTreeMap::new(),
+                |_| Ok(Vec::new()),
+                |source, delivered| {
+                    owner.translate_delivery_document("session", source, delivered, clocks)
+                },
+            )?;
+            assert_eq!(rendered.values, reference.values);
+            let result: Value = serde_json::from_slice(&rendered.values["payload"])?;
+            assert_eq!(result["created_at"], 2000);
+            if let Some(id) = result.get("session_id") {
+                assert_eq!(id, "id-bbbb");
+            }
+            assert_eq!(rendered.comparison.time_validations["global.json"], 1);
+            assert_eq!(
+                serde_json::to_value(&rendered.comparison)?,
+                serde_json::to_value(&reference.comparison)?
+            );
+            assert_eq!(
+                rendered.comparison.dependency_delivery_identity_pairs(),
+                reference.comparison.dependency_delivery_identity_pairs()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inferred_string_clock_retains_coverage_without_rebasing() -> Result<()> {
+    let owner = owner();
+    let source = Body(b"2026-12-10T00:00:00Z");
+    let message = PreparedMessage::compile_response(
+        &source,
+        &[],
+        owner.document_policy(clock(1000)),
+        crate::value_extensions::codecs(),
+        true,
+    )?;
+    let preflight = message.compare_source_coverage(clock(1000), owner.metadata());
+    assert!(preflight.evaluated.contains("builtin.time"));
+    let rendered = message.render_native_delivery(
+        clock(2000),
+        &owner,
+        "session",
+        &Default::default(),
+        &BTreeMap::new(),
+    )?;
+    assert_eq!(rendered.values["payload"].as_ref(), source.0);
+    assert_eq!(rendered.comparison.evaluated, preflight.evaluated);
+    assert!(rendered.comparison.time_validations.is_empty());
+    assert!(rendered.comparison.inferences.is_empty());
+    Ok(())
+}

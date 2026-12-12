@@ -657,6 +657,74 @@ pub fn prepared_time_delivery_fields(
     Some(selected)
 }
 
+fn shift_time(
+    original: &Value,
+    contract: &traffic_contract::rule::TimeContract,
+    clocks: AnchorClocks,
+) -> Result<Value> {
+    Ok(if contract.format == TimestampFormat::CalendarDate {
+        time::calendar::rebase(
+            original,
+            contract
+                .offset()?
+                .context("calendar_date requires utc_offset")?,
+            clocks.get(contract.anchor),
+        )?
+    } else {
+        let (a, b) = clocks.get(contract.anchor).require()?;
+        let delta = time::date_nanos(b) - time::date_nanos(a);
+        let quantum = delivery::value_quantum(original, contract.format);
+        delivery::shift(original, contract, delta / quantum * quantum)?
+    })
+}
+
+/// A generated JSON copy with only clock rules can be validated as it is
+/// created. Inferred times are checked but are never authorization to edit.
+pub fn derive_time_document(
+    context: &ExecutionContext<'_>,
+    source: &Value,
+    selected: &[SelectedGlobalField],
+    clocks: AnchorClocks,
+) -> Result<(Value, Comparison)> {
+    let mut delivered = source.clone();
+    let mut positions = std::collections::BTreeSet::new();
+    for field in selected {
+        let pointer = &field.pointer;
+        ensure!(
+            positions.insert(pointer.clone()),
+            "duplicate delivery timestamp"
+        );
+        if field.origin == FieldOrigin::Declared {
+            let time = field
+                .contract
+                .time()
+                .context("missing delivery timestamp contract")?;
+            let value = delivered
+                .pointer_mut(pointer)
+                .context("missing delivery timestamp")?;
+            *value = shift_time(value, &time, clocks)?;
+        }
+    }
+    let fields = field_composition::append(source, Vec::new(), selected);
+    let mut checked = traffic_contract::compare::compare_delivery_times(
+        source,
+        &delivered,
+        &fields,
+        &positions,
+        clocks,
+        context.metadata,
+    );
+    ensure!(
+        checked.passed(),
+        "derived global JSON response violates its contracts: {:?}",
+        checked.differences
+    );
+    checked
+        .evaluated
+        .extend(selected.iter().map(|field| field.rule_id.into()));
+    Ok((delivered, checked))
+}
+
 fn materialize_selected<R: ValueRule + ?Sized>(
     context: &ExecutionContext<'_>,
     source: &Value,
@@ -681,20 +749,7 @@ fn materialize_selected<R: ValueRule + ?Sized>(
         }
         let original =
             json_pointer(source, pointer).context("global delivery field disappeared")?;
-        let translated = if contract.format == TimestampFormat::CalendarDate {
-            time::calendar::rebase(
-                original,
-                contract
-                    .offset()?
-                    .context("calendar_date requires utc_offset")?,
-                clocks.get(contract.anchor),
-            )?
-        } else {
-            let (a, b) = clocks.get(contract.anchor).require()?;
-            let delta = time::date_nanos(b) - time::date_nanos(a);
-            let quantum = delivery::value_quantum(original, contract.format);
-            delivery::shift(original, contract, delta / quantum * quantum)?
-        };
+        let translated = shift_time(original, contract, clocks)?;
         *result
             .pointer_mut(pointer)
             .context("global delivery field disappeared")? = translated;

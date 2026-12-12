@@ -8,7 +8,6 @@ impl PreparedMessage {
         actual: &ProjectedMessage,
         clocks: AnchorClocks,
         metadata: &dyn RuleMetadata,
-        delivered_by_protocol: &BTreeMap<String, StoredValue>,
         unchanged_source_coverage: bool,
     ) -> Comparison {
         let mut result = Comparison::default();
@@ -83,23 +82,12 @@ impl PreparedMessage {
             {
                 continue;
             }
-            let stored = delivered_by_protocol.contains_key(location);
             let bound = self.values.get(location);
             let exact_value = self
                 .deferred_headers
                 .as_ref()
                 .is_some_and(|headers| headers.protects_value(location, &integrity));
             if exact_value && bound.is_none_or(|value| value.fields.is_empty()) {
-                continue;
-            }
-            if stored
-                && bound.is_none_or(|value| {
-                    value
-                        .fields
-                        .iter()
-                        .all(|field| self.rebases_response_time(&field.rule.id))
-                })
-            {
                 continue;
             }
             let target = if same_projection {
@@ -144,141 +132,28 @@ impl PreparedMessage {
                 }
                 continue;
             };
-            let unchanged = source.bytes == target.bytes;
-            let decoded_target;
-            let target = if unchanged {
-                &bound.source
-            } else {
-                let decoded = decode(&bound.plan, &bound.codec, target).or_else(|error| {
-                    if !stored
-                        && !exact_value
-                        && let Some(decoded) = decode_native_epoch_alternate(bound, target, clocks)
-                    {
-                        return Ok(decoded);
-                    }
-                    Err(error)
-                });
-                match decoded {
-                    Ok(target) => {
-                        decoded_target = target;
-                        &decoded_target
-                    }
-                    Err(_) => {
-                        if !defer(&mut deferred) {
-                            result.differences.push(difference(
-                                location,
-                                "Target value violates its content codec",
-                            ));
-                        }
-                        continue;
-                    }
-                }
-            };
-            let additions = self
-                .policy
-                .as_ref()
-                .filter(|_| {
-                    !stored
-                        && !exact_value
-                        && bound.document_slot
-                        && bound.source.retains_unselected_encoding()
-                })
-                .map(|policy| {
-                    policy.authenticated_paths(bound.source.value(), target.value(), clocks)
-                })
-                .unwrap_or_default();
-            let augmented;
-            let paths = if additions.is_empty() {
-                &bound.pointers
-            } else {
-                augmented = bound.pointers.iter().cloned().chain(additions).collect();
-                &augmented
-            };
-            let positional = !stored
-                && !exact_value
-                && bound.document_slot
-                && self.policy.as_ref().is_some_and(|policy| {
-                    policy.infers_positional_identities_at(bound.source.value())
-                });
-            let source = bound.source.logical_positional_view(paths, positional);
-            let target_view = target.logical_positional_view(paths, positional);
-            let target = target.logical_value_ref(&target_view);
-            let projection = std::ptr::eq(source.as_ref(), bound.source.value())
-                .then(|| bound.source.projection());
-            let fields = bound
-                .fields
-                .iter()
-                .filter(|field| !stored || !self.rebases_response_time(&field.rule.id))
-                .map(|field| Field {
-                    rule_id: &field.rule.id,
-                    pointer: &field.pointer,
-                    contract: &field.rule.contract,
-                })
-                .collect::<Vec<_>>();
-            let mut comparison = match &self.policy {
-                Some(policy) if !stored && !exact_value && bound.document_slot => {
-                    let comparison = match projection {
-                        Some(projection) => match bound
-                            .prepared_comparison
-                            .as_ref()
-                            .filter(|prepared| prepared.applies_at(clocks))
-                        {
-                            Some(prepared) if unchanged_source_coverage && unchanged => prepared
-                                .compare_source_coverage(
-                                    &projection,
-                                    target.logical(),
-                                    &fields,
-                                    clocks,
-                                ),
-                            Some(prepared) => prepared.compare_projected_target(
-                                &projection,
-                                target,
-                                &fields,
-                                clocks,
-                            ),
-                            None => policy.compare_projected_target(
-                                &projection,
-                                target,
-                                &fields,
-                                clocks,
-                            ),
-                        },
-                        None => policy.compare(&source, target.logical(), &fields, clocks),
-                    };
-                    match comparison {
-                        Ok(comparison) => comparison,
-                        Err(error) => {
-                            if !defer(&mut deferred) {
-                                result
-                                    .differences
-                                    .push(difference(location, &error.to_string()));
-                            }
-                            continue;
-                        }
-                    }
-                }
-                _ => match projection {
-                    Some(projection) => compare::compare_projected_logical_all(
-                        &projection,
-                        target,
-                        &fields,
-                        &[],
-                        &[],
-                        clocks,
-                        &[],
-                        metadata,
-                    ),
-                    None => compare::compare_logical_all(
-                        &source,
-                        target.logical(),
-                        &fields,
-                        &[],
-                        &[],
-                        clocks,
-                        &[],
-                        metadata,
-                    ),
+            let comparison = self.compare_bound(
+                bound,
+                &source.bytes,
+                target,
+                clocks,
+                metadata,
+                ValueMode {
+                    stored: false,
+                    exact_value,
+                    unchanged_source_coverage,
                 },
+            );
+            let mut comparison = match comparison {
+                Ok(value) => value,
+                Err(error) => {
+                    if !defer(&mut deferred) {
+                        result
+                            .differences
+                            .push(difference(location, &error.to_string()));
+                    }
+                    continue;
+                }
             };
             if bound.compare_unclaimed_only
                 && comparison.passed()
@@ -297,23 +172,7 @@ impl PreparedMessage {
             if !comparison.passed() && defer(&mut deferred) {
                 continue;
             }
-            comparison.scope_observations(location);
-            comparison.scope_codec_positions(&bound.source);
-            comparison.scope_identity_positions(&[
-                self.position_kind,
-                &self.position_operation,
-                &self.position_context,
-                location,
-            ]);
-            comparison
-                .inferences
-                .scope(Some(bound.codec.id()), Some(location), None);
-            if let Some(position) = self.review_positions.get(location) {
-                comparison.inferences.scope_root_review_position(position);
-            }
-            for difference in &mut comparison.differences {
-                difference.pointer = format!("{location}{}", difference.pointer);
-            }
+            self.scope_comparison(location, bound, &mut comparison);
             result.merge_and_validate(comparison);
         }
         if !unmatched.is_empty()
@@ -344,6 +203,155 @@ impl PreparedMessage {
         }
         result
     }
+
+    pub(super) fn compare_bound(
+        &self,
+        bound: &BoundValue,
+        source_bytes: &bytes::Bytes,
+        target: &ProjectedValue,
+        clocks: AnchorClocks,
+        metadata: &dyn RuleMetadata,
+        mode: ValueMode,
+    ) -> Result<Comparison> {
+        let ValueMode {
+            stored,
+            exact_value,
+            unchanged_source_coverage,
+        } = mode;
+        let unchanged = source_bytes == &target.bytes;
+        let decoded_target;
+        let target = if unchanged {
+            &bound.source
+        } else {
+            let decoded = decode(&bound.plan, &bound.codec, target).or_else(|error| {
+                if !stored
+                    && !exact_value
+                    && let Some(decoded) = decode_native_epoch_alternate(bound, target, clocks)
+                {
+                    return Ok(decoded);
+                }
+                Err(error)
+            });
+            match decoded {
+                Ok(target) => {
+                    decoded_target = target;
+                    &decoded_target
+                }
+                Err(_) => anyhow::bail!("Target value violates its content codec"),
+            }
+        };
+        let additions = self
+            .policy
+            .as_ref()
+            .filter(|_| {
+                !stored
+                    && !exact_value
+                    && bound.document_slot
+                    && bound.source.retains_unselected_encoding()
+            })
+            .map(|policy| policy.authenticated_paths(bound.source.value(), target.value(), clocks))
+            .unwrap_or_default();
+        let augmented;
+        let paths = if additions.is_empty() {
+            &bound.pointers
+        } else {
+            augmented = bound.pointers.iter().cloned().chain(additions).collect();
+            &augmented
+        };
+        let positional = !stored
+            && !exact_value
+            && bound.document_slot
+            && self
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.infers_positional_identities_at(bound.source.value()));
+        let source = bound.source.logical_positional_view(paths, positional);
+        let target_view = target.logical_positional_view(paths, positional);
+        let target = target.logical_value_ref(&target_view);
+        let projection =
+            std::ptr::eq(source.as_ref(), bound.source.value()).then(|| bound.source.projection());
+        let fields = bound
+            .fields
+            .iter()
+            .filter(|field| !stored || !self.rebases_response_time(&field.rule.id))
+            .map(|field| Field {
+                rule_id: &field.rule.id,
+                pointer: &field.pointer,
+                contract: &field.rule.contract,
+            })
+            .collect::<Vec<_>>();
+        let comparison = match &self.policy {
+            Some(policy) if !stored && !exact_value && bound.document_slot => match projection {
+                Some(projection) => match bound
+                    .prepared_comparison
+                    .as_ref()
+                    .filter(|prepared| prepared.applies_at(clocks))
+                {
+                    Some(prepared) if unchanged_source_coverage && unchanged => prepared
+                        .compare_source_coverage(&projection, target.logical(), &fields, clocks),
+                    Some(prepared) => {
+                        prepared.compare_projected_target(&projection, target, &fields, clocks)
+                    }
+                    None => policy.compare_projected_target(&projection, target, &fields, clocks),
+                },
+                None => policy.compare(&source, target.logical(), &fields, clocks),
+            }?,
+            _ => match projection {
+                Some(projection) => compare::compare_projected_logical_all(
+                    &projection,
+                    target,
+                    &fields,
+                    &[],
+                    &[],
+                    clocks,
+                    &[],
+                    metadata,
+                ),
+                None => compare::compare_logical_all(
+                    &source,
+                    target.logical(),
+                    &fields,
+                    &[],
+                    &[],
+                    clocks,
+                    &[],
+                    metadata,
+                ),
+            },
+        };
+        Ok(comparison)
+    }
+
+    pub(super) fn scope_comparison(
+        &self,
+        location: &str,
+        bound: &BoundValue,
+        comparison: &mut Comparison,
+    ) {
+        comparison.scope_observations(location);
+        comparison.scope_codec_positions(&bound.source);
+        comparison.scope_identity_positions(&[
+            self.position_kind,
+            &self.position_operation,
+            &self.position_context,
+            location,
+        ]);
+        comparison
+            .inferences
+            .scope(Some(bound.codec.id()), Some(location), None);
+        if let Some(position) = self.review_positions.get(location) {
+            comparison.inferences.scope_root_review_position(position);
+        }
+        for difference in &mut comparison.differences {
+            difference.pointer = format!("{location}{}", difference.pointer);
+        }
+    }
+}
+
+pub(super) struct ValueMode {
+    pub stored: bool,
+    pub exact_value: bool,
+    pub unchanged_source_coverage: bool,
 }
 
 fn decode_native_epoch_alternate(
