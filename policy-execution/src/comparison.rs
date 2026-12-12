@@ -5,19 +5,34 @@ pub use traffic_contract::compare::{
     AnchorClocks, Comparison, Field, ValueCopyProof, VerifiedField,
 };
 pub use traffic_contract::comparison::Difference;
+use traffic_contract::{codec::DecodedValue, compare::LogicalValueRef};
 
 pub(crate) fn compare_values(
     context: &ExecutionContext<'_>,
-    source: &traffic_value::Value,
-    target: &traffic_value::Value,
+    (document, source): (&DecodedValue, &traffic_value::Value),
+    target: LogicalValueRef<'_>,
     fields: &[Field<'_>],
     verified: &[VerifiedField<'_>],
     clocks: AnchorClocks,
     copies: &[&dyn ValueCopyProof],
 ) -> Comparison {
+    // Codecs may mask unselected fields. Only the original view has the
+    // compatibility projection that was produced during decoding.
+    if std::ptr::eq(document.value(), source) {
+        return traffic_contract::compare::compare_projected_logical_all(
+            &document.projection(),
+            target,
+            fields,
+            &[],
+            verified,
+            clocks,
+            copies,
+            context.metadata,
+        );
+    }
     traffic_contract::compare::compare_logical_all(
         source,
-        target,
+        target.logical(),
         fields,
         &[],
         verified,

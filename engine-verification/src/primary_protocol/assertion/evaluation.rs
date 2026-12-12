@@ -317,6 +317,18 @@ pub(super) fn evaluate_response(
         report.finish(&[], &[]);
         return Ok(report);
     }
+    let mut decoded = if gateway_protocol == ResponseGatewayProtocol::Http
+        && body_rules.is_empty()
+        && native_context
+            .as_ref()
+            .is_none_or(|context| context.is_empty())
+        && global_json
+            .is_some_and(|plan| !plan.fields.is_empty() || plan.infers_positional_identities())
+    {
+        unified::JsonBodies::decode(expected_body.body(), actual_body.body())
+    } else {
+        None
+    };
     if opaque_response_values
         && gateway_protocol == ResponseGatewayProtocol::Http
         && body_rules.is_empty()
@@ -337,11 +349,11 @@ pub(super) fn evaluate_response(
             )
             .chain(response_fields.iter().map(|field| field.pointer.as_str()));
         report.deferred_optional_differences =
-            optional::normalize(&expected_body, &mut actual_body, authored)?;
+            optional::normalize(&expected_body, &mut actual_body, authored, &mut decoded)?;
     }
     let global_body_selected = global_json
         .map(|plan| {
-            if !plan.fields.is_empty() {
+            if decoded.is_some() || !plan.fields.is_empty() {
                 return Ok(true);
             }
             crate::json_value::parse(expected_body.body())
@@ -434,6 +446,7 @@ pub(super) fn evaluate_response(
                 global_json,
                 &expected_body,
                 &actual_body,
+                decoded,
                 clocks,
                 &mut report,
             )?;

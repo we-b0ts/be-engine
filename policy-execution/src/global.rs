@@ -22,6 +22,22 @@ use traffic_policy_value::{
     formats::FormatHost,
 };
 
+fn recognize_source(
+    context: &ExecutionContext<'_>,
+    source: &[u8],
+) -> Result<Option<(CodecPlan, DecodedValue)>> {
+    let Some((codec, decoded)) =
+        CodecPlan::try_recognize_source(source, &traffic_value::Value::Null, context.codecs)?
+    else {
+        return Ok(None);
+    };
+    let decoded = match decoded {
+        Some(decoded) => decoded,
+        None => codec.decode(source)?,
+    };
+    Ok(Some((codec, decoded)))
+}
+
 /// Unknown Source bytes remain strict. Recognized Source fixes the codec even
 /// if Target is malformed or does not satisfy a declared field format.
 pub fn compare<R: ValueRule + ?Sized>(
@@ -43,9 +59,7 @@ pub fn compare<R: ValueRule + ?Sized>(
             clocks,
         );
     }
-    let Some(codec) =
-        CodecPlan::try_recognize(source, &traffic_value::Value::Null, context.codecs)?
-    else {
+    let Some((codec, source_value)) = recognize_source(context, source)? else {
         let differences = if source == target {
             vec![]
         } else {
@@ -59,7 +73,6 @@ pub fn compare<R: ValueRule + ?Sized>(
             ..Default::default()
         });
     };
-    let source_value = codec.decode(source)?;
     let target_value = (source != target)
         .then(|| codec.decode(target))
         .transpose()
@@ -123,12 +136,9 @@ pub fn compare_source_coverage<R: ValueRule + ?Sized>(
             clocks,
         );
     }
-    let Some(codec) =
-        CodecPlan::try_recognize(source, &traffic_value::Value::Null, context.codecs)?
-    else {
-        return compare(context, source, source, plan, rules, clocks);
+    let Some((_, decoded)) = recognize_source(context, source)? else {
+        return Ok(Comparison::default());
     };
-    let decoded = codec.decode(source)?;
     compare_decoded_source_coverage(context, &decoded, plan, rules, clocks)
 }
 
@@ -181,8 +191,8 @@ fn compare_decoded_selected<R: ValueRule + ?Sized>(
     };
     let mut comparison = json::compare_values(
         context,
-        &source_view,
-        &target_view,
+        (source, &source_view),
+        target.logical_value_ref(&target_view),
         &fields,
         &verified,
         clocks,
@@ -495,12 +505,9 @@ pub fn materialize<R: ValueRule + ?Sized>(
         let codec = encoded::prepared_codec(context, rules)?;
         return materialize_decoded(context, &codec.decode(source)?, plan, rules, clocks);
     }
-    let Some(codec) =
-        CodecPlan::try_recognize(source, &traffic_value::Value::Null, context.codecs)?
-    else {
+    let Some((_, decoded)) = recognize_source(context, source)? else {
         return Ok(source.to_vec());
     };
-    let decoded = codec.decode(source)?;
     materialize_decoded(context, &decoded, plan, rules, clocks)
 }
 

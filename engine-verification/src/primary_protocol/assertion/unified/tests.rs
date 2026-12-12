@@ -101,3 +101,30 @@ json:
         .passed
     );
 }
+
+#[test]
+fn shared_json_requires_complete_documents_and_preserves_typed_values() {
+    let source = br#"  {"value":-0,"id":18446744073709551615}"#;
+    let same = JsonBodies::decode(source, source).unwrap();
+    assert!(same.target.is_none());
+    assert_eq!(same.source.logical["id"], json!(u64::MAX));
+    assert!(
+        same.source.logical["value"]
+            .as_f64()
+            .unwrap()
+            .is_sign_negative()
+    );
+    let changed = JsonBodies::decode(source, br#"{"value":1}"#).unwrap();
+    assert_eq!(changed.target.unwrap().logical["value"], json!(1));
+
+    for invalid in [
+        br#"{"k":1,"\u006b":2}"#.as_slice(),
+        b"{}\n{}\n",
+        b"data: {}\n\n",
+        b"{",
+        b"[0.1234567890123456789001]",
+    ] {
+        assert!(JsonBodies::decode(invalid, source).is_none());
+        assert!(JsonBodies::decode(source, invalid).is_none());
+    }
+}
