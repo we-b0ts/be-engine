@@ -210,3 +210,24 @@ async fn parallel_mysql_rows_match_serial_bytes_and_session_id_evidence() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn declared_integral_ids_survive_trailing_zeros() -> Result<()> {
+    let owner = owner()?;
+    let read = |id: &str| query(&format!("SELECT notes.id FROM notes WHERE notes.id = {id}"));
+    for (a, b) in [
+        ("1234567890123456790", "2234567890123456789"),
+        ("3234567890123456700", "423456789012345678"),
+        ("5234567890123456789", "6234567890123456780"),
+    ] {
+        commit(&owner, compare(&owner, &read(a), &read(b))?)?;
+        assert!(
+            commit(
+                &owner,
+                compare(&owner, &read(a), &read("999999999999999999"))?
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}

@@ -15,6 +15,17 @@ use crate::{model::MysqlValue, sql::Token};
 
 mod request_evidence;
 
+/// The lexer factors trailing zeroes into an exponent. Restore integral
+/// values before JSON decoding would round them through a float.
+pub(crate) fn json_number(number: &str) -> std::borrow::Cow<'_, str> {
+    if number.contains('e')
+        && let Some(integer) = crate::sql::positive_integer(number)
+    {
+        return integer.into();
+    }
+    number.into()
+}
+
 #[derive(Clone)]
 pub struct RequestMessage {
     pub observation: Option<traffic_model::observation::RequestObservation>,
@@ -377,7 +388,7 @@ pub(crate) fn project_sql_tokens(
                 literal += 1;
                 values.insert(
                     location.clone(),
-                    ProjectedValue::json(Bytes::copy_from_slice(number.as_bytes())),
+                    ProjectedValue::json(Bytes::from(json_number(number).into_owned())),
                 );
                 json!({"numeric_literal":location})
             }

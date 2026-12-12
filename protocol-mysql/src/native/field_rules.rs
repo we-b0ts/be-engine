@@ -135,7 +135,9 @@ pub fn request_identity_bindings<'a>(
                 };
                 Cow::Owned(serde_json::Value::String(value.to_owned()))
             }
-            Token::Number(number) => Cow::Owned(serde_json::from_str(number)?),
+            Token::Number(number) => {
+                Cow::Owned(serde_json::from_str(&crate::message::json_number(number))?)
+            }
             _ => continue,
         };
         let contract = field.select_contract_with_registry(&value, None, metadata.policies())?;

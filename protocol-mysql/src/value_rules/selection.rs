@@ -40,9 +40,11 @@ pub(super) fn native_scalar(token: &crate::sql::Token) -> Result<Value> {
         crate::sql::Token::Bytes(bytes) => Ok(Value::String(
             String::from_utf8(bytes.clone()).context("SQL scalar requires UTF-8")?,
         )),
-        crate::sql::Token::Number(number) => serde_json::from_str(number)
-            .map(Value::Number)
-            .context("invalid SQL scalar number"),
+        crate::sql::Token::Number(number) => {
+            serde_json::from_str(&crate::message::json_number(number))
+                .map(Value::Number)
+                .context("invalid SQL scalar number")
+        }
         crate::sql::Token::Null => Ok(Value::Null),
         _ => anyhow::bail!("selected MySQL field is not a scalar value"),
     }
