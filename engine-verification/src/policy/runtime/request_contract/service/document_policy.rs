@@ -91,6 +91,12 @@ impl DocumentPolicy for GlobalDocumentPolicy {
             && (!self.http_request || matches!(source, Value::Object(_) | Value::Array(_)))
     }
 
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        self.infers_positional_identities()
+            .then(|| self.owner.values.session_references())
+            .flatten()
+    }
+
     fn session_string_identity_match(&self, source: &str, target: &str) -> Option<bool> {
         self.owner
             .values

@@ -137,6 +137,13 @@ impl ValueState {
             )
     }
 
+    pub fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        self.session_scope.get()?;
+        Some(traffic_contract::identity::SessionReferences::new(
+            &self.identities,
+        ))
+    }
+
     pub fn session_string_identity_match(&self, source: &str, target: &str) -> Option<bool> {
         self.session_scope.get()?;
         if source.len().max(target.len()) > traffic_contract::identity::MAX_STRING_BYTES {

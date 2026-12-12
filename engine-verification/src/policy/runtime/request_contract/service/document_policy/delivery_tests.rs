@@ -500,3 +500,129 @@ fn inferred_string_clock_retains_coverage_without_rebasing() -> Result<()> {
     assert!(rendered.comparison.inferences.is_empty());
     Ok(())
 }
+
+fn reference_owner() -> RequestContracts {
+    let mut policy = crate::policy::parse_and_compile_policy(
+        r#"
+format: traffic-policy/v3
+json:
+  fields:
+    /keep: {kind: exact}
+    /when: {kind: time, formats: [unix_seconds]}
+"#,
+    )
+    .unwrap();
+    policy
+        .global_json
+        .as_mut()
+        .unwrap()
+        .enable_positional_identities();
+    let mut owner = RequestContracts::default();
+    owner.configure_compiled(Some(Arc::new(policy))).unwrap();
+    owner.configure_session_identities("session", 4096).unwrap();
+    owner
+}
+
+#[test]
+fn committed_json_references_follow_writes_after_source_preparation() -> Result<()> {
+    let owner = reference_owner();
+    let source = br#"{ "a/b":[{"~x":"123"}], "keep":"123", "text":"prefix-123", "number":123 }"#;
+    let message = prepare(&owner, source).with_unchanged_delivery_coverage(true);
+    let mut coverage = message.compare_source_coverage(clock(1000), owner.metadata());
+    assert!(coverage.passed());
+    let early = message
+        .prefetch_delivery("session", clock(1000), owner.metadata(), &mut coverage)?
+        .unwrap();
+    assert!(early.guards.iter().all(|guard| guard.is_current()));
+    let decision = owner.preview_run_identity_pairs(
+        "session",
+        &[IdentityPair {
+            source: json!("123").to_string(),
+            target: json!("4567").to_string(),
+            position: None,
+        }],
+    )?;
+    let deliver = || {
+        message.render_native_delivery(
+            clock(1000),
+            &owner,
+            "session",
+            &Default::default(),
+            &Default::default(),
+        )
+    };
+    assert_eq!(deliver()?.values["payload"].as_ref(), source);
+    owner.commit_identity(decision)?;
+    assert!(early.guards.iter().any(|guard| !guard.is_current()));
+    assert!(
+        message
+            .compare_source_coverage(clock(1000), owner.metadata())
+            .passed()
+    );
+    let expected = br#"{ "a/b":[{"~x":"4567"}], "keep":"123", "text":"prefix-123", "number":123 }"#;
+    assert_eq!(deliver()?.values["payload"].as_ref(), expected);
+    let mut coverage = message.compare_source_coverage(clock(1000), owner.metadata());
+    let late = message
+        .prefetch_delivery("session", clock(1000), owner.metadata(), &mut coverage)?
+        .unwrap();
+    assert_eq!(late.rendered.values["payload"].as_ref(), expected);
+    assert!(
+        message
+            .compare(&Body(expected), clock(1000), owner.metadata())?
+            .passed()
+    );
+    assert!(
+        !message
+            .compare(&Body(source), clock(1000), owner.metadata())?
+            .passed()
+    );
+    let invalid = br#"{ "a/b":[{"~x":"4567"}], "keep":"4567", "text":"prefix-123", "number":123 }"#;
+    assert!(
+        !message
+            .compare(&Body(invalid), clock(1000), owner.metadata())?
+            .passed()
+    );
+    Ok(())
+}
+
+#[test]
+fn json_references_check_both_directions_without_promoting_positions() -> Result<()> {
+    let owner = reference_owner();
+    let compare = |source, target| -> Result<bool> {
+        Ok(prepare(&owner, source)
+            .compare(&Body(target), clock(1000), owner.metadata())?
+            .passed())
+    };
+    let before = br#"{"ref":"old"}"#;
+    let after = br#"{"ref":"new"}"#;
+    assert!(compare(before, after)?);
+    commit_identity(&owner, "old", "new");
+    assert!(compare(before, after)?);
+    assert!(!compare(before, br#"{"ref":"wrong"}"#)?);
+    assert!(!compare(br#"{"ref":"other"}"#, after)?);
+    assert!(compare(br#"{"ref":"unknown"}"#, br#"{"ref":"other"}"#)?);
+    assert!(compare(br#"{"keep":"old"}"#, br#"{"keep":"old"}"#)?);
+    let decision = owner.preview_run_identity_pairs(
+        "session",
+        &[IdentityPair {
+            source: "123".into(),
+            target: "456".into(),
+            position: None,
+        }],
+    )?;
+    owner.commit_identity(decision)?;
+    let mixed = prepare(&owner, br#"{"ref":123,"when":1000,"literal":"123"}"#)
+        .with_unchanged_delivery_coverage(true);
+    let delivery = mixed.render_native_delivery(
+        clock(2000),
+        &owner,
+        "session",
+        &Default::default(),
+        &Default::default(),
+    )?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&delivery.values["payload"])?,
+        json!({"ref":456,"when":2000,"literal":"123"})
+    );
+    Ok(())
+}

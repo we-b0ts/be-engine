@@ -4,7 +4,11 @@ use super::{comparison::ValueMode, *};
 
 impl BoundValue {
     pub(super) fn encode_output(&self, logical: &Value) -> Result<ProjectedValue> {
-        let encoded = self.source.encode(logical, &self.pointers)?;
+        self.encode_selected(logical, &self.pointers)
+    }
+
+    fn encode_selected(&self, logical: &Value, paths: &[String]) -> Result<ProjectedValue> {
+        let encoded = self.source.encode(logical, paths)?;
         let bytes = if self.codec == Codec::Scalar && self.scalar_encoding == ScalarEncoding::Utf8 {
             bytes::Bytes::from(serde_json::from_slice::<String>(&encoded)?)
         } else {
@@ -61,14 +65,21 @@ impl PreparedMessage {
                 };
                 (&wire, None)
             } else {
-                let (document, checked) = generate(location, bound)?;
+                let (mut document, checked) = generate(location, bound)?;
+                let references = self.deliver_references(bound, &mut document)?;
+                let checked = if references.is_empty() { checked } else { None };
                 if bound.codec == Codec::Json
                     && (std::ptr::eq(bound.source.view().logical(), document.as_ref())
                         || bound.source.view().logical() == document.as_ref())
                 {
                     (original, checked)
                 } else {
-                    wire = bound.encode_output(&document)?;
+                    let paths = if references.is_empty() {
+                        Cow::Borrowed(bound.pointers.as_slice())
+                    } else {
+                        Cow::Owned(bound.pointers.iter().cloned().chain(references).collect())
+                    };
+                    wire = bound.encode_selected(&document, &paths)?;
                     output.values.insert(location.clone(), wire.bytes.clone());
                     (&wire, checked)
                 }
@@ -83,6 +94,7 @@ impl PreparedMessage {
                     metadata,
                     ValueMode {
                         stored: stored_value.is_some(),
+                        check_references: false,
                         exact_value: false,
                         unchanged_source_coverage: self.unchanged_delivery_coverage,
                     },

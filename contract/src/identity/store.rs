@@ -9,6 +9,9 @@ use serde_json::Value;
 
 use super::position::fingerprint;
 
+mod references;
+pub use references::SessionReferences;
+
 pub const MAX_CASE_ENTITIES: usize = 4096;
 const MAX_RUN_ENTITIES: usize = 32768;
 const MAX_SESSION_ENTITIES: usize = 262_144;
@@ -247,6 +250,7 @@ impl IdentityDecision {
 
 #[derive(Default)]
 struct Bindings {
+    reference_keys: references::KeyFilter,
     forward: BTreeMap<Fingerprint, (Fingerprint, Box<str>)>,
     reverse: BTreeMap<Fingerprint, Fingerprint>,
     positions: BTreeMap<Fingerprint, Fingerprint>,
@@ -620,6 +624,8 @@ impl IdentityStore {
             if bindings.forward.contains_key(&pair.source) {
                 continue;
             }
+            bindings.reference_keys.include(&pair.pair.source);
+            bindings.reference_keys.include(&pair.pair.target);
             bindings.bytes += pair.pair.target.len();
             self.bytes += pair.pair.target.len();
             bindings.reverse.insert(pair.target, pair.source);
@@ -744,6 +750,7 @@ impl CommittedSessionDelivery {
 }
 
 /// A complete string key prepared without imposing a legacy identity format.
+#[derive(Clone, Copy)]
 pub struct PreparedIdentityLookup(Fingerprint);
 
 impl PreparedIdentityLookup {

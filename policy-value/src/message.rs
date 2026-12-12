@@ -33,6 +33,7 @@ pub use delivery::{
     StoredValue,
 };
 pub use request_headers::RequestIntegrity;
+mod references;
 mod registry;
 pub use registry::{BindingRegistry, MessageSide};
 
@@ -76,6 +77,11 @@ pub trait DocumentPolicy: Send + Sync {
     }
     fn infers_positional_identities_at(&self, _source: &traffic_value::Value) -> bool {
         self.infers_positional_identities()
+    }
+
+    /// A live lookup, never a snapshot retained with the recorded request.
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        None
     }
 
     /// Check committed Session correspondences in both directions. Unknown

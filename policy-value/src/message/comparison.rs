@@ -142,6 +142,7 @@ impl PreparedMessage {
                     stored: false,
                     exact_value,
                     unchanged_source_coverage,
+                    check_references: !same_projection,
                 },
             );
             let mut comparison = match comparison {
@@ -217,6 +218,7 @@ impl PreparedMessage {
             stored,
             exact_value,
             unchanged_source_coverage,
+            check_references,
         } = mode;
         let unchanged = source_bytes == &target.bytes;
         let decoded_target;
@@ -240,6 +242,9 @@ impl PreparedMessage {
                 Err(_) => anyhow::bail!("Target value violates its content codec"),
             }
         };
+        if check_references && !exact_value && !stored {
+            self.check_references(bound, target.view().logical())?;
+        }
         let additions = self
             .policy
             .as_ref()
@@ -352,6 +357,7 @@ pub(super) struct ValueMode {
     pub stored: bool,
     pub exact_value: bool,
     pub unchanged_source_coverage: bool,
+    pub check_references: bool,
 }
 
 fn decode_native_epoch_alternate(

@@ -243,6 +243,16 @@ not stripped for correspondence, and numeric `1` differs from string `"1"`.
 The same complete value can link fields that declare different compatible
 format lists. Independent replay cases have independent identity state.
 
+Session Replay also checks unclaimed string and integer leaves inside native
+dependency JSON objects and arrays against committed global ID mappings. For
+example, a row ID mapped on an earlier SQL write can appear under a different
+key in a later JSON payload. A request must agree with the mapping in both
+directions. A read delivers the mapped value at that leaf, including when the
+document was prepared before the write. Explicit field contracts take priority.
+This lookup compares whole typed values and leaves substrings untouched.
+An unknown leaf keeps its normal comparison behavior. A positional observation
+alone cannot create a global mapping.
+
 Dependency reads preserve data flow. An established Source ID delivers its
 corresponding Target ID. An unknown recorded ID delivered as input anchors
 itself; a later write or response cannot arbitrarily rename that historical

@@ -158,7 +158,14 @@ impl PreparedMessage {
                 updates.insert(location, document);
             }
         }
-        let rendered = if updates.is_empty() {
+        // A later write can turn an unclaimed JSON leaf into a reference.
+        // Keep speculative packets reusable until the identity revision changes.
+        let lookup = self.reference_guard();
+        let check_references = lookup.as_ref().is_some_and(|ids| !ids.is_empty());
+        if let Some(lookup) = lookup {
+            guards.push(Box::new(lookup));
+        }
+        let rendered = if updates.is_empty() && !check_references {
             self.unchanged_delivery(std::mem::take(source_comparison))
         } else {
             self.output_values(clocks, metadata, &BTreeMap::new(), |location, bound| {
