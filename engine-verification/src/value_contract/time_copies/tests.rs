@@ -424,15 +424,16 @@ fn provenance_capacity_fails_closed_and_case_reset_reclaims_it() {
 }
 
 #[test]
-fn typed_copies_preserve_each_source_position_representation_and_numeric_category() {
+fn typed_copies_apply_the_timestamp_format_on_delivery_and_writeback() {
     let p = position();
-    for (format, source, delivered, write_source, write_target) in [
+    for (format, source, delivered, write_source, write_target, allow_width_change) in [
         (
             "sql_datetime",
             "2025-01-01 00:00:00.000",
             "2025-01-01 00:00:00",
             "2025-01-01 00:00:00",
             "2025-01-01 00:00:00.000000",
+            false,
         ),
         (
             "iso8601_naive",
@@ -440,18 +441,27 @@ fn typed_copies_preserve_each_source_position_representation_and_numeric_categor
             "2025-01-01T00:00:00.123",
             "2025-01-01T00:00:00.123",
             "2025-01-01T00:00:00.123000",
+            true,
+        ),
+        (
+            "rfc3339",
+            "2025-01-01T00:00:00.123000Z",
+            "2025-01-01T00:00:00.123Z",
+            "2025-01-01T00:00:00.123Z",
+            "2025-01-01T00:00:00.123000000Z",
+            true,
         ),
     ] {
         let field = contract(format, None);
         let time = field.time().unwrap();
         let mut store = store();
-        assert!(
-            TimeCopyRecord::new_time(&time, p, p, "/t", "/t", &json!(source), &json!(delivered))
-                .is_err()
-        );
         let record =
+            TimeCopyRecord::new_time(&time, p, p, "/t", "/t", &json!(source), &json!(delivered));
+        assert_eq!(record.is_ok(), allow_width_change, "{format}");
+        let record = record.unwrap_or_else(|_| {
             TimeCopyRecord::new_time(&time, p, p, "/t", "/t", &json!(source), &json!(source))
-                .unwrap();
+                .unwrap()
+        });
         store.record_batch("case", vec![record]).unwrap();
         let proof = store
             .proof_for_source_time(&time, "case", p, p, "/t", "/t", &json!(write_source), RULE)
@@ -471,15 +481,17 @@ fn typed_copies_preserve_each_source_position_representation_and_numeric_categor
             )
             .passed()
         );
-        assert!(
-            !json::compare_with_time_copies(
+        assert_eq!(
+            json::compare_with_time_copies(
                 &json!({"t":write_source}),
                 &json!({"t":write_target}),
                 &fields,
                 clocks(),
                 &[proof]
             )
-            .passed()
+            .passed(),
+            allow_width_change,
+            "{format}"
         );
     }
     let time = contract("unix_seconds", None).time().unwrap();
