@@ -57,5 +57,9 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+traffic-contract = { workspace = true, features = ["test-support"] }
+traffic-engine-policy = { workspace = true, features = ["test-support"] }
+traffic-engine-replay = { workspace = true, features = ["test-support"] }
+traffic-policy-execution = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 zip = { workspace = true, features = ["deflate"] }
