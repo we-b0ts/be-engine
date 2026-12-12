@@ -294,6 +294,7 @@ mod tests {
         };
 
         let request = |method: &str, uri: &str| RequestMessage {
+            observation: None,
             method: method.into(),
             uri: uri.into(),
             headers: Default::default(),
@@ -360,6 +361,7 @@ mod tests {
             )
         };
         let request = |uri| RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri,
             headers: Default::default(),
@@ -399,6 +401,7 @@ mod tests {
     #[test]
     fn deferred_headers_keep_other_request_facts_exact() -> anyhow::Result<()> {
         let request = || RequestMessage {
+            observation: None,
             method: "POST".into(),
             uri: "/jobs?limit=1".into(),
             body: bytes::Bytes::from_static(b"payload"),
@@ -468,6 +471,7 @@ mod tests {
         use traffic_protocol_http::{headers::ignored_by_default, message::request_integrity};
 
         let request = || RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri: "/issues/7".into(),
             headers: [
@@ -541,6 +545,7 @@ mod tests {
         const SOURCE: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ2ZXJpZmljYXRpb24tZml4dHVyZSIsInNjb3BlIjoicmVhZCIsImlhdCI6MTc5NTY1NDgwMCwiZXhwIjoxNzk1NjU0OTIwfQ.SPEEUZlJ87WXE9VP-JAkouZt4XaOT-8RFCsQFfA4DjI";
         const TARGET: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ2ZXJpZmljYXRpb24tZml4dHVyZSIsInNjb3BlIjoicmVhZCIsImlhdCI6MTc5NTc0MTIwMCwiZXhwIjoxNzk1NzQxMzIwfQ.t184B-rbGL3RlgB2xlOeiOW7xemNDtt8SqZ8g6FFCa8";
         let request = |token: &str, duplicate: bool| RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri: format!(
                 "/download?credential={token}{}",

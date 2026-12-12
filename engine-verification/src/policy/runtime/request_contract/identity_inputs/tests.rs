@@ -59,6 +59,7 @@ fn provided_id_cannot_change_in_the_first_sql_predicate_update_or_insert() {
             params: None,
             database: Some("app".into()),
             username: None,
+            observation: None,
         };
         let source = message(source);
         let target = message(target);

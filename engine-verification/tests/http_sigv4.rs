@@ -20,6 +20,7 @@ fn request(method: &str, uri: &str, signature: char) -> RequestMessage {
             ("authorization".into(), vec![format!("AWS4-HMAC-SHA256 Credential=test-key/20261126/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature={signature}")]),
         ].into(),
         body: Default::default(),
+        observation: None,
     }
 }
 

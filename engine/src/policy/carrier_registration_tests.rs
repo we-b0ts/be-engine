@@ -21,6 +21,7 @@ fn the_same_registered_policy_compares_http_redis_and_mysql_values() {
         let source = "red,blue,red";
         let http = |value: &str| {
             Arc::new(traffic_protocol_http::message::RequestMessage {
+                observation: None,
                 method: "GET".into(),
                 uri: "/items".into(),
                 body: bytes::Bytes::new(),

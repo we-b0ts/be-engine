@@ -11,6 +11,7 @@ const TARGET_DATE: &str = "20261127T031000Z";
 
 fn request(date: &str) -> RequestMessage {
     RequestMessage {
+        observation: None,
         method: "GET".into(),
         uri: URI.into(),
         headers: [
