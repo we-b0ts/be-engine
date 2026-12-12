@@ -177,6 +177,11 @@ fn naive_relative_times_cancel_shared_offsets_without_timezone_configuration() {
         for (time, passes) in [
             ("08:01:50.123456", true),
             ("08:01:52.123456", true),
+            (
+                "08:01:52.123456000",
+                format == TimestampFormat::Iso8601Naive,
+            ),
+            ("08:01:52.123456001", false),
             ("08:01:48.123456", true),
             ("08:01:52.123457", false),
             ("08:01:48.123455", false),

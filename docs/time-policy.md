@@ -4,10 +4,12 @@ Standard textual dates are ordinary engine value semantics. RFC3339, AMZ Date,
 ISO8601 naive datetime, SQL datetime and calendar dates require no field rule,
 Source-code proof or provisional match. Successful checks do not produce rule
 suggestions or dirty dependencies. Source alone selects the format. Target
-retains its scalar type, separators and timezone representation. RFC3339
-comparison accepts variable fractional widths, including an omitted fraction,
-and uses the full parsed precision. Other timestamp formats retain their
-Source precision checks.
+retains its scalar type, separators and timezone representation. RFC3339 and
+ISO8601 naive timestamps can use different fractional widths, including an
+omitted fraction. Comparison uses the full parsed precision. Naive timestamps
+must remain timezone-free. SQL datetime retains the Source fractional width.
+AMZ Date and calendar dates keep fixed layouts. Unix timestamps retain their
+declared units and numeric categories.
 Other content, member presence, array order and native protocol constraints stay
 strict. Malformed or incompatible Target dates fail the original comparison.
 Exact equal values retain their ordinary strict-equality result without needing

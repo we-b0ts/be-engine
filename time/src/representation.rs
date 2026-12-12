@@ -15,13 +15,18 @@ pub fn validate(source: &Value, target: &Value, format: TimestampFormat) -> Resu
     let (Some(source), Some(target)) = (source.as_str(), target.as_str()) else {
         return Err(TimeError::InvalidValue);
     };
-    let (source, target) = if format == TimestampFormat::Rfc3339 {
+    let (source, target) = if matches!(
+        format,
+        TimestampFormat::Rfc3339 | TimestampFormat::Iso8601Naive
+    ) {
         let (Some((source, source_zone)), Some((target, target_zone))) =
-            (rfc3339_parts(source), rfc3339_parts(target))
+            (datetime_parts(source), datetime_parts(target))
         else {
             return Err(TimeError::RepresentationChanged);
         };
-        if source_zone != target_zone {
+        if source_zone != target_zone
+            || (format == TimestampFormat::Iso8601Naive && !source_zone.is_empty())
+        {
             return Err(TimeError::RepresentationChanged);
         }
         (source, target)
@@ -39,7 +44,7 @@ pub fn validate(source: &Value, target: &Value, format: TimestampFormat) -> Resu
     Ok(())
 }
 
-fn rfc3339_parts(value: &str) -> Option<(&str, &str)> {
+fn datetime_parts(value: &str) -> Option<(&str, &str)> {
     let (whole_seconds, suffix) = value.split_at_checked(19)?;
     let zone = match suffix.strip_prefix('.') {
         Some(fraction) => {
@@ -61,7 +66,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn rfc3339_parses_different_fraction_widths_at_full_precision() {
+    fn iso_datetimes_compare_different_fraction_widths_at_full_precision() {
         for (source, target, difference_nanos) in [
             (
                 "2026-01-01T01:02:03.723+08:00",
@@ -69,6 +74,13 @@ mod tests {
                 0,
             ),
             ("2026-01-01T01:02:03Z", "2026-01-01T01:02:03.000Z", 0),
+            ("2026-01-01T01:02:03.000", "2026-01-01T01:02:03", 0),
+            ("2026-01-01T01:02:03", "2026-01-01T01:02:03.000000001", -1),
+            (
+                "2026-01-01T01:02:03.123456",
+                "2026-01-01T01:02:03.123456789",
+                -789,
+            ),
             (
                 "2026-01-01T01:02:03.723Z",
                 "2026-01-01T01:02:03.123456Z",
@@ -89,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn other_text_timestamps_preserve_fraction_width_and_rfc3339_preserves_zone() {
+    fn datetime_separators_zones_and_sql_fraction_width_stay_strict() {
         for (source, target, format) in [
             (
                 "2026-01-01T01:02:03Z",
@@ -103,8 +115,23 @@ mod tests {
             ),
             (
                 "2026-01-01T01:02:03.123",
-                "2027-01-01T01:02:03",
+                "2027-01-01T01:02:03Z",
                 TimestampFormat::Iso8601Naive,
+            ),
+            (
+                "2026-01-01T01:02:03",
+                "2027-01-01 01:02:03.123",
+                TimestampFormat::Iso8601Naive,
+            ),
+            (
+                "2026-01-01T01:02:03",
+                "2027-01-01T01:02:03.",
+                TimestampFormat::Iso8601Naive,
+            ),
+            (
+                "20260101T010203Z",
+                "20270101T010203.000Z",
+                TimestampFormat::AmzDate,
             ),
             (
                 "2026-01-01 01:02:03",
