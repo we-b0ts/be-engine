@@ -199,16 +199,25 @@ impl MessagePreparation<'_> {
             response,
             contracts,
         )?;
-        let mut clocks = stored::comparison_clocks(clocks);
-        clocks.observation = Some(clocks.delivery);
-        let comparison = prepared.compare_source_coverage(clocks, contracts.metadata());
-        ensure!(
-            comparison.passed(),
-            "Source projected response contract failed: {:?}",
-            comparison.differences
-        );
+        let comparison = check_source(&prepared, clocks, contracts)?;
         Ok((prepared, comparison))
     }
+}
+
+pub(super) fn check_source(
+    prepared: &PreparedMessage,
+    clocks: AnchorClocks,
+    contracts: &dyn policy::ValueRuleHost,
+) -> Result<Comparison> {
+    let mut clocks = stored::comparison_clocks(clocks);
+    clocks.observation = Some(clocks.delivery);
+    let comparison = prepared.compare_source_coverage(clocks, contracts.metadata());
+    ensure!(
+        comparison.passed(),
+        "Source projected response contract failed: {:?}",
+        comparison.differences
+    );
+    Ok(comparison)
 }
 
 pub(super) fn prepare_response(

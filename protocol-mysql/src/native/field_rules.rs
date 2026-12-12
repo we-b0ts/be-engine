@@ -12,7 +12,7 @@ use traffic_contract::{
 use traffic_policy_value::{RuleBinding, ValueRule, fields::GlobalField};
 use traffic_protocol::message::ProtocolMessage;
 
-use super::response::ResponseMessage;
+use super::response::RowBatch;
 use crate::model::MysqlValue;
 use crate::{sql::field_bindings::FieldIdentity, value_rules::fields};
 
@@ -34,13 +34,9 @@ pub fn response_field_bindings<'a>(
     metadata: &dyn RuleMetadata,
     field: impl Fn(&FieldIdentity) -> Result<Option<&'a GlobalField>>,
 ) -> Result<Vec<RuleBinding>> {
-    let Some(source) = source
-        .as_any()
-        .and_then(|source| source.downcast_ref::<ResponseMessage>())
-    else {
+    let Some((response, rows)) = RowBatch::source_rows(source) else {
         return Ok(Vec::new());
     };
-    let response = &source.response;
     let mut bindings = Vec::new();
     for column in 0..response.columns.len() {
         let Some(origin) = fields::response_origin(response, column, None) else {
@@ -54,8 +50,8 @@ pub fn response_field_bindings<'a>(
         if clock.is_none() && matches!(field, GlobalField::Time { .. }) {
             continue;
         }
-        for (row, values) in response.rows.iter().enumerate() {
-            let Some(value) = scalar(&values[column])? else {
+        for row in rows.clone() {
+            let Some(value) = scalar(&response.rows[row][column])? else {
                 continue;
             };
             let mut contract =

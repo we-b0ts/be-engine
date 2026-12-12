@@ -113,6 +113,13 @@ HTTP Provider 使用 Hyper 的原生 HTTP/1 connection driver，保留流式 bod
 MySQL Provider 还提供逻辑结果边界识别，列定义整体对应 Headers，每个逻辑行对应 Part。
 物理 continuation packet 的数量由编码层处理。
 
+Session Replay 对 MySQL 多行结果按连续行分批。进程内所有连接共享并发上限
+`max(2, 可用逻辑 CPU 数 / 2)`，除法向下取整。每个结果集最多分成并发上限的 4 倍批次。
+只有 1 个可用 CPU、结果不足两行或编解码器需要完整原生结构作为识别依据时，沿用串行路径。
+写后回读先在完整结果集上判断键是否唯一。各批次共享同一组时钟、策略与 ID 映射，
+使用录制中的绝对行列号处理字段。引擎按原行序合并各批的修改与校验证据，检查跨批 ID 一致性。
+任何批次失败时都不发送部分结果。连接仍负责整个结果集的封包、顺序发送和交付回执。
+
 协议负载使用具体 Rust 类型。框架持久化 `RecordedDependency<T>` 时只要求负载满足序列化规则。
 请求方法、URL、SQL、Redis 参数、MySQL 列等信息保留在各自类型内。
 框架自有的关联字段、归属、完整性、编号及 outcome 位于统一 envelope。

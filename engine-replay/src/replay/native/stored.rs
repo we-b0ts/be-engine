@@ -143,7 +143,13 @@ impl ResponsePreparation {
         };
         let mut bytes = encoder_bytes;
         let mut source = None;
-        if let Some(frozen) = &self.source {
+        // A partitioned delivery prepares the same rules on each row range.
+        // Retaining a second, whole-result projection here would duplicate it.
+        if let Some(frozen) = &self.source
+            && !(frozen.event_session
+                && frozen.protocol.as_str() == "mysql"
+                && super::mysql_rows::parallel(encoder.as_ref()))
+        {
             let mut message = messages::prepare_response(
                 &frozen.providers,
                 frozen.protocol.as_str(),

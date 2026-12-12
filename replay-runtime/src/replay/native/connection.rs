@@ -850,23 +850,16 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                         );
                         continue;
                     }
-                    let rendered = match &mut prefetched {
-                        Some(prefetched) => state.native.render_prefetched_response(
+                    let rendered = state
+                        .native
+                        .render_ready_response(
                             matched.index,
                             matched.observed,
-                            prefetched,
+                            prefetched.as_mut(),
+                            loaded.as_deref(),
                             &storage,
-                        ),
-                        None => state
-                            .native
-                            .render_response(
-                                matched.index,
-                                matched.observed,
-                                loaded.as_deref(),
-                                &storage,
-                            )
-                            .map(|plan| (plan, false)),
-                    };
+                        )
+                        .await;
                     break rendered.inspect_err(|_| response_preparation_failed = true)?;
                 };
                 if used_prefetched_packet && let Some(prefetch) = &prefetch {

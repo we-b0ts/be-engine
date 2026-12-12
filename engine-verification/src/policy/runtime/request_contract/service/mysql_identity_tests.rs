@@ -154,3 +154,59 @@ fn parameters_and_literals_share_ids_only_for_resolved_columns() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn parallel_mysql_rows_match_serial_bytes_and_session_id_evidence() -> Result<()> {
+    use traffic_engine_replay::{
+        protocols::default_providers,
+        replay::{ReplaySource, native::Inventory},
+        request_headers::SourceSecrets,
+    };
+    let mut inventory = Inventory::new(default_providers());
+    inventory.prepare_event_session();
+    let owner = Arc::new(owner()?);
+    let insert = |id| query(&format!("INSERT INTO notes (body,id) VALUES ('a','{id}')"));
+    commit(&owner, compare(&owner, &insert("123"), &insert("456"))?)?;
+    inventory.configure_streaming_contracts(owner)?;
+    let rows = (0..71)
+        .map(|i| json!([{"kind":"string","value":"123"},{"kind":"integer","value":i}]))
+        .collect::<Vec<_>>();
+    let record = json!({
+        "event_type":"mysql_exchange","connection_id":uuid::Uuid::nil(),"query_sequence":1,
+        "target_host":"db.test","target_port":3306,"database":"app","username":"user",
+        "command":"COM_QUERY","sql":"SELECT id, number FROM notes",
+        "response":{"status":"resultset","columns":[
+            {"name":"id","database":"app","table":"notes","column":"id","family":"string","sql_type":"VARCHAR"},
+            {"name":"number","database":"app","table":"notes","column":"number","family":"integer","sql_type":"INT"}
+        ],"rows":rows}
+    });
+    inventory.register(
+        &record,
+        ReplaySource::Startup,
+        None,
+        0,
+        &mut Default::default(),
+        &SourceSecrets::new(std::path::Path::new(".")),
+    )?;
+    let exchange = &inventory.core.exchanges[0].native;
+    let storage = inventory.prepare_storage_delivery(0, exchange.request().unwrap());
+    let loaded = Some(exchange.response.as_ref());
+    let now = chrono::Utc::now();
+    let mut serial = inventory.render_response(0, now, loaded, &storage)?;
+    let (mut parallel, packet) = inventory
+        .render_ready_response(0, now, None, loaded, &storage)
+        .await?;
+    assert!(!packet);
+    let actual = parallel.output.next()?.unwrap().bytes;
+    assert_eq!(serial.output.next()?.unwrap().bytes, actual);
+    let response: serde_json::Value = serde_json::from_slice(&actual)?;
+    assert_eq!(response["response"]["rows"][70][0]["value"], "456");
+    assert_eq!(response["response"]["rows"][70][1]["value"], 70);
+    assert_eq!(serial.comparison.evaluated, parallel.comparison.evaluated);
+    assert_eq!(parallel.comparison.evaluated.len(), 71);
+    assert_eq!(
+        serial.comparison.identity_pairs(),
+        parallel.comparison.identity_pairs()
+    );
+    Ok(())
+}

@@ -12,6 +12,7 @@ mod global_report;
 mod http_request_auth;
 mod http_request_time;
 mod messages;
+mod mysql_rows;
 mod redis_storage;
 mod report;
 pub mod request;

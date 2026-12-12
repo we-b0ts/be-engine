@@ -47,6 +47,7 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-protocol-fixture = { workspace = true }
 tempfile = { workspace = true }
