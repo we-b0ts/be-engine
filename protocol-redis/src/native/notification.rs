@@ -243,6 +243,16 @@ impl ProtocolMessage for NotificationMessage {
         Some(self)
     }
 
+    fn protocol_identity_paths(&self, location: &str) -> &'static [&'static str] {
+        if self.callback.is_some() && location == "/payload" {
+            // The RPC adapter resolves this whole address from the admitted
+            // publication. A counter on its own can belong to many devices.
+            &["/host_id", "/sid", "/namespace", "/id", "/method"]
+        } else {
+            &[]
+        }
+    }
+
     fn project(&self) -> Result<ProjectedMessage> {
         let kind = kind_name(self.push.kind);
         Ok(ProjectedMessage {

@@ -217,6 +217,12 @@ pub trait ProtocolMessage: Send + Sync {
 
     fn project(&self) -> Result<ProjectedMessage>;
 
+    /// JSON paths whose identity is owned by the protocol, for example the
+    /// fields of a composite callback address. Never remap them individually.
+    fn protocol_identity_paths(&self, _location: &str) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Bound positions where the host may use shared document policies.
     /// A protocol can keep keys, metadata and other operands byte-exact.
     fn document_slots(&self) -> Result<Option<Vec<String>>> {

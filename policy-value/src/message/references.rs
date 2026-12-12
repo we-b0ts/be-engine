@@ -25,6 +25,8 @@ impl BoundValue {
     fn claimed(&self, pointer: &str) -> bool {
         self.pointers
             .iter()
+            .map(String::as_str)
+            .chain(self.protocol_identities.iter().copied())
             .any(|path| traffic_value::path::overlaps(path, pointer))
     }
 }

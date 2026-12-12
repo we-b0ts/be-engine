@@ -249,6 +249,7 @@ struct BoundValue {
     prepared_delivery: Option<Box<dyn PreparedDocumentDelivery>>,
     compare_unclaimed_only: bool,
     document_slot: bool,
+    protocol_identities: &'static [&'static str],
 }
 
 /// Prepared once per immutable Source message. Each attempted candidate keeps
@@ -505,6 +506,7 @@ impl PreparedMessage {
                             prepared_delivery: None,
                             compare_unclaimed_only: false,
                             document_slot: document_slot(&location),
+                            protocol_identities: native.protocol_identity_paths(&location),
                         },
                     );
                 }
@@ -611,6 +613,7 @@ impl PreparedMessage {
                         prepared_delivery: None,
                         compare_unclaimed_only,
                         document_slot: true,
+                        protocol_identities: native.protocol_identity_paths(location),
                     },
                 );
             }
