@@ -40,6 +40,17 @@ impl IdentityDeliveryHost for RequestContracts {
 }
 
 impl ValueRuleHost for RequestContracts {
+    fn control_is_read_only(&self, command: &str) -> bool {
+        self.values.control_is_read_only(command)
+    }
+    fn control(
+        &self,
+        case: Option<&str>,
+        command: &str,
+        parameters: &BTreeMap<String, traffic_value::Value>,
+    ) -> Result<Option<Value>> {
+        self.values.control(case, command, parameters)
+    }
     fn metadata(&self) -> &(dyn traffic_contract::compare::RuleMetadata + 'static) {
         &crate::value_contract::json::PolicyMetadata
     }
@@ -373,7 +384,7 @@ impl RequestRuleRuntime for RequestContracts {
         Self::clear_identities(self, case);
     }
     fn control_is_read_only(&self, command: &str) -> bool {
-        command == "response_time_copies"
+        self.values.control_is_read_only(command)
     }
     fn control(
         &self,
@@ -381,6 +392,9 @@ impl RequestRuleRuntime for RequestContracts {
         command: &str,
         parameters: &BTreeMap<String, traffic_value::Value>,
     ) -> Result<Option<Value>> {
+        if command == "session_uuid_references" {
+            return self.values.control(case, command, parameters);
+        }
         response_constraints::control(self, case, command, parameters)
     }
     fn prepare_derived_inputs(

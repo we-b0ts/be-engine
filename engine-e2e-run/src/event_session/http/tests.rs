@@ -21,7 +21,14 @@ async fn primary_request_carries_observation_case_id() -> Result<()> {
         "body": {"encoding": "utf8", "data": "", "truncated": false}
     });
     let case_id = Uuid::new_v4();
-    let prepared = http.prepare(&request, case_id, 20).await?;
+    let prepared = http
+        .prepare(
+            &request,
+            case_id,
+            20,
+            &SessionControl::new(root.path().join("unused")),
+        )
+        .await?;
     assert_eq!(
         prepared.outbound.headers()[CASE_ID_HEADER],
         case_id.to_string()

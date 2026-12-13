@@ -78,7 +78,7 @@ impl EventRequest<'_> {
 }
 
 impl SessionControl {
-    fn new(socket: std::path::PathBuf) -> Self {
+    pub(super) fn new(socket: std::path::PathBuf) -> Self {
         Self {
             socket,
             ordered_events: Default::default(),
@@ -176,6 +176,31 @@ impl SessionControl {
         )
         .await?;
         Ok(())
+    }
+
+    /// Query the dependency runtime after the Session has reached this request.
+    /// Missing values stay unbound and must not establish an identity pair.
+    pub(super) async fn uuid_references(&self, keys: &[&str]) -> Result<Vec<Option<String>>> {
+        #[derive(serde::Deserialize)]
+        struct References {
+            targets: Vec<Option<String>>,
+        }
+        let reply = self
+            .request(
+                json!({"command":"session_uuid_references","keys":keys}),
+                Some(COMMAND_TIMEOUT),
+            )
+            .await?;
+        let References { targets } = serde_json::from_value(reply)?;
+        ensure!(
+            targets.len() == keys.len()
+                && targets
+                    .iter()
+                    .flatten()
+                    .all(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()),
+            "invalid UUID reference reply"
+        );
+        Ok(targets)
     }
 
     async fn request(&self, request: Value, timeout: Option<Duration>) -> Result<Value> {

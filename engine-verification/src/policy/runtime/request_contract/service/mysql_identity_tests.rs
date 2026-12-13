@@ -265,9 +265,39 @@ json:
     let before = update("posts", a);
     let after = update("posts", b);
     assert!(!compare(&owner, &before, &after)?.passed());
+    let references = |keys: Vec<&str>| {
+        let parameters = std::collections::BTreeMap::from([(
+            "keys".into(),
+            traffic_value::Value::Array(
+                keys.into_iter()
+                    .map(|s| traffic_value::Value::String(s.into()))
+                    .collect(),
+            ),
+        )]);
+        let reply = owner.control(None, "session_uuid_references", &parameters)?;
+        assert_eq!(
+            super::RequestRuleRuntime::control(
+                &owner,
+                None,
+                "session_uuid_references",
+                &parameters
+            )?,
+            reply
+        );
+        Ok::<_, anyhow::Error>(reply)
+    };
+    assert!(owner.control_is_read_only("session_uuid_references"));
+    assert!(references(vec!["not-a-uuid"]).is_err());
+    assert!(references(vec![a; 97]).is_err());
+    assert_eq!(references(vec![a])?.unwrap()["targets"], json!([null]));
     let result = compare(&owner, &create(a), &create(b))?;
     assert!(result.passed(), "{:?}", result.differences);
+    assert_eq!(references(vec![a])?.unwrap()["targets"], json!([null]));
     commit(&owner, result)?;
+    assert_eq!(
+        references(vec![a, b, a])?.unwrap()["targets"],
+        json!([b, null, b])
+    );
     let result = compare(&owner, &before, &after)?;
     assert!(result.passed(), "{:?}", result.differences);
     assert!(!compare(&owner, &before, &update("other", b))?.passed());

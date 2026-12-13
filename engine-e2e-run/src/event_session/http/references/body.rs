@@ -1,4 +1,4 @@
-//! Reuse declared decimal string references without reserializing unrelated JSON.
+//! Reuse verified JSON string references without reserializing unrelated JSON.
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
@@ -10,6 +10,7 @@ use hyper::{
 };
 
 use super::{ResponseReferences, positive_decimal};
+use crate::event_session::control::SessionControl;
 
 pub(in crate::event_session::http) const ALIASES: &str = "x-traffic-e2e-id-aliases";
 
@@ -17,11 +18,11 @@ impl ResponseReferences {
     pub(in crate::event_session::http) async fn rewrite_body(
         &self,
         request: &mut Request<Full<Bytes>>,
+        control: &SessionControl,
     ) -> Result<Option<HeaderValue>> {
         let headers = request.headers_mut();
         headers.remove(ALIASES);
-        if self.targets.is_empty()
-            || headers.contains_key(header::CONTENT_ENCODING)
+        if headers.contains_key(header::CONTENT_ENCODING)
             || !headers
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
@@ -34,48 +35,68 @@ impl ResponseReferences {
             .collect()
             .await?
             .to_bytes();
-        let mut aliases = BTreeMap::new();
-        let mut rewritten = Vec::new();
-        let mut copied = 0;
-        // Validate before scanning. Only touch complete, unescaped decimal string
-        // values, never object keys, numeric counts, or substrings of user text.
-        if serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_ok() {
+        let mut uuids = BTreeMap::new();
+        let mut edits = Vec::new();
+        // A dependency write may be the only evidence for a UUID. Resolve distinct
+        // candidates in batches without forwarding the body or unrelated fields.
+        if (!self.targets.is_empty() || body.contains(&b'-'))
+            && serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_ok()
+        {
             let mut at = 0;
-            while at < body.len() {
-                if body[at] != b'"' {
-                    at += 1;
-                    continue;
-                }
-                let start = at + 1;
+            while let Some(index) = body[at..].iter().position(|b| *b == b'"') {
+                let start = at + index + 1;
                 at = start;
                 while body[at] != b'"' {
                     at += if body[at] == b'\\' { 2 } else { 1 };
                 }
                 let end = at;
                 at += 1;
-                if end - start > 20 || !body[start..end].iter().all(u8::is_ascii_digit) {
+                let len = end - start;
+                if (len > 20 && len != 36)
+                    || body[at..].iter().find(|b| !b.is_ascii_whitespace()) == Some(&b':')
+                {
                     continue;
                 }
                 let source = std::str::from_utf8(&body[start..end])?;
-                if positive_decimal(source)
-                    && let Some(target) = self.replacement(source)
-                    && positive_decimal(target)
-                    && body[at..].iter().find(|b| !b.is_ascii_whitespace()) != Some(&b':')
+                if len == 36 && uuid::Uuid::parse_str(source).is_ok() {
+                    uuids.entry(source).or_insert(None);
+                    edits.push((start, source));
+                } else if positive_decimal(source)
+                    && self.replacement(source).is_some_and(positive_decimal)
                 {
-                    ensure!(
-                        aliases
-                            .insert(target, source)
-                            .is_none_or(|old| old == source),
-                        "ambiguous reverse primary ID reference"
-                    );
-                    ensure!(
-                        aliases.len() <= 96,
-                        "primary ID reference header limit exceeded"
-                    );
-                    rewritten.extend_from_slice(&body[copied..start]);
-                    rewritten.extend_from_slice(target.as_bytes());
-                    copied = end;
+                    edits.push((start, source));
                 }
+            }
+        }
+        let keys = uuids.keys().copied().collect::<Vec<_>>();
+        for batch in keys.chunks(96) {
+            for (&source, target) in batch.iter().zip(control.uuid_references(batch).await?) {
+                uuids.insert(source, target);
+            }
+        }
+        let mut aliases = BTreeMap::new();
+        let mut rewritten = Vec::new();
+        let mut copied = 0;
+        for (start, source) in edits {
+            let replacement = if let Some(mapped) = uuids.get(source) {
+                mapped.as_deref()
+            } else {
+                self.replacement(source)
+            };
+            if let Some(target) = replacement.filter(|&value| value != source) {
+                ensure!(
+                    aliases
+                        .insert(target, source)
+                        .is_none_or(|old| old == source),
+                    "ambiguous reverse primary ID reference"
+                );
+                ensure!(
+                    aliases.len() <= 96,
+                    "primary ID reference header limit exceeded"
+                );
+                rewritten.extend_from_slice(&body[copied..start]);
+                rewritten.extend_from_slice(target.as_bytes());
+                copied = start + source.len();
             }
         }
         if aliases.is_empty() {
@@ -113,7 +134,9 @@ mod tests {
                 .header(header::CONTENT_TYPE, "application/json;charset=utf-8")
                 .header(ALIASES, "forged")
                 .body(Full::new(Bytes::from_static(raw.as_bytes())))?;
-            let aliases = refs.rewrite_body(&mut req).await?;
+            let aliases = refs
+                .rewrite_body(&mut req, &SessionControl::new("unused".into()))
+                .await?;
             assert!(!req.headers().contains_key(ALIASES));
             assert_eq!(
                 aliases.as_ref().map(|v| v.to_str().unwrap()),
@@ -121,6 +144,52 @@ mod tests {
             );
             assert_eq!(req.into_body().collect().await?.to_bytes(), expected);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn committed_dependency_uuids_only_replace_complete_string_values() -> Result<()> {
+        use serde_json::json;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let root = tempfile::tempdir()?;
+        let socket = root.path().join("references.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let control = SessionControl::new(socket);
+        let source = "0b7b82a1-f402-45c1-9530-889ea5fa523e";
+        let target = "0b7b82a1-f402-45c1-9530-889ea5fa523f";
+        let unknown = "0b7b82a1-f402-45c1-9530-889ea5fa5240";
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await?;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line)?,
+                json!({"command":"session_uuid_references","keys":[source,unknown]})
+            );
+            let line = format!("{}\n", json!({"ok":true,"targets":[target,null]}));
+            reader.get_mut().write_all(line.as_bytes()).await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        let document = |id: &str| {
+            format!(
+                r#"{{"{source}" : ["{id}", "{unknown}", "note:{source}", {{"nested":"{id}"}}]}}"#
+            )
+        };
+        let mut request = Request::builder()
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, document(source).len())
+            .body(Full::new(Bytes::from(document(source))))?;
+        let aliases = ResponseReferences::default()
+            .rewrite_body(&mut request, &control)
+            .await?;
+        server.await??;
+        assert!(!request.headers().contains_key(header::CONTENT_LENGTH));
+        assert_eq!(
+            request.into_body().collect().await?.to_bytes(),
+            document(target)
+        );
+        assert!(aliases.unwrap().is_sensitive());
         Ok(())
     }
 }

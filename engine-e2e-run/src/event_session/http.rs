@@ -80,6 +80,7 @@ impl<'a> Http<'a> {
         request: &Value,
         exchange: Uuid,
         sequence: u64,
+        control: &SessionControl,
     ) -> Result<PreparedRequest> {
         let sent_at = Utc::now();
         let mut outbound = crate::recorded_request::prepare_session_request(
@@ -97,7 +98,7 @@ impl<'a> Http<'a> {
         // A captured client header cannot supply Replay's Source clock.
         outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
         outbound.headers_mut().remove(CASE_ID_HEADER);
-        let aliases = self.references.rewrite_body(&mut outbound).await?;
+        let aliases = self.references.rewrite_body(&mut outbound, control).await?;
         let headers = snapshot_headers(outbound.headers());
         if let Some(value) = aliases {
             outbound.headers_mut().insert(references::ALIASES, value);

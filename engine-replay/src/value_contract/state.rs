@@ -336,14 +336,46 @@ impl ValueRuleHost for ValueState {
         std::collections::BTreeMap::from([("has_response_time_copies".into(), Value::Bool(false))])
     }
     fn control_is_read_only(&self, command: &str) -> bool {
-        command == "response_time_copies"
+        matches!(command, "response_time_copies" | "session_uuid_references")
     }
     fn control(
         &self,
         case: Option<&str>,
         command: &str,
-        _: &std::collections::BTreeMap<String, traffic_value::Value>,
+        parameters: &std::collections::BTreeMap<String, traffic_value::Value>,
     ) -> Result<Option<Value>> {
+        if command == "session_uuid_references" {
+            let scope = self
+                .session_scope
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("UUID references require a live Session"))?;
+            let Some(traffic_value::Value::Array(keys)) = parameters.get("keys") else {
+                anyhow::bail!("expected a list of UUID references")
+            };
+            ensure!(keys.len() <= 96, "too many UUID references");
+            let keys = keys
+                .iter()
+                .map(|key| {
+                    let traffic_value::Value::String(key) = key else {
+                        anyhow::bail!("expected a UUID string")
+                    };
+                    ensure!(
+                        key.len() == 36 && uuid::Uuid::parse_str(key).is_ok(),
+                        "invalid UUID reference"
+                    );
+                    Ok(key.as_str())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let targets = self.observed_strings(scope, keys)?;
+            ensure!(
+                targets
+                    .iter()
+                    .flatten()
+                    .all(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()),
+                "committed identity is not a UUID"
+            );
+            return Ok(Some(serde_json::json!({"ok":true,"targets":targets})));
+        }
         if command != "response_time_copies" {
             return Ok(None);
         }
