@@ -31,7 +31,7 @@ impl ResponseReferences {
         if source.len().max(target.len()) > MAX_RESPONSE_BYTES
             || !proofs
                 .iter()
-                .any(|pair| pair.position.is_some() || decimal_token(&pair.source).is_some())
+                .any(|pair| pair.position.is_some() || declared_token(&pair.source).is_some())
             || self.targets.is_empty() && !proofs.iter().any(|pair| pair.source != pair.target)
         {
             return;
@@ -44,18 +44,18 @@ impl ResponseReferences {
         };
         // Declared identities use canonical JSON tokens. A positional match
         // alone must never turn an arbitrary count into a URI reference.
-        let decimals: BTreeSet<_> = proofs
+        let declared: BTreeSet<_> = proofs
             .iter()
             .filter(|pair| pair.position.is_none())
-            .filter_map(|pair| Some((decimal_token(&pair.source)?, decimal_token(&pair.target)?)))
+            .filter_map(|pair| Some((declared_token(&pair.source)?, declared_token(&pair.target)?)))
             .collect();
         let proofs: BTreeSet<_> = proofs
             .iter()
             .filter(|pair| pair.position.is_some())
             .map(|pair| (pair.source.as_str(), pair.target.as_str()))
             .collect();
-        if !proofs.is_empty() || !decimals.is_empty() {
-            self.observe_json(&source, &target, &proofs, &decimals);
+        if !proofs.is_empty() || !declared.is_empty() {
+            self.observe_json(&source, &target, &proofs, &declared);
         }
     }
 
@@ -64,23 +64,23 @@ impl ResponseReferences {
         source: &Value,
         target: &Value,
         proofs: &BTreeSet<(&str, &str)>,
-        decimals: &BTreeSet<(&str, &str)>,
+        declared: &BTreeSet<(&str, &str)>,
     ) {
         match (source, target) {
             (Value::Object(source), Value::Object(target)) => {
                 for (key, source) in source {
                     if let Some(target) = target.get(key) {
-                        self.observe_json(source, target, proofs, decimals);
+                        self.observe_json(source, target, proofs, declared);
                     }
                 }
             }
             (Value::Array(source), Value::Array(target)) => {
                 for (source, target) in source.iter().zip(target) {
-                    self.observe_json(source, target, proofs, decimals);
+                    self.observe_json(source, target, proofs, declared);
                 }
             }
             (Value::String(source), Value::String(target)) => {
-                if !decimals.is_empty() && decimals.contains(&(source.as_str(), target.as_str())) {
+                if !declared.is_empty() && declared.contains(&(source.as_str(), target.as_str())) {
                     let key = PositionalIdentities::string_fingerprint(source);
                     if source != target || self.targets.contains_key(&key) {
                         self.remember(key, target, None);
@@ -160,7 +160,7 @@ impl ResponseReferences {
     }
 
     fn replacement(&self, value: &str) -> Option<&str> {
-        if !is_reference(value) && !positive_decimal(value) {
+        if !is_opaque_token(value) && !positive_decimal(value) {
             return None;
         }
         let reference = self.lookup(value)?;
@@ -284,15 +284,20 @@ fn positive_decimal(value: &str) -> bool {
         && !value.starts_with('0')
         && value.bytes().all(|b| b.is_ascii_digit())
 }
-fn decimal_token(value: &str) -> Option<&str> {
-    let digits = value.strip_prefix('"')?.strip_suffix('"')?;
-    positive_decimal(digits).then_some(digits)
+fn declared_token(value: &str) -> Option<&str> {
+    let text = value.strip_prefix('"')?.strip_suffix('"')?;
+    (positive_decimal(text) || is_opaque_token(text)).then_some(text)
 }
-fn is_reference(value: &str) -> bool {
+
+fn is_opaque_token(value: &str) -> bool {
     (32..=256).contains(&value.len())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn is_reference(value: &str) -> bool {
+    is_opaque_token(value)
         && value.bytes().any(|byte| byte.is_ascii_alphabetic())
         && value.bytes().any(|byte| byte.is_ascii_digit())
 }
@@ -308,6 +313,29 @@ mod tests {
             target: PositionalIdentities::string_fingerprint(target),
             position: Some("verified-position".into()),
         }
+    }
+
+    #[test]
+    fn declared_opaque_string_rewrites_a_later_query_without_positional_inference() -> Result<()> {
+        let source = "a".repeat(43);
+        let target = "b".repeat(43);
+        let mut refs = ResponseReferences::default();
+        refs.observe(
+            json!({"ticket":source}).to_string().as_bytes(),
+            json!({"ticket":target}).to_string().as_bytes(),
+            &[IdentityPair {
+                source: json!(source).to_string(),
+                target: json!(target).to_string(),
+                position: None,
+            }],
+        );
+        let mut uri = format!("/check?ref={source}&other=x{source}").parse()?;
+        refs.rewrite(&mut uri, None, &BTreeMap::new())?;
+        assert_eq!(
+            uri.to_string(),
+            format!("/check?ref={target}&other=x{source}")
+        );
+        Ok(())
     }
 
     #[test]
