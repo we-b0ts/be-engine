@@ -240,7 +240,47 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .select_observed(context, clocks, validate, observe)
         };
         self.diagnostics = diagnostics.into_inner();
-        let selected = selected?;
+        let mut selected = selected?;
+        // A mapped ID can change hash-set iteration order. Retry only a
+        // rejected head, without creating aliases from the permutation.
+        if ranked
+            && matches!(selected, Selection::NotFound)
+            && let Some(head) = state
+                .session_events
+                .as_ref()
+                .and_then(|s| s.runtime.expected())
+            && head.kind == traffic_replay::EventKind::Request
+            && let Ok(index) = usize::try_from(head.dependency_sequence)
+            && let Some(exchange) = native.core.exchanges.get(index)
+            && exchange.protocol == self.protocol
+            && exchange.native.endpoint == self.endpoint
+            && let Some(source) = exchange.native.request()
+            && native
+                .core
+                .same_observation_owner(self.message.as_ref(), source)
+        {
+            let refs = std::cell::OnceCell::new();
+            let resolve = |text: &str| {
+                let refs = refs
+                    .get_or_init(|| native.contracts.session_references())
+                    .as_ref()?;
+                let key = refs.key(&serde_json::Value::String(text.to_owned()))?;
+                refs.target(&key).ok()??.as_str().map(str::to_owned)
+            };
+            if let Some(projection) = self.message.mapped_request_order(source, &resolve) {
+                let mut context = match_context(self, native, observation.case.as_deref());
+                context.request_projection = Some(&projection);
+                selected = native
+                    .core
+                    .select(context, clocks, |candidate, comparison| {
+                        anyhow::ensure!(
+                            candidate.index == index,
+                            "mapped order belongs to another request"
+                        );
+                        validate(candidate, comparison)
+                    })?;
+            }
+        }
         let missing = || Rejected {
             reason: if state.session_events.is_some() {
                 "no recorded native request matched the expected Source session event"

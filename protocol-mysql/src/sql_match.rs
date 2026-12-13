@@ -16,27 +16,56 @@ pub trait SqlRequest {
 
 pub const MAX_SQL_TOKENS: usize = crate::sql::bounds::MAX_TOKENS;
 
+fn membership_statement(sql: &str) -> Option<std::sync::Arc<Vec<Token>>> {
+    crate::sql::bounds::statement_shared(sql).filter(|tokens| {
+        tokens.first().is_some_and(|token| token.is("select"))
+            && tokens.iter().any(|token| token.is("in"))
+            && !tokens
+                .iter()
+                .any(|token| *token == Token::Placeholder || token.is("join"))
+            && !traffic_protocol_mysql_sql::read_effect::has_session_effect(tokens)
+    })
+}
+
 pub(crate) fn exact_membership_reordering(recorded: &str, actual: &str) -> bool {
-    let statement = |sql: &str| {
-        crate::sql::bounds::statement_shared(sql).filter(|tokens| {
-            tokens.first().is_some_and(|token| token.is("select"))
-                && tokens.iter().any(|token| token.is("in"))
-                && !tokens
-                    .iter()
-                    .any(|token| *token == Token::Placeholder || token.is("join"))
-                && !traffic_protocol_mysql_sql::read_effect::has_session_effect(tokens)
-        })
-    };
-    let (Some(recorded), Some(actual)) = (statement(recorded), statement(actual)) else {
+    let (Some(recorded), Some(actual)) =
+        (membership_statement(recorded), membership_statement(actual))
+    else {
         return false;
     };
-    if recorded == actual {
-        return false;
+    recorded != actual && same_membership(&recorded, &actual)
+}
+
+/// Work on tokens, never render a substitute SQL string. The existing
+/// predicate proof sorts only whole literal rows inside each IN clause.
+pub(crate) fn mapped_membership_order(
+    recorded: &str,
+    actual: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<Token>> {
+    let target = membership_statement(actual)?;
+    let source = membership_statement(recorded)?;
+    if source.len() != target.len() || source == target {
+        return None;
     }
+    let mut ordered = (*source).clone();
+    for token in &mut ordered {
+        if let Token::Bytes(bytes) = token
+            && let Ok(text) = std::str::from_utf8(bytes)
+            && let Some(mapped) = resolve(text)
+        {
+            *bytes = mapped.into_bytes();
+        }
+    }
+    (ordered != *source && ordered != *target && same_membership(&ordered, &target))
+        .then_some(ordered)
+}
+
+fn same_membership(recorded: &[Token], actual: &[Token]) -> bool {
     let canonical =
         |tokens: &[Token]| predicate::Template::parse(tokens, true)?.canonical_in_literals(tokens);
-    canonical(&recorded)
-        .zip(canonical(&actual))
+    canonical(recorded)
+        .zip(canonical(actual))
         .is_some_and(|(recorded, actual)| recorded == actual)
 }
 

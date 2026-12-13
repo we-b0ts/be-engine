@@ -34,6 +34,11 @@ pub trait NativeRequestFallback: Send + Sync {
 pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn metadata(&self) -> &(dyn traffic_contract::compare::RuleMetadata + 'static);
 
+    /// Read already committed identities without proposing new pairs.
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        None
+    }
+
     fn configure_session_identities(&self, _scope: &str, _dependency_count: usize) -> Result<()> {
         Ok(())
     }

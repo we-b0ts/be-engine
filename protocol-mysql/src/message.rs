@@ -174,6 +174,34 @@ impl ProtocolMessage for RequestMessage {
                 })
     }
 
+    fn mapped_request_order(
+        &self,
+        source: &dyn ProtocolMessage,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<ProjectedMessage> {
+        let source = source.as_any()?.downcast_ref::<Self>()?;
+        if self.command != "COM_QUERY"
+            || source.command != self.command
+            || self.params.is_some()
+            || source.params.is_some()
+            || !self.same_session_identity(source)
+        {
+            return None;
+        }
+        let ordered = crate::sql_match::mapped_membership_order(
+            source.sql.as_deref()?,
+            self.sql.as_deref()?,
+            resolve,
+        )?;
+        let mut projection = self.project().ok()?;
+        let mut values = BTreeMap::new();
+        if project_sql_tokens(&ordered, &mut values) != projection.structure["sql"] {
+            return None;
+        }
+        projection.values = values;
+        Some(projection)
+    }
+
     fn command_name(&self) -> Option<&str> {
         Some(&self.command)
     }

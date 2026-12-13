@@ -187,6 +187,17 @@ pub trait ProtocolMessage: Send + Sync {
         false
     }
 
+    /// Project an exact permutation back into Source slot order, substituting
+    /// only identities already committed by this session. The resulting Target
+    /// values must still pass the original field rules.
+    fn mapped_request_order(
+        &self,
+        _source: &dyn ProtocolMessage,
+        _resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<ProjectedMessage> {
+        None
+    }
+
     /// The provider binds a separately delivered callback to this request.
     fn replay_has_correlated_callback(&self) -> bool {
         false

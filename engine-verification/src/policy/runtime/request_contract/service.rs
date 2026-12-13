@@ -55,6 +55,11 @@ impl ValueRuleHost for RequestContracts {
         &crate::value_contract::json::PolicyMetadata
     }
 
+    /// Read already committed identities without proposing new pairs.
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        self.values.session_references()
+    }
+
     fn configure_session_identities(&self, scope: &str, dependency_count: usize) -> Result<()> {
         self.values
             .configure_session_identities(scope, dependency_count)

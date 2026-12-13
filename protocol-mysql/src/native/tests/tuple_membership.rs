@@ -142,3 +142,48 @@ fn scalar_membership_permutation_keeps_each_predicate_multiset() {
     assert!(!matches(&sql("2,1,1", "'b','c'")));
     assert!(!matches(&sql("2,1,1", "'b',?")));
 }
+
+#[test]
+fn committed_id_permutations_preserve_rows_multiplicity_and_predicates() {
+    let resolve = |text: &str| match text {
+        "one" => Some("alpha".to_owned()),
+        "two" => Some("beta".to_owned()),
+        _ => None,
+    };
+    let source = request(SOURCE_ROWS);
+    let actual = request("((2,'beta'),(1,'alpha'),(1,'alpha'))");
+    let ordered = actual.mapped_request_order(&source, &resolve).unwrap();
+    let expected = request("((1,'alpha'),(2,'beta'),(1,'alpha'))");
+    assert!(ordered.exactly_matches(&expected.project().unwrap()));
+    assert!(actual.mapped_request_order(&source, &|_| None).is_none());
+    for invalid in [
+        "((2,'beta'),(1,'alpha'),(1,'other'))",
+        "((1,'beta'),(2,'alpha'),(1,'alpha'))",
+        "((2,'beta'),(1,'alpha'))",
+        "((2,'beta'),(1,'alpha'),(1,'alpha')) OR 1=1",
+    ] {
+        assert!(
+            request(invalid)
+                .mapped_request_order(&source, &resolve)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn mapped_scalar_members_keep_original_slot_rules() {
+    let make = |ids: &str| RequestMessage {
+        sql: Some(format!(
+            "SELECT items.id FROM items WHERE items.id IN ({ids}) AND items.kind IN ('team')"
+        )),
+        ..request(SOURCE_ROWS)
+    };
+    let source = make("'11','22','33'");
+    let actual = make("'66','44','55'");
+    let ordered = actual
+        .mapped_request_order(&source, &|id| {
+            Some((id.parse::<u64>().ok()? + 33).to_string())
+        })
+        .unwrap();
+    assert!(ordered.exactly_matches(&make("'44','55','66'").project().unwrap()));
+}
