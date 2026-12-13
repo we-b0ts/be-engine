@@ -265,11 +265,14 @@ async fn asgi_source_lifecycle(
         std::sync::Arc<std::sync::atomic::AtomicBool>,
     >::new()));
     let turns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // A rejected probe can finish before the delayed Redis call. Keep its
+    // handlers tied to this listener so they cannot reach a reused test port.
+    let mut handlers = tokio::task::JoinSet::new();
     loop {
         let (mut stream, _) = listener.accept().await.unwrap();
         let sessions = sessions.clone();
         let turns = turns.clone();
-        tokio::spawn(async move {
+        handlers.spawn(async move {
             let mut bytes = [0; 8192];
             let head = timeout(Duration::from_secs(1), async {
                 loop {
@@ -643,6 +646,7 @@ async fn rejected_asgi_close_lifecycle(probe: AsgiProbe, source_close: bool) -> 
     assert!(!state.recorder().case_dir(&case).exists());
     assert!(*state.inner.interactions.source_stop.borrow());
     source.abort();
+    assert!(source.await.unwrap_err().is_cancelled());
     server.abort();
     capture.abort();
     gateway.abort();
