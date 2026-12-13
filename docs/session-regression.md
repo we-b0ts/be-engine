@@ -458,7 +458,10 @@ when the Source reused connection metadata. Recorded requests take priority.
 Only an already delivered, complete table definition can supply a local reply.
 The endpoint, database, user, connection settings and SQL must agree. The next
 recorded statement must belong to the same transaction and observation owner
-and must not itself be a SHOW statement. The reply preserves the current
+and must not itself be a SHOW statement. Before the first write, ordinary
+reads can leave no transaction anchor. In that case the Target must already
+be in a transaction and the next statement must be admissible without a
+predecessor. The reply preserves the current
 transaction and consumes no Source event. DDL invalidates the endpoint cache.
 This does not cover ordinary SELECTs or missing Target inspections.
 

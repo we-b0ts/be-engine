@@ -821,13 +821,26 @@ const CHECK_SCHEMA: &str = "SELECT id FROM notes WHERE id = 8";
 
 #[tokio::test]
 async fn extra_show_create_reuses_a_prior_result_without_consuming_a_later_show() -> Result<()> {
+    exercise_schema_cache(true).await
+}
+
+#[tokio::test]
+async fn extra_show_create_after_ordinary_reads_before_first_write() -> Result<()> {
+    exercise_schema_cache(false).await
+}
+
+async fn exercise_schema_cache(write_first: bool) -> Result<()> {
     let mut statements = Vec::new();
     for recorded_show in [true, false, true] {
-        statements.push((WRITE, 0, 1));
+        statements.push((if write_first { WRITE } else { CHECK_SCHEMA }, 0, 1));
         if recorded_show {
             statements.push((SHOW_SCHEMA, 1, 1));
         }
-        statements.extend([(CHECK_SCHEMA, 1, 1), ("COMMIT", 1, 0)]);
+        statements.push((CHECK_SCHEMA, 1, 1));
+        if !write_first {
+            statements.push((WRITE, 1, 1));
+        }
+        statements.push(("COMMIT", 1, 0));
     }
     let fixture = SessionFixture::new(&statements).await?;
     let worker = Uuid::new_v4();
@@ -835,7 +848,14 @@ async fn extra_show_create_reuses_a_prior_result_without_consuming_a_later_show(
     for _ in 0..3 {
         let (mut client, task) = connect_mysql(&fixture.runtime).await;
         assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
-        assert_eq!(update_status(&mut client).await & 3, 3);
+        if write_first {
+            assert_eq!(update_status(&mut client).await & 3, 3);
+        } else {
+            assert_eq!(
+                select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
+                3
+            );
+        }
         assert_eq!(
             query(&mut client, &observed(SHOW_SCHEMA))
                 .await
@@ -855,6 +875,9 @@ async fn extra_show_create_reuses_a_prior_result_without_consuming_a_later_show(
             select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
             3
         );
+        if !write_first {
+            assert_eq!(update_status(&mut client).await & 3, 3);
+        }
         assert_eq!(ok_status(&mut client, "COMMIT").await & 3, 2);
         drop(client);
         task.await??;

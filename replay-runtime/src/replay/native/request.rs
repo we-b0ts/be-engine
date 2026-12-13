@@ -265,7 +265,10 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             Selection::NotFound => {
                 if self.admission == RequestAdmission::CachedObservation
                     && let Some(session) = self.request_session.as_ref()
-                    && session.after.is_some()
+                    && (session.after.is_some()
+                        || (session.can_start
+                            && !session.autocommit
+                            && !session.implicit_start_pending))
                     && let Some(next) = native.core.expected_request(
                         self.protocol,
                         &self.endpoint,

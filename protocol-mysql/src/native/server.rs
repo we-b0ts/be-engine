@@ -312,7 +312,9 @@ impl ServerSession for Server {
                 });
                 let mut delivery = if let Some(hit) = lookup.as_ref()
                     && let Some(response) = hit.cached.as_ref()
-                    && predecessor.is_some()
+                    // Ordinary reads before the first write need not leave
+                    // an anchor, but BEGIN must still be in effect.
+                    && (predecessor.is_some() || status & IN_TRANSACTION != 0)
                     && !implicit_start_pending
                     && request.request_observation().is_some()
                 {
