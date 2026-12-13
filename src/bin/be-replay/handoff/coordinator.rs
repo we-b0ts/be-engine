@@ -401,6 +401,7 @@ impl Workflow {
         if let Some(cases) = self.api_case_details(&assignment["group"]) {
             assignment["api_cases"] = cases;
         }
+        assignment["guide"] = super::guidance::worker_guide(id, &assignment["group"]);
         Some(assignment)
     }
 }

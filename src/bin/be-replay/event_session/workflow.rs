@@ -445,7 +445,9 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         ensure!(
             matches!(
                 current.state,
-                E2eEventSessionState::Failed | E2eEventSessionState::Passed
+                E2eEventSessionState::NotStarted
+                    | E2eEventSessionState::Failed
+                    | E2eEventSessionState::Passed
             ),
             "publish an integration candidate for the current finished attempt; inspect status"
         );
@@ -503,7 +505,9 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             "group the new APIs before publishing a candidate; inspect status"
         );
     }
-    let current_task = if let Some(id) = dispatch
+    let current_task = if receipt.is_candidate() && current.attempt.is_none() {
+        attempts.action(&repo, &round)?.task
+    } else if let Some(id) = dispatch
         .filter(|_| !pre_final_receipt || attempts.latest.state == E2eEventSessionState::Passed)
     {
         let lookahead = current
@@ -530,9 +534,13 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             .extend(sequences);
     }
     for ((group, assignment), sequences) in case_deliveries {
-        round
-            .workflow
-            .admit_case_receipt(&recording.root, group, assignment, &sequences)?;
+        round.workflow.admit_case_receipt(
+            &repo.root,
+            &recording.root,
+            group,
+            assignment,
+            &sequences,
+        )?;
     }
     let completed = round.workflow.report(
         &repo.root,
@@ -579,7 +587,7 @@ pub(super) fn sequences(
         let recording = round_recording(&repo, &round, None)?;
         round
             .workflow
-            .case_assignment_sequences(&recording.root, id, scope)?
+            .case_assignment_sequences(&repo.root, &recording.root, id, scope)?
     } else {
         round.workflow.lookahead_task_sequences(
             &round.run_key,
@@ -662,7 +670,13 @@ fn update_round(
         .then(|| session::recorded_apis(&repo.root, &recording.root))
         .transpose()?;
     if let Some(inventory) = &inventory {
+        let preflight = current.state == E2eEventSessionState::NotStarted;
         round.refresh_api_inventory(inventory, &repo.head);
+        if preflight && round.ungrouped_apis() == 0 {
+            round
+                .workflow
+                .start_case_review(&repo.root, &repo.head, inventory)?;
+        }
     }
     if round.ungrouped_apis() > 0 {
         return Ok(inventory_changed || engine_attempt_recorded);

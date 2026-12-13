@@ -281,6 +281,7 @@ fn coordinator_snapshot_once(
     } else {
         summarize_failure(&mut view);
     }
+    crate::handoff::guidance::guide(&mut view, round.workflow.case_progress().as_ref());
     view["action_cursor"] = json!(cursor);
     view["action"] = action;
     cache.retain(round);
@@ -297,7 +298,25 @@ fn running_without_failure(status: &E2eEventSessionStatus) -> bool {
 
 fn summarize_failure(view: &mut Value) {
     if let Some(failure) = view["failure"].as_object_mut() {
-        failure.retain(|key, _| matches!(key.as_str(), "seq" | "reason" | "origin"));
+        if let Some(rows) = failure
+            .get_mut("request_context")
+            .and_then(|c| c["arrivals"].as_array_mut())
+        {
+            rows.truncate(2);
+        }
+        failure.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "seq"
+                    | "reason"
+                    | "origin"
+                    | "expected"
+                    | "request_context"
+                    | "target_observation_id"
+                    | "observation_role"
+                    | "later_source_seq"
+            )
+        });
     }
 }
 
@@ -350,6 +369,7 @@ fn projected_snapshot(
     view["recording_id"] = json!(recording.id);
     view["state"] = json!(status.state);
     summarize_failure(&mut view);
+    crate::handoff::guidance::guide(&mut view, checkpoint.case_progress());
     view["action_cursor"] = json!(cursor);
     view["action"] = action;
     Ok(Some(view))
@@ -469,6 +489,7 @@ pub(crate) fn task_detail(
             data["ownership_disputes"] = disputes;
         }
         if data["requirement"] == "integration_required" {
+            data["guide"] = round.workflow.integration_guide(&data);
             for key in ["fixes", "rule_plans"] {
                 if let Some(value) = detail["handoff"].get(key) {
                     data[key] = value.clone();
@@ -479,11 +500,23 @@ pub(crate) fn task_detail(
     }
     let task = task.context("unknown task")?;
     let failure = status.attempt.as_ref().and_then(super::failure_view);
-    print_json(
-        &json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
-        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "failure":failure, "task":task}),
-        pretty,
-    )
+    let mut view = json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
+        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "failure":failure, "task":task});
+    if let Some(attempt) = status.attempt.as_ref() {
+        for (key, summary) in [
+            ("response_repairs", &attempt.events.deferred_findings),
+            (
+                "http_header_repairs",
+                &attempt.events.deferred_http_header_findings,
+            ),
+        ] {
+            if let Some(summary) = summary {
+                view[key] = json!(summary);
+            }
+        }
+    }
+    crate::handoff::guidance::guide(&mut view, round.workflow.case_progress().as_ref());
+    print_json(&view, pretty)
 }
 
 #[cfg(test)]

@@ -9,6 +9,31 @@ pub(super) fn register_implementers(root: &Path) -> Value {
     confirm_running(root)
 }
 
+pub(super) fn confirm_initial_cases(root: &Path) {
+    register_implementers(root);
+    let status = assignments(root);
+    assert_eq!(status["case_review"]["phase"], "initial");
+    assert!(status["action"].is_null(), "{status}");
+    for worker in status["handoff"]["assignments"].as_array().unwrap() {
+        let output = command(
+            root,
+            &[
+                "sequences",
+                "--assignment-id",
+                worker["assignment_id"].as_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let sequences = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|s| s.parse().unwrap())
+            .collect::<Vec<_>>();
+        successful(report(root, window_confirmation(worker, &sequences)));
+    }
+    assert_eq!(assignments(root)["action"]["kind"], "advance_required");
+}
+
 fn launch_implementers(root: &Path) -> Value {
     let updates: Vec<_> = assignments(root)["handoff"]["assignments"]
         .as_array()
@@ -78,15 +103,11 @@ async fn implementer_can_confirm_an_existing_api_without_a_code_commit() {
     register_implementers(root);
     let active = assignments(root);
     let worker = group(&active, "existing");
-    let mut confirmation = json!({"kind":"review", "group":"existing", "assignment_id":worker["assignment_id"],
-        "sequences":worker["items"][0]["sequences"], "checks":["Verified the existing route and handler"]});
-    assert!(!report(root, confirmation.clone()).status.success());
-    confirmation["confirms_apis"] = true.into();
-    let reviewed = successful(report(root, confirmation));
+    let reviewed = successful(report(root, window_confirmation(worker, &[8])));
     assert_eq!(reviewed["action"]["kind"], "advance_required");
     assert!(reviewed["handoff"]["assignments"].is_null());
     let switched = successful(command(root, &["switch-recording-id", OTHER_RECORDING_ID]));
-    assert_eq!(switched["action"]["kind"], "advance_required");
+    assert_eq!(switched["action"]["kind"], "dispatch_agent");
 }
 
 #[tokio::test]
@@ -141,7 +162,9 @@ async fn recordings_reuse_worktree_slots_with_independent_assignments() {
         .iter()
         .map(|item| item["scope"].as_str().unwrap())
         .collect();
-    assert_eq!(scopes, ["api:GET /new/*", "api:POST /new/*"]);
+    assert_eq!(scopes, ["api:/new/*"]);
+    assert_eq!(replacement["items"][0]["sequences"], json!([8, 9]));
+    assert_eq!(assignments(root)["case_review"]["cases"], 2);
     assert_eq!(fs::read_to_string(&unfinished).unwrap(), "pending work");
     let stale = report(
         root,
@@ -221,10 +244,7 @@ async fn status_waits_for_every_dispatched_worker_before_first_replay() {
     let waiting = confirm_running(root);
     assert_eq!(waiting["action"], Value::Null);
     assert!(waiting["action"].get("command").is_none());
-    assert_eq!(
-        waiting["handoff"]["workflow_action"]["details"]["queued_api_groups"],
-        1
-    );
+    assert_eq!(waiting["case_review"]["pending_cases"], 17);
     let blocked = gated_run_status(root);
     assert_eq!(blocked["action"], Value::Null);
     assert!(blocked["session"].is_null());
@@ -258,14 +278,12 @@ async fn status_waits_for_every_dispatched_worker_before_first_replay() {
         group(&assignments(root), "api-16")["name"],
         workers[0]["name"]
     );
-    assert_eq!(
-        register_implementers(root)["action"]["kind"],
-        "advance_required"
-    );
+    assert!(register_implementers(root)["action"].is_null());
+    assert_eq!(assignments(root)["case_review"]["pending_cases"], 16);
 }
 
 #[tokio::test]
-async fn newly_grouped_apis_are_dispatched_before_an_optional_engine_retry() {
+async fn regrouping_routes_only_pending_findings_before_an_engine_retry() {
     let target = tempfile::tempdir().unwrap();
     let root = target.path();
     configure(root);
@@ -277,7 +295,7 @@ async fn newly_grouped_apis_are_dispatched_before_an_optional_engine_retry() {
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    publish_mismatch(failed.clone(), 5);
+    publish_mismatch_with_deferred(&failed, 5, &[8]);
     register_implementers(root);
     let before = assignments(root);
     assert_dispatch(&before, "ownership_required", "issue-analyst");
@@ -332,4 +350,37 @@ async fn newly_grouped_apis_are_dispatched_before_an_optional_engine_retry() {
     let retry = assignments(root);
     assert_eq!(retry["action"]["kind"], "advance_required");
     assert_eq!(retry["action"]["details"]["reason"], "engine_changed");
+}
+
+#[tokio::test]
+async fn initial_case_query_and_delivery_include_corrected_dependency() {
+    let target = tempfile::tempdir().unwrap();
+    let root = target.path();
+    configure(root);
+    fs::write(root.join(".traffic-e2e/apis.yaml"), "files: [/files]\n").unwrap();
+    fs::write(root.join(".traffic-e2e/regression.yaml"),format!(
+        "version: 1\nrecordings:\n  '{RECORDING_ID}':\n    dependency_ownership:\n      - case_request_seq: 8\n        dependency_seqs: [9]\n"
+    )).unwrap();
+    git(root, &["add", ".traffic-e2e/regression.yaml"]);
+    commit_catalog(root);
+    seal_events_for_window(&recording_dir(root), &[(800, "POST", "/files")], &[900]).await;
+    let selected = confirm_recording(root);
+    assert_eq!(selected["case_review"]["phase"], "initial");
+    let active = assignments(root);
+    let worker = group(&active, "files");
+    let id = worker["assignment_id"].as_str().unwrap();
+    let task = successful(command(root, &["task", id]));
+    assert_eq!(task["task"]["guide"]["confirmed"]["group"], "files");
+    for args in [
+        ["sequences", "--case-request-seq", "8"],
+        ["sequences", "--assignment-id", id],
+    ] {
+        let result = command(root, &args);
+        assert_eq!(String::from_utf8_lossy(&result.stdout), "8\n9\n10\n");
+    }
+    register_implementers(root);
+    let incomplete = report(root, window_confirmation(worker, &[8]));
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("missing seq 9"));
+    let ready = successful(report(root, window_confirmation(worker, &[8, 9, 10])));
+    assert_eq!(ready["action"]["kind"], "advance_required");
 }

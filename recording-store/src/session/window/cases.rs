@@ -5,10 +5,25 @@ pub fn primary_case_sequences(
     root: &Path,
     requests: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
+    assigned_case_sequences(root, requests, &BTreeMap::new(), &BTreeMap::new())
+}
+
+/// Include process work explicitly assigned to a request by the recording plan.
+pub fn assigned_case_sequences(
+    root: &Path,
+    requests: &BTreeSet<u64>,
+    dependencies: &BTreeMap<u64, u64>,
+    tasks: &BTreeMap<Uuid, u64>,
+) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
     if requests.is_empty() {
         return Ok(BTreeMap::new());
     }
     let (mut scanner, mut input) = open_scanner(root)?;
+    let task_admissions = if tasks.values().any(|seq| requests.contains(seq)) {
+        task_admissions(root, scanner.epoch, tasks, requests)?
+    } else {
+        BTreeMap::new()
+    };
     let mut cases = BTreeMap::<u64, BTreeSet<u64>>::new();
     let mut admissions = BTreeMap::<u64, u64>::new();
     let mut starts = BTreeMap::<u64, (u64, u64)>::new();
@@ -35,22 +50,35 @@ pub fn primary_case_sequences(
             _ => match kind {
                 kind if kind == SOURCE_TIMER_KIND.as_bytes() => {
                     let timer: SourceTimerEvent = serde_json::from_slice(fields)?;
-                    if let RequestScope::Case { case_id } = timer.context.scope
-                        && let Some(request) = IdentityKind::Case.sequence(scanner.epoch, case_id)
+                    let request = match timer.context.scope {
+                        RequestScope::Case { case_id } => {
+                            IdentityKind::Case.sequence(scanner.epoch, case_id)
+                        }
+                        RequestScope::Process => tasks.get(&timer.context.task_id).copied(),
+                    };
+                    if let Some(request) = request
                         && let Some(sequences) = cases.get_mut(&request)
                     {
                         sequences.insert(sequence);
                     }
                 }
-                b"capture_started"
-                    if scanner.target_admission_required(sequence)?
-                        && !(fields.starts_with(b"runtime\t") && fields.ends_with(b"\t-"))
-                        && let Some(OwnerLink::Request(request)) =
-                            scanner.admission_owner(&row)?
-                        && let Some(sequences) = cases.get_mut(&request) =>
-                {
-                    admissions.insert(sequence, request);
-                    sequences.insert(sequence);
+                b"capture_started" if scanner.target_admission_required(sequence)? => {
+                    let owner = match dependencies
+                        .get(&sequence)
+                        .or_else(|| task_admissions.get(&sequence))
+                    {
+                        Some(&request) => Some(OwnerLink::Request(request)),
+                        None if fields.starts_with(b"runtime\t") && fields.ends_with(b"\t-") => {
+                            None
+                        }
+                        None => scanner.admission_owner(&row)?,
+                    };
+                    if let Some(OwnerLink::Request(request)) = owner
+                        && let Some(sequences) = cases.get_mut(&request)
+                    {
+                        admissions.insert(sequence, request);
+                        sequences.insert(sequence);
+                    }
                 }
                 b"wire_output_cancelled" => {
                     let (admission, start) = output_cancellation(fields)?;
@@ -91,4 +119,40 @@ pub fn primary_case_sequences(
         "selected API Case is missing from the sealed Source timeline"
     );
     Ok(cases)
+}
+
+// Task IDs live in completed dependency headers, after admission and output.
+// Only corrections for whole tasks need this pass. Never load response bodies.
+fn task_admissions(
+    root: &Path,
+    epoch: Uuid,
+    tasks: &BTreeMap<Uuid, u64>,
+    requests: &BTreeSet<u64>,
+) -> Result<BTreeMap<u64, u64>> {
+    use crate::{
+        dependency_columns::ReadTerms, format::PendingDependency, session_records,
+        source::RecordStream,
+    };
+    use traffic_model::observation::RequestObservation;
+    let mut admissions = BTreeMap::new();
+    let terms = ReadTerms::open_for_replay(root)?;
+    for path in [
+        root.join(crate::session::FILE),
+        session_records::observation_path(root),
+    ] {
+        RecordStream::open_for_replay(&path)?.next_filtered_session_value(|cells| {
+            let (mut header, _) = PendingDependency::materialize_header(cells, epoch, &terms)?;
+            if let Some(meta) = header.get_mut("observation").filter(|m| !m.is_null()) {
+                let meta: RequestObservation = serde_json::from_value(meta.take())?;
+                if meta.scope == RequestScope::Process
+                    && let Some(&case) = tasks.get(&meta.task_id)
+                    && requests.contains(&case)
+                {
+                    admissions.insert(session_records::compact_admission(cells)?, case);
+                }
+            }
+            Ok(false)
+        })?;
+    }
+    Ok(admissions)
 }

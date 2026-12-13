@@ -281,6 +281,9 @@ fn workflow_action(
         });
     }
     let action = match (state, attempt) {
+        (NotStarted, _) if let Some(task) = round.workflow.initial_integration(&round.run_key) => {
+            return Ok(delegated_action(round, task, state_label));
+        }
         (NotStarted, _) => round
             .workflow
             .first_run_action()
@@ -670,6 +673,8 @@ struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     expected: Option<Expected<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    request_context: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_observation_id: Option<&'a str>,
@@ -785,6 +790,7 @@ fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_>> {
     Some(Failure {
         seq,
         expected,
+        request_context: failure.and_then(|f| f.get("request_context")),
         optimistic_timer_wakes: failure.and_then(|failure| failure.get("optimistic_timer_wakes")),
         reason: failure
             .and_then(|failure| failure["reason"].as_str())

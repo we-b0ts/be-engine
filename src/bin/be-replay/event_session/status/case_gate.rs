@@ -130,7 +130,7 @@ pub(super) fn blocked_engine_replay(
         ),
         None => (
             "setup_required",
-            "Finish the pending window work before replaying the reported engine gap.",
+            "Finish the pending Case and task deliveries before replaying the reported engine gap.",
         ),
     };
     action["kind"] = json!(kind);

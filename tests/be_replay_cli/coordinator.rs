@@ -183,7 +183,7 @@ async fn settled_failure_dispatches_workers_without_reopening_the_window() {
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    publish_mismatch(failed.clone(), 5);
+    publish_mismatch_with_deferred(&failed, 5, &[8]);
     let replay_report = Path::new(failed["report"].as_str().unwrap());
     fs::write(replay_report.with_file_name("replay-timer-plan.json"), "{}").unwrap();
     let worker = bare(root);
@@ -271,6 +271,7 @@ async fn timer_diagnosis_can_run_alongside_case_implementers() {
             json!({"site":"poll","stream":"main","occurrence":1,"wake_seq":5,"wake_offset_micros":400}),
         ],
     );
+    add_deferred(&failed, &[8]);
     let frozen =
         Path::new(failed["report"].as_str().unwrap()).with_file_name("replay-timer-plan.json");
     fs::create_dir_all(frozen.parent().unwrap()).unwrap();
@@ -386,7 +387,7 @@ async fn supplemental_ownership_reopens_a_finished_group_and_disputes_reopen_onl
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    publish_mismatch_with_deferred(&failed, 2, &[10, 12]);
+    publish_mismatch_with_deferred(&failed, 2, &[8, 9, 10, 12]);
     register_implementers(root);
     let assigned = assignments(root);
     let old = group(&assigned, "one");
@@ -476,6 +477,7 @@ async fn an_older_lookahead_gap_is_verified_after_integrating_the_frontier_fix()
             json!({"site":"startup","stream":"main","occurrence":1,"wake_seq":5,"wake_offset_micros":400}),
         ],
     );
+    add_deferred(&failed, &[8]);
     let frozen =
         Path::new(failed["report"].as_str().unwrap()).with_file_name("replay-timer-plan.json");
     fs::create_dir_all(frozen.parent().unwrap()).unwrap();
@@ -736,6 +738,13 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let terminal =
         Path::new(attempt["progress"].as_str().unwrap()).with_file_name("event-result.json");
     let mut failure: Value = serde_json::from_slice(&fs::read(&terminal).unwrap()).unwrap();
+    failure["events"]["failure"]["request_context"] = json!({
+        "total":3,"same_endpoint":2,"arrivals":[
+            {"target_observation_id":"one","owner":"different_scope"},
+            {"target_observation_id":"two","owner":"missing_metadata"},
+            {"target_observation_id":"three","owner":"compatible"}
+        ]
+    });
     let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
     fs::write(&evidence, "{\"sequence\":13,\"pointer\":\"/optional\"}\n").unwrap();
     failure["events"]["deferred_findings"] = json!({
@@ -746,6 +755,29 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let status = bare(root);
     assert_eq!(status["session"]["attempts"], 1);
     assert_eq!(status["failure"]["seq"], 8);
+    assert_eq!(
+        status["failure"]["queries"]["case"],
+        json!(["sequences", "--case-request-seq", "8"])
+    );
+    assert_eq!(status["case_review"]["owner"]["group"], "one");
+    assert_eq!(status["case_review"]["phase"], "findings");
+    assert_eq!(
+        status["failure"]["request_context"]["arrivals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let task = successful(command(
+        root,
+        &["task", status["action"]["task_id"].as_str().unwrap()],
+    ));
+    assert_eq!(
+        task["failure"]["request_context"]["arrivals"][2]["owner"],
+        "compatible"
+    );
+    assert_eq!(task["failure"]["queries"]["other_targets"][1][3], "two");
+    assert_eq!(task["response_repairs"]["first_sequence"], 13);
     assert_eq!(status["action"]["role"], "api-implementer");
     assert_eq!(status["action"]["group"], "one");
     let path = active_round_file(root);
@@ -774,12 +806,12 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
         .iter()
         .map(|case| case["request_seq"].as_u64().unwrap())
         .collect();
-    assert_eq!(case_anchors, [8, 9, 10]);
-    assert_eq!(cases[2]["findings"], json!([13]));
+    assert_eq!(case_anchors, [8, 10]);
+    assert_eq!(cases[1]["findings"], json!([13]));
     assert!(cases[2].get("sequences").is_none());
     assert_eq!(
         saved["workflow"]["window"]["coverage"]["required"],
-        json!([8, 9, 10, 13])
+        json!([8, 10, 13])
     );
     assert!(
         saved["workflow"]["window"]["coverage"]
@@ -799,7 +831,7 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let upgraded = bare(root);
     assert_eq!(upgraded["action"]["command"], json!(["run"]));
     assert_eq!(upgraded["action"]["details"]["reason"], "engine_changed");
-    assert_eq!(upgraded["action"]["details"]["pending_case_deliveries"], 4);
+    assert_eq!(upgraded["action"]["details"]["pending_case_deliveries"], 3);
 
     let retry = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(retry, 9);

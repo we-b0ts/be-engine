@@ -17,7 +17,6 @@ pub enum CaseWorkOwner {
 #[derive(Default)]
 pub struct SourceCaseWork {
     pub through_sequence: u64,
-    pub window_end_micros: u64,
     pub requests: BTreeMap<u64, PrimaryRoute>,
     pub owners: BTreeMap<u64, CaseWorkOwner>,
 }
@@ -28,51 +27,28 @@ pub struct SourceCaseWork {
 pub fn source_case_work(
     root: &Path,
     frontier: u64,
-    window_micros: u64,
-    previous_window_end_micros: Option<u64>,
     interested: &BTreeSet<u64>,
-    mut select: impl FnMut(u64, &PrimaryRoute) -> bool,
 ) -> Result<SourceCaseWork> {
     let (mut scanner, mut input) = open_scanner(root)?;
     let mut work = SourceCaseWork::default();
     let mut row = Vec::new();
-    let mut catalog_end = None;
     let mut found_frontier = false;
     let last_evidence = interested.last().copied().unwrap_or(frontier).max(frontier);
     let mut focused_dependencies = BTreeSet::new();
     while input.read_until(b'\n', &mut row)? > 0 {
-        let (seq, offset, kind, fields) = parse_prefix(&row)?;
-        if seq == frontier {
-            found_frontier = true;
-            let new_end = offset.saturating_add(window_micros);
-            match previous_window_end_micros {
-                None => {
-                    work.window_end_micros = new_end;
-                    catalog_end = Some(u64::MAX);
-                }
-                Some(end) if offset < end => work.window_end_micros = end,
-                Some(_) => {
-                    work.window_end_micros = new_end;
-                    catalog_end = Some(new_end);
-                }
-            }
-        }
-        let catalog_open = catalog_end.is_some_and(|end| offset < end);
-        let resolving_evidence = seq <= last_evidence || !focused_dependencies.is_empty();
-        if found_frontier && !resolving_evidence && !catalog_open {
+        let (seq, _, kind, fields) = parse_prefix(&row)?;
+        if seq > last_evidence && focused_dependencies.is_empty() {
             break;
         }
-        if resolving_evidence || kind == b"primary_request" {
-            scanner.observe(seq, kind, fields, &row)?;
-        }
+        found_frontier |= seq == frontier;
+        scanner.observe(seq, kind, fields, &row)?;
         if found_frontier {
             work.through_sequence = seq;
         }
-        let lifecycle = if resolving_evidence
-            && matches!(
-                kind,
-                b"wire_output_started" | b"wire_output" | b"capture_terminated"
-            ) {
+        let lifecycle = if matches!(
+            kind,
+            b"wire_output_started" | b"wire_output" | b"capture_terminated"
+        ) {
             Some(dependency_output(fields)?)
         } else {
             None
@@ -86,13 +62,6 @@ pub fn source_case_work(
                 work.owners.entry(sequence).or_insert_with(|| owner.clone());
             }
             work.owners.insert(seq, owner);
-        }
-        if catalog_open
-            && kind == b"primary_request"
-            && let Some(WindowFailureOwner::Request(route)) = scanner.request_owner(seq)?
-            && select(seq, &route)
-        {
-            work.requests.insert(seq, route);
         }
         if let Some((dependency, output)) = lifecycle
             && closes_admission(kind, output)

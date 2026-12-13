@@ -20,7 +20,7 @@ use super::{
     confirmation::WindowCoverage, read_sequence_file, validate_scope,
 };
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Window {
     pub from_seq: u64,
     pub through_seq: u64,
@@ -65,8 +65,6 @@ pub(super) struct Window {
     case_index: Option<case_work::CaseIndex>,
     #[serde(skip)]
     pub(super) case_assignments: Option<Vec<CaseAssignment>>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    confirmed_cases: BTreeSet<u64>,
 }
 
 #[cfg(test)]
@@ -116,6 +114,12 @@ struct OwnershipProof {
 
 impl Window {
     pub(super) fn has_window_sequence(&self, seq: u64) -> bool {
+        if self.case_index.is_some() {
+            return self
+                .coverage
+                .as_ref()
+                .is_some_and(|coverage| coverage.contains(seq));
+        }
         (self.from_seq..=self.through_seq).contains(&seq)
     }
 
@@ -312,11 +316,11 @@ impl Workflow {
         seq: u64,
         owner: Option<WindowOwner>,
     ) -> Result<()> {
-        let window = self.window.as_mut().context("no active lookahead window")?;
+        let window = self.window.as_mut().context("no active assignment batch")?;
         window
             .coverage
             .as_mut()
-            .context("no window coverage")?
+            .context("no assignment coverage")?
             .reopen(seq);
         window.unmatched.remove(&seq);
         window.unresolved.remove(&seq);
@@ -381,7 +385,6 @@ impl Workflow {
             disputes: Vec::new(),
             case_index: None,
             case_assignments: None,
-            confirmed_cases: BTreeSet::new(),
         };
         let bounds = window.from_seq..=window.through_seq;
         window
@@ -526,10 +529,10 @@ impl Workflow {
     }
 
     pub fn lookahead_task_sequences(&self, run_key: &str, task_id: &str) -> Result<BTreeSet<u64>> {
-        let window = self.window.as_ref().context("no active lookahead window")?;
+        let window = self.window.as_ref().context("no active assignment batch")?;
         let attempt = window
             .attempt_id
-            .context("inspect status to refresh the lookahead window")?;
+            .context("inspect status to refresh the assignment batch")?;
         let task = window.task(run_key, attempt);
         ensure!(task.id() == task_id, "stale lookahead task; inspect status");
         Ok(window.unowned_exchanges())
@@ -542,7 +545,7 @@ impl Workflow {
         directory: &Path,
         findings: Vec<WindowFinding>,
     ) -> Result<()> {
-        let window = self.window.as_mut().context("no active lookahead window")?;
+        let window = self.window.as_mut().context("no active assignment batch")?;
         ensure!(
             !findings.is_empty(),
             "submit at least one lookahead finding"
@@ -637,7 +640,7 @@ impl Workflow {
     }
 
     pub(super) fn claim(&mut self, claim: Claim, head: &str) -> Result<()> {
-        let window = self.window.as_mut().context("no active lookahead window")?;
+        let window = self.window.as_mut().context("no active assignment batch")?;
         ensure!(
             !claim.evidence.trim().is_empty(),
             "a claim requires Source ownership evidence"
@@ -654,7 +657,7 @@ impl Workflow {
                     (request.group.as_deref() == Some(claim.group.as_str()))
                         && (request.scope == claim.scope)
                 }),
-            "claim must reference a primary request in the assignment's API scope and active window",
+            "claim must reference a primary request in the assigned API scope and batch",
         );
         if window.proofs.iter().any(|proof| {
             proof.claimed_by == Some(claim.assignment_id)
@@ -707,7 +710,7 @@ impl Workflow {
                     kind,
                     Some(WindowMatchKind::DependencyRequest | WindowMatchKind::DependencyOutput)
                 ),
-                "seq {seq} is not an unowned dependency event in the active window"
+                "seq {seq} is not an unowned dependency event in the active batch"
             );
             ensure!(
                 !window.disputes.iter().any(|d| d.covers(window, seq)),
@@ -821,12 +824,12 @@ impl Workflow {
 
         let pending = self
             .pending_confirmation()
-            .context("no active confirmation window")?;
+            .context("no active confirmation batch")?;
         ensure!(
             pending.contains(&seq),
             "the failed sequence already has a delivery"
         );
-        let window = self.window.as_ref().expect("active confirmation window");
+        let window = self.window.as_ref().expect("active confirmation batch");
         let mut affected = BTreeSet::from([seq]);
         let exchange = window.exchanges.get(&seq).copied();
         if let Some(exchange) = exchange {
@@ -850,7 +853,7 @@ impl Workflow {
             "complete the reported engine gap before reopening ownership"
         );
 
-        let window = self.window.as_mut().expect("active confirmation window");
+        let window = self.window.as_mut().expect("active confirmation batch");
         if let Some(exchange) = exchange {
             let primary = window.requests.contains_key(&exchange);
             for &sibling in &affected {
