@@ -32,7 +32,7 @@ impl Workflow {
             failure.attempt_id == dispute.attempt_id,
             "stale failed attempt"
         );
-        let window = self.window.as_mut().context("no active ownership window")?;
+        let window = self.window.as_mut().context("no active ownership batch")?;
         ensure!(
             !dispute.sequences.is_empty() && !dispute.evidence.trim().is_empty(),
             "identify the disputed exchange requests and their Source evidence"
@@ -49,13 +49,13 @@ impl Workflow {
         let coverage = window
             .coverage
             .as_mut()
-            .context("missing window coverage")?;
+            .context("missing assignment coverage")?;
         let owners = self.owners.read()?;
         for anchor in &dispute.sequences {
             ensure!(
                 window.exchanges.get(anchor) == Some(anchor)
                     && !window.requests.contains_key(anchor),
-                "seq {anchor} must be a dependency request in this window"
+                "seq {anchor} must be an assigned dependency request"
             );
             ensure!(
                 owners

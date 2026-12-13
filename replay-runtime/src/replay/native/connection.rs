@@ -83,14 +83,19 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
         let mut state = host.state.lock().await;
         if state.finalized_at.is_none() && !state.managed_acceptance_ended() {
             let mut reason = error.to_string();
-            if let Some(session) = &mut state.session_events {
+            let RuntimeState {
+                session_events,
+                native,
+                ..
+            } = &mut *state;
+            if let Some(session) = session_events {
                 if let Some(expected) = session.runtime.expected() {
                     reason = format!(
                         "Replay waiting at Source seq {}: {reason}",
                         expected.sequence
                     );
                 }
-                session.fail(None, None, &reason);
+                session.fail_request(native, None, None, None, &reason, None);
             }
             let case = state.active_case_id.clone();
             state.native.record_failure(

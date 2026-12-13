@@ -607,7 +607,17 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             } else {
                 (observation.observation_id, None)
             };
-            session.fail_request(witness, reason, later_source_seq);
+            let rejected = observation
+                .observation_id
+                .map(|id| (&*self, id, observation.observation_retained));
+            session.fail_request(
+                &state.native,
+                rejected,
+                None,
+                witness,
+                reason,
+                later_source_seq,
+            );
         }
         state.native.record_failure(
             self.protocol,

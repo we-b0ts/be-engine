@@ -13,6 +13,70 @@ use traffic_e2e::{
 };
 
 impl Workflow {
+    /// The sealed route summary already knows the earliest request for each
+    /// method and Case pattern. Never scan the timeline to build a backlog.
+    pub fn start_case_review(
+        &mut self,
+        target: &Path,
+        base: &str,
+        inventory: &[session::RecordedApi],
+    ) -> Result<()> {
+        if self.case_batch_active() && !self.case_catalog_changed(target)? {
+            return Ok(());
+        }
+        let cases = inventory
+            .iter()
+            .map(|api| {
+                Ok(CaseAssignment {
+                    api: api.api.clone(),
+                    group: api
+                        .group
+                        .clone()
+                        .context("group all APIs before Case review")?,
+                    scope: format!(
+                        "api:{}",
+                        api.case_pattern
+                            .as_deref()
+                            .context("missing Case pattern")?
+                    ),
+                    request_seq: api.first_seq,
+                    findings: BTreeSet::new(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let required: BTreeSet<_> = cases.iter().map(|case| case.request_seq).collect();
+        let mut window = Window {
+            from_seq: required.first().copied().unwrap_or_default(),
+            through_seq: required.last().copied().unwrap_or_default(),
+            coverage: Some(WindowCoverage::new(required)),
+            case_index: Some(CaseIndex::save(
+                &crate::round::rounds_dir(target),
+                &cases,
+                catalog_fingerprint(target)?,
+            )?),
+            ..Window::default()
+        };
+        self.groups.retain_lookahead(|_| false);
+        for case in &cases {
+            self.groups.reopen(
+                &case.group,
+                WorkItem {
+                    scope: case.scope.clone(),
+                    sequences: [case.request_seq].into(),
+                    apis: Vec::new(),
+                },
+                base,
+            );
+        }
+        window.case_assignments = Some(cases);
+        self.window = Some(window);
+        self.preflight = Some(super::super::Preflight {
+            id: Uuid::new_v4(),
+            base: base.to_owned(),
+        });
+        Ok(())
+    }
+
     pub fn case_batch_active(&self) -> bool {
         self.window
             .as_ref()
@@ -81,39 +145,7 @@ impl Workflow {
         }
         let mut findings = self.pending_case_deliveries();
         findings.extend(&observed);
-        let mut confirmed_cases = self
-            .window
-            .as_ref()
-            .map(|window| {
-                let mut confirmed = window.confirmed_cases.clone();
-                if let Some(coverage) = &window.coverage {
-                    confirmed.extend(
-                        window
-                            .case_assignments
-                            .iter()
-                            .flatten()
-                            .filter(|case| coverage.acknowledged(case.request_seq))
-                            .map(|case| case.request_seq),
-                    );
-                }
-                confirmed
-            })
-            .unwrap_or_default();
-        let batch = case_dispatch(
-            target,
-            recording,
-            seq,
-            &findings,
-            &confirmed_cases,
-            self.case_window_end_micros,
-            &attempt.report,
-        )?;
-        // New evidence can reopen a previously confirmed Case.
-        for case in &batch.cases {
-            if !case.findings.is_disjoint(&observed) {
-                confirmed_cases.remove(&case.request_seq);
-            }
-        }
+        let batch = case_dispatch(target, recording, seq, &findings, &attempt.report)?;
         let policy = self.policy_findings.pending_sequences();
         self.groups.retain_lookahead(|seq| policy.contains(&seq));
         self.api_cases = None;
@@ -136,15 +168,9 @@ impl Workflow {
             coverage: Some(WindowCoverage::new(required.clone())),
             replayed_coverage_attempt: None,
             exchanges: batch.exchanges,
-            requests: BTreeMap::new(),
-            unmatched: BTreeMap::new(),
-            unresolved: BTreeMap::new(),
-            proofs: Vec::new(),
-            registration: None,
-            disputes: Vec::new(),
             case_index: Some(index),
             case_assignments: Some(batch.cases),
-            confirmed_cases,
+            ..Window::default()
         };
         if let Some(prior) = self
             .window
@@ -234,7 +260,7 @@ impl Workflow {
             .as_ref()
             .is_some_and(|failure| failure.seq == seq && failure.attempt_id != attempt_id);
         let delivered = coverage.acknowledged(seq);
-        self.case_window_end_micros = Some(batch.window_end_micros);
+        self.preflight = None;
         self.window = Some(window);
         if same_failure && delivered {
             self.groups.release_empty_lookahead_assignments();
@@ -245,6 +271,7 @@ impl Workflow {
 
     pub fn case_assignment_sequences(
         &self,
+        target: &Path,
         recording: &Path,
         assignment: Uuid,
         scope: Option<&str>,
@@ -262,7 +289,14 @@ impl Workflow {
             .filter(|case| sequences.contains(&case.request_seq))
             .map(|case| case.request_seq)
             .collect();
-        for members in session::primary_case_sequences(recording, &requests)?.into_values() {
+        for case in cases {
+            if sequences.contains(&case.request_seq) {
+                sequences.extend(&case.findings);
+            }
+        }
+        for members in traffic_e2e::e2e_run::assigned_case_sequences(target, recording, &requests)?
+            .into_values()
+        {
             sequences.extend(members);
         }
         Ok(sequences)
@@ -272,6 +306,7 @@ impl Workflow {
     /// Existing receipt validation still checks the assignment and delivery type.
     pub fn admit_case_receipt(
         &mut self,
+        target: &Path,
         recording: &Path,
         group: &str,
         assignment: Uuid,
@@ -296,7 +331,8 @@ impl Workflow {
             return Ok(());
         }
         let requested = cases.iter().map(|case| case.request_seq).collect();
-        let mut members = session::primary_case_sequences(recording, &requested)?;
+        let mut members =
+            traffic_e2e::e2e_run::assigned_case_sequences(target, recording, &requested)?;
         let coverage = window
             .coverage
             .as_mut()
@@ -323,16 +359,19 @@ impl Workflow {
                 .remove(request_seq)
                 .context("missing assigned Source Case")?;
             case_members.extend(findings);
-            if submitted.contains(request_seq) {
-                ensure!(
-                    case_members.iter().all(|seq| submitted.contains(seq)
+            if submitted.contains(request_seq)
+                && let Some(missing) = case_members.iter().find(|&seq| {
+                    !(submitted.contains(seq)
                         || coverage.acknowledged(*seq)
                         || delivered.contains(seq)
                         || self
                             .groups
                             .gap_for_sequence(*seq)
-                            .is_some_and(|gap| gap.group == group)),
-                    "complete the Source sequences for Case {request_seq} before reporting its primary request"
+                            .is_some_and(|gap| gap.group == group))
+                })
+            {
+                anyhow::bail!(
+                    "complete the Source sequences for Case {request_seq} before reporting its primary request (missing seq {missing}). Run be-replay sequences --assignment-id {assignment}"
                 );
             }
             let checked: BTreeSet<_> = submitted.intersection(&case_members).copied().collect();

@@ -26,6 +26,7 @@ pub(crate) mod coordinator;
 mod coordinator_status;
 mod delegation;
 mod groups;
+pub(crate) mod guidance;
 mod lookahead;
 mod ownership;
 mod policy_findings;
@@ -56,6 +57,13 @@ pub(crate) use sequences::read_sequence_file;
 
 const DEFAULT_IMPLEMENTERS: usize = 16;
 
+/// Identifies a candidate integrated before there is a Replay attempt.
+#[derive(Debug, Serialize, Deserialize)]
+struct Preflight {
+    id: Uuid,
+    base: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Workflow {
@@ -65,7 +73,7 @@ pub(super) struct Workflow {
     max_implementers: usize,
     window: Option<Window>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    case_window_end_micros: Option<u64>,
+    preflight: Option<Preflight>,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_cases: Option<api_cases::ApiCases>,
     failure: Option<Failure>,
@@ -92,7 +100,7 @@ impl Default for Workflow {
             groups: Groups::default(),
             max_implementers: DEFAULT_IMPLEMENTERS,
             window: None,
-            case_window_end_micros: None,
+            preflight: None,
             api_cases: None,
             failure: None,
             owners: Owners::default(),
@@ -398,6 +406,19 @@ impl Workflow {
         self.groups.consume_lookahead(group, sequences);
     }
 
+    pub fn initial_integration(&self, run_key: &str) -> Option<Task> {
+        let batch = self.preflight.as_ref()?;
+        if !self.pending_case_deliveries().is_empty() {
+            return None;
+        }
+        Some(Task::integration(
+            run_key,
+            &batch.id.to_string(),
+            self.ready_integration(None)?,
+            None,
+        ))
+    }
+
     pub fn ready_integration(&self, failed: Option<&E2eEventSessionResult>) -> Option<usize> {
         let ready = self.groups.ready_fixes().count() + self.rule_plans.pending().count();
         (ready > 0
@@ -488,7 +509,7 @@ impl Workflow {
                     &mut self
                         .window
                         .as_mut()
-                        .context("no active lookahead window")?
+                        .context("no active assignment batch")?
                         .registration
                 } else {
                     &mut self.task_registration
@@ -713,34 +734,42 @@ impl Workflow {
                 included_rule_plans,
                 checks,
             } => {
-                let attempt =
-                    attempt.context("publish a candidate for a finished Replay attempt")?;
-                let task = Task::integration(
-                    &attempt.run_key,
-                    &attempt.attempt_id,
-                    self.groups.ready_fixes().count() + self.rule_plans.pending().count(),
-                    seq,
+                let candidate = Candidate {
+                    attempt_id,
+                    commit,
+                    included_fixes,
+                    included_rule_plans,
+                    checks,
+                };
+                let binding = Registration {
+                    task_id,
+                    agent_handle,
+                };
+                if let Some(attempt) = attempt {
+                    let task = Task::integration(
+                        &attempt.run_key,
+                        &attempt.attempt_id,
+                        self.groups.ready_fixes().count() + self.rule_plans.pending().count(),
+                        seq,
+                    );
+                    self.require_task_delivery(&task, &binding)?;
+                    return self.accept_candidate(root, head, attempt, seq, candidate);
+                }
+                let batch = self.preflight.as_ref().context("no initial Case review")?;
+                ensure!(
+                    batch.id == attempt_id && candidate.commit == head,
+                    "stale initial integration"
                 );
+                if self.candidate.as_ref() == Some(&candidate) {
+                    return Ok(Vec::new());
+                }
                 self.require_task_delivery(
-                    &task,
-                    &Registration {
-                        task_id,
-                        agent_handle,
-                    },
+                    current_task.context("no initial integration task")?,
+                    &binding,
                 )?;
-                self.accept_candidate(
-                    root,
-                    head,
-                    attempt,
-                    seq,
-                    Candidate {
-                        attempt_id,
-                        commit,
-                        included_fixes,
-                        included_rule_plans,
-                        checks,
-                    },
-                )
+                self.require_case_fixes(&candidate)?;
+                let base = batch.base.clone();
+                self.integrate(root, head, &base, candidate)
             }
         }
     }
@@ -768,20 +797,31 @@ impl Workflow {
             !self.has_candidate(attempt),
             "a candidate is already registered for this attempt"
         );
-        if !candidate.checks.is_empty() {
-            validate_checks(&candidate.checks)?;
+        if seq.is_some() {
+            self.require_window_candidate(&candidate, attempt)?;
         }
         let previous = self
             .previous_candidate(attempt)
             .or(attempt.target_commit.as_deref())
-            .context("attempt lacks Target identity")?;
+            .context("attempt lacks Target identity")?
+            .to_owned();
+        self.integrate(root, head, &previous, candidate)
+    }
+
+    fn integrate(
+        &mut self,
+        root: &Path,
+        head: &str,
+        previous: &str,
+        candidate: Candidate,
+    ) -> Result<Vec<ApiConfirmation>> {
+        if !candidate.checks.is_empty() {
+            validate_checks(&candidate.checks)?;
+        }
         ensure!(
             previous != head && is_ancestor(root, previous, head)?,
             "candidate must advance the Target revision {previous}"
         );
-        if seq.is_some() {
-            self.require_window_candidate(&candidate, attempt)?;
-        }
         let ready: Vec<_> = self
             .groups
             .ready_fixes()

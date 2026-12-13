@@ -84,3 +84,103 @@ fn get(case_id: Uuid) -> Vec<u8> {
     wire.extend(encode_array(&[b"GET", b"key"]));
     wire
 }
+
+#[tokio::test]
+async fn a_foreign_waiter_timing_out_reports_the_request_pending_on_the_expected_endpoint()
+-> Result<()> {
+    use traffic_protocol::{ProtocolId, connection::Endpoint};
+
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![exchange(
+            Uuid::new_v4(),
+            "GET",
+            &["a"],
+            FIRST,
+            "bulk_string",
+        )])
+        .await?;
+    let (mut resource, resource_task) = fixture.connect().await?;
+    let (mut foreign, foreign_task) = fixture.connect_host("other.internal").await?;
+    let early = traffic_protocol_redis::encode_array(&[b"SET", b"b", b"v"]);
+    resource.write_all(&early).await?;
+
+    let endpoint = Endpoint {
+        host: "redis.internal".into(),
+        port: 6379,
+    };
+    let pending = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            {
+                let mut state = fixture.runtime.state.lock().await;
+                let session = state.session_events.as_mut().unwrap();
+                if let Some(id) = session
+                    .pending_requests
+                    .first_for(ProtocolId::new("redis"), &endpoint)
+                {
+                    // The original waiter already captured its two-second deadline.
+                    session.no_progress_timeout = Duration::from_millis(1);
+                    break id;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    foreign.write_all(&early).await?;
+    tokio::time::timeout(Duration::from_secs(1), foreign.read(&mut [0; 1])).await??;
+    let state = fixture.runtime.state.lock().await;
+    let failure = &json!(state.session_events.as_ref().unwrap().report())["failure"];
+    assert_eq!(failure["expected"]["sequence"], 1);
+    assert_eq!(
+        failure["reason"],
+        "next recorded dependency request timed out"
+    );
+    assert_eq!(failure["target_observation_id"], pending.to_string());
+    assert_eq!(failure["observation_role"], "pending_request");
+    assert!(failure.get("later_source_seq").is_none());
+    let context = &failure["request_context"];
+    assert_eq!(context["total"], 2);
+    assert_eq!(context["same_endpoint"], 1);
+    assert_eq!(context["source"]["operation"], "GET");
+    assert_eq!(context["arrivals"][0]["operation"], "SET");
+    assert_eq!(
+        context["arrivals"][0]["target_observation_id"],
+        pending.to_string()
+    );
+    assert_eq!(context["arrivals"][1]["same_endpoint"], false);
+    drop(state);
+    drop((resource, foreign));
+    let _ = resource_task.await?;
+    let _ = foreign_task.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_metadata_reports_unattributed_command_and_expected_case() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let case = Uuid::new_v4();
+    fixture
+        .install(vec![tagged(Uuid::new_v4(), 1, case, FIRST)?])
+        .await?;
+    let (mut client, serving) = fixture.connect().await?;
+    client
+        .write_all(&encode_array(&[b"GET", b"private-key"]))
+        .await?;
+    let _ = tokio::time::timeout(Duration::from_secs(3), client.read(&mut [0; 1])).await?;
+    let state = fixture.runtime.state.lock().await;
+    let failure = &json!(state.session_events.as_ref().unwrap().report())["failure"];
+    let context = &failure["request_context"];
+    assert_eq!(
+        context["source"]["metadata"]["scope"]["case_id"],
+        case.to_string()
+    );
+    assert_eq!(context["total"], 1);
+    assert_eq!(context["arrivals"][0]["owner"], "missing_metadata");
+    assert_eq!(context["arrivals"][0]["operation"], "GET");
+    assert!(!context.to_string().contains("private-key"));
+    drop(state);
+    drop(client);
+    let _ = serving.await?;
+    Ok(())
+}

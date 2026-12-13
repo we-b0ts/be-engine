@@ -9,8 +9,10 @@ under the same reservation.
 1. Read the assigned Case sequences with `be-replay sequences --assignment-id UUID`.
    To limit the list to an API, use `--scope 'api:/case/pattern'`. The engine
    already selected the Case, including its deferred findings. Use an ownership
-   claim only if a required dependency has no recorded or corrected owner. For first-run `apis` rows, implement each assigned
-   HTTP method and case pattern using the catalog group.
+   claim only if a required dependency has no recorded or corrected owner. Use `task.api_cases` to distinguish
+   methods sharing a scope. For initial work, verify the handler and all
+   branches reached by each selected Case before the first run.
+   [Source events, context and corrections](source-target-integration.md)
    [Diagnosis and request lookup](api-implementer-diagnosis.md)
 2. Before editing, read the [Target code rules](target-code-rules.md) and apply
    the required [Source collection compatibility](target-code-rules.md#source-collection-compatibility).

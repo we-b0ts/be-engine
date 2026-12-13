@@ -116,6 +116,7 @@ fn register(root: &Path, id: Option<&str>, file: &Path, pretty: bool) -> Result<
         );
     }
     round.workflow.admit_case_receipt(
+        &repo.root,
         &recording.root,
         &request.group,
         request.assignment_id,

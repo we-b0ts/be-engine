@@ -332,7 +332,11 @@ pub(super) async fn run(
                     None => (case_request_seq.expect("Case selector"), after_seq),
                 };
                 workflow::write_sequences(
-                    &session::case_sequences(&recording.root, request)?,
+                    &traffic_e2e::e2e_run::assigned_case_sequences(
+                        &target_root,
+                        &recording.root,
+                        &[request].into(),
+                    )?[&request],
                     output_after,
                     limit,
                 )

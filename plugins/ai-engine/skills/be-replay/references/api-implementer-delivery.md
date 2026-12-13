@@ -4,7 +4,8 @@ Commit the Target code repair in the assigned worktree. Run the
 assignment-specific tests against the delivered version. For a rule change,
 return the [rule proposal](api-implementer-rule-diagnosis.md#submit-a-rule-plan).
 
-Return the assigned `group`, `assignment_id`, full commit ID, exact
+Start with `task.guide.confirmed` or `task.guide.fixes`. Replace the file,
+commit and test placeholders for the actual outcome. Return the assigned `group`, `assignment_id`, full commit ID, exact
 `sequences_file` covered by the change, and focused test results in `checks`.
 A short verification conclusion is sufficient for a fix.
 Write the Source sequence numbers one per line or comma-separated. Use an
@@ -18,9 +19,11 @@ ID. Replay adds them to that repair's delivery.
 
 For assigned Case sequences that need no change, return `kind: confirmed`
 with the group, assignment ID, sequence file, and `format: matches`. Replay
-evaluates value strategies from its own evidence. A first-run API that is
-already implemented uses a `kind: review`
-receipt with route and handler tests. [Confirmation format](session-regression.md#confirm-assigned-cases)
+evaluates value strategies from its own evidence. For initial work, run route and
+handler tests and use the same sequence receipts. Include the primary request
+with the last delivery for its Case. If outcomes differ, submit member files
+first and keep the request in the final file. Only a failed attempt can
+supply evidence for `rule plan`. [Confirmation format](session-regression.md#confirm-assigned-cases)
 
 Use a `kind: sequence_ownership` receipt only for an unassigned dependency
 whose owner cannot be recovered from the recording or a frozen correction.
@@ -29,7 +32,7 @@ For a recording-local ownership or task binding adjustment, deliver the
 proof for the affected sequences.
 For work added after a reservation ended, use the new assignment ID for delivery. Use a rule
 plan when evidence establishes that Replay needs an explicit policy change.
-[Claim format](session-regression.md#claim-window-dependencies)
+[Claim format](session-regression.md#claim-unassigned-dependencies)
 
 For concurrent requests whose ordering can be corrected by an existing wait
 or dispatch checkpoint, return the recording-local plan and the verified

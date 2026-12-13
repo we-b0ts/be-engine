@@ -101,7 +101,7 @@ sequence per exchange. Use `--limit` and the last returned sequence as
 `--after-seq` to work in batches. Use the primary request or
 dependency admission linked to each exchange event. Trace the matching
 request, dependency or lifecycle evidence to its scope. A request can precede
-the window. Consecutive Source sequences can belong to different requests.
+the failed event by many sequences. Consecutive Source sequences can belong to different requests.
 
 Group sequences that share an evidence-backed scope and group in one file.
 Return a `lookahead` finding per file with `sequences_file`, `scope`, `group`,

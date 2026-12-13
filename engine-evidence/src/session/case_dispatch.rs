@@ -25,8 +25,6 @@ use traffic_recording_store::{
 
 use super::WindowOwner;
 
-const WINDOW_MICROS: u64 = 60_000_000;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaseAssignment {
     pub api: String,
@@ -39,7 +37,6 @@ pub struct CaseAssignment {
 
 pub struct CaseDispatch {
     pub through_sequence: u64,
-    pub window_end_micros: u64,
     pub cases: Vec<CaseAssignment>,
     pub findings: BTreeMap<u64, Option<WindowOwner>>,
     pub exchanges: BTreeMap<u64, u64>,
@@ -50,8 +47,6 @@ pub fn case_dispatch(
     recording_root: &Path,
     frontier: u64,
     findings: &BTreeSet<u64>,
-    confirmed_cases: &BTreeSet<u64>,
-    previous_window_end_micros: Option<u64>,
     report: &Path,
 ) -> Result<CaseDispatch> {
     let frozen = report.with_file_name(FROZEN_FILE);
@@ -70,23 +65,7 @@ pub fn case_dispatch(
     }
     let catalog = ApiCatalog::load(&target.join(api_catalog::PATH))?.unwrap_or_default();
     let patterns = catalog.case_paths();
-    let mut selected = BTreeSet::new();
-    let source = session::source_case_work(
-        recording_root,
-        frontier,
-        WINDOW_MICROS,
-        previous_window_end_micros,
-        findings,
-        |request, route| {
-            if confirmed_cases.contains(&request) {
-                return false;
-            }
-            let Some((api, _)) = route_owner(&catalog, &patterns, route) else {
-                return false;
-            };
-            selected.insert(api)
-        },
-    )?;
+    let source = session::source_case_work(recording_root, frontier, findings)?;
     let mut requests = source.requests;
     let mut request_findings = BTreeMap::<u64, BTreeSet<u64>>::new();
     let mut direct = BTreeMap::new();
@@ -170,7 +149,6 @@ pub fn case_dispatch(
     }
     Ok(CaseDispatch {
         through_sequence: source.through_sequence,
-        window_end_micros: source.window_end_micros,
         cases,
         findings: direct,
         exchanges,

@@ -283,7 +283,7 @@ async fn session_rule_plan_repairs_a_failure(target_subdirectory: &str) {
 }
 
 #[tokio::test]
-async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel() {
+async fn first_replay_requires_initial_cases_and_integrated_repairs() {
     let target = tempfile::tempdir().unwrap();
     let root = target.path();
     configure(root);
@@ -404,24 +404,25 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
     let worker = group(&assigned, "new-api");
     assert_eq!(worker["name"], "api-implementer-1");
     assert_eq!(worker["base_commit"], git(root, &["rev-parse", "HEAD"]));
-    assert_eq!(worker["items"][0]["scope"], "api:POST /new");
-    assert_eq!(worker["items"][0]["apis"][0]["case_pattern"], "/new");
-    assert_eq!(
-        register_implementers(root)["action"]["kind"],
-        "advance_required"
-    );
-
-    let attempt = run_attempt_with_invalid_source(root, &["run"]);
-    publish_mismatch(attempt.clone(), 10);
-    let failed = successful(command(root, &["status", "--with-assignments"]));
-    assert_eq!(failed["action"]["kind"], "notify_agent");
-    successful(report(root, failed["action"]["next"]["receipt"].clone()));
-    assert_eq!(group(&failed, "new-api")["worktree"], worker["worktree"]);
-
+    assert_eq!(worker["items"][0]["scope"], "api:/new");
+    assert_eq!(assigned["case_review"]["cases"], 2);
+    assert!(register_implementers(root)["action"].is_null());
+    successful(report(
+        root,
+        window_confirmation(group(&assigned, "users"), &[8]),
+    ));
     let branch = git(root, &["branch", "--show-current"]);
     let fix = fixture_fix(root, "worker-api", "new.rs", &branch);
     let integration = successful(report(root, delivery(worker, &fix, 10)));
     assert_dispatch(&integration, "integration_required", "code-integrator");
+    let task_id = integration["action"]["task_id"].as_str().unwrap();
+    let details = successful(command(root, &["task", task_id]));
+    let template = &details["task"]["guide"]["candidate"];
+    assert_eq!(template["task_id"], task_id);
+    assert_eq!(template["included_fixes"], json!([fix]));
+    assert!(template["attempt_id"].is_string());
+    let attempt = json!({"attempt_id":integration["handoff"]["workflow_action"]["details"]["task"]["attempt_id"]});
+    assert_eq!(template["attempt_id"], attempt["attempt_id"]);
     let candidate = candidate(&attempt, &fix, &[&fix]);
     let mut unregistered = bind_delivery(candidate.clone(), &integration);
     unregistered["agent_handle"] = json!("fixture-integrator");
@@ -430,7 +431,7 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
     let registered = register_task(root, &integration, "fixture-integrator");
     let ready = successful(command(root, &["status"]));
     assert_eq!(ready["action"], registered["action"]);
-    assert!(!command(root, &["run"]).status.success());
+    assert!(gated_run_status(root)["session"].is_null());
     let bound = bind_delivery(candidate, &registered);
     assert_eq!(bound, unregistered);
     let mut invalid = bound.clone();
@@ -458,11 +459,11 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
     )
     .await;
     let switched = successful(command(root, &["switch-recording-id", OTHER_RECORDING_ID]));
-    assert_eq!(switched["action"]["kind"], "advance_required");
+    assert_eq!(switched["action"]["kind"], "dispatch_agent");
 }
 
 #[tokio::test]
-async fn api_case_dispatch_opens_fixed_one_minute_windows_after_the_global_pass() {
+async fn case_dispatch_only_reopens_evidence_owners_even_across_minutes() {
     use traffic_e2e::session::case_dispatch;
 
     let temp = tempfile::tempdir().unwrap();
@@ -486,42 +487,24 @@ async fn api_case_dispatch_opens_fixed_one_minute_windows_after_the_global_pass(
         ],
     )
     .await;
-    let dispatch = |frontier, end| {
+    let dispatch = |frontier, findings| {
         case_dispatch(
             root,
             &recording,
             frontier,
-            &[frontier].into(),
-            &Default::default(),
-            end,
+            &findings,
             &root.join("report.json"),
         )
         .unwrap()
+        .cases
+        .into_iter()
+        .map(|case| case.request_seq)
+        .collect::<Vec<_>>()
     };
-    let global = dispatch(8, None);
-    assert_eq!(global.window_end_micros, 60_000_800);
-    assert_eq!(
-        global
-            .cases
-            .iter()
-            .map(|case| case.request_seq)
-            .collect::<Vec<_>>(),
-        [8, 10, 13]
-    );
-    let same = dispatch(9, Some(global.window_end_micros));
-    assert_eq!(same.window_end_micros, global.window_end_micros);
-    assert_eq!(same.cases.len(), 1);
-    assert_eq!(same.cases[0].request_seq, 9);
-    let renewed = dispatch(10, Some(same.window_end_micros));
-    assert_eq!(renewed.window_end_micros, 120_000_800);
-    assert_eq!(
-        renewed
-            .cases
-            .iter()
-            .map(|case| case.request_seq)
-            .collect::<Vec<_>>(),
-        [10, 11]
-    );
+    assert_eq!(dispatch(8, [8].into()), [8]);
+    assert_eq!(dispatch(9, [9].into()), [9]);
+    assert_eq!(dispatch(10, [8, 10, 12].into()), [8, 10, 12]);
+    assert_eq!(dispatch(13, [13].into()), [13]);
 }
 
 #[tokio::test]
@@ -551,10 +534,10 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     .await;
     git(root, &["switch", "-qc", "codex/replay/fixture"]);
     let selected = successful(command(root, &["switch-recording-id", RECORDING_ID]));
-    assert_eq!(selected["action"]["kind"], "advance_required");
+    assert_eq!(selected["action"]["kind"], "dispatch_agent");
 
     let initial = run_attempt_with_invalid_source(root, &["run"]);
-    publish_mismatch(initial.clone(), 5);
+    publish_mismatch_with_deferred(&initial, 5, &[8, 9, 11]);
     let status = || assignments(root);
     assert_eq!(status()["action"]["role"], "api-implementer");
     register_implementers(root);
@@ -787,14 +770,14 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     git(root, &["switch", "-qc", "codex/replay/fixture"]);
     successful(command(root, &["switch-recording-id", RECORDING_ID]));
     let initial = run_attempt_with_invalid_source(root, &["run"]);
-    publish_mismatch_with_deferred(&initial, 2, &[5, 10]);
+    publish_mismatch_with_deferred(&initial, 2, &[5, 8, 9, 10]);
     register_implementers(root);
 
     let dispatch = assignments(root);
     assert_dispatch(&dispatch, "lookahead_ownership_required", "issue-analyst");
     let task = &dispatch["handoff"]["workflow_action"]["details"]["task"];
     assert_eq!(task["from_seq"], 2);
-    assert_eq!(task["through_seq"], 15);
+    assert_eq!(task["through_seq"], 11);
     assert_eq!(task["sequence_count"], 2);
     let worker = group(&dispatch, "users");
     let id = worker["assignment_id"].as_str().unwrap();

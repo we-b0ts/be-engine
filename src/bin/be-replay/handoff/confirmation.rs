@@ -38,6 +38,10 @@ pub(super) struct WindowCoverage {
 }
 
 impl WindowCoverage {
+    pub fn contains(&self, seq: u64) -> bool {
+        self.required.contains(&seq)
+    }
+
     pub fn new(required: BTreeSet<u64>) -> Self {
         Self {
             unconfirmed: Some(required.clone()),
@@ -187,13 +191,13 @@ impl Workflow {
             .window
             .as_mut()
             .and_then(|window| window.coverage.as_mut())
-            .context("there is no active confirmation window; inspect status")?;
+            .context("there is no active confirmation batch; inspect status")?;
         if coverage.confirmations.contains(&receipt) {
             return Ok(());
         }
         ensure!(
             receipt.sequences.is_subset(&coverage.required),
-            "confirmation includes a sequence outside the active window and representative Cases"
+            "confirmation includes a sequence outside the assigned Cases and tasks"
         );
         self.groups.validate_delivery_sequences(
             &receipt.group,
@@ -216,7 +220,7 @@ impl Workflow {
                 sequences
                     .intersection(&coverage.required)
                     .all(|&seq| coverage.acknowledged(seq)),
-                "submit a confirmed receipt for active window sequences"
+                "submit a confirmed receipt for assigned sequences"
             );
         }
         Ok(())
@@ -431,15 +435,19 @@ impl Workflow {
         candidate: &Candidate,
         attempt: &traffic_e2e::E2eEventSessionResult,
     ) -> Result<()> {
+        ensure!(
+            self.window_ready_for_candidate(attempt),
+            "complete all Case confirmations before publishing a candidate"
+        );
+        self.require_case_fixes(candidate)
+    }
+
+    pub(super) fn require_case_fixes(&self, candidate: &Candidate) -> Result<()> {
         let coverage = self
             .window
             .as_ref()
             .and_then(|window| window.coverage.as_ref())
-            .context("inspect status to load the confirmation window")?;
-        ensure!(
-            self.window_ready_for_candidate(attempt),
-            "complete all window confirmations before publishing a candidate"
-        );
+            .context("inspect status to load the Case assignment")?;
         for fix in self
             .groups
             .ready_fixes()
@@ -447,7 +455,7 @@ impl Workflow {
         {
             ensure!(
                 candidate.included_fixes.contains(&fix.commit),
-                "candidate must include window fix {}",
+                "candidate must include assigned fix {}",
                 fix.commit
             );
         }
@@ -458,7 +466,7 @@ impl Workflow {
         {
             ensure!(
                 candidate.included_rule_plans.contains(plan.id()),
-                "candidate must include window rule plan {}",
+                "candidate must include assigned rule plan {}",
                 plan.id()
             );
         }

@@ -947,7 +947,7 @@ async fn pending_long_waits_allow_a_new_short_deadline_and_appear_only_on_nearby
     assert!(session.timer_wakes.near(expected, Some(10)).is_empty());
     expected.offset_micros += 2_000_001;
     assert!(session.timer_wakes.near(expected, None).is_empty());
-    session.fail_request(None, "missing request", None);
+    session.fail(None, None, "missing request");
     let report = serde_json::to_value(session.report()).unwrap();
     assert_eq!(
         report["failure"]["optimistic_timer_wakes"][0]["site"],

@@ -47,8 +47,8 @@ normal failure path.
    task produced the request.
 3. Report a missing SDK registration as a Target defect. For an incorrect
    wake, supply the exact observed row and the corrected Source boundary.
-   The coordinator can replay past that boundary before opening a broader
-   window. The engine retains automatically learned decisions after a full
+   Follow the coordinator action to verify that boundary after pending
+   Case deliveries. The engine retains automatically learned decisions after a full
    pass. [Review receipt and examples](session-regression.md#review-automatic-strategies)
 
 The engine saves approved corrections in the same recording directory as

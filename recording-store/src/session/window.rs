@@ -30,7 +30,7 @@ use crate::{
 mod case_work;
 mod cases;
 pub use case_work::{CaseWorkOwner, SourceCaseWork, source_case_work};
-pub use cases::primary_case_sequences;
+pub use cases::{assigned_case_sequences, primary_case_sequences};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WindowFailureOwner {

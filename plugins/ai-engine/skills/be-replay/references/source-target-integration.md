@@ -1,0 +1,70 @@
+# Source events and Target bindings
+
+Use this guide for a new port or when [failure evidence](api-implementer-diagnosis.md)
+points to missing or misattributed I/O. The examples describe Wegent's Python
+`backend` and Rust `backend-rs`. Use equivalent boundaries in other projects.
+
+## Follow one operation end to end
+
+The gateway supplies `x-traffic-e2e-case-id` on ingress. All dependency calls
+for that request share its Case ID. An async child keeps the Case, gets its
+own task ID and records its parent. A process worker uses process scope.
+Each operation has its own operation ID. Source seq is the recording's order.
+Only the engine assigns it. Target code never needs a recorded seq or UUID.
+
+| Boundary | Source observation | Target check |
+| --- | --- | --- |
+| HTTP ingress | `app/main.py` installs `app/core/replay_observation.py`. `Ingress` sets and restores request context. | Let the route framework create the current context. Check method, Case pattern, middleware and authentication before the handler. |
+| MySQL | Prefix intercepted SQL with `/*REPLAY.META <case-or-dash> <task> <operation>*/`. | Inject `#[inject(mysql)] mysql: RequestMysql<'_>`. Keep the binding through pool checkout, transaction, refresh and cleanup. Compare SQL text and prepared commands separately. |
+| Redis | Prefix each packed command with RESP `REPLAY.META` and the same three fields on the same connection. Recorder consumes the prefix without a reply. | Bind the shared pool once to the request, e.g. `redis.with_ctx(context)` for `RequestRedis` in OAuth. Pass the regular Redis interface to services. Check pipeline order and TTL units. |
+| Outbound HTTP | Instrument the final transport, including sync clients and WebSocket handshakes. Recorder strips `x-traffic-e2e-request-meta`. | Inject `#[inject(upstream_http)] http: RequestHttp<'_>`. Bind every client, including the separate credentials lookup in `llm-proxy/src/route.rs`. |
+| Async work | The task factory records lifecycle and parentage. Use `bind_worker_context` at thread, executor and MinIO submission. Restore context after each callback. | Use `brz_replay::context::spawn`, `child` or `scope` at the actual handoff. Keep context with queued work, including work after the response. Preserve parallelism. |
+| Timers | Distinguish generic sleep/wait observations from replayable register → wake or cancel events. Instrument waits that affect I/O, such as reconnect, SSE ping and HTTP timeout. | Keep business deadlines. Wrap the corresponding wait with `process_sleep!` or `request_timeout!` using matching site and stream. [Timer evidence](target-timers.md) |
+| Local cache | Observe hit, miss, joining an in-flight load, write with TTL and invalidation. No cached payload is required. | Use `brz_ds::LocalCache` as in `project-coordination/src/loop_item_pages/page_cache.rs`. The recorded decision controls lookup and the local cache supplies the value. [Cache checks](api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state) |
+
+Enable observation at startup and only on intercepted transports. A missing
+required metadata envelope fails recording. Check recording setup and capture
+again. Keep socket configuration and metadata encoding in adapters and SDKs.
+Avoid reading `BRZ_REPLAY_TIMER_SOCKET` in handlers, creating a fresh default
+context during a request, or matching on credentials.
+
+## Repair old ownership only with proof
+
+For named workers, both sides build a unique full path inside the scope.
+For example, Source `create_named_task` and Target `spawn_named` use
+`dingtalk.stream/channel:<channel_id>` from the configured channel. Register
+before the first dependency. Reconnect stays with that worker. The runtime
+binds the two local task IDs by path. Their UUID strings can differ.
+
+Choose the narrowest proven correction in `.traffic-e2e/regression.yaml`.
+These independent examples apply only to the quoted recording ID.
+
+```yaml
+version: 1
+recordings:
+  "20261123161021":
+    task_paths:
+      - path: dingtalk.stream/channel:42
+        source_task_id: 40a14b78-58f9-4317-a9ce-3e8eb7ae16eb
+    task_ownership:
+      - source_task_id: 82c4a078-070e-4647-b482-0e24ee8fde76
+        case_request_seq: 120
+    dependency_ownership:
+      - case_request_seq: 250
+        dependency_seqs: [258, 271]
+```
+
+- **Missing name** → `task_paths` supplies a path for an old Source task.
+  Include `case_request_seq` only for a Case-scoped path. Target registers
+  its live ID. No `target_task_id` is stored.
+- **Whole task lost its parent** → `task_ownership` moves a declared process
+  task to one Case. Prove exclusive ownership across the recording.
+- **Shared fallback worker** → `dependency_ownership` assigns individual
+  admission seqs. For MinIO, trace each part to the upload opened by that
+  request. Leave unrelated parts on the shared worker untouched.
+
+Keep selectors disjoint. Use primary request seqs for Cases and admission
+seqs for dependencies. Leave sealed data untouched. Deliver the config commit,
+recording ID, proof and tests as a fix. Check membership with `sequences` after
+integration. Replay freezes the bindings for the attempt. Fix propagation in
+Source for future recordings when possible.

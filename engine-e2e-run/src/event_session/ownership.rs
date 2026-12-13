@@ -98,6 +98,17 @@ pub(super) fn prepare(target: &Path, recording_id: &str) -> Result<Plan> {
     }
 }
 
+/// Expand the worker's selection using the same recording-local plan as Replay.
+pub fn assigned_case_sequences(
+    target: &Path,
+    recording: &Path,
+    requests: &BTreeSet<u64>,
+) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
+    let (root, manifest) = traffic_recording_store::source::recording::manifest(recording)?;
+    let plan = prepare(target, &manifest.run_id)?;
+    session::assigned_case_sequences(&root, requests, &plan.dependencies, &plan.task_ownership)
+}
+
 pub(super) fn freeze(
     plan: Plan,
     recording: &Path,

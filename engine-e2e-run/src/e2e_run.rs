@@ -21,6 +21,7 @@ pub use crate::dirty_evidence::{
     E2eDependencyRepresentative, E2eDependencyTargetMatch, E2eDirtyCluster, E2eDirtyCounts,
     E2eSourcePreReadiness, E2eSourcePreReadinessEndpoint,
 };
+pub use crate::event_session::ownership::assigned_case_sequences;
 pub use crate::event_session::{
     E2eEventSessionTimerPlan, event_session_api_counts, event_session_report,
     run_e2e_event_session, run_e2e_event_session_with_apis, run_registered_event_session,

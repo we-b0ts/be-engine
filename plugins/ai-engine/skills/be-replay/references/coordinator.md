@@ -18,15 +18,17 @@ use `status --after ACTION_CURSOR --wait 30s` alongside runtime notifications.
 A timeout retains the cursor and sets `timed_out: true`; resume the watch.
 Replay progress alone leaves the cursor unchanged.
 
-- During Replay, keep deferred findings in the attempt and show their counts
-  with progress. At a failure, route the failed Case or task and the deferred
-  findings. The first failure also selects the first unconfirmed Case per API
-  from the failed sequence through the end of the recording. A later failure
-  opens another window only after the previous minute in Source time has
-  elapsed. Select the first unconfirmed Case per API inside that new minute.
-  Resolve ownership from the sealed Case/task identity and any frozen
-  recording-local correction. Dispatch implementation without a separate
-  ownership-analysis task for known owners.
+- Before the first attempt, `case_review.phase: initial` covers one full Case
+  per method and pattern. Dispatch all ready groups. Registration reserves a
+  worker. Only accepted deliveries and integration clear the gate.
+- During Replay, monitor progress and accumulated differences. On stop,
+  `case_review.phase: findings` covers specific failed and deferred work.
+  Use `case_review.owner` and `failure.queries` to route evidence. The engine
+  resolves known owners directly from Source and frozen corrections.
+  [Source and Target ownership](source-target-integration.md)
+- Use `task TASK_ID` for one handoff. For each ready delivery, check the
+  assignment, sequence file, commit and focused checks. Submit the receipt
+  and refresh status. Keep dispatching until no ready action remains.
 - For missing or incomplete recordings, coordinate with the external owner.
   See the [recording handoff](coordinator-recording.md).
 - For `configuration_commit_required`, review and commit the intended files
@@ -37,7 +39,7 @@ Replay progress alone leaves the cursor unchanged.
   and read `status`. Apply proven
   [startup inputs](coordinator-startup-inputs.md) when required. Follow
   `restore_candidate` to restore the registered commit and refresh `status`.
-  For unresolved window ownership, give the issue analyst the supplied task
+  For unresolved event ownership, give the issue analyst the supplied task
   query and submit their supplemental findings with `be-replay plan --findings`.
 - For `engine_update_required`, follow up with the engine owner and use the new
   engine to inspect `status`. A reported gap gives its sequence and the
@@ -95,7 +97,6 @@ When the integrator delivers an updated candidate, follow `advance_required`
 to replay it. For the same failed sequence, a committed Target code change or
 changed recording-local plan also gives one `advance_required`. Commit code
 on the canonical Target or publish the [recording plan](target-timers.md),
-then refresh `status`. Leave unresolved confirmations open for the next
-attempt. A checked candidate that already passed goes to progress
+then refresh `status`. Finish pending deliveries before an ordinary retry. A checked candidate that already passed goes to progress
 publication and commit. Record the delivery commit, recording ID, passing
 attempt, API counts and check results at `complete`.

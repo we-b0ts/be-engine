@@ -1,4 +1,5 @@
 //! Live Target observations and their bounded arbitration at one Source slot.
+pub(super) mod evidence;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, Weak},

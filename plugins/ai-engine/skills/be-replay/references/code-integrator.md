@@ -1,8 +1,12 @@
 # Code Integrator
 
 For a delegated `integration_required` task, use all delivery commits and
-rule plans required for the window, the canonical base, current attempt, and
-assigned integration worktree.
+rule plans listed by `task TASK_ID`, its base and assigned integration worktree.
+Start from `task.guide.candidate`. Verify the included sets, fill the handle
+and merged commit, and keep `task.attempt_id`. Before the first run it identifies
+the initial review batch and the outer Replay attempt is empty. Check that
+all delivered commits are present, including any recording-local binding
+edits. Preserve other recording IDs when merging `regression.yaml`.
 
 1. Merge the exact delivery commits in the assigned worktree. Apply any
    selected rule plans using the registered task identity and commit the

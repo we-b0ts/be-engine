@@ -480,7 +480,7 @@ fn candidate_requires_the_owning_groups_new_delivery_for_the_failed_sequence() {
     assert!(
         error
             .to_string()
-            .contains("candidate must include window fix")
+            .contains("candidate must include assigned fix")
     );
 
     let stale = failed_attempt(2, &base);

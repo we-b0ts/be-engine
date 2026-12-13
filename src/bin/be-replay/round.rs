@@ -462,7 +462,10 @@ impl Round {
     pub fn refresh_api_inventory(&mut self, inventory: &[RecordedApi], head: &str) {
         let ungrouped = inventory.iter().filter(|api| api.group.is_none()).count();
         self.api_backlog.observe(inventory);
-        if ungrouped == 0 {
+        // Only resume API-only work in older rounds. A catalog refresh after
+        // a pass must never regenerate a second review of the same methods.
+        if ungrouped == 0 && self.workflow.pending_api_work() && !self.workflow.case_batch_active()
+        {
             self.workflow
                 .refresh_api_work(inventory, &self.api_backlog, head);
         }

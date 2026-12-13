@@ -367,67 +367,6 @@ async fn managed_stop_releases_unfinished_io_and_ignores_shutdown_requests() -> 
 }
 
 #[tokio::test]
-async fn a_foreign_waiter_timing_out_reports_the_request_pending_on_the_expected_endpoint()
--> Result<()> {
-    use traffic_protocol::{ProtocolId, connection::Endpoint};
-
-    let fixture = Fixture::new().await?;
-    fixture
-        .install(vec![exchange(
-            Uuid::new_v4(),
-            "GET",
-            &["a"],
-            FIRST,
-            "bulk_string",
-        )])
-        .await?;
-    let (mut resource, resource_task) = fixture.connect().await?;
-    let (mut foreign, foreign_task) = fixture.connect_host("other.internal").await?;
-    let early = traffic_protocol_redis::encode_array(&[b"SET", b"b", b"v"]);
-    resource.write_all(&early).await?;
-
-    let endpoint = Endpoint {
-        host: "redis.internal".into(),
-        port: 6379,
-    };
-    let pending = tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            {
-                let mut state = fixture.runtime.state.lock().await;
-                let session = state.session_events.as_mut().unwrap();
-                if let Some(id) = session
-                    .pending_requests
-                    .first_for(ProtocolId::new("redis"), &endpoint)
-                {
-                    // The original waiter already captured its two-second deadline.
-                    session.no_progress_timeout = Duration::from_millis(1);
-                    break id;
-                }
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
-    foreign.write_all(&early).await?;
-    tokio::time::timeout(Duration::from_secs(1), foreign.read(&mut [0; 1])).await??;
-    let state = fixture.runtime.state.lock().await;
-    let failure = &json!(state.session_events.as_ref().unwrap().report())["failure"];
-    assert_eq!(failure["expected"]["sequence"], 1);
-    assert_eq!(
-        failure["reason"],
-        "next recorded dependency request timed out"
-    );
-    assert_eq!(failure["target_observation_id"], pending.to_string());
-    assert_eq!(failure["observation_role"], "pending_request");
-    assert!(failure.get("later_source_seq").is_none());
-    drop(state);
-    drop((resource, foreign));
-    let _ = resource_task.await?;
-    let _ = foreign_task.await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_fifo_prefix_replies_on_its_own_socket_before_the_next_dependent_get() -> Result<()> {
     let fixture = Fixture::load(true).await?;
     let get_lane = Uuid::new_v4();

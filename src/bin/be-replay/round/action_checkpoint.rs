@@ -70,6 +70,8 @@ struct ActionCheckpoint<C, R, T, W> {
 struct RunningRound {
     location: RoundLocation,
     workers: RunningWorkers,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<crate::handoff::guidance::CaseProgress>,
 }
 
 pub(crate) struct StatusCheckpoint {
@@ -93,6 +95,10 @@ impl StatusDecisions<'_> {
 }
 
 impl StatusCheckpoint {
+    pub fn case_progress(&self) -> Option<&crate::handoff::guidance::CaseProgress> {
+        self.running.review.as_ref()
+    }
+
     pub fn location(&self) -> &RoundLocation {
         &self.running.location
     }
@@ -146,6 +152,7 @@ pub(super) fn publish_round(
     .then(|| RunningRound {
         location: round.into(),
         workers: round.workflow.running_workers(),
+        review: round.workflow.case_progress(),
     });
     persist(
         &path_for(path),
