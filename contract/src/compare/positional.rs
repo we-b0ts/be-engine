@@ -50,6 +50,16 @@ impl Comparator<'_> {
         let target_text = target
             .logical
             .map_or_else(|| target.projected.as_str(), LogicalValue::as_str);
+        if let Some(ids) = self.references
+            && let Some((before, after)) = source_text.zip(target_text)
+            && let Some(valid) = ids.suffix_match(before, after)
+        {
+            return Some(if valid {
+                Ok(())
+            } else {
+                Err(difference(pointer, "conflicting identity suffix"))
+            });
+        }
         if !equal
             && self.rule_metadata.preserves_empty_string_presence()
             && (source_text == Some("") || target_text == Some(""))

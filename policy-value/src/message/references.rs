@@ -32,6 +32,18 @@ impl BoundValue {
 }
 
 impl PreparedMessage {
+    pub(super) fn compare_identity_suffix(&self, source: &[u8], target: &[u8]) -> Option<bool> {
+        if !SessionReferences::may_have_uuid_suffix(source)
+            && !SessionReferences::may_have_uuid_suffix(target)
+        {
+            return None;
+        }
+        self.policy.as_ref()?.session_references()?.suffix_match(
+            std::str::from_utf8(source).ok()?,
+            std::str::from_utf8(target).ok()?,
+        )
+    }
+
     pub(super) fn reference_guard(&self) -> Option<SessionReferences> {
         let ids = self.policy.as_ref()?.session_references()?;
         self.values
@@ -47,9 +59,13 @@ impl PreparedMessage {
             .then_some(ids)
     }
 
-    pub(super) fn check_references(&self, bound: &BoundValue, target: &Value) -> Result<()> {
+    pub(super) fn check_references(
+        &self,
+        bound: &BoundValue,
+        target: &Value,
+    ) -> Result<Option<SessionReferences>> {
         let Some(source) = bound.json_document() else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(ids) = self
             .policy
@@ -57,7 +73,7 @@ impl PreparedMessage {
             .and_then(|p| p.session_references())
             .filter(|ids| !ids.is_empty())
         else {
-            return Ok(());
+            return Ok(None);
         };
         visit(source, &mut String::new(), &mut |path, value| {
             if let Some(actual) = target.pointer(path)
@@ -68,8 +84,9 @@ impl PreparedMessage {
                     "JSON reference conflicts with a committed Session identity at {path}"
                 );
             }
-            Ok(())
-        })
+            Ok::<_, anyhow::Error>(())
+        })?;
+        Ok(Some(ids))
     }
 
     pub(super) fn deliver_references(

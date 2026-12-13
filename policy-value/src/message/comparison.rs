@@ -120,6 +120,22 @@ impl PreparedMessage {
                 }
                 continue;
             }
+            if !same_projection
+                && !exact_value
+                && source.allows_identity_suffix()
+                && target.allows_identity_suffix()
+                && bound.is_none_or(|b| {
+                    b.fields.is_empty() && b.pointers.is_empty() && b.protocol_identities.is_empty()
+                })
+                && let Some(valid) = self.compare_identity_suffix(&source.bytes, &target.bytes)
+            {
+                if !valid {
+                    result
+                        .differences
+                        .push(difference(location, "conflicting identity suffix"));
+                }
+                continue;
+            }
             let Some(bound) = bound else {
                 if !source.matches(target) {
                     if self.request_fallback.is_some() {
@@ -242,9 +258,11 @@ impl PreparedMessage {
                 Err(_) => anyhow::bail!("Target value violates its content codec"),
             }
         };
-        if check_references && !exact_value && !stored {
-            self.check_references(bound, target.view().logical())?;
-        }
+        let references = if check_references && !exact_value && !stored {
+            self.check_references(bound, target.view().logical())?
+        } else {
+            None
+        };
         let additions = self
             .policy
             .as_ref()
@@ -272,7 +290,9 @@ impl PreparedMessage {
                 .is_some_and(|policy| policy.infers_positional_identities_at(bound.source.value()));
         let source = bound.source.logical_positional_view(paths, positional);
         let target_view = target.logical_positional_view(paths, positional);
-        let target = target.logical_value_ref(&target_view);
+        let target = target
+            .logical_value_ref(&target_view)
+            .with_references(references.as_ref());
         let projection =
             std::ptr::eq(source.as_ref(), bound.source.value()).then(|| bound.source.projection());
         let fields = bound

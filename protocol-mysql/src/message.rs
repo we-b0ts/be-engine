@@ -230,7 +230,10 @@ impl ProtocolMessage for RequestMessage {
                     .iter()
                     .enumerate()
                     .map(|(index, value)| {
-                        let projected = project_value(value)?;
+                        let mut projected = project_value(value)?;
+                        if value.kind == "string" && value.raw.is_none() {
+                            projected = projected.with_identity_suffix();
+                        }
                         values.insert(parameter_location(index), projected);
                         Ok(value.kind.clone())
                     })
@@ -372,7 +375,8 @@ pub(crate) fn project_sql_tokens(
                 if let Ok(text) = std::str::from_utf8(bytes) {
                     values.insert(
                         location.clone(),
-                        ProjectedValue::bytes(Bytes::copy_from_slice(text.as_bytes())),
+                        ProjectedValue::bytes(Bytes::copy_from_slice(text.as_bytes()))
+                            .with_identity_suffix(),
                     );
                     json!({"text_literal":location})
                 } else {

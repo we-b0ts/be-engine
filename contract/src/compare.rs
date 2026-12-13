@@ -16,6 +16,7 @@ pub mod diagnosis;
 pub mod identity;
 mod inference;
 mod logical;
+mod object;
 mod scope;
 pub use identity::key as identity_key;
 pub use inference::InferenceTrace;
@@ -279,6 +280,7 @@ struct Comparator<'a> {
     remaining: usize,
     source_root: &'a Value,
     target_root: &'a Value,
+    references: Option<&'a crate::identity::SessionReferences>,
     logical_roots: Option<(&'a traffic_value::Value, &'a traffic_value::Value)>,
 }
 
@@ -382,6 +384,7 @@ pub fn compare_all(
         rule_metadata,
         None,
         None,
+        None,
     )
 }
 
@@ -405,6 +408,7 @@ pub fn compare_delivery_times(
         &[],
         metadata,
         None,
+        None,
         Some(positions),
     )
 }
@@ -420,6 +424,7 @@ fn compare_inputs(
     time_copies: &[&dyn ValueCopyProof],
     rule_metadata: &dyn RuleMetadata,
     logical_roots: Option<(&traffic_value::Value, &traffic_value::Value)>,
+    references: Option<&crate::identity::SessionReferences>,
     positions: Option<&BTreeSet<String>>,
 ) -> Comparison {
     let source_node = Node {
@@ -428,6 +433,7 @@ fn compare_inputs(
     };
     let mut remaining = MAX_VALUE_NODES;
     if std::ptr::eq(source, target)
+        && references.is_none()
         && fields.is_empty()
         && native.is_empty()
         && verified.is_empty()
@@ -459,6 +465,7 @@ fn compare_inputs(
         source_root: source,
         target_root: target,
         logical_roots,
+        references,
     };
     let mut decisions = Decisions::default();
     let compared = if let Some(positions) = positions {
@@ -850,41 +857,8 @@ impl Comparator<'_> {
             return result;
         }
         match (source, target) {
-            (Value::Object(source), Value::Object(target)) => {
-                let shared_map = std::ptr::eq(source, target);
-                if !shared_map {
-                    if let Some(key) = source.keys().find(|key| !target.contains_key(*key)) {
-                        return Err(difference(
-                            &format!("{pointer}/{}", escape(key)),
-                            "field presence changed",
-                        ));
-                    }
-                    if let Some(key) = target.keys().find(|key| !source.contains_key(*key)) {
-                        return Err(difference(
-                            &format!("{pointer}/{}", escape(key)),
-                            "unexpected field",
-                        ));
-                    }
-                }
-                let shared_node = shared_map && source_node.shares_logical_with(target_node);
-                for (key, value) in source {
-                    paths.at_key(key, |paths| {
-                        let source_child = source_node.object_child(value, key);
-                        let target_child = if shared_node {
-                            source_child
-                        } else {
-                            let projected = if shared_map {
-                                value
-                            } else {
-                                target.get(key).ok_or_else(|| {
-                                    difference(paths.pair().0, "field presence changed")
-                                })?
-                            };
-                            target_node.object_child(projected, key)
-                        };
-                        self.node(source_child, target_child, paths, decisions, depth + 1)
-                    })?;
-                }
+            (Value::Object(_), Value::Object(_)) => {
+                self.object(source_node, target_node, paths, decisions, depth)?;
             }
             (Value::Array(source), Value::Array(target)) => {
                 if source.len() != target.len() {

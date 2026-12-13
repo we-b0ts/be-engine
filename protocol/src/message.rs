@@ -81,6 +81,7 @@ pub struct ProjectedValue {
     pub bytes: Bytes,
     pub scalar_encoding: ScalarEncoding,
     equivalent_bytes: Option<Bytes>,
+    allow_identity_suffix: bool,
 }
 
 impl ProjectedValue {
@@ -89,6 +90,7 @@ impl ProjectedValue {
             bytes: bytes.into(),
             scalar_encoding: ScalarEncoding::Utf8,
             equivalent_bytes: None,
+            allow_identity_suffix: false,
         }
     }
 
@@ -97,7 +99,19 @@ impl ProjectedValue {
             bytes: bytes.into(),
             scalar_encoding: ScalarEncoding::Json,
             equivalent_bytes: None,
+            allow_identity_suffix: false,
         }
+    }
+
+    /// Opt in only for native text slots that can carry application links.
+    /// Structural fields, credentials and opaque data must keep exact comparison.
+    pub fn with_identity_suffix(mut self) -> Self {
+        self.allow_identity_suffix = true;
+        self
+    }
+
+    pub fn allows_identity_suffix(&self) -> bool {
+        self.allow_identity_suffix
     }
 
     /// Attach a canonical form for native comparison after an exact value mismatch.

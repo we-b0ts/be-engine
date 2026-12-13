@@ -626,3 +626,72 @@ fn json_references_check_both_directions_without_promoting_positions() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn json_keys_and_links_only_follow_committed_identities() -> Result<()> {
+    let owner = reference_owner();
+    let compare = |source, target| -> Result<bool> {
+        Ok(prepare(&owner, source)
+            .compare(&Body(target), clock(1000), owner.metadata())?
+            .passed())
+    };
+    let source = br#"{"items":{"before":{"n":1},"stable":2}}"#;
+    let target = br#"{"items":{"after":{"n":1},"stable":2}}"#;
+    assert!(!compare(source, target)?);
+    commit_identity(&owner, "before", "after");
+    assert!(compare(source, target)?);
+    assert!(!compare(source, source)?);
+    assert!(!compare(
+        source,
+        br#"{"items":{"after":{"n":2},"stable":2}}"#
+    )?);
+    assert!(!compare(
+        source,
+        br#"{"items":{"after":{"n":1},"stable":2,"extra":3}}"#
+    )?);
+    assert!(!compare(br#"{"before":1,"after":1}"#, br#"{"after":1}"#)?);
+    commit_identity(
+        &owner,
+        "0b7b82a1-f402-45c1-9530-889ea5fa523e",
+        "0b7b82a1-f402-45c1-9530-889ea5fa523f",
+    );
+    let link =
+        br#"{"outer":{"link":"https://example.test/path/0b7b82a1-f402-45c1-9530-889ea5fa523e"}}"#;
+    assert!(compare(
+        link,
+        br#"{"outer":{"link":"https://example.test/path/0b7b82a1-f402-45c1-9530-889ea5fa523f"}}"#
+    )?);
+    assert!(!compare(
+        link,
+        br#"{"outer":{"link":"https://example.test/other/0b7b82a1-f402-45c1-9530-889ea5fa523f"}}"#
+    )?);
+    assert!(!compare(link, link)?);
+    assert!(!compare(
+        link,
+        br#"{"outer":{"link":"https://example.test/path/0b7b82a1-f402-45c1-9530-889ea5fa5230"}}"#
+    )?);
+    let key = br#"{"event:0b7b82a1-f402-45c1-9530-889ea5fa523e":true}"#;
+    assert!(compare(
+        key,
+        br#"{"event:0b7b82a1-f402-45c1-9530-889ea5fa523f":true}"#
+    )?);
+    assert!(!compare(
+        key,
+        br#"{"other:0b7b82a1-f402-45c1-9530-889ea5fa523f":true}"#
+    )?);
+    assert!(!compare(
+        key,
+        br#"{"event:0b7b82a1-f402-45c1-9530-889ea5fa523f":false}"#
+    )?);
+    assert!(!compare(
+        key,
+        br#"{"event:0b7b82a1-f402-45c1-9530-889ea5fa5230":true}"#
+    )?);
+    assert!(!compare(
+        br#"{"keep":"event:0b7b82a1-f402-45c1-9530-889ea5fa523e"}"#,
+        br#"{"keep":"event:0b7b82a1-f402-45c1-9530-889ea5fa523f"}"#
+    )?);
+    commit_identity(&owner, r#"escaped/""#, "slash/~");
+    assert!(compare(br#"{"escaped/\"":true}"#, br#"{"slash/~":true}"#)?);
+    Ok(())
+}

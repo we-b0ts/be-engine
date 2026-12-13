@@ -231,3 +231,75 @@ fn declared_integral_ids_survive_trailing_zeros() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn committed_json_id_authorizes_mysql_and_http_references() -> Result<()> {
+    let mut policy = crate::policy::parse_and_compile_policy(
+        r#"
+format: traffic-policy/v3
+json:
+  fields:
+    /ref: {kind: identity, formats: [uuid]}
+"#,
+    )?;
+    policy
+        .global_json
+        .as_mut()
+        .unwrap()
+        .enable_positional_identities();
+    let mut owner = RequestContracts::default();
+    owner.configure_compiled(Some(Arc::new(policy)))?;
+    owner.configure_session_identities("session", 128)?;
+    let a = "0b7b82a1-f402-45c1-9530-889ea5fa523e";
+    let b = "0b7b82a1-f402-45c1-9530-889ea5fa523f";
+    let create = |id: &str| {
+        query(&format!(
+            "INSERT INTO notes (body) VALUES ('{{\"ref\":\"{id}\"}}')"
+        ))
+    };
+    let update = |prefix: &str, id: &str| {
+        query(&format!(
+            r#"UPDATE notes SET url='https://example.test/{prefix}/{id}',body='{{"link":"/posts/{id}","entries":{{"event:{id}":true,"stable":true}}}}'"#
+        ))
+    };
+    let before = update("posts", a);
+    let after = update("posts", b);
+    assert!(!compare(&owner, &before, &after)?.passed());
+    let result = compare(&owner, &create(a), &create(b))?;
+    assert!(result.passed(), "{:?}", result.differences);
+    commit(&owner, result)?;
+    let result = compare(&owner, &before, &after)?;
+    assert!(result.passed(), "{:?}", result.differences);
+    assert!(!compare(&owner, &before, &update("other", b))?.passed());
+    assert!(!compare(&owner, &before, &before)?.passed());
+
+    let post = |prefix: &str, id: &str| traffic_protocol_http::message::RequestMessage {
+        method: "POST".into(),
+        uri: "/notify".into(),
+        headers: Default::default(),
+        observation: None,
+        body: format!(
+            r#"{{"data":{{"links":{{"secondaryUrl":"https://example.test/{prefix}/{id}"}}}}}}"#
+        )
+        .into(),
+    };
+    let clocks = AnchorClocks::default();
+    let message = crate::value_extensions::prepare_message_with_policy(
+        &post("posts", a),
+        &[],
+        owner.managed_http_request_document_policy(clocks),
+    )?;
+    let result = message.compare(&post("posts", b), clocks, owner.metadata())?;
+    assert!(result.passed(), "{:?}", result.differences);
+    assert!(
+        !message
+            .compare(&post("other", b), clocks, owner.metadata())?
+            .passed()
+    );
+    assert!(
+        !message
+            .compare(&post("posts", a), clocks, owner.metadata())?
+            .passed()
+    );
+    Ok(())
+}
