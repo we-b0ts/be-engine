@@ -1,5 +1,8 @@
 # External Recording Evidence
 
+For new instrumentation or old ownership corrections, start with
+[Source events and Target bindings](source-target-integration.md).
+
 The deployment caller owns the `traffic-e2e record` process and container.
 Place the completed run in the initialized Target's
 `.traffic-e2e/local/artifacts/recordings/<run-id>/` directory. Preserve the

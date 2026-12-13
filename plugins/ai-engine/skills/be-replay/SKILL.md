@@ -35,26 +35,33 @@ invocation tool.
 | Role | Owns | Reference |
 | --- | --- | --- |
 | `issue-analyst` | Read-only API grouping, event ownership, and review of newly inferred Replay strategies | [Issue Analyst](references/issue-analyst.md) |
-| `api-implementer` | Window sequence confirmations, Target repairs, rule proposals, and focused tests for assigned work | [Implementer](references/api-implementer.md) |
+| `api-implementer` | Complete Case and process task checks, Target repairs, rule proposals, and focused tests for assigned work | [Implementer](references/api-implementer.md) |
 | `code-integrator` | Integrate candidates and perform assigned pre-final checks | [Code integrator](references/code-integrator.md) |
 
 Use the exact recording, attempt, revision, and worktree supplied with the
 assignment. Preserve sealed recordings, private evidence, and
 engine-generated `progress.yaml`. [Source Session commands and receipt formats](references/session-regression.md)
 
-When Replay stops, the coordinator routes the failed Case and retained deferred
-findings to their known API or process task implementers. The first failure also
-selects the first unconfirmed Case per API through the rest of the recording.
-Later failures can open a new one-minute window in Source time and select the
-first unconfirmed Case per API within it. Workers read their sequences on demand
-with `be-replay sequences --assignment-id UUID`. Use a separate ownership task
-only for evidence whose Source owner remains unresolved. Deferred differences
-accumulate during an active attempt. [Case dispatch and delivery](references/session-regression.md#confirm-assigned-cases)
+## Decide what needs work
 
-Register each dispatch as soon as the runtime returns its handle, then read
-`status` for the next ready assignment. A normal Replay becomes available
-after all assigned Cases and tasks deliver. An eligible engine upgrade earns
-one retry and preserves pending deliveries.
+1. Before the first Replay, group uncatalogued paths. For each HTTP method
+   and resolved Case pattern, check the first complete recorded Case against
+   the Target route, handler and dependencies. Implement missing branches now.
+2. During Replay, monitor progress. Deferred differences accumulate until the
+   attempt stops. Then dispatch only the failed Case or task and retained
+   findings. Known owners go directly to implementers. Ask the analyst for
+   unresolved ownership and pending strategy reviews.
+3. Read `case_review` for counts and the failure owner. Give each worker the
+   exact `action.query`. Its `task.guide` and `failure.queries` lead to the
+   evidence and delivery. Finish the Case through its response, cancellation
+   and any linked work after the response. Confirm unchanged sequences,
+   test and commit repairs, and supply evidence for policy or binding changes.
+4. Register each worker immediately and keep dispatching. Integrate all
+   accepted changes together. Start a normal run only on `advance_required`.
+   An eligible engine upgrade gets one retry with pending work preserved.
+
+[Case dispatch and receipts](references/session-regression.md#confirm-assigned-cases)
+· [Source events, Target SDK and recording corrections](references/source-target-integration.md)
 
 Replay infers time, authenticated values, and ID correspondences at aligned
 value positions. The coordinator dispatches the analyst to review new
@@ -65,7 +72,7 @@ For waits that affect observable I/O or a task with `timer_review`, use the
 [Target timers guide](references/target-timers.md).
 
 After a failure, a new committed Target code change or recording-local Replay
-plan earns one fresh run at the same Source sequence. For concurrency that an
+plan can earn one fresh run after pending deliveries at the same Source sequence. For concurrency that an
 existing wait or dispatch checkpoint can correct, publish the plan and follow
 `status` to `advance_required`. Submit `engine_gap` only after actionable
 repairs and plan adjustments for that failure are exhausted and the evidence

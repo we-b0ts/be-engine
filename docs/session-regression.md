@@ -139,16 +139,18 @@ Replay freezes the resolved ownership in
 `reports/replay-dependency-ownership.json` and applies it before indexing the
 requests. The Source recording stays read-only.
 
-A failed attempt creates a compact Case assignment index. The coordinator
-uses the failed request or task and the retained deferred findings. The first
-failure also selects the first unconfirmed Case per API from the frontier
-through the end of the recording. Later failures open a one-minute window in
-Source time after the previous window expires, starting at that failure.
-Each new window selects the first unconfirmed Case per API. Known ownership
-routes work directly to its implementer. A worker expands the assigned Case's
-Source sequences with `be-replay sequences --assignment-id UUID`, and
-submits confirmations, fix commits, rule proposals, and recording-local
-ownership or task binding changes as appropriate.
+Before the first attempt, select the earliest request for each HTTP method
+and resolved catalog pattern. Check the complete Case, including the primary
+response or cancellation, linked dependencies, observed timers and work after
+the response through Source Stop. Require the primary request last or together
+with all members. Run focused Target tests for each implementation.
+
+At a stop, use the failed event and retained deferred differences. Resolve
+the owning Case or process task using recorded identities and frozen ownership
+corrections. Route known owners directly. Request analysis only for unresolved
+ownership or a separate review action. Use `failure.queries` for available
+evidence and `task.guide` for the assignment. Check the earliest divergence
+and remaining members together. No elapsed-time interval selects work.
 
 Normal Replay requires all assigned deliveries. An eligible new engine can
 run once with deliveries still pending. `status` publishes the optional
@@ -165,8 +167,8 @@ selects the recording. For uncatalogued API paths, the engine asks the
 coordinator to dispatch an Issue Analyst. After the coordinator submits the
 analyst's grouping and `plan` writes `.traffic-e2e/apis.yaml`, commit the
 catalog and follow `status` to dispatch the implementation groups.
-`advance_required` admits the first Replay while confirmed workers continue
-implementing. On a named work branch, `switch-recording-id` changes the active
+The first `advance_required` follows delivery and integration of initial work.
+On a named work branch, `switch-recording-id` changes the active
 recording in the current checkout.
 
 ```sh
@@ -216,12 +218,12 @@ through Replay startup on Linux.
 is queryable. A gated start returns `accepted: false`. Both point to
 `next.command: ["status"]`. Use `run --wait` for the foreground final report.
 
-In `status --with-assignments`, the diagnostics include the analysis window.
-`handoff.window` shows its
-Source sequence bounds and confirmation counts. The window persists through
-Target build and Replay. `required_confirmations` is the total number of
-required confirmations in the window. `pending_confirmations` is the number
-that remains.
+Bare `status` gives the next coordinator action. `case_review` summarizes
+the initial or findings batch, pending Cases, pending sequence references,
+ready changes and the failure owner when resolved. Counts refer to scheduled
+references. Use `sequences --assignment-id UUID` to expand full membership.
+The `handoff.window` bounds in expanded diagnostics span the selected evidence.
+Intervening events do not become assignments.
 
 `status --with-assignments` adds worktree reservations, worker runtime states,
 scopes and sequence counts to `handoff.assignments`. Integration inputs
@@ -387,8 +389,8 @@ stateDiagram-v2
 
 [Delegated task and receipt contract](../plugins/ai-engine/skills/be-replay/references/session-regression.md#dispatch-and-monitor-delegated-tasks)
 
-A round grants one retry for each eligible committed engine revision. Finish
-the window and representative API Cases before retrying. Evidence-backed
+An eligible committed engine revision can retry once with pending deliveries.
+Evidence-backed
 gaps from an earlier engine can be carried into the retry for verification.
 If Replay stops before those sequences, the next candidate can carry those
 gaps forward for verification after the earlier failure is repaired. The action gives its
@@ -398,12 +400,12 @@ commits are eligible. Follow the current `status` action for dispatch and
 confirmation. Run the fresh attempt when it returns `advance_required` with
 `action.details.reason` set to `engine_changed`.
 Status evaluates this retry before the failed attempt's pending strategy
-review. An eligible retry provides a fresh trace for review. If the window's
+review. An eligible retry provides a fresh trace for review. If the batch's
 only pending work is an older engine gap and the retry is blocked, status
 shows the retry gate before asking for review.
 If the engine fails while preparing a recorded dependency response, status
 reports `failure.origin: engine` and keeps the failed sequence for diagnosis.
-This failure does not create a Target mismatch window or require a window
+This failure does not create a Target mismatch batch or require a Case
 confirmation before an eligible engine retry. If an engine update is required,
 the action is `engine_update_required` with reason `replay_engine_failure`.
 Other retry gates appear in `action.details.retry_blocked_by`.
@@ -412,13 +414,12 @@ Other retry gates appear in `action.details.retry_blocked_by`.
 flowchart LR
     select[Select recording] -->|uncatalogued API paths| grouping[Issue Analyst groups APIs]
     grouping --> catalog[Submit groupings and commit catalog]
-    catalog --> work[Implementer groups]
-    select -->|no required dispatch| replay[Full Replay]
-    work -->|first run with confirmed workers| replay
-    replay -->|Target mismatch past prior window| window[Find non-push exchanges in the next 30 seconds of Source time]
-    replay -->|Target mismatch at or below prior window end| work
-    window -->|known owners| work
-    window -->|failed event or unassigned matching sequences| analysis[Issue Analyst]
+    catalog --> initial[One complete Case per method and pattern]
+    select -->|catalog ready| initial
+    initial --> work[Implementer groups]
+    work -->|all confirmed| replay[Full Replay]
+    replay -->|failed or deferred evidence with known owner| work
+    replay -->|unknown owner| analysis[Issue Analyst]
     analysis -->|scope and group for evidenced sequences| work
     replay -->|execution error| setup[Coordinator resolves setup]
     setup -->|repair committed or reported| recheck[Status checks the original handoff]
@@ -426,14 +427,26 @@ flowchart LR
     recheck -->|outstanding work| work
     work -->|engine update required| engine[Coordinator follows up on engine update]
     engine -->|eligible new revision| replay
-    work -->|confirmed sequences and accepted window repairs| integration[Integrator]
-    integration -->|candidate with all required window repairs| replay
+    work -->|confirmed sequences and accepted repairs| integration[Integrator]
+    integration -->|candidate with all required repairs| replay
     replay -->|full pass with API work complete| preFinal[Integrator checks]
     preFinal -->|checked candidate changed| replay
     preFinal -->|checked candidate already passed| progress[Commit progress]
     replay -->|checked candidate passes| progress
     progress --> complete[Complete]
 ```
+
+## Request evidence at a stop
+
+For dependency request failures, `failure.request_context` captures the
+Source operation and a bounded sample of rejected, waiting and arriving
+Target requests before cancellation. The sample prioritizes the witness,
+the request that triggered rejection and the expected endpoint. Bare status
+keeps two rows. The task and expanded status retain up to eight. Counts
+cover the snapshot, not the entire attempt. A protocol error before admission
+can appear only in the reason. Check `failure.queries` for protected payloads
+and compare scope and task binding before interpreting a value mismatch.
+[Diagnosis by symptom](../plugins/ai-engine/skills/be-replay/references/api-implementer-diagnosis.md)
 
 ## Missing HTTP Case ID
 
@@ -473,40 +486,17 @@ attempt evidence. After a committed build repair, read `status`. A descendant
 of the admitted candidate that changes only the Target's `Cargo.lock` can
 resume verification after a failed build. A repair to the environment on the
 same commit uses the supplied `setup_resolved` receipt. The engine rechecks
-the original handoff, including the window, representative Cases and policy
+the original handoff, including the selected Cases and policy
 findings. `session` continues to identify the latest execution attempt.
 `failure.seq` identifies the Source position when available. For a
-`reported_engine_gap`, `action.details.seq` locates the window blocker and
+`reported_engine_gap`, `action.details.seq` locates the reported blocker and
 `action.details.reported_engine_revision` identifies the CLI that received the
 report when available. Use `status --with-assignments` to read its evidence.
-An event failure stops delivery at the first divergence. Review pending
-ID and timestamp strategies and timer evidence associated with the failed
-sequence. An accepted occurrence-specific timer repair can be reverified
-immediately. For Target and policy work, the engine opens a fixed 30-second
-window of Source time starting at the failed sequence. Each non-push
-sequence linked to a matching Source exchange requires confirmation. Explicit
-request links and lifecycle evidence establish ownership when available. The
-engine assigns the failed event directly when it knows its owner and requests
-`ownership_required` otherwise. It requests `lookahead_ownership_required`
-for unassigned window sequences. Unresolved owners and open engine gaps keep
-the window open.
-
-On a retry, the previous window remains active when the failed sequence is at
-or below its inclusive `through_seq`, even if the failure precedes its start.
-Existing ownership and confirmations still apply. The current failed sequence
-requires a fresh conclusion. A failure past the inclusive endpoint opens a
-new 30-second window.
-
-Select one complete Case per recorded HTTP method and catalog path pattern.
-A Case wholly in the active window supplies that sample. For an API without
-one, use its first recorded Case, including events outside the window. The
-Case includes its primary request, recorded response or cancellation and the
-dependency events linked to its request. Cases still open at Source Stop
-include the events recorded through that boundary. The fixed window and
-Cases share confirmations. Case work can extend beyond the window. The
-engine carries completed Case sequences into later windows and reopens a
-sequence if Replay fails there. Finish both sets of work and integrate the
-accepted repairs before the next Replay.
+Inspect the exact failure, previously inferred strategies and related timer
+evidence. Use the assigned Case through its last linked event. An ownership
+dispute reopens the specific exchange. A subsequent failure reopens only
+the affected Case or task and retained differences. Integrate all accepted
+repairs before an ordinary retry.
 
 Read the exact Source event and page the surrounding timeline using the
 recording ID and sequence from status. Use `--from-seq` before the failure to
@@ -549,23 +539,20 @@ those rows with `be-replay plan --findings FILE` and the registered task and
 handle. The engine writes the catalog and registers API
 implementation work. Commit the catalog before implementer dispatch. A path
 that matches an existing pattern inherits that group.
-The engine treats previously catalogued APIs as having an implementation and
-tracks new HTTP methods independently as they appear in subsequent recordings.
-Outstanding implementation work follows the API across recordings of the
-branch and closes on accepted integration or a review of existing Target code.
+The catalog establishes routing. Verify each recorded method and pattern
+against its selected Case even when its group was already catalogued.
 
 Follow `dispatch_agent`, `notify_agent` and `check_agent` for the groups with
 implementation work. If all slots are in use, register completed deliveries
-to open slots for queued groups. The first Replay can start when every
-selected API task has been delivered or is assigned to a worker confirmed
-running.
+to open slots for queued groups. The first run waits for each selected
+Case to be confirmed or repaired and for integration of all changes.
 
 For a requested owner, submit the analyst's `ownership` with the current
 `failure.seq`, `scope`, and `group` under the registered task and handle.
 The scope uses `api:/case/pattern` and the catalog group for an API, or
 `job:NAME`, `startup`, or `shutdown` with the group responsible for the work.
-The engine also assigns known owners' lookahead work to these groups. An API
-lookahead scope covers its case pattern across methods.
+An API scope groups the same Case pattern across methods. Each selected
+Case retains its actual HTTP method and request sequence.
 Each active group uses one worker
 and a fixed path under `.traffic-e2e/local/rewrite-worktrees/api-implementer-<n>`.
 Use `--max-implementers N` to set the concurrency limit from 1 to 16. Slots
@@ -584,8 +571,8 @@ one per line. Use `--scope` to filter an assignment, or `--task-id TASK` to
 read outstanding sequences for an ownership analyst. Both accept an
 exclusive `--after-seq` and `--limit`. When an implementer can establish a
 dependency's owner with an explicit request link or the relevant Source call
-path, submit a `sequence_ownership` receipt anchored to the primary request inside the
-window. The analyst submits ownership or unresolved findings with `plan --findings`.
+path, submit a `sequence_ownership` receipt anchored to the assigned request.
+The analyst submits ownership or unresolved findings with `plan --findings`.
 
 Implementers compare each assigned event's input and output formats and
 check the applicable Target branch. They implement missing or mismatched
@@ -593,14 +580,13 @@ behavior and run tests specific to their changes. Submit the unchanged events
 with `kind: confirmed` and `format: matches`. Replay evaluates automatic value
 strategies from its own evidence. Use one
 `sequences_file` per group and assignment for each shared outcome, with
-comma-separated or newline-separated Source sequences. Use
-`kind: review` with `confirms_apis: true` for first-run API work verified by
-route and handler tests. Register each worker before submitting its delivery.
-[Confirmation format](../plugins/ai-engine/skills/be-replay/references/session-regression.md#confirm-window-sequences)
+comma-separated or newline-separated Source sequences. Register each worker
+before delivery. Initial work uses the same Case receipts.
+[Confirmation format](../plugins/ai-engine/skills/be-replay/references/session-regression.md#confirm-assigned-cases)
 
 When evidence requires an explicit policy change, register its additive
 fragment and Source evidence with `be-replay rule plan --file FILE`. The
-engine requests integration once every required sequence in the window has a
+engine requests integration once every required sequence in the batch has a
 confirmation or accepted repair. The
 integrator merges all required fixes and uses `be-replay rule apply` to apply
 all required plans as one policy edit in the integration worktree. Deliver
@@ -608,13 +594,10 @@ a clean integration immediately. When the merge conflicts, the integrator resolv
 conflicts and runs only tests directly related to the resolution. Review
 checks, standalone builds, and Clippy are prohibited for integrators. The
 coordinator publishes the candidate and submits its exact commit, included
-fixes and included rule plans with the registered task, handle, and current
-finished attempt. The candidate receipt's optional `checks` field carries test results from
-conflict resolution. The candidate must include all required window fixes
-and applied plans. Follow `advance_required` to start a full Replay. The
-engine verifies the sequences when Replay reaches them. A full pass closes
-the window work. The initial API implementation tasks remain open until the
-engine accepts integration or a review that confirms the existing implementation.
+fixes and included rule plans with the registered task, handle and task's
+`attempt_id`. The candidate receipt's optional `checks` field carries test
+results from conflict resolution. Follow `advance_required` to start full Replay.
+The engine verifies sequences when Replay reaches them.
 [Plan and report formats](../plugins/ai-engine/skills/be-replay/references/session-regression.md#plan-implement-and-verify)
 
 Once Replay passes and API work is complete, the engine dispatches `pre-final`

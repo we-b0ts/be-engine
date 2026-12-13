@@ -1,19 +1,39 @@
 # API Implementer Diagnosis
 
-Start from the assigned scope, recording ID, expected sequence, and Target
-attempt. Inspect the exact Source event, dependency admission, and
-authenticated Target observation when available. Use the earlier events for
-startup, background work, and concurrent inputs that affect this event. Later
-Source events provide context for investigation and receive verification credit
-when a Replay reaches them. See [evidence queries](session-regression.md#diagnose-the-first-failure).
-
 ## Diagnose the failure
 
-If an HTTP dependency reports `missing Case ID metadata`, inspect the reported
-Source seq and the HTTP method and path. Check the request's `BrzCtx` at the
-route and task boundaries and the `RequestHttp` binding at the send site.
-Missing metadata on a sealed Source dependency requires a fresh recording.
-[Missing HTTP Case ID](../../../../../docs/session-regression.md#missing-http-case-id)
+Read `task.api_cases` and the assigned sequence list first. For an initial
+Case, trace the route through its final dependency and test it. After a stop,
+match your assigned findings to `failure.seq`, `response_repairs` or
+`http_header_repairs`. The first failure in the report can belong to another group.
+
+1. **What is missing?** Run the command arrays in `failure.queries` with
+   `be-replay`. `event` describes the expected event. `dependency` retrieves
+   its admission. A response write or delivery receipt can block after the
+   request already matched. Inspect `expected.kind` before looking for new I/O.
+2. **What arrived?** For a blocked request, compare `request_context.source`
+   with `arrivals`. Bare status shows up to two, task and expanded status up
+   to eight. `total` counts live and rejected requests at first failure.
+   `same_endpoint` counts protocol and destination matches. Use `target` and
+   `other_targets` for retained payloads. A pending witness can be unrelated.
+   A `later` query identifies a later exact Source match when available.
+3. **Where did behavior first diverge?** Pick one row below. Follow the Case
+   through its remaining seqs and fix related branches together. Distinguish
+   code review and focused tests from a subsequent verified Replay.
+
+| Signal | Check first | Typical action |
+| --- | --- | --- |
+| Missing Case ID or `missing_metadata` | Did a shared client bypass the request binding? Did work cross a task or thread boundary? | Repair SDK binding at the first lost context. An HTTP rejection before admission can appear only in `reason`. |
+| `different_scope` or `task_binding_mismatch` | Compare Case vs process scope and full worker path. Identical commands can belong to concurrent workers. | Check spawn and reconnect registration. Correct proven old Source attribution separately. |
+| No pending request for this service | Check the last successful dependency and the branch that should issue the next call. Look for an earlier rejection, cache hit, cancelled timer or missing background job. | Implement the branch or restore the missing observation. An empty snapshot alone cannot prove a request was never sent. |
+| Same endpoint, compatible owner | Compare method or command, transaction predecessor and payload. A Redis SET waiting for a GET can be a later operation. | Trace the skipped read first. For ORM refresh, compare the full commit → reread → next write sequence before adding a rollback. |
+| Same structure, different values | Trace an ID from its producer to Redis JSON and HTTP form, or trace an expiry to its original write. | Preserve ID consistency across fields. Use evidence for a time or TTL policy. Keep business results exact. |
+| Timeout, response difference or deferred finding | Check the last advancing seq, earlier waits, response headers, body and work after response. | Repair the earliest causal difference. Keep the original deadline while tracing the wait. |
+
+`compatible` covers owner checks only. `unknown` and absent evidence leave
+ownership open. Use [Source events and Target bindings](source-target-integration.md)
+for concrete changes. Return [sequence receipts](api-implementer-delivery.md)
+with the cause, proof, tested fix or remaining evidence gap.
 
 | Evidence | Reference |
 | --- | --- |
@@ -21,18 +41,10 @@ Missing metadata on a sealed Source dependency requires a fresh recording.
 | Startup, local cache, rejected egress, or incomplete Replay | [Runtime diagnosis](api-implementer-runtime-diagnosis.md) |
 | Generated time, ID, or token | [Rule diagnosis](api-implementer-rule-diagnosis.md) |
 
-An observed rejection may interrupt a response and prevent later dependency
-calls. Trace the earliest event that explains the failure. For a response
-status mismatch, start with authentication, preconditions, configuration, and
-error mapping. Trace the response body through its construction, application
-state or cache, and the dependency behind it. Distinguish JSON null, absent
-fields, unavailable payloads, and non-JSON responses. For ordering differences,
-see [Set and map iteration](#set-and-map-iteration).
-
-If required data is unavailable, give the coordinator the precise missing
-observation and the Source code that needs it. For a known engine gap, include
-the unsupported behavior, exact evidence, and change required. Keep Target
-behavior compatible with production.
+For a status mismatch, start with authentication, preconditions and error
+mapping. For a body mismatch, distinguish JSON null, absent fields, missing
+payloads and non-JSON responses. Trace the value to the dependency or cache
+that supplied it. Report missing evidence with the Source call site.
 
 ## Set and map iteration
 
@@ -48,34 +60,23 @@ Cite the available Source and Target evidence for the compared order in a
 gap report.
 [Source collection compatibility](target-code-rules.md#source-collection-compatibility)
 
-## Look ahead from a recorded request
+## Check the selected Case
 
-Lookahead API items use `api:/case/pattern` across HTTP methods. Read the
-assigned sequence list for that scope, then locate the first matching primary
-request inside the supplied window. Run the queries against the canonical Target.
+Run these queries from the canonical Target. Start with the assignment,
+then narrow to one Case or look up another example if needed.
 
 ```sh
-be-replay sequences --assignment-id UUID --scope 'api:/reports/*'
-be-replay apis --case-pattern '/reports/*' --from-seq FROM --through-seq THROUGH
+be-replay sequences --assignment-id UUID
+be-replay sequences --case-request-seq REQUEST
+be-replay sequences --case-pattern '/reports/*' --method GET --after-seq SEQ
 ```
 
-The lookup returns the actual `method`, `request_seq`, and `exchange` for
-Source evidence. Query again with the same bounds and `--after-seq` set to
-`next_after_sequence` until `request` is `null`. Use the `exchange` and exact
-event references to read its primary response. Inspect each dependency by its
-admission sequence. When explicit request links or the Source call path prove
-that an unassigned dependency belongs to your API scope, return a claim with
-the in-window primary request anchor and evidence. Send links to requests
-before the window to the coordinator for the analyst's ownership finding.
-[Claim format](session-regression.md#claim-window-dependencies)
-
-Sequence proximity alone cannot establish an owner. After the engine
-accepts ownership, confirm the assigned events. Replay verifies the
-sequences when a later attempt reaches them.
+Use a proven request link for an [ownership claim](session-regression.md#claim-unassigned-dependencies).
+Sequence proximity alone cannot establish an owner.
 
 ## Confirm assigned events
 
-Check each assigned window sequence against its recorded input and output.
+Check each assigned sequence against its recorded input and output.
 Use `events --seq` for the sequence and `dependency` with the admission
 sequence for a linked dependency exchange. Compare against the available
 Target observation or the code for the call or handler and the branch
