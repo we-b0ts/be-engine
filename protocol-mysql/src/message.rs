@@ -64,9 +64,25 @@ pub(crate) fn next_read_committed(sql: &str) -> bool {
             ))
 }
 
+pub(crate) fn is_plain(sql: &str, commands: &[&str]) -> bool {
+    let sql = sql.trim();
+    let sql = sql.strip_suffix(';').unwrap_or(sql).trim_end();
+    commands
+        .iter()
+        .any(|command| sql.eq_ignore_ascii_case(command))
+}
+
 impl ProtocolMessage for RequestMessage {
     fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
         self.observation.as_ref()
+    }
+
+    fn ends_native_transaction(&self) -> bool {
+        self.command == "COM_QUERY"
+            && self
+                .sql
+                .as_deref()
+                .is_some_and(|sql| is_plain(sql, &["commit", "rollback"]))
     }
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
@@ -447,6 +463,33 @@ pub(crate) fn project_value(value: &MysqlValue) -> Result<ProjectedValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_transaction_ends_can_inherit_a_delivery_owner() {
+        let mut request = RequestMessage {
+            observation: None,
+            command: "COM_QUERY".into(),
+            sql: None,
+            params: None,
+            database: None,
+            username: None,
+        };
+        for sql in [
+            "SELECT 1",
+            "ROLLBACK TO SAVEPOINT s",
+            "COMMIT AND CHAIN",
+            "COMMIT; SELECT 1",
+        ] {
+            request.sql = Some(sql.into());
+            assert!(!request.ends_native_transaction());
+        }
+        for sql in ["COMMIT", " rollback ; "] {
+            request.sql = Some(sql.into());
+            assert!(request.ends_native_transaction());
+        }
+        request.command = "COM_STMT_PREPARE".into();
+        assert!(!request.ends_native_transaction());
+    }
 
     #[test]
     fn request_projection_matches_a_valid_join_index_hint_without_masking_values() {

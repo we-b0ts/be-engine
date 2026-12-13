@@ -175,6 +175,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let native = &state.native;
         if self.admission == RequestAdmission::Required
             && self.message.request_observation().is_none()
+            // A concurrent Source application request at the frontier cannot
+            // impose its metadata contract on another transaction's end.
+            && !(self.session_owner.is_some() && self.message.ends_native_transaction())
             && let Some(expected) = state
                 .session_events
                 .as_ref()

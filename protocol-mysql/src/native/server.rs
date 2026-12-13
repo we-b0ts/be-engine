@@ -2,6 +2,7 @@
 mod input;
 mod schema;
 
+use crate::message::is_plain;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -487,14 +488,6 @@ fn read_only_end_alternative(
         sql: Some(alternate.into()),
         ..request.clone()
     }))
-}
-
-fn is_plain(sql: &str, commands: &[&str]) -> bool {
-    let sql = sql.trim();
-    let sql = sql.strip_suffix(';').unwrap_or(sql).trim_end();
-    commands
-        .iter()
-        .any(|command| sql.eq_ignore_ascii_case(command))
 }
 
 fn starts_transaction(sql: &str) -> bool {

@@ -142,6 +142,12 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
+    /// A plain transaction terminator may rely on a delivered predecessor
+    /// for ownership. This never authorizes an application statement.
+    fn ends_native_transaction(&self) -> bool {
+        false
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
