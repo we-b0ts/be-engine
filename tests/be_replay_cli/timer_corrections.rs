@@ -68,9 +68,12 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     }
     let git_state = git(root, &["status", "--porcelain"]);
     let next = successful(plan(root, review.clone()));
-    assert!(dispatch["handoff"]["window"].is_null());
-    let ready = next;
-    assert!(assignments(root)["handoff"]["window"].is_null());
+    assert_eq!(dispatch["handoff"]["window"]["from_seq"], 5);
+    assert_ne!(next["action"]["command"], json!(["run"]));
+    let active = register_implementers(root);
+    let worker = group(&active, "startup");
+    let ready = successful(report(root, window_confirmation(worker, &[7])));
+    assert_eq!(assignments(root)["handoff"]["window"]["from_seq"], 5);
     assert_eq!(
         ready["action"]["details"]["reason"],
         "reviewed_timer_corrections"
@@ -85,7 +88,10 @@ async fn analyst_submits_recording_local_corrections_and_can_replay_without_a_gi
     );
     assert_eq!(git_state, git(root, &["status", "--porcelain"]));
     let modified = fs::metadata(&corrections).unwrap().modified().unwrap();
-    assert_eq!(ready, successful(plan(root, review.clone())));
+    assert_eq!(
+        ready["action"],
+        successful(plan(root, review.clone()))["action"]
+    );
     assert_eq!(
         modified,
         fs::metadata(&corrections).unwrap().modified().unwrap()

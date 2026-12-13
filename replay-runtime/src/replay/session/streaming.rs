@@ -6,6 +6,7 @@ use std::iter::Peekable;
 use traffic_model::trace::{CaptureEvent, OutputKind, RecordedEvent};
 use traffic_protocol::connection::{DriverPrelude, ReplaySessionStep};
 use traffic_recording_store::{
+    session::ownership::CaseOwner,
     session_schedule::{self, SessionDecision},
     session_summary::SessionSummary,
     session_timeline::{self, SessionTimelineEvent},
@@ -21,6 +22,7 @@ const SOURCE_WORKERS: usize = 4;
 
 mod transaction_tail;
 use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
+mod ownership;
 mod preparation;
 mod schedule_continuation;
 mod transaction_reproof;
@@ -41,6 +43,8 @@ pub(in crate::replay) struct Source {
     pending_cancellations: HashMap<u64, u64>,
     unscheduled_admissions: BTreeSet<u64>,
     timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
+    ownership: BTreeMap<u64, CaseOwner>,
+    task_ownership: BTreeMap<Uuid, CaseOwner>,
     mandatory_count: usize,
     mandatory_seen: usize,
     stopped: bool,
@@ -59,6 +63,7 @@ struct Admission {
     prelude: Option<DriverPrelude>,
     emission: bool,
     isolated_start: bool,
+    owner: Option<CaseOwner>,
 }
 
 struct PreparedAdmission {
@@ -77,7 +82,7 @@ impl Admission {
         let independent = reader.map(|reader| reader.reference(self.reference.location.clone()));
         let reference = independent.as_ref().unwrap_or(&self.reference);
         let mut stored_request = false;
-        let value = if self.prelude.is_some() || self.emission {
+        let mut value = if self.prelude.is_some() || self.emission {
             reference.load_metadata()?
         } else {
             reference.load_session_dependency(|event_type| {
@@ -94,6 +99,22 @@ impl Admission {
             "Source dependency descriptor at sequence {} is not mandatory",
             self.sequence
         );
+        let owner = ownership::resolve(
+            &value,
+            &preparation.task_ownership,
+            self.owner,
+            self.sequence,
+        )?;
+        if let Some(owner) = owner {
+            ensure!(
+                self.prelude.is_none()
+                    && !self.emission
+                    && self.step != Some(ReplaySessionStep::Optional),
+                "ownership correction at {} requires a mandatory Source request",
+                self.sequence
+            );
+            ownership::apply(&mut value, owner, self.sequence)?;
+        }
         use traffic_engine_replay::replay::native::SourcePayload;
         let exchange = if self.prelude.is_some() || self.emission && self.step.is_some() {
             None
@@ -171,6 +192,8 @@ impl Source {
             pending_cancellations: Default::default(),
             unscheduled_admissions: summary.unscheduled_admissions.into_iter().collect(),
             timer_anchors,
+            ownership: BTreeMap::new(),
+            task_ownership: BTreeMap::new(),
             mandatory_count,
             mandatory_seen: 0,
             stopped: false,
@@ -302,9 +325,14 @@ impl Source {
                 let (step, prelude) = decision.map_or((None, None), |decision| {
                     (decision.step, decision.driver_prelude)
                 });
+                let emission = matches!(event.event, CaptureEvent::MessageStarted { .. });
+                let owner = ownership::take(&mut self.ownership, dependency)?;
+                ensure!(
+                    owner.is_none() || !self.stopped,
+                    "ownership correction at {dependency} follows Source stop"
+                );
                 let reference = self.locate(dependency, runtime)?;
                 self.mandatory_seen += 1;
-                let emission = matches!(event.event, CaptureEvent::MessageStarted { .. });
                 admission = (!self.stopped).then_some(Admission {
                     sequence: dependency,
                     reference,
@@ -312,6 +340,7 @@ impl Source {
                     prelude,
                     emission,
                     isolated_start: self.active.is_empty(),
+                    owner,
                 });
                 if prelude.is_some() {
                     return Ok(Some(Entry {
@@ -495,6 +524,11 @@ impl Source {
             "Replay timer anchor is outside the Source Session"
         );
         ensure!(
+            self.ownership.is_empty(),
+            "ownership corrections have no matching Source request: {:?}",
+            self.ownership.keys().collect::<Vec<_>>()
+        );
+        ensure!(
             self.mandatory_seen == self.mandatory_count,
             "Source scheduled {} mandatory dependencies; the seal declares {}",
             self.mandatory_seen,
@@ -587,8 +621,10 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     mandatory_count: usize,
     reader: Arc<std::sync::Mutex<RecordReader>>,
     timeout: std::time::Duration,
+    report: &Path,
 ) -> Result<Source> {
     let root = state.root_dir.clone();
+    let report = report.to_owned();
     let anchors = state.timers.stream_session_anchors(TIMER_SCOPE)?;
     let cap = control::input_timing::source_fast_cap(state).map(std::time::Duration::from_millis);
     let recorded = state.timers.load_recorded(&root).await?;
@@ -600,7 +636,8 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     });
     let runtime = SequenceRuntime::streaming_session_with_timers(cap, gates, recorded);
     let providers = state.providers.clone();
-    let (source, first) = tokio::task::spawn_blocking(move || {
+    let (source, first, task_paths) = tokio::task::spawn_blocking(move || {
+        let ownership = ownership::load(&root, &report)?;
         let retained_requests = anchors
             .values()
             .flatten()
@@ -611,9 +648,16 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
             .collect();
         let supplemental = schedule_continuation::collect(&root, &providers, retained_requests)?;
         let (mut source, first) = Source::open(&root, summary, mandatory_count, anchors, reader)?;
+        let task_paths = if let Some(ownership) = ownership {
+            source.ownership = ownership.dependencies;
+            source.task_ownership = ownership.task_ownership;
+            ownership.task_paths
+        } else {
+            Vec::new()
+        };
         source.supplemental_preludes = supplemental;
         source.reproved_transactions = transaction_reproof::collect(&root, &providers)?;
-        Ok::<_, anyhow::Error>((source, first))
+        Ok::<_, anyhow::Error>((source, first, task_paths))
     })
     .await
     .context("Session source opening task failed")??;
@@ -624,6 +668,10 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
         traffic_replay::SequenceBinding::streaming_session(runtime.clone()),
     );
     let mut session = Session::new(runtime, timeout);
+    session.task_paths = super::task_paths::TaskPaths::new(&task_paths);
+    for task in task_paths {
+        state.native.core.protect_task(task.scope, task.task_id);
+    }
     session.prefetch = Some(super::prefetch::Responses::rolling());
     state.session_events = Some(session);
     state.sync_native_observation_scope();
@@ -632,7 +680,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
 
 pub(in crate::replay) async fn start<P: ReplayProtocolSet>(
     state: &Arc<Mutex<RuntimeState<P>>>,
-    source: Source,
+    mut source: Source,
 ) {
     let mut locked = state.lock().await;
     let targets = locked
@@ -653,6 +701,7 @@ pub(in crate::replay) async fn start<P: ReplayProtocolSet>(
         providers: locked.providers.clone(),
         native: locked.native.source_preparation(),
         root: locked.root_dir.clone(),
+        task_ownership: std::mem::take(&mut source.task_ownership),
     });
     let session = locked.session_events.as_mut().expect("streaming Session");
     let runtime = session.runtime.clone();

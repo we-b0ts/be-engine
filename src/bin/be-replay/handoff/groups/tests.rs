@@ -173,6 +173,11 @@ fn new_policy_work_notifies_the_implementer_of_an_already_queued_sequence() {
     groups.reopen("things", item(scope, &[13]), "base");
     groups.enqueue("other", item("job:scan", &[19]), "base");
     groups.reserve(2, None, || Ok(1)).unwrap();
+    let dispatch = groups.next_worker(&[13].into()).unwrap();
+    assert_eq!(dispatch["kind"], "dispatch_agent");
+    assert_eq!(dispatch["group"], "other");
+    let other = groups.work["other"].assignment.as_ref().unwrap().id;
+    start_worker(&mut groups, "other", other);
     let action = groups.next_worker(&[13].into()).unwrap();
     assert_eq!(action["kind"], "notify_agent");
     assert_eq!(action["task_id"], lease.simple().to_string());

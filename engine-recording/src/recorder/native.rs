@@ -84,6 +84,13 @@ impl Host {
 }
 
 impl CaptureHost for Host {
+    fn requires_sql_command_observation(&self) -> bool {
+        self.state
+            .inner
+            .require_sql_command_observation
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn validate_request_observation(&self, observation: Option<&RequestObservation>) -> Result<()> {
         if !self.state.session_events() {
             return Ok(());
@@ -174,6 +181,15 @@ impl CaptureHost for Host {
         reference: ProtocolRef,
         operation: Operation,
     ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>> {
+        self.begin_observed(reference, operation, None)
+    }
+
+    fn begin_observed(
+        &self,
+        reference: ProtocolRef,
+        operation: Operation,
+        observation: Option<RequestObservation>,
+    ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>> {
         Box::pin(async move {
             ensure!(
                 reference.protocol() == self.protocol.as_str(),
@@ -195,7 +211,11 @@ impl CaptureHost for Host {
                     .await;
                 return Ok(None);
             }
-            let targets = self.state.capture_dependency_start(reference.clone());
+            let targets = self
+                .state
+                .inner
+                .active_cases
+                .targets_for_observed_start(reference.clone(), observation);
             ensure!(
                 targets.capture.is_some(),
                 "recording capture admission is closed"

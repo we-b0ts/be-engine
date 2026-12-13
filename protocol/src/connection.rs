@@ -12,6 +12,19 @@ use crate::{
     message::{MessageEncoder, ProtocolMessage},
 };
 
+/// Shared only by one protocol endpoint within one replay. Providers own the type.
+#[derive(Default, Debug)]
+pub struct ProviderState(std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>);
+
+impl ProviderState {
+    pub fn get_or_init<T: Default + Send + Sync + 'static>(&self) -> &T {
+        self.0
+            .get_or_init(|| Box::<T>::default())
+            .downcast_ref()
+            .expect("one state type per protocol endpoint")
+    }
+}
+
 pub type NativeFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub type EmissionBodyDecoder = fn(Bytes) -> Result<Arc<dyn MessageEncoder>>;
 pub type SessionResponseDecoder = fn(&Value) -> Result<Arc<dyn MessageEncoder>>;
@@ -106,6 +119,20 @@ pub trait ServerSession: Send {
 }
 
 pub trait RequestHost: Send + Sync {
+    fn provider_state(&self) -> Option<&ProviderState> {
+        None
+    }
+
+    /// None authorizes a cached observation only when the transaction's
+    /// next recorded request proves that the observation is extra.
+    fn try_execute_cached_observation(
+        &self,
+        request: Arc<dyn ProtocolMessage>,
+        session: RequestSession,
+    ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
+        Box::pin(async move { self.execute_in_session(request, session).await.map(Some) })
+    }
+
     fn release_session(&self) {}
 
     /// Report a native command rejected before request admission. The host may
@@ -142,10 +169,12 @@ pub trait RequestHost: Send + Sync {
         Box::pin(async { anyhow::bail!("native autocommit completion is unavailable") })
     }
     /// Try an expected Source control before a protocol emits a safe local reply.
+    /// Controls that close a local lifetime can restrict matching to the current head.
     fn try_execute_session_control(
         &self,
         _request: Arc<dyn ProtocolMessage>,
         _session: RequestSession,
+        _wait_for_later_match: bool,
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(async { Ok(None) })
     }
@@ -448,6 +477,11 @@ pub struct CaptureTransport {
 }
 
 pub trait CaptureHost: Send + Sync {
+    /// A managed Source has installed the observation adapter for SQL commands.
+    fn requires_sql_command_observation(&self) -> bool {
+        false
+    }
+
     /// Apply the recording workflow's policy before admitting a business request.
     fn validate_request_observation(
         &self,
@@ -485,6 +519,15 @@ pub trait CaptureHost: Send + Sync {
         reference: ProtocolRef,
         operation: Operation,
     ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>>;
+
+    fn begin_observed(
+        &self,
+        reference: ProtocolRef,
+        operation: Operation,
+        _observation: Option<traffic_model::observation::RequestObservation>,
+    ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>> {
+        self.begin(reference, operation)
+    }
 
     fn omit_builtin_maintenance(&self, _operation: Operation) -> bool {
         false

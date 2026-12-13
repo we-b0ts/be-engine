@@ -35,6 +35,11 @@ pub fn present_publish_fields<'a>(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RequestPolicy {
+    RedisHashField {
+        key_prefix: String,
+        field_prefix: String,
+        identity: FieldContract,
+    },
     RedisPublish {
         channel: String,
         when: BTreeMap<String, Value>,
@@ -93,6 +98,23 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
     for (id, policy) in policies {
         ensure!(valid_label(id), "invalid reviewed request policy ID");
         let (channel, when, fields) = match policy {
+            RequestPolicy::RedisHashField {
+                key_prefix,
+                field_prefix,
+                identity,
+            } => {
+                ensure!(
+                    [key_prefix, field_prefix].iter().all(|v| !v.is_empty()
+                        && v.len() <= 512
+                        && !v.chars().any(char::is_control)),
+                    "invalid Redis hash selector {id}"
+                );
+                let FieldContract::Identity { prefix, format } = identity else {
+                    anyhow::bail!("Redis hash fields require identity {id}")
+                };
+                validate_identity(id, prefix, format)?;
+                continue;
+            }
             RequestPolicy::RedisPublish {
                 channel,
                 when,
@@ -140,25 +162,7 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
                     field.time().expect("time contract").offset()?;
                 }
                 FieldContract::Identity { prefix, format } => {
-                    ensure!(
-                        prefix.len() <= 512 && !prefix.chars().any(char::is_control),
-                        "invalid identity prefix in reviewed request policy {id}"
-                    );
-                    match format {
-                        IdentityFormat::String | IdentityFormat::Decimal | IdentityFormat::Uuid => {
-                        }
-                        IdentityFormat::BoundedString(size)
-                        | IdentityFormat::Hex(size)
-                        | IdentityFormat::Base64Url(size) => {
-                            ensure!(
-                                (1..=1024).contains(size),
-                                "invalid identity length in reviewed request policy {id}"
-                            );
-                        }
-                        IdentityFormat::Jwt => {
-                            anyhow::bail!("JWT comparison requires its own trusted policy")
-                        }
-                    }
+                    validate_identity(id, prefix, format)?;
                 }
                 _ => anyhow::bail!("unsupported field contract in reviewed request policy {id}"),
             }
@@ -167,7 +171,60 @@ pub fn validate(policies: &RequestPolicies) -> Result<()> {
     Ok(())
 }
 
+fn validate_identity(id: &str, prefix: &str, format: &IdentityFormat) -> Result<()> {
+    ensure!(
+        prefix.len() <= 512 && !prefix.chars().any(char::is_control),
+        "invalid identity prefix in reviewed request policy {id}"
+    );
+    match format {
+        IdentityFormat::String | IdentityFormat::Decimal | IdentityFormat::Uuid => {}
+        IdentityFormat::BoundedString(size)
+        | IdentityFormat::Hex(size)
+        | IdentityFormat::Base64Url(size) => {
+            ensure!(
+                (1..=1024).contains(size),
+                "invalid identity length in reviewed request policy {id}"
+            );
+        }
+        IdentityFormat::Jwt => {
+            anyhow::bail!("JWT comparison requires its own trusted policy")
+        }
+    }
+    Ok(())
+}
+
 impl RequestPolicy {
+    pub fn hash_field_indices<B: AsRef<[u8]>>(&self, command: &str, args: &[B]) -> Vec<usize> {
+        let Self::RedisHashField {
+            key_prefix,
+            field_prefix,
+            identity: FieldContract::Identity { prefix, .. },
+        } = self
+        else {
+            return Vec::new();
+        };
+        let step = match command {
+            "HGET" | "HMGET" | "HDEL" | "HEXISTS" | "HSTRLEN" => 1,
+            "HSET" | "HMSET" | "HSETNX" => 2,
+            _ => return Vec::new(),
+        };
+        if !args
+            .first()
+            .is_some_and(|key| key.as_ref().starts_with(key_prefix.as_bytes()))
+        {
+            return Vec::new();
+        }
+        (1..args.len())
+            .step_by(step)
+            .filter(|&index| {
+                args[index]
+                    .as_ref()
+                    .strip_prefix(field_prefix.as_bytes())
+                    .is_some_and(|field| field.starts_with(prefix.as_bytes()))
+            })
+            .collect()
+    }
+
     pub fn matches_publish(&self, channel: &[u8], message: &Value) -> bool {
         matches!(self, Self::RedisPublish { channel: expected, when, .. }
             if expected.as_bytes() == channel && matches_message(when, message))
@@ -214,6 +271,24 @@ impl RequestPolicy {
 
     pub fn validate_example(&self, recorded: &Value) -> Result<()> {
         let fields = match self {
+            Self::RedisHashField { .. } => {
+                let args =
+                    serde_json::from_value::<Vec<RecordedCapture>>(recorded["args"].clone())?
+                        .iter()
+                        .map(RecordedCapture::decode)
+                        .collect::<Result<Vec<_>>>()?;
+                ensure!(
+                    recorded["event_type"] == "redis_exchange"
+                        && !self
+                            .hash_field_indices(
+                                recorded["command"].as_str().unwrap_or_default(),
+                                &args
+                            )
+                            .is_empty(),
+                    "Redis hash selector does not select the recorded field"
+                );
+                return Ok(());
+            }
             Self::RedisPublish { fields, .. } => fields,
             Self::MysqlQuery { .. } => {
                 ensure!(

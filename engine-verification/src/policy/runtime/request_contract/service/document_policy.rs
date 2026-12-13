@@ -30,6 +30,7 @@ mod redis_request_tests;
 pub(super) struct GlobalDocumentPolicy {
     owner: Arc<RequestContracts>,
     clocks: AnchorClocks,
+    scalar_facts: std::sync::OnceLock<Value>,
     http_request: bool,
     time_precision_tolerance: bool,
     sigv4_expiries: Vec<sigv4_expiry::Declaration>,
@@ -40,6 +41,7 @@ impl GlobalDocumentPolicy {
         Self {
             owner: Arc::new(owner),
             clocks,
+            scalar_facts: Default::default(),
             http_request: false,
             time_precision_tolerance: false,
             sigv4_expiries: Vec::new(),
@@ -69,6 +71,12 @@ impl GlobalDocumentPolicy {
 }
 
 impl DocumentPolicy for GlobalDocumentPolicy {
+    fn passthrough_scalar(&self, source: &Value) -> Result<bool> {
+        policy(&self.owner)
+            .field_plan()
+            .passthrough_scalar(source, self.clocks, &self.scalar_facts)
+    }
+
     fn may_compare_unclaimed(&self) -> bool {
         let plan = policy(&self.owner);
         plan.infers_positional_identities() || plan.auth_matcher().is_some()
@@ -81,6 +89,58 @@ impl DocumentPolicy for GlobalDocumentPolicy {
     fn infers_positional_identities_at(&self, source: &Value) -> bool {
         self.infers_positional_identities()
             && (!self.http_request || matches!(source, Value::Object(_) | Value::Array(_)))
+    }
+
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        self.infers_positional_identities()
+            .then(|| self.owner.values.session_references())
+            .flatten()
+    }
+
+    fn session_string_identity_match(&self, source: &str, target: &str) -> Option<bool> {
+        self.owner
+            .values
+            .session_string_identity_match(source, target)
+    }
+
+    fn compare_declared_string_identity(
+        &self,
+        field: &str,
+        source: &str,
+        target: &str,
+        clocks: AnchorClocks,
+    ) -> Option<Comparison> {
+        let pointer = format!("/{}", field.replace('~', "~0").replace('/', "~1"));
+        if !matches!(
+            policy(&self.owner).fields.get(&pointer),
+            Some(crate::policy::GlobalField::Identity { .. })
+        ) {
+            return None;
+        }
+        let document = |text: &str| {
+            Value::Object(
+                [(field.to_owned(), Value::String(text.to_owned()))]
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        let mut result = self
+            .compare(&document(source), &document(target), &[], clocks)
+            .unwrap_or_default();
+        if result.passed()
+            && !result
+                .identity_pairs()
+                .iter()
+                .any(|pair| pair.position.is_none() && pair.source != pair.target)
+        {
+            result
+                .differences
+                .push(traffic_contract::compare::Difference {
+                    pointer,
+                    reason: "value does not satisfy its declared identity format".into(),
+                });
+        }
+        Some(result)
     }
 
     fn authenticated_paths(
@@ -281,6 +341,39 @@ impl PreparedDocumentComparison for PreparedFields {
         self.clocks.observation().source == clocks.observation().source
     }
 
+    fn derive_times(
+        &self,
+        source: &serde_json::Value,
+        clocks: AnchorClocks,
+    ) -> Result<Option<(serde_json::Value, Comparison)>> {
+        let Some(json) = &self.json else {
+            return Ok(None);
+        };
+        if json.delivery_times.is_empty()
+            || !json.native.is_empty()
+            || !self.applies_at(clocks)
+            || !self
+                .fields
+                .iter()
+                .all(|field| matches!(field.contract, FieldContract::Time { .. }))
+            || self
+                .fields
+                .iter()
+                .filter(|field| field.origin == FieldOrigin::Declared)
+                .count()
+                != json.delivery_times.len()
+        {
+            return Ok(None);
+        }
+        traffic_policy_execution::global::derive_time_document(
+            &crate::value_contract::execution_context(),
+            source,
+            &self.fields,
+            clocks,
+        )
+        .map(Some)
+    }
+
     fn compares_unix_seconds_at_root(&self) -> bool {
         matches!(self.fields.as_slice(), [field] if field.pointer.is_empty()
             && matches!(field.contract, FieldContract::Time { format: TimestampFormat::UnixSeconds, .. }))
@@ -352,6 +445,24 @@ impl PreparedDocumentComparison for PreparedFields {
     ) -> Result<Comparison> {
         if let Some(json) = &self.json {
             return Ok(self.compare_bound_json(json, source, target.into(), fields, clocks, false));
+        }
+        // An inferred scalar time accepts the identical Source by definition.
+        // No clock, inference or validation is emitted by that exact match.
+        if fields.is_empty()
+            && std::ptr::eq(source.logical(), target)
+            && !matches!(target, Value::Array(_) | Value::Object(_))
+            && let [field] = self.fields.as_slice()
+            && field.origin == FieldOrigin::Inferred
+            && field.pointer.is_empty()
+            && field.rule_id == "builtin.time"
+            && matches!(field.contract, FieldContract::Time { .. })
+            && crate::value_contract::execution_context()
+                .metadata
+                .accepts_exact_time(field.rule_id)
+        {
+            let mut comparison = Comparison::default();
+            comparison.evaluated.insert(field.rule_id.to_owned());
+            return Ok(comparison);
         }
         self.compare_projected(source, target, fields, clocks)
     }

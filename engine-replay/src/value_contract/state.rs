@@ -137,6 +137,35 @@ impl ValueState {
             )
     }
 
+    pub fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        self.session_scope.get()?;
+        Some(traffic_contract::identity::SessionReferences::new(
+            &self.identities,
+        ))
+    }
+
+    pub fn session_string_identity_match(&self, source: &str, target: &str) -> Option<bool> {
+        self.session_scope.get()?;
+        if source.len().max(target.len()) > traffic_contract::identity::MAX_STRING_BYTES {
+            return None;
+        }
+        let pair = IdentityPair {
+            position: None,
+            source: serde_json::to_string(source).ok()?,
+            target: serde_json::to_string(target).ok()?,
+        };
+        let decision =
+            IdentityDecision::prepare_in_scope(IdentityScope::Session, vec![pair]).ok()?;
+        let identities = self.identities.lock().expect("identity contracts");
+        if identities.prefetched_session_identity_is_committed(&decision) {
+            Some(true)
+        } else if identities.prefetched_session_identity_is_current(&decision) {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
     pub fn observed_strings<'a>(
         &self,
         scope: &str,
@@ -307,14 +336,46 @@ impl ValueRuleHost for ValueState {
         std::collections::BTreeMap::from([("has_response_time_copies".into(), Value::Bool(false))])
     }
     fn control_is_read_only(&self, command: &str) -> bool {
-        command == "response_time_copies"
+        matches!(command, "response_time_copies" | "session_uuid_references")
     }
     fn control(
         &self,
         case: Option<&str>,
         command: &str,
-        _: &std::collections::BTreeMap<String, traffic_value::Value>,
+        parameters: &std::collections::BTreeMap<String, traffic_value::Value>,
     ) -> Result<Option<Value>> {
+        if command == "session_uuid_references" {
+            let scope = self
+                .session_scope
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("UUID references require a live Session"))?;
+            let Some(traffic_value::Value::Array(keys)) = parameters.get("keys") else {
+                anyhow::bail!("expected a list of UUID references")
+            };
+            ensure!(keys.len() <= 96, "too many UUID references");
+            let keys = keys
+                .iter()
+                .map(|key| {
+                    let traffic_value::Value::String(key) = key else {
+                        anyhow::bail!("expected a UUID string")
+                    };
+                    ensure!(
+                        key.len() == 36 && uuid::Uuid::parse_str(key).is_ok(),
+                        "invalid UUID reference"
+                    );
+                    Ok(key.as_str())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let targets = self.observed_strings(scope, keys)?;
+            ensure!(
+                targets
+                    .iter()
+                    .flatten()
+                    .all(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()),
+                "committed identity is not a UUID"
+            );
+            return Ok(Some(serde_json::json!({"ok":true,"targets":targets})));
+        }
         if command != "response_time_copies" {
             return Ok(None);
         }

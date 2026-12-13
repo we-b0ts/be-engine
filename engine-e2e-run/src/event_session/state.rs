@@ -42,6 +42,13 @@ enum LatestAttempt {
 }
 
 impl LatestAttempt {
+    fn attempts(&self) -> Option<u64> {
+        match self {
+            Self::Registered { baseline, .. } => baseline.attempts,
+            Self::Legacy(_) => None,
+        }
+    }
+
     fn into_parts(self) -> (Uuid, AttemptBaseline) {
         match self {
             Self::Registered { id, baseline } => (id, baseline),
@@ -52,6 +59,8 @@ impl LatestAttempt {
 
 #[derive(Default, Serialize, Deserialize)]
 struct AttemptBaseline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempts: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_events: Option<E2eEventSessionSequenceProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,8 +110,24 @@ pub(super) fn begin(
 ) -> Result<ReplayLock> {
     let latest_path = attempts.join(LATEST_ATTEMPT);
     let baseline = match read_optional::<LatestAttempt>(&latest_path)? {
-        Some(latest) => previous_baseline(attempts, latest, initial)?,
-        None => AttemptBaseline::default(),
+        Some(latest) => {
+            let count = latest
+                .attempts()
+                .map(|count| {
+                    count
+                        .checked_add(1)
+                        .context("Replay attempt count overflow")
+                })
+                .transpose()?;
+            AttemptBaseline {
+                attempts: count,
+                ..previous_baseline(attempts, latest, initial)?
+            }
+        }
+        None => AttemptBaseline {
+            attempts: Some(1),
+            ..Default::default()
+        },
     };
     let directory = attempts.join(attempt_id.simple().to_string());
     let lock = File::options()
@@ -144,6 +169,7 @@ fn previous_baseline(
                 None
             };
         return Ok(AttemptBaseline {
+            attempts: None,
             previous_events: Some(E2eEventSessionSequenceProgress {
                 last_sequence: result.events.last_sequence,
                 complete: result.events.complete,
@@ -238,14 +264,16 @@ fn inspect_status(
     let run_key = run_config::select_run_key(&recording_root, run_key)?;
     let run_root = crate::internal_runtime::root(&target_root).join(&run_key);
     let attempts = attempts_root(&run_root, &recording_root);
+    let latest = read_optional::<LatestAttempt>(&attempts.join(LATEST_ATTEMPT))?;
+    let attempt_count = latest.as_ref().and_then(LatestAttempt::attempts);
     let selected = match attempt_id {
         Some(id) => Some((id, AttemptBaseline::default())),
-        None => read_optional::<LatestAttempt>(&attempts.join(LATEST_ATTEMPT))?
-            .map(LatestAttempt::into_parts),
+        None => latest.map(LatestAttempt::into_parts),
     };
     let Some((id, baseline)) = selected else {
         return Ok((
             E2eEventSessionStatus {
+                attempts: attempt_count,
                 state: E2eEventSessionState::NotStarted,
                 progress: None,
                 attempt: None,
@@ -299,6 +327,7 @@ fn inspect_status(
     }
     Ok((
         E2eEventSessionStatus {
+            attempts: attempt_count,
             state,
             progress: Some(E2eEventSessionStatusProgress {
                 phase: attempt.phase,

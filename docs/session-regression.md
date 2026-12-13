@@ -79,9 +79,15 @@ dependency parts as cancelled and still checks the recorded primary response
 prefix. If the upstream has already reached HTTP EOF,
 the downstream HTTP writer still has to flush the response end. A proven
 client cancellation before that flush retains only the delivered prefix.
+For a buffered response that starts after a Source write-half FIN, Recorder
+checks TCP acknowledgments before committing delivery. A confirmed close with
+zero acknowledged response bytes establishes cancellation at the earlier FIN. Replay
+waits for the corresponding Target client close without emitting response
+headers. An ambiguous delivery fails recording with the affected dependency.
 Dependency outputs can wait for their recorded position while other events
 advance. The Session uses `project.replay.case_no_progress_timeout_ms` for
 stalls in the global sequence.
+
 For a primary HTTP exchange, `project.replay.request_timeout_allowance_seconds`
 bounds the cumulative time spent waiting for its recorded response events.
 The exchange can remain open while the engine delivers other sequences.
@@ -99,6 +105,54 @@ Place the complete recording under
 Initialize the Target once with `be-replay init`. Start with `status` on
 `project.delivery.pr_base`, usually `dev-migration`. After the caller approves
 a new round, pass the exact 14-digit recording ID to the confirmed command.
+
+Source tasks can declare a stable path at start. A named child appends its
+relative name to the enclosing path. The Target registers its full path and
+local task ID before issuing dependency requests. Replay binds the two IDs by
+path within the same Case or process scope. Paths must uniquely identify tasks
+within that scope for the recording. Use a stable instance key for siblings.
+
+Use `.traffic-e2e/regression.yaml` for corrections to one sealed recording:
+
+```yaml
+version: 1
+recordings:
+  "20261123161021":
+    task_paths:
+      - path: background/channel:42
+        source_task_id: 40a14b78-58f9-4317-a9ce-3e8eb7ae16eb
+    task_ownership:
+      - source_task_id: 82c4a078-070e-4647-b482-0e24ee8fde76
+        case_request_seq: 120
+    dependency_ownership:
+      - case_request_seq: 120
+        dependency_seqs: [128, 131]
+```
+
+Use `task_paths` when Source captured the task ID before named tasks were
+available. For an already attributed Case task, include `case_request_seq`.
+Use `task_ownership` when a declared process task's dependencies all belong to
+one Case. Use `dependency_ownership` when only the listed admission sequences
+belong to the Case, such as a thread that recorded using a shared fallback ID.
+Each correction uses one selector and preserves the recorded task ID.
+Replay freezes the resolved ownership in
+`reports/replay-dependency-ownership.json` and applies it before indexing the
+requests. The Source recording stays read-only.
+
+A failed attempt creates a compact Case assignment index. The coordinator
+uses the failed request or task and the retained deferred findings. The first
+failure also selects the first unconfirmed Case per API from the frontier
+through the end of the recording. Later failures open a one-minute window in
+Source time after the previous window expires, starting at that failure.
+Each new window selects the first unconfirmed Case per API. Known ownership
+routes work directly to its implementer. A worker expands the assigned Case's
+Source sequences with `be-replay sequences --assignment-id UUID`, and
+submits confirmations, fix commits, rule proposals, and recording-local
+ownership or task binding changes as appropriate.
+
+Normal Replay requires all assigned deliveries. An eligible new engine can
+run once with deliveries still pending. `status` publishes the optional
+`session.attempts` counter without reading previous attempts.
 
 ```sh
 be-replay --target-root /absolute/target status --recording-run-id 20261123161021
@@ -381,6 +435,36 @@ flowchart LR
     progress --> complete[Complete]
 ```
 
+## Missing HTTP Case ID
+
+Managed HTTP dependencies carry the Case ID, task ID and operation ID. Source
+and Target HTTP clients read the Case ID from the request context established at
+ingress. Startup and background tasks supply an explicit process scope and task
+ID. Recorder consumes `x-traffic-e2e-request-meta` before forwarding upstream.
+Replay uses the recorded Case ID to distinguish otherwise identical requests.
+
+If Recorder reports `Source seq ... HTTP dependency ... missing Case ID metadata`,
+it closes admission, drains the recording and marks the batch failed. For a
+missing Target header, Replay reports the HTTP method and path with the expected
+Source seq in the failure. Check that the route's client uses `RequestHttp` or
+the context-aware HTTP SDK send path. At a spawn boundary, check that the task
+inherits the request context. A sealed batch missing the metadata must be
+recorded again with an instrumented Source.
+
+## Repeated MySQL schema inspection
+
+In event replay a Target pool can issue an extra text `SHOW CREATE TABLE`
+when the Source reused connection metadata. Recorded requests take priority.
+Only an already delivered, complete table definition can supply a local reply.
+The endpoint, database, user, connection settings and SQL must agree. The next
+recorded statement must belong to the same transaction and observation owner
+and must not itself be a SHOW statement. Before the first write, ordinary
+reads can leave no transaction anchor. In that case the Target must already
+be in a transaction and the next statement must be admissible without a
+predecessor. The reply preserves the current
+transaction and consumes no Source event. DDL invalidates the endpoint cache.
+This does not cover ordinary SELECTs or missing Target inspections.
+
 ## Inspect evidence
 
 The coordinator handles `setup_required`, including unreadable Source
@@ -445,6 +529,13 @@ Use `be-replay dependency <seq>` for the protected request and result
 associated with a dependency admission. Use `be-replay target --attempt ID
 OBSERVATION_ID` for the authenticated Target observation named by `failure`.
 Explicit `--report` remains available for reading a specific report file.
+
+When the report says a Target dependency request is missing Replay ownership
+metadata at a Source sequence, inspect that dependency with `be-replay
+dependency <seq>`. Check that the Target client sends the inbound Case ID
+through its request context. A process-owned operation carries a process
+scope instead. MySQL matches this scope on application SQL and uses the
+native connection proof for driver transaction controls.
 The case-pattern query finds the first matching primary request across HTTP
 methods within the inclusive sequence bounds. It returns the actual method,
 request sequence, and exchange. Reuse the bounds and pass its
@@ -558,6 +649,16 @@ and actual write receipts.
 Replay keeps identity mappings for the full session so later events can
 refer to the same translated values. The sealed mandatory dependency count sets the
 identity count budget, and retained values share a fixed memory limit.
+
+When a verified JSON response establishes a correspondence for an opaque
+identifier, a later ingress request can reuse the Target value in an exact URL
+path segment or query value. For example, a create response can supply the
+generated session ID and token for a later poll. Replay retains those
+connections in memory, skips ambiguous values, and keeps the original Source
+request and each dependency's case ID as matching evidence.
+For a signed token inside a verified response URL, a later request can reuse
+the Target token under the same query parameter. Replay finds this mapping
+using the original Source token even when a request rule re-signed that token.
 
 Each recorded ingress request contributes one case to its HTTP method and
 route in `.traffic-e2e/apis.yaml`. For requests absent from the catalog, the

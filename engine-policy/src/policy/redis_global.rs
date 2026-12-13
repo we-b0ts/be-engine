@@ -3,13 +3,21 @@ use super::GlobalField;
 use crate::policy::GlobalFieldRuntime;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const GLOBAL_REDIS_ID: &str = "global.redis";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedisPolicy {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dynamic_ttl_keys: BTreeSet<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "super::strict_map::unique_map"
+    )]
+    pub script_key_counts: BTreeMap<String, usize>,
     #[serde(default, deserialize_with = "super::strict_map::unique_map")]
     pub keys: BTreeMap<String, GlobalField>,
     #[serde(
@@ -28,6 +36,25 @@ pub struct RedisKeyIdentity<'a> {
 
 impl RedisPolicy {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.dynamic_ttl_keys.len() <= 4096
+                && self
+                    .dynamic_ttl_keys
+                    .iter()
+                    .all(|pattern| valid_pattern(pattern)),
+            "redis.dynamic_ttl_keys requires at most 4096 bounded keys or single-wildcard patterns"
+        );
+        ensure!(
+            self.script_key_counts.len() <= 4096
+                && self.script_key_counts.iter().all(|(sha, count)| {
+                    sha.len() == 40
+                        && sha
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                        && (1..=64).contains(count)
+                }),
+            "redis.script_key_counts requires lowercase SHA-1 digests and counts from 1 to 64"
+        );
         let identity_only = self
             .key_identities
             .keys()
@@ -39,9 +66,7 @@ impl RedisPolicy {
         );
         for (pattern, field) in &self.keys {
             ensure!(
-                !pattern.is_empty()
-                    && pattern.len() <= 1024
-                    && pattern.bytes().filter(|byte| *byte == b'*').count() <= 1,
+                valid_pattern(pattern),
                 "Redis key requires a nonempty bounded physical key or single-wildcard pattern"
             );
             field.validate()?;
@@ -91,6 +116,12 @@ impl RedisPolicy {
         Ok(())
     }
 
+    pub fn has_dynamic_ttl(&self, source_key: &[u8]) -> bool {
+        self.dynamic_ttl_keys
+            .iter()
+            .any(|pattern| matches(pattern, source_key))
+    }
+
     // Applicability comes from the recorded key. The identity is the complete
     // wildcard segment, including any prefix declared by its identity format.
     pub fn key_identity(&self, key: &[u8]) -> Option<RedisKeyIdentity<'_>> {
@@ -118,6 +149,12 @@ impl RedisPolicy {
         }
         Ok(result)
     }
+}
+
+fn valid_pattern(pattern: &str) -> bool {
+    !pattern.is_empty()
+        && pattern.len() <= 1024
+        && pattern.bytes().filter(|byte| *byte == b'*').count() <= 1
 }
 
 fn matches(pattern: &str, value: &[u8]) -> bool {

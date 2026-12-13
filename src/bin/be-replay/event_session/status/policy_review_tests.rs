@@ -506,10 +506,13 @@ fn changed_primary_dispatch_retries_the_frontier_and_keeps_later_confirmations_p
     let progress = serde_json::to_value(&round.workflow)?;
     assert_eq!(progress["groups"]["gaps"][0]["dismissed"], json!([10]));
     assert!(progress["groups"]["gaps"][1].get("dismissed").is_none());
-    assert_eq!(
-        progress["window"]["coverage"]["unconfirmed"],
-        json!([12, 13])
-    );
+    assert!(progress["window"]["coverage"].get("unconfirmed").is_none());
+    let mut status = json!({});
+    round
+        .workflow
+        .attach_handoff(&mut status, AssignmentDetail::Summary);
+    assert_eq!(status["handoff"]["window"]["pending_confirmations"], 2);
+    assert_eq!(status["handoff"]["window"]["first_pending_seq"], 12);
 
     Ok(())
 }
@@ -898,7 +901,7 @@ fn reviewed_engine_gap_blocks_completion_and_stays_open_when_it_recurs() -> Resu
 }
 
 #[test]
-fn deferred_response_findings_dispatch_ownership_during_replay() {
+fn deferred_response_findings_wait_until_replay_stops() {
     let target = tempfile::tempdir().unwrap();
     let (repo, round, mut attempt) = fixture(target.path(), false);
     attempt.events.failure = None;
@@ -916,17 +919,14 @@ fn deferred_response_findings_dispatch_ownership_during_replay() {
     );
 
     let running = action(&repo, &round, E2eEventSessionState::Running, &attempt);
-    let details = &running.output["details"]["task"];
-    assert_eq!(running.output["kind"], "dispatch_task");
-    assert_eq!(details["requirement"], "ownership_required");
-    assert_eq!(details["seq"], 7);
-    assert_eq!(details["pending_count"], 0);
-    assert_eq!(details["ownership_required"], true);
-    assert_eq!(details["response_repairs"]["count"], 3);
+    assert_eq!(running.output["kind"], "wait_required");
+    assert!(running.task.is_none());
 
     attempt.events.complete = true;
     let failed = action(&repo, &round, E2eEventSessionState::Failed, &attempt);
-    assert_eq!(failed.task.unwrap().id(), running.task.unwrap().id());
+    let details = &failed.output["details"]["task"];
+    assert_eq!(details["seq"], 7);
+    assert_eq!(details["response_repairs"]["count"], 3);
 }
 
 #[test]
@@ -945,11 +945,8 @@ fn outgoing_http_repairs_dispatch_and_keep_the_first_owner_when_response_repairs
     };
     attempt.events.deferred_http_header_findings = Some(finding(6, "http-headers.jsonl"));
     let running = action(&repo, &round, E2eEventSessionState::Running, &attempt);
-    let details = &running.output["details"]["task"];
-    assert_eq!(running.output["kind"], "dispatch_task");
-    assert_eq!(details["requirement"], "ownership_required");
-    assert_eq!(details["seq"], 6);
-    assert_eq!(details["http_header_repairs"]["count"], 1);
+    assert_eq!(running.output["kind"], "wait_required");
+    assert!(running.task.is_none());
 
     attempt.events.deferred_findings = Some(finding(7, "response-findings.jsonl"));
     attempt.events.complete = true;
@@ -958,7 +955,6 @@ fn outgoing_http_repairs_dispatch_and_keep_the_first_owner_when_response_repairs
     assert_eq!(details["seq"], 6);
     assert_eq!(details["http_header_repairs"]["count"], 1);
     assert_eq!(details["response_repairs"]["count"], 1);
-    assert_eq!(failed.task.unwrap().id(), running.task.unwrap().id());
 }
 
 #[path = "timer_review_tests.rs"]

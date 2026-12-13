@@ -64,11 +64,7 @@ fn relative_timestamp_preserves_ttl_and_uses_two_seconds_without_elapsed_time() 
         if !valid {
             assert_eq!(
                 report.differences[0].kind,
-                if target.contains('.') {
-                    ResponseDifferenceKind::TimeFieldInvalid
-                } else {
-                    ResponseDifferenceKind::DurationDeltaMismatch
-                }
+                ResponseDifferenceKind::DurationDeltaMismatch
             );
         }
     }

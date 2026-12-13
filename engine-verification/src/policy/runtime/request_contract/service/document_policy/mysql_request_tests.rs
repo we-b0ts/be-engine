@@ -27,6 +27,7 @@ fn mysql_text_query_compares_json_datetime_and_date_literals_by_precision() -> R
         params: None,
         database: Some("app".into()),
         username: Some("writer".into()),
+        observation: None,
     };
     let source = request("2026-11-26", "2026-11-26", "01:00.123456");
     let prepared = crate::value_extensions::prepare_message_with_policy(

@@ -344,9 +344,11 @@ async fn actual_overlapping_http_selectors_require_a_unique_source_task() {
             &hyper::Method::GET,
             &"http://worker.test/task/step".parse().unwrap(),
             Some("worker.test"),
+            None,
         );
         state.record_event_for_targets(
             RecorderEvent::HttpExchange(crate::protocols::recording::events::HttpExchangeEvent {
+                observation: None,
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
                 request_started_at: Utc::now(),

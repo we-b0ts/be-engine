@@ -104,12 +104,24 @@ pub(super) enum SourceCommand {
     },
     /// Inspect one protected dependency exchange by its admission sequence.
     Dependency { sequence: u64 },
-    /// Write the assigned Source sequences or outstanding ownership gaps, one per line.
+    /// Write the Source sequences of a Case, assignment or ownership task, one per line.
+    #[command(group(clap::ArgGroup::new("sequence_selection").required(true).args([
+        "assignment_id", "task_id", "case_pattern", "case_request_seq",
+    ])))]
     Sequences {
-        #[arg(long, required_unless_present = "task_id", conflicts_with = "task_id")]
+        #[arg(long)]
         assignment_id: Option<uuid::Uuid>,
-        #[arg(long, required_unless_present = "assignment_id")]
+        #[arg(long)]
         task_id: Option<String>,
+        /// Select the first Case with this catalog pattern after --after-seq.
+        #[arg(long)]
+        case_pattern: Option<String>,
+        /// Restrict Case selection to one method, for example GET.
+        #[arg(long, requires = "case_pattern")]
+        method: Option<String>,
+        /// Read the Case identified by this primary request sequence.
+        #[arg(long)]
+        case_request_seq: Option<u64>,
         #[arg(long, requires = "assignment_id")]
         scope: Option<String>,
         #[arg(long, default_value_t = 0)]
@@ -228,6 +240,7 @@ pub(super) async fn run(
                     from_seq.unwrap_or_default(),
                     after_seq.unwrap_or_default(),
                     through_seq,
+                    None,
                 )?;
                 let cursor = request.as_ref().map(|request| request.request_seq);
                 return super::print_json(
@@ -291,18 +304,50 @@ pub(super) async fn run(
         SourceCommand::Sequences {
             assignment_id,
             task_id,
+            case_pattern,
+            method,
+            case_request_seq,
             scope,
             after_seq,
             limit,
-        } => workflow::sequences(
-            &target_root,
-            id,
-            assignment_id,
-            task_id.as_deref(),
-            scope.as_deref(),
-            after_seq,
-            limit,
-        ),
+        } => {
+            if case_pattern.is_some() || case_request_seq.is_some() {
+                let recording = workflow::evidence_recording(&target_root, id)?;
+                let (request, output_after) = match case_pattern {
+                    Some(pattern) => {
+                        let Some(request) = session::first_api_request(
+                            &target_root,
+                            &recording.root,
+                            &pattern,
+                            0,
+                            after_seq,
+                            None,
+                            method.as_deref(),
+                        )?
+                        else {
+                            return Ok(());
+                        };
+                        (request.request_seq, 0)
+                    }
+                    None => (case_request_seq.expect("Case selector"), after_seq),
+                };
+                workflow::write_sequences(
+                    &session::case_sequences(&recording.root, request)?,
+                    output_after,
+                    limit,
+                )
+            } else {
+                workflow::sequences(
+                    &target_root,
+                    id,
+                    assignment_id,
+                    task_id.as_deref(),
+                    scope.as_deref(),
+                    after_seq,
+                    limit,
+                )
+            }
+        }
         SourceCommand::Target {
             attempt,
             report,

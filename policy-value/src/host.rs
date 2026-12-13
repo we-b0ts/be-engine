@@ -34,6 +34,11 @@ pub trait NativeRequestFallback: Send + Sync {
 pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn metadata(&self) -> &(dyn traffic_contract::compare::RuleMetadata + 'static);
 
+    /// Read already committed identities without proposing new pairs.
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        None
+    }
+
     fn configure_session_identities(&self, _scope: &str, _dependency_count: usize) -> Result<()> {
         Ok(())
     }
@@ -97,8 +102,8 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     ) -> Result<Vec<RuleBinding>> {
         Ok(Vec::new())
     }
-    /// Physical response fields whose declared clock offsets govern live delivery.
-    fn response_time_bindings(
+    /// Physical response fields with declared identity or time rules for delivery.
+    fn response_field_bindings(
         &self,
         _source: &dyn ProtocolMessage,
         _clock: Option<DateTime<Utc>>,
@@ -111,6 +116,14 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     /// Optional unique column tuple for physical row readback.
     fn storage_row_key(&self, _protocol: ProtocolId, _table: &str) -> Option<&[String]> {
         None
+    }
+    /// Declared key count for an audited Redis script identified by SHA-1.
+    fn redis_script_key_count(&self, _sha: &str) -> Option<usize> {
+        None
+    }
+    /// A recorded Redis key whose positive relative TTL may vary in Replay.
+    fn redis_dynamic_ttl(&self, _source_key: &[u8]) -> bool {
+        false
     }
     fn native_request_projection(
         &self,

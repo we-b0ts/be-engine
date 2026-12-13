@@ -89,6 +89,15 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     }
 
     fn sequence_wait_allowed(&self, state: &RuntimeState<P>, error: &Rejected) -> bool {
+        if matches!(
+            self.admission,
+            RequestAdmission::SessionControl {
+                wait_for_later_match: false
+            }
+        ) && error.kind == RejectionKind::NoMatch
+        {
+            return false;
+        }
         if matches!(error.kind, RejectionKind::PreferRequest(_)) {
             return true;
         }
@@ -114,7 +123,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         let Some(expected) = session.runtime.expected() else {
             return session.runtime.is_streaming() && !session.runtime.complete();
         };
-        if self.admission == RequestAdmission::SessionControl
+        if matches!(self.admission, RequestAdmission::SessionControl { .. })
             && state.native.core.independent_request_at_head(
                 self.protocol,
                 &self.endpoint,
@@ -164,6 +173,32 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             });
         }
         let native = &state.native;
+        if self.admission == RequestAdmission::Required
+            && self.message.request_observation().is_none()
+            // A concurrent Source application request at the frontier cannot
+            // impose its metadata contract on another transaction's end.
+            && !(self.session_owner.is_some() && self.message.ends_native_transaction())
+            && let Some(expected) = state
+                .session_events
+                .as_ref()
+                .and_then(|session| session.runtime.expected())
+            && expected.kind == traffic_replay::EventKind::Request
+            && let Some(source) = usize::try_from(expected.dependency_sequence)
+                .ok()
+                .and_then(|index| native.core.exchanges.get(index))
+            && source.protocol == self.protocol
+            && source.native.endpoint == self.endpoint
+            && source.native.observation_scope().is_some()
+        {
+            return Err(Rejected {
+                reason: format!(
+                    "Target {} dependency request is missing Replay ownership metadata (case ID or process scope) at Source seq {}",
+                    self.protocol, expected.sequence
+                ),
+                blocker: None,
+                kind: RejectionKind::Other,
+            });
+        }
         let diagnostics = std::cell::RefCell::new(diagnosis::CandidateDiagnostics::default());
         let clocks = |exchange: &PreparedExchange<ValueRules>| {
             native.clocks(exchange.index, self.observed, false)
@@ -205,7 +240,47 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .select_observed(context, clocks, validate, observe)
         };
         self.diagnostics = diagnostics.into_inner();
-        let selected = selected?;
+        let mut selected = selected?;
+        // A mapped ID can change hash-set iteration order. Retry only a
+        // rejected head, without creating aliases from the permutation.
+        if ranked
+            && matches!(selected, Selection::NotFound)
+            && let Some(head) = state
+                .session_events
+                .as_ref()
+                .and_then(|s| s.runtime.expected())
+            && head.kind == traffic_replay::EventKind::Request
+            && let Ok(index) = usize::try_from(head.dependency_sequence)
+            && let Some(exchange) = native.core.exchanges.get(index)
+            && exchange.protocol == self.protocol
+            && exchange.native.endpoint == self.endpoint
+            && let Some(source) = exchange.native.request()
+            && native
+                .core
+                .same_observation_owner(self.message.as_ref(), source)
+        {
+            let refs = std::cell::OnceCell::new();
+            let resolve = |text: &str| {
+                let refs = refs
+                    .get_or_init(|| native.contracts.session_references())
+                    .as_ref()?;
+                let key = refs.key(&serde_json::Value::String(text.to_owned()))?;
+                refs.target(&key).ok()??.as_str().map(str::to_owned)
+            };
+            if let Some(projection) = self.message.mapped_request_order(source, &resolve) {
+                let mut context = match_context(self, native, observation.case.as_deref());
+                context.request_projection = Some(&projection);
+                selected = native
+                    .core
+                    .select(context, clocks, |candidate, comparison| {
+                        anyhow::ensure!(
+                            candidate.index == index,
+                            "mapped order belongs to another request"
+                        );
+                        validate(candidate, comparison)
+                    })?;
+            }
+        }
         let missing = || Rejected {
             reason: if state.session_events.is_some() {
                 "no recorded native request matched the expected Source session event"
@@ -228,6 +303,32 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 });
             }
             Selection::NotFound => {
+                if self.admission == RequestAdmission::CachedObservation
+                    && let Some(session) = self.request_session.as_ref()
+                    && (session.after.is_some()
+                        || (session.can_start
+                            && !session.autocommit
+                            && !session.implicit_start_pending))
+                    && let Some(next) = native.core.expected_request(
+                        self.protocol,
+                        &self.endpoint,
+                        observation.case.as_deref(),
+                        session,
+                    )
+                    && let Some(source) = next.native.request()
+                    && check_request_owner(self.session_owner.as_ref(), next).is_ok()
+                    && native
+                        .core
+                        .same_observation_owner(self.message.as_ref(), source)
+                    && self.message.same_session_identity(source)
+                    && self.message.can_reuse_before(source)
+                {
+                    return Err(Rejected {
+                        reason: "extra observation covered by a prior delivery".into(),
+                        blocker: None,
+                        kind: RejectionKind::LocalControl,
+                    });
+                }
                 if self.admission == RequestAdmission::ProvenSessionControl
                     && let Some(session) = self.request_session.as_ref()
                     && let Some(next) = native.core.expected_request(

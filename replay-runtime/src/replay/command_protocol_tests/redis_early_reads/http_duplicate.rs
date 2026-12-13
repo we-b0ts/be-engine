@@ -1,4 +1,5 @@
 use super::*;
+use crate::replay::test_support::{http_process_observation, with_http_process_metadata};
 
 fn http(response: &[u8]) -> (Value, ProtocolRef, EventKind) {
     let id = Uuid::new_v4();
@@ -6,6 +7,7 @@ fn http(response: &[u8]) -> (Value, ProtocolRef, EventKind) {
         json!({
             "id":id, "event_type":"http_exchange", "scheme":"http",
             "authority":"api.test:80", "method":"POST", "uri":"/items",
+            "observation":http_process_observation(),
             "request_headers":{"host":["api.test"]},"request_body":capture_json(b""),
             "response_status":200, "response_headers":{}, "response_body":capture_json(response),
         }),
@@ -24,7 +26,12 @@ async fn call_http(fixture: &Fixture, expected: &[u8]) -> Result<()> {
         })
         .await?;
     client
-        .write_all(b"POST /items HTTP/1.1\r\nHost: api.test\r\nContent-Length: 0\r\n\r\n")
+        .write_all(
+            with_http_process_metadata(
+                "POST /items HTTP/1.1\r\nHost: api.test\r\nContent-Length: 0\r\n\r\n",
+            )
+            .as_bytes(),
+        )
         .await?;
     let mut response = Vec::new();
     tokio::time::timeout(Duration::from_secs(1), client.read_to_end(&mut response)).await??;

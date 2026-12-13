@@ -330,6 +330,26 @@ impl<'a> FieldPlan<'a> {
         Ok(fields)
     }
 
+    /// A scalar has no descendants. Only a root declaration or a registered
+    /// inference can select it. Share the fixed Source facts across cells.
+    pub fn passthrough_scalar(
+        &self,
+        source: &LogicalValue,
+        clocks: AnchorClocks,
+        facts: &std::sync::OnceLock<LogicalValue>,
+    ) -> Result<bool> {
+        if self.fields.contains_key("") {
+            return Ok(false);
+        }
+        if facts.get().is_none() {
+            let _ = facts.set(self.inference_facts(clocks)?);
+        }
+        Ok(self
+            .policies
+            .infer(source, facts.get().expect("initialized inference facts"))?
+            .is_none())
+    }
+
     fn inference_facts(&self, clocks: AnchorClocks) -> Result<LogicalValue> {
         let source_clock = if self.text_time_only {
             None

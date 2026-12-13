@@ -452,6 +452,7 @@ async fn load_state<P: ReplayProtocolSet>(
         native.install_contracts(contracts)?;
     }
     let mut state = RuntimeState {
+        provider_states: Default::default(),
         providers,
         native,
         admission_epoch: 0,
@@ -526,6 +527,7 @@ async fn load_state<P: ReplayProtocolSet>(
                 mandatory_count,
                 session_reader.expect("Session dependency reader"),
                 lifecycle.case_no_progress_timeout,
+                &regular_report,
             )
             .await?,
         )

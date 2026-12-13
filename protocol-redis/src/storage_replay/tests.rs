@@ -172,7 +172,7 @@ fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime()
         )
     };
     let mut history = ScopeHistory::default();
-    for effect in source_facts(&source, &reply).effects {
+    for effect in source_facts(&source, &reply, None).effects {
         history.record(
             &endpoint,
             effect.location,
@@ -180,7 +180,7 @@ fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime()
             effect.argument,
         );
     }
-    let writes = delivered_writes(&source, &target, &reply, true);
+    let writes = delivered_writes(&source, &target, &reply, true, None);
     assert!(writes.iter().any(|effect| {
         effect.argument == Some(1)
             && effect
@@ -189,10 +189,22 @@ fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime()
                 .is_some_and(|value| value.target == b"target".as_slice())
     }));
     assert!(
-        delivered_writes(&source, &target, &response(b"$-1\r\n"), true)
+        delivered_writes(&source, &target, &response(b"$-1\r\n"), true, None)
             .iter()
             .all(|effect| effect.value.is_none())
     );
+    let unrelated_script = request(
+        "EVALSHA",
+        &["0123456789abcdef0123456789abcdef01234567", "1", "other-key"],
+    );
+    for effect in source_facts(&unrelated_script, &response(b":1\r\n"), Some(1)).effects {
+        history.record(
+            &endpoint,
+            effect.location,
+            stamp(2, "2026-01-01T00:00:00.15Z", "2026-01-01T00:00:00.16Z"),
+            effect.argument,
+        );
+    }
 
     let get = request("GET", &["key"]);
     let reply = response(b"$6\r\nsource\r\n");
@@ -214,8 +226,30 @@ fn a_successful_conditional_set_can_supply_a_read_within_its_recorded_lifetime()
         )
     };
     assert_eq!(
-        read(stamp(2, "2026-01-01T00:00:00.2Z", "2026-01-01T00:00:00.3Z")).len(),
+        read(stamp(3, "2026-01-01T00:00:00.2Z", "2026-01-01T00:00:00.3Z")).len(),
         1
     );
-    assert!(read(stamp(3, "2026-01-01T00:00:01Z", "2026-01-01T00:00:01.1Z")).is_empty());
+    assert!(read(stamp(4, "2026-01-01T00:00:01Z", "2026-01-01T00:00:01.1Z")).is_empty());
+}
+
+#[test]
+fn an_audited_script_only_invalidates_its_declared_keys() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let script = request("EVALSHA", &[sha, "2", "first", "second", "value"]);
+    let ok = response(b":1\r\n");
+    let Mutation::Keys(keys) = script.storage_mutation_with_script(&ok, Some(2)) else {
+        panic!("audited script did not use declared key scope");
+    };
+    assert_eq!(
+        keys,
+        [
+            &Bytes::from_static(b"first"),
+            &Bytes::from_static(b"second")
+        ]
+    );
+    assert_eq!(
+        script.storage_mutation_with_script(&ok, Some(1)),
+        Mutation::Endpoint
+    );
+    assert_eq!(script.storage_mutation(&ok), Mutation::Endpoint);
 }

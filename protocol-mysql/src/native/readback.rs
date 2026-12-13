@@ -169,6 +169,7 @@ pub fn receipt(encoder: &dyn MessageEncoder) -> Option<Receipt> {
 }
 
 pub struct ReadValue {
+    pub row: usize,
     pub location: String,
     pub writer: usize,
     pub bytes: Bytes,

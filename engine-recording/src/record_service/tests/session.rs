@@ -53,7 +53,9 @@ async fn stream_at_source_exit(flush_before_exit: bool) {
     let (send_chunk, chunk_requested) = tokio::sync::oneshot::channel();
     let upstream = tokio::spawn(async move {
         let (mut socket, _) = upstream.accept().await.unwrap();
-        assert!(read_request(&mut socket).await.starts_with("GET /stream "));
+        let request = read_request(&mut socket).await;
+        assert!(request.starts_with("GET /stream "));
+        assert!(!request.contains(traffic_protocol_http::observation::REQUEST_META_HEADER));
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
         chunk_requested.await.unwrap();
         socket.write_all(b"6\r\nprefix\r\n").await.unwrap();
@@ -76,6 +78,10 @@ async fn stream_at_source_exit(flush_before_exit: bool) {
             Request::builder()
                 .uri(format!("http://{authority}/stream"))
                 .header("host", authority.to_string())
+                .header(
+                    traffic_protocol_http::observation::REQUEST_META_HEADER,
+                    format!("- {} {}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4()),
+                )
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -119,6 +125,7 @@ async fn stream_at_source_exit(flush_before_exit: bool) {
     let record: serde_json::Value = serde_json::from_slice(row).unwrap();
     assert!(records.next().unwrap().is_none());
     assert_eq!(record["outcome"], "response");
+    assert_eq!(record["observation"]["scope"]["kind"], "process");
     assert_eq!(record["response_body"]["data"], "cHJlZml4");
     assert_eq!(record["response_stream"]["complete"], false);
     assert_eq!(record["error"].is_null(), flush_before_exit);

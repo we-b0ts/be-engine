@@ -54,6 +54,28 @@ fn key_command_contract_and_scalar_format_roundtrip_without_resource_aliases() {
 }
 
 #[test]
+fn dynamic_ttl_keys_are_scoped_and_roundtrip() {
+    let yaml = "format: traffic-policy/v3\nredis:\n  dynamic_ttl_keys: ['session:*']\n";
+    let document = parse_policy(yaml).unwrap();
+    let compiled = crate::policy::compile_policy(&document).unwrap();
+    let redis = compiled.redis.as_ref().unwrap();
+    assert!(redis.has_dynamic_ttl(b"session:example:callback"));
+    assert!(redis.has_dynamic_ttl(b"session:example"));
+    assert!(!redis.has_dynamic_ttl(b"other:example"));
+
+    let rendered = crate::policy::authoring::render_policy(&document).unwrap();
+    assert_eq!(
+        crate::policy::parse_and_compile_policy(&rendered)
+            .unwrap()
+            .fingerprints,
+        compiled.fingerprints
+    );
+    assert!(
+        crate::policy::parse_and_compile_policy(&yaml.replace("session:*", "session:*:*")).is_err()
+    );
+}
+
+#[test]
 fn standalone_key_identity_uses_the_complete_wildcard_and_roundtrips() {
     let mut raw = policy(json!({
         "vnc_session:*:metadata": {

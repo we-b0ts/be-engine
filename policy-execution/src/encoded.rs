@@ -89,8 +89,8 @@ pub fn compare_decoded_with_time_copies<R: ValueRule + ?Sized>(
     if std::ptr::eq(source, target) {
         return Ok(json::compare_values(
             context,
-            &source_view,
-            &source_view,
+            (source, &source_view),
+            source.logical_value_ref(&source_view),
             &fields,
             &[],
             clocks,
@@ -101,8 +101,8 @@ pub fn compare_decoded_with_time_copies<R: ValueRule + ?Sized>(
         target.logical_comparison_view(&comparison_paths(target.view().logical(), rules)?);
     Ok(json::compare_values(
         context,
-        &source_view,
-        &target_view,
+        (source, &source_view),
+        target.logical_value_ref(&target_view),
         &fields,
         &[],
         clocks,

@@ -637,12 +637,34 @@ The analyst receives the reopened requests with their linked frames. Prior
 confirmations for those exchanges are reopened together. A gap reported by
 the disputed owner is withdrawn for those exchanges.
 
-### Confirm window sequences
+### Confirm assigned Cases
 
-Use `task TASK_ID` to identify the representative Cases and
-`sequences --assignment-id ID` for all assigned sequences. Submit Case and
-window sequences in the same confirmation receipt. Use Source call paths to
-check dependencies when the recording lacks an explicit link.
+The coordinator dispatches the failed Case or process task and retained
+deferred findings using their Source ownership. The first failure also
+selects the first unconfirmed Case per API from the failure through the end
+of the recording. Later failures within the last selection's first minute
+leave that window in place. A failure at or beyond its end opens a new
+one-minute Source window and selects the first unconfirmed Case per API
+within it. For a known owner, the implementer receives the Case or task
+without an intervening ownership assignment.
+
+Normal Replay waits for every outstanding delivery. An eligible new engine
+revision can run once before the outstanding work finishes. Completed
+deliveries and outstanding assignments carry forward. When present,
+`session.attempts` comes from a persisted counter. Older rounds without the
+counter omit the field.
+
+Use `task TASK_ID` to see the Case scopes and `sequences --assignment-id ID`
+to expand them into the original Source sequence list. Use
+`sequences --case-pattern PATTERN --after-seq SEQUENCE` to inspect the first
+matching Case independently, or `--case-request-seq REQUEST` to query an
+exact Case. The normal assignment query already has the recording and
+selected Cases. It needs no request sequence from the worker.
+
+Verify each Case through its response and all recorded Case dependencies,
+including events after the failed sequence. Submit the actual confirmed
+sequences and the corresponding fix commits, explicit rule proposals, or
+recording-local dependency and task binding changes.
 
 When Source evidence contradicts the assigned owner of the current failed
 sequence, submit an `ownership_rejected` receipt with `group`, `assignment_id`,

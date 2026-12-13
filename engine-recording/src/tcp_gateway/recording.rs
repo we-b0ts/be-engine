@@ -44,6 +44,7 @@ pub(super) struct HttpErrorContext {
 pub(super) async fn record_http_error(ctx: HttpErrorContext) -> Response<GatewayBody> {
     let error = ctx.err.to_string();
     let event = HttpExchangeEvent {
+        observation: None,
         outcome: crate::DependencyExchangeOutcome::Response,
         id: ctx.id,
         timestamp: Utc::now(),

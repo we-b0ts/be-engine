@@ -77,6 +77,7 @@ mod tests {
 
     fn project(uri: &str) -> ProjectedMessage {
         RequestMessage {
+            observation: None,
             uri: uri.into(),
             method: "GET".into(),
             headers: Default::default(),

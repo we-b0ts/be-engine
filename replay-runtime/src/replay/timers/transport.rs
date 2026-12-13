@@ -13,6 +13,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+use traffic_model::observation::task;
 
 use super::super::{FAST_CASE_TIMEOUT, ReplayProtocolSet, RuntimeState};
 use super::{Lease, TimerEventKind, plan::valid_name};
@@ -34,6 +35,13 @@ pub(super) struct Registration {
     pub(super) consumed_through: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) delay_micros: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Task(task::Registration),
+    Timer(Registration),
 }
 
 #[derive(Debug, Serialize)]
@@ -134,7 +142,22 @@ async fn serve_wait<P: ReplayProtocolSet>(
     handshake: OwnedSemaphorePermit,
     pending: Arc<Semaphore>,
 ) -> Result<()> {
-    let request: Registration = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
+    let request = match timeout(FRAME_TIMEOUT, read_frame(read)).await?? {
+        Request::Timer(request) => request,
+        Request::Task(request) => {
+            ensure!(
+                request.version == 1,
+                "unsupported Replay task protocol version"
+            );
+            super::super::session::task_paths::register(&mut *state.lock().await, &request.task)?;
+            drop(handshake);
+            return timeout(
+                FRAME_TIMEOUT,
+                write_frame(write, &task::Acknowledgement::Registered),
+            )
+            .await?;
+        }
+    };
     ensure!(
         request.version == 1,
         "unsupported Replay timer protocol version"
@@ -189,16 +212,15 @@ async fn serve_wait<P: ReplayProtocolSet>(
         }
         return result;
     }
-    if locked.session_events.is_some()
-        && request.case_id != super::super::session::TIMER_SCOPE
-        && uuid::Uuid::parse_str(&request.case_id).is_ok()
-    {
+    let case_wait = locked.session_events.is_some() && is_case_scope(&request.case_id);
+    let case_clock = case_wait && locked.timers.uses_case_clock(&request.site);
+    if case_wait && !case_clock {
         drop(locked);
         return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
     }
     let (lease, learned, optimistic, _pending_wait, managed_session) = {
         let mut state = locked;
-        let sequence = timer_sequence(&state, &request.case_id);
+        let sequence = timer_sequence(&state, &request.case_id, &request.site);
         if sequence.as_ref().is_some_and(|seq| seq.session_stopped()) {
             drop(state);
             return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
@@ -212,7 +234,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
         );
         let epoch = state.admission_epoch;
         let lease = state.timers.register(&request, epoch, sequence.clone())?;
-        let action = if lease.is_none() && state.session_events.is_some() {
+        let action = if lease.is_none() && state.session_events.is_some() && !case_clock {
             state.timers.plan.session_action(&request)?
         } else {
             None
@@ -241,7 +263,10 @@ async fn serve_wait<P: ReplayProtocolSet>(
                 || cached_window.is_some()
                 || state.timers.has_reviewed_delay(&request.site))
         {
-            seq.register_source_timer(allow_stall_wake, cached_window, |offset| {
+            let owner = case_clock
+                .then(|| uuid::Uuid::parse_str(&request.case_id))
+                .transpose()?;
+            seq.register_source_timer_for_case(owner, allow_stall_wake, cached_window, |offset| {
                 state.timers.reviewed_delay(&request, delay, offset)
             })?
             .map(|timer| super::optimistic::Wait {
@@ -250,6 +275,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
                 sequence: seq,
                 delay_micros: delay,
                 reused_window: cached_window.is_some(),
+                save_inference: !case_clock,
             })
         } else {
             None
@@ -379,7 +405,7 @@ async fn drive<P: ReplayProtocolSet>(
 fn ensure_live<P: ReplayProtocolSet>(state: &RuntimeState<P>, lease: &Lease) -> Result<()> {
     ensure!(
         state.admission_epoch == lease.epoch
-            && timer_sequence(state, &lease.case_id)
+            && timer_sequence(state, &lease.case_id, &lease.step.site)
                 .is_some_and(|sequence| Arc::ptr_eq(&sequence, &lease.sequence))
             && state.finalized_at.is_none()
             && !state.target_session_stopped
@@ -392,13 +418,20 @@ fn ensure_live<P: ReplayProtocolSet>(state: &RuntimeState<P>, lease: &Lease) -> 
 fn timer_sequence<P: ReplayProtocolSet>(
     state: &RuntimeState<P>,
     scope: &str,
+    site: &str,
 ) -> Option<Arc<traffic_replay::SequenceRuntime>> {
     if let Some(session) = &state.session_events {
-        return (scope == super::super::session::TIMER_SCOPE).then(|| session.runtime.clone());
+        return (scope == super::super::session::TIMER_SCOPE
+            || is_case_scope(scope) && state.timers.uses_case_clock(site))
+        .then(|| session.runtime.clone());
     }
     (state.active_case_id.as_deref() == Some(scope))
         .then(|| state.active_sequence.clone())
         .flatten()
+}
+
+fn is_case_scope(scope: &str) -> bool {
+    uuid::Uuid::parse_str(scope).is_ok()
 }
 
 pub(super) async fn read_frame<T: DeserializeOwned>(

@@ -75,11 +75,13 @@ impl ServerSession for Server {
                 Box::new(io)
             };
             let mut reader = wire::Reader::new(io);
-            if let Some(head) = reader.request_head().await? {
+            if let Some(mut head) = reader.request_head().await? {
                 let observed = chrono::Utc::now();
                 let _input = host.begin_input().await?;
+                let observation = head.take_observation(host.event_session())?;
                 let http11 = head.http11;
-                let request = reader.request_body(head).await?;
+                let mut request = reader.request_body(head).await?;
+                request.observation = observation;
                 let request = websocket_refusal::target_request(request, http11);
                 let request = if tls && http11 {
                     crate::request_metadata::tls_target_request(request)

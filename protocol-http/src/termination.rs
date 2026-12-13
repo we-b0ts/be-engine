@@ -14,8 +14,10 @@ use traffic_model::{DependencyTermination, TerminationKind, TerminationScope};
 pub use traffic_protocol::transport::ObservedTermination;
 use traffic_protocol::transport::{ConnectionControl, ConnectionTermination};
 mod diagnosis;
+mod late_response;
 pub use diagnosis::observed_since;
 use diagnosis::{IoDiagnosis, IoLayer, IoOperation};
+pub use late_response::LateResponseDelivery;
 #[cfg(test)]
 mod tests;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -32,6 +34,7 @@ pub struct ClientTermination {
     watch_raw_input: Arc<AtomicBool>,
     events: tokio::sync::watch::Sender<u64>,
     io_diagnosis: IoDiagnosis,
+    late_response: Arc<late_response::LateResponseObserver>,
 }
 
 impl Default for ClientTermination {
@@ -46,6 +49,7 @@ impl Default for ClientTermination {
             watch_raw_input: Arc::new(AtomicBool::new(false)),
             events: tokio::sync::watch::channel(0).0,
             io_diagnosis: IoDiagnosis::default(),
+            late_response: Arc::default(),
         }
     }
 }
@@ -249,6 +253,7 @@ impl ClientTermination {
 
 pub struct ObservedClientIo<T> {
     stream_ends: Option<Arc<StreamEndWriter>>,
+    late_response_poll: Option<Pin<Box<tokio::time::Sleep>>>,
     inner: T,
     termination: ClientTermination,
     layer: IoLayer,
@@ -258,6 +263,7 @@ impl<T> ObservedClientIo<T> {
     pub fn new(inner: T, termination: ClientTermination) -> Self {
         Self {
             stream_ends: Some(termination.stream_ends.writer()),
+            late_response_poll: None,
             inner,
             termination,
             layer: IoLayer::Http,
@@ -272,6 +278,7 @@ impl<T> ObservedClientIo<T> {
             termination,
             layer: IoLayer::Transport,
             stream_ends: None,
+            late_response_poll: None,
         }
     }
 }
@@ -336,10 +343,15 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for ObservedClientIo<T> {
             self.termination
                 .observe_io_error(self.layer, IoOperation::Flush, error);
         }
+        let this = self.get_mut();
         if matches!(result, Poll::Ready(Ok(())))
-            && let Some(ends) = &self.stream_ends
+            && let Some(ends) = &this.stream_ends
         {
-            self.termination.delivery.flushed();
+            std::task::ready!(
+                this.termination
+                    .poll_late_response(cx, &mut this.late_response_poll)
+            )?;
+            this.termination.delivery.flushed();
             ends.flushed();
         }
         result
@@ -347,6 +359,14 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for ObservedClientIo<T> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+impl<T> Drop for ObservedClientIo<T> {
+    fn drop(&mut self) {
+        if self.stream_ends.is_some() {
+            self.termination.abandon_late_response();
+        }
     }
 }
 

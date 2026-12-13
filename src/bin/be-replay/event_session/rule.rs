@@ -115,6 +115,12 @@ fn register(root: &Path, id: Option<&str>, file: &Path, pretty: bool) -> Result<
             pretty,
         );
     }
+    round.workflow.admit_case_receipt(
+        &recording.root,
+        &request.group,
+        request.assignment_id,
+        &request.sequences,
+    )?;
     let base = round.workflow.validate_delivery_sequences(
         &request.group,
         request.assignment_id,

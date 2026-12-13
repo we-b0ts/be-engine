@@ -226,3 +226,74 @@ fn redis_eval_compares_rust_fractional_epoch_spelling_under_time_rules() -> Resu
     assert!(!compare("1796661255.4570313", "5")?.passed());
     Ok(())
 }
+
+#[test]
+fn reviewed_hash_fields_bind_only_selected_names_and_keep_values_exact() -> Result<()> {
+    use traffic_engine_config::config::reviewed_requests::decode;
+    let mut owner = RequestContracts::default();
+    owner.configure_compiled(Some(Arc::new(crate::policy::parse_and_compile_policy(
+        "format: traffic-policy/v3\n",
+    )?)))?;
+    owner.reviewed_requests = Arc::new(decode(
+        br#"
+version: 2
+request_matching:
+  items:
+    kind: redis_hash_field
+    key_prefix: 'index:'
+    field_prefix: 'item:'
+    identity: {kind: identity, prefix: obj_, format: {hex: 4}}
+"#,
+    )?);
+    let clocks =
+        AnchorClocks::for_request(Default::default(), Default::default(), Default::default());
+    let request = |command: &str, args: &[&str]| RequestMessage {
+        observation: None,
+        command: command.into(),
+        args: args
+            .iter()
+            .map(|s| Bytes::copy_from_slice(s.as_bytes()))
+            .collect(),
+        resp_version: 2,
+        database: 0,
+        username: None,
+    };
+    let source = request(
+        "HSET",
+        &[
+            "index:a",
+            "item:obj_aaaa",
+            "item:obj_0001",
+            "item:other",
+            "7",
+        ],
+    );
+    let bindings = owner.additional_request_bindings(&source)?;
+    assert_eq!(bindings.len(), 1);
+    let prepared = crate::value_extensions::prepare_message_with_policy(
+        &source,
+        &bindings,
+        owner.native_request_document_policy("redis", Some(&source), clocks),
+    )?;
+    let compare = |name, value| {
+        prepared.compare(
+            &request("HSET", &["index:a", name, value, "item:other", "7"]),
+            clocks,
+            owner.metadata(),
+        )
+    };
+    let matched = compare("item:obj_bbbb", "item:obj_0001")?;
+    assert!(matched.passed());
+    assert_eq!(matched.identity_pairs().len(), 1);
+    assert!(!compare("item:obj_bbbb", "item:obj_0002")?.passed());
+    assert!(!compare("else:obj_bbbb", "item:obj_0001").is_ok_and(|result| result.passed()));
+    for (command, key, expected) in [
+        ("HMGET", "index:a", 2),
+        ("HMGET", "unknown", 0),
+        ("RPUSH", "index:a", 0),
+    ] {
+        let source = request(command, &[key, "item:obj_aaaa", "item:obj_bbbb"]);
+        assert_eq!(owner.additional_request_bindings(&source)?.len(), expected);
+    }
+    Ok(())
+}

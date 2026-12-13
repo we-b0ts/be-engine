@@ -88,6 +88,15 @@ pub fn observed_since(
 }
 
 impl ClientTermination {
+    pub(super) fn observed_broken_pipe_since(&self, started: Instant) -> bool {
+        self.io_diagnosis
+            .0
+            .lock()
+            .expect("HTTP IO diagnosis poisoned")
+            .values()
+            .any(|failure| failure.at >= started && failure.kind == io::ErrorKind::BrokenPipe)
+    }
+
     pub fn has_transport_failure_since(&self, started: Instant) -> bool {
         self.io_diagnosis.has_transport_failure_since(started)
     }

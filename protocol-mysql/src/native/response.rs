@@ -12,6 +12,9 @@ use traffic_protocol::output::{
     BufferedOutput, OutputBoundary, OutputChunk, OutputStream, SingleOutput,
 };
 
+mod batches;
+pub use batches::{RowBatch, RowEdits};
+
 use crate::{message::project_value, recorded::RecordedMysqlResponse};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -83,6 +86,74 @@ impl ResponseMessage {
         Ok(Self {
             response: Arc::new(response),
             source_status_before,
+        })
+    }
+
+    fn locate_rows(&self, selector: &Value, rows: std::ops::Range<usize>) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum Selector {
+            Value,
+            Cell {
+                row: usize,
+                column: usize,
+            },
+            Field {
+                database: Option<String>,
+                table: Option<String>,
+                column: String,
+            },
+        }
+        Ok(match serde_json::from_value(selector.clone())? {
+            Selector::Value => self.project_rows(rows)?.values.into_keys().collect(),
+            Selector::Cell { row, column } => {
+                ensure!(
+                    self.response
+                        .rows
+                        .get(row)
+                        .is_some_and(|values| column < values.len()),
+                    "MySQL cell selector is out of range"
+                );
+                rows.contains(&row)
+                    .then(|| location(row, column))
+                    .into_iter()
+                    .collect()
+            }
+            Selector::Field {
+                database,
+                table,
+                column,
+            } => self
+                .response
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| {
+                    field.column.as_ref().unwrap_or(&field.name) == &column
+                        && database
+                            .as_ref()
+                            .is_none_or(|database| field.database.as_ref() == Some(database))
+                        && table
+                            .as_ref()
+                            .is_none_or(|table| field.table.as_ref() == Some(table))
+                })
+                .flat_map(|(index, _)| rows.clone().map(move |row| location(row, index)))
+                .collect(),
+        })
+    }
+
+    fn project_rows(&self, rows: std::ops::Range<usize>) -> Result<ProjectedMessage> {
+        let mut values = BTreeMap::new();
+        for row_index in rows {
+            let row = &self.response.rows[row_index];
+            for (column_index, value) in row.iter().enumerate() {
+                values.insert(location(row_index, column_index), project_value(value)?);
+            }
+        }
+        Ok(ProjectedMessage {
+            // Positional identities still use the same ordered column definitions.
+            structure: json!({"columns":self.response.columns}),
+            values,
         })
     }
 
@@ -238,55 +309,7 @@ impl ProtocolMessage for ResponseMessage {
     }
 
     fn locate(&self, selector: &Value) -> Result<Vec<String>> {
-        #[derive(Deserialize)]
-        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-        enum Selector {
-            Value,
-            Cell {
-                row: usize,
-                column: usize,
-            },
-            Field {
-                database: Option<String>,
-                table: Option<String>,
-                column: String,
-            },
-        }
-        Ok(match serde_json::from_value(selector.clone())? {
-            Selector::Value => self.project()?.values.into_keys().collect(),
-            Selector::Cell { row, column } => {
-                ensure!(
-                    self.response
-                        .rows
-                        .get(row)
-                        .is_some_and(|values| column < values.len()),
-                    "MySQL cell selector is out of range"
-                );
-                vec![location(row, column)]
-            }
-            Selector::Field {
-                database,
-                table,
-                column,
-            } => self
-                .response
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, field)| {
-                    field.column.as_ref().unwrap_or(&field.name) == &column
-                        && database
-                            .as_ref()
-                            .is_none_or(|database| field.database.as_ref() == Some(database))
-                        && table
-                            .as_ref()
-                            .is_none_or(|table| field.table.as_ref() == Some(table))
-                })
-                .flat_map(|(index, _)| {
-                    (0..self.response.rows.len()).map(move |row| location(row, index))
-                })
-                .collect(),
-        })
+        self.locate_rows(selector, 0..self.response.rows.len())
     }
 
     fn evidence(&self, selector: &Value) -> Result<Value> {
@@ -308,17 +331,7 @@ impl ProtocolMessage for ResponseMessage {
 
 impl MessageEncoder for ResponseMessage {
     fn project_delivery(&self) -> Result<ProjectedMessage> {
-        let mut values = BTreeMap::new();
-        for (row_index, row) in self.response.rows.iter().enumerate() {
-            for (column_index, value) in row.iter().enumerate() {
-                values.insert(location(row_index, column_index), project_value(value)?);
-            }
-        }
-        Ok(ProjectedMessage {
-            // Positional identities still use the same ordered column definitions.
-            structure: json!({"columns":self.response.columns}),
-            values,
-        })
+        self.project_rows(0..self.response.rows.len())
     }
 
     fn prefetch_retained_bytes(&self) -> Option<usize> {

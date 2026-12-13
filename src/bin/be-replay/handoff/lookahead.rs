@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use traffic_e2e::{
     E2eEventSessionResult,
     config::api_catalog,
-    session::{DispatchWindow, WindowMatchKind, WindowOwner},
+    session::{CaseAssignment, WindowMatchKind, WindowOwner},
 };
 use uuid::Uuid;
 
@@ -61,8 +61,18 @@ pub(super) struct Window {
     pub registration: Option<Registration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disputes: Vec<OwnershipDispute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    case_index: Option<case_work::CaseIndex>,
+    #[serde(skip)]
+    pub(super) case_assignments: Option<Vec<CaseAssignment>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    confirmed_cases: BTreeSet<u64>,
 }
 
+#[cfg(test)]
+use traffic_e2e::session::DispatchWindow;
+
+mod case_work;
 mod corrections;
 pub(super) use corrections::OwnershipDispute;
 
@@ -105,10 +115,6 @@ struct OwnershipProof {
 }
 
 impl Window {
-    pub(super) fn reset_replayed_coverage(&mut self) {
-        self.replayed_coverage_attempt = None;
-    }
-
     pub(super) fn has_window_sequence(&self, seq: u64) -> bool {
         (self.from_seq..=self.through_seq).contains(&seq)
     }
@@ -298,44 +304,7 @@ impl Workflow {
         Ok(true)
     }
 
-    pub fn defer_failure_window(
-        &mut self,
-        target: &Path,
-        recording: &Path,
-        base: &str,
-        attempt: &E2eEventSessionResult,
-        seq: u64,
-    ) -> Result<bool> {
-        let attempt_id = super::attempt_uuid(attempt)?;
-        if self
-            .failure
-            .as_ref()
-            .is_some_and(|failure| failure.attempt_id == attempt_id && failure.seq == seq)
-        {
-            return Ok(false);
-        }
-        self.failure = Some(super::Failure {
-            attempt_id,
-            seq,
-            triage_only: true,
-            ownership_rejection: None,
-        });
-        if self.failure_owner(seq)?.is_none()
-            && let Some(owner) = traffic_e2e::session::failed_event_owner(target, recording, seq)?
-            && let Some(group) = owner.group
-        {
-            self.set_owner(
-                Ownership {
-                    seq,
-                    scope: owner.scope,
-                    group,
-                },
-                base,
-            )?;
-        }
-        Ok(true)
-    }
-
+    #[cfg(test)]
     pub(super) fn reuse_window(
         &mut self,
         base: &str,
@@ -354,6 +323,7 @@ impl Workflow {
         self.observe_failed_seq(base, attempt_id, seq, owner, true)
     }
 
+    #[cfg(test)]
     pub(super) fn observe_window(
         &mut self,
         base: &str,
@@ -409,6 +379,9 @@ impl Workflow {
             proofs,
             registration: None,
             disputes: Vec::new(),
+            case_index: None,
+            case_assignments: None,
+            confirmed_cases: BTreeSet::new(),
         };
         let bounds = window.from_seq..=window.through_seq;
         window

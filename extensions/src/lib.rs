@@ -84,6 +84,8 @@ pub fn build_policies() -> Result<PolicyRegistry> {
     registry.register(Arc::new(traffic_policy_time::DurationPolicy))?;
     #[cfg(feature = "policy-time")]
     registry.register(Arc::new(traffic_policy_time::TimestampPolicy))?;
+    #[cfg(feature = "policy-time")]
+    registry.register(Arc::new(traffic_policy_time::DynamicTimestampPolicy))?;
     #[cfg(feature = "policy-identity")]
     registry.register(Arc::new(traffic_policy_identity::IdentityPolicy))?;
     #[cfg(feature = "policy-response-rewrite")]

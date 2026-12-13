@@ -18,6 +18,8 @@ use traffic_protocol::{
 
 mod document_policy;
 #[cfg(test)]
+mod mysql_identity_tests;
+#[cfg(test)]
 mod mysql_response_time_tests;
 mod redis_eval_time;
 mod redis_key_identity;
@@ -38,8 +40,24 @@ impl IdentityDeliveryHost for RequestContracts {
 }
 
 impl ValueRuleHost for RequestContracts {
+    fn control_is_read_only(&self, command: &str) -> bool {
+        self.values.control_is_read_only(command)
+    }
+    fn control(
+        &self,
+        case: Option<&str>,
+        command: &str,
+        parameters: &BTreeMap<String, traffic_value::Value>,
+    ) -> Result<Option<Value>> {
+        self.values.control(case, command, parameters)
+    }
     fn metadata(&self) -> &(dyn traffic_contract::compare::RuleMetadata + 'static) {
         &crate::value_contract::json::PolicyMetadata
+    }
+
+    /// Read already committed identities without proposing new pairs.
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        self.values.session_references()
     }
 
     fn configure_session_identities(&self, scope: &str, dependency_count: usize) -> Result<()> {
@@ -149,10 +167,27 @@ impl ValueRuleHost for RequestContracts {
         &self,
         source: &dyn ProtocolMessage,
     ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
-        match self.compiled.as_deref() {
-            Some(policy) => redis_key_identity::bindings(policy, source),
-            None => Ok(Vec::new()),
+        let Some(policy) = self.compiled.as_deref() else {
+            return Ok(Vec::new());
+        };
+        if let Some(mysql) = policy.mysql.as_ref()
+            && let Some(request) = source.as_any().and_then(|request| {
+                request.downcast_ref::<traffic_protocol_mysql::message::RequestMessage>()
+            })
+            && mysql
+                .tables
+                .values()
+                .any(|table| table.fields.values().any(|field| field.is_identity()))
+        {
+            return traffic_protocol_mysql::native::request_identity_bindings(
+                request,
+                self.metadata(),
+                |origin| mysql.field(&origin.table, &origin.column),
+            );
         }
+        let mut bindings = redis_key_identity::bindings(policy, source)?;
+        reviewed_requests::bind_hash_fields(&self.reviewed_requests, source, &mut bindings)?;
+        Ok(bindings)
     }
     fn reviewed_http_query_bindings(
         &self,
@@ -160,7 +195,7 @@ impl ValueRuleHost for RequestContracts {
     ) -> Result<Vec<traffic_policy_value::RuleBinding>> {
         reviewed_requests::http_query_bindings(&self.reviewed_requests, exchange)
     }
-    fn response_time_bindings(
+    fn response_field_bindings(
         &self,
         source: &dyn ProtocolMessage,
         clock: Option<DateTime<Utc>>,
@@ -172,7 +207,7 @@ impl ValueRuleHost for RequestContracts {
         else {
             return Ok(Vec::new());
         };
-        traffic_protocol_mysql::native::response_time_bindings(
+        traffic_protocol_mysql::native::response_field_bindings(
             source,
             clock,
             self.metadata(),
@@ -223,6 +258,21 @@ impl ValueRuleHost for RequestContracts {
     fn may_bind_native_documents(&self) -> bool {
         self.global_json()
             .is_some_and(|policy| !policy.fields.is_empty())
+    }
+    fn redis_script_key_count(&self, sha: &str) -> Option<usize> {
+        self.compiled
+            .as_ref()?
+            .redis
+            .as_ref()?
+            .script_key_counts
+            .get(sha)
+            .copied()
+    }
+    fn redis_dynamic_ttl(&self, source_key: &[u8]) -> bool {
+        self.compiled
+            .as_ref()
+            .and_then(|compiled| compiled.redis.as_ref())
+            .is_some_and(|redis| redis.has_dynamic_ttl(source_key))
     }
     fn begin_case(&self, case: &str) {
         Self::begin_case(self, case);
@@ -339,7 +389,7 @@ impl RequestRuleRuntime for RequestContracts {
         Self::clear_identities(self, case);
     }
     fn control_is_read_only(&self, command: &str) -> bool {
-        command == "response_time_copies"
+        self.values.control_is_read_only(command)
     }
     fn control(
         &self,
@@ -347,6 +397,9 @@ impl RequestRuleRuntime for RequestContracts {
         command: &str,
         parameters: &BTreeMap<String, traffic_value::Value>,
     ) -> Result<Option<Value>> {
+        if command == "session_uuid_references" {
+            return self.values.control(case, command, parameters);
+        }
         response_constraints::control(self, case, command, parameters)
     }
     fn prepare_derived_inputs(

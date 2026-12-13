@@ -294,7 +294,7 @@ fn response_jwt_expiry_is_bound_to_each_own_token_at_integer_second_precision() 
 }
 
 #[test]
-fn response_jwt_expiry_retains_source_fraction_width_and_timezone_spelling() {
+fn response_jwt_expiry_accepts_variable_fractions_and_preserves_timezone_spelling() {
     for defect in ["none", "precision", "zone"] {
         let (_temp, options, feedback) = url_fixture();
         install_jwt_fixture(feedback).unwrap();
@@ -322,11 +322,11 @@ fn response_jwt_expiry_retains_source_fraction_width_and_timezone_spelling() {
         let report = assert_recorded_response(options).unwrap();
         assert_eq!(
             report.passed,
-            defect == "none",
+            defect != "zone",
             "{defect}: {:?}",
             report.differences
         );
-        if defect != "none" {
+        if defect == "zone" {
             assert!(
                 report
                     .differences

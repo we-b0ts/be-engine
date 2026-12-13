@@ -35,6 +35,7 @@ fn authorization(key: &str, scope: &str, headers: &str, signature: char) -> Stri
 
 fn signed_request(date: &str, signature: char) -> RequestMessage {
     RequestMessage {
+        observation: None,
         method: "GET".into(),
         uri: URI.into(),
         headers: BTreeMap::from([

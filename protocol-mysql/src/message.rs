@@ -15,8 +15,20 @@ use crate::{model::MysqlValue, sql::Token};
 
 mod request_evidence;
 
+/// The lexer factors trailing zeroes into an exponent. Restore integral
+/// values before JSON decoding would round them through a float.
+pub(crate) fn json_number(number: &str) -> std::borrow::Cow<'_, str> {
+    if number.contains('e')
+        && let Some(integer) = crate::sql::positive_integer(number)
+    {
+        return integer.into();
+    }
+    number.into()
+}
+
 #[derive(Clone)]
 pub struct RequestMessage {
+    pub observation: Option<traffic_model::observation::RequestObservation>,
     pub command: String,
     pub sql: Option<String>,
     pub params: Option<Vec<MysqlValue>>,
@@ -52,9 +64,42 @@ pub(crate) fn next_read_committed(sql: &str) -> bool {
             ))
 }
 
+pub(crate) fn is_plain(sql: &str, commands: &[&str]) -> bool {
+    let sql = sql.trim();
+    let sql = sql.strip_suffix(';').unwrap_or(sql).trim_end();
+    commands
+        .iter()
+        .any(|command| sql.eq_ignore_ascii_case(command))
+}
+
 impl ProtocolMessage for RequestMessage {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.observation.as_ref()
+    }
+
+    fn ends_native_transaction(&self) -> bool {
+        self.command == "COM_QUERY"
+            && self
+                .sql
+                .as_deref()
+                .is_some_and(|sql| is_plain(sql, &["commit", "rollback"]))
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
+    }
+
+    fn can_reuse_before(&self, next: &dyn ProtocolMessage) -> bool {
+        next.as_any()
+            .and_then(|m| m.downcast_ref::<Self>())
+            .is_some_and(|msg| {
+                msg.command == "COM_QUERY"
+                    && msg.sql.as_deref().is_some_and(|sql| {
+                        crate::sql::tokens_shared(sql)
+                            .and_then(|t| t.first().map(|k| !k.is("show")))
+                            .unwrap_or(false)
+                    })
+            })
     }
 
     fn same_session_identity(&self, other: &dyn ProtocolMessage) -> bool {
@@ -97,6 +142,8 @@ impl ProtocolMessage for RequestMessage {
                     source.command == "COM_QUERY"
                         && source.params.is_none()
                         && self.same_session_identity(source)
+                        && self.observation.map(|meta| meta.scope)
+                            == source.observation.map(|meta| meta.scope)
                         && self.sql.as_deref().zip(source.sql.as_deref()).is_some_and(
                             |(template, sql)| {
                                 crate::sql::bounds::statement_shared(sql).is_some()
@@ -125,6 +172,34 @@ impl ProtocolMessage for RequestMessage {
                 .is_some_and(|(source, target)| {
                     crate::sql_match::exact_membership_reordering(source, target)
                 })
+    }
+
+    fn mapped_request_order(
+        &self,
+        source: &dyn ProtocolMessage,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<ProjectedMessage> {
+        let source = source.as_any()?.downcast_ref::<Self>()?;
+        if self.command != "COM_QUERY"
+            || source.command != self.command
+            || self.params.is_some()
+            || source.params.is_some()
+            || !self.same_session_identity(source)
+        {
+            return None;
+        }
+        let ordered = crate::sql_match::mapped_membership_order(
+            source.sql.as_deref()?,
+            self.sql.as_deref()?,
+            resolve,
+        )?;
+        let mut projection = self.project().ok()?;
+        let mut values = BTreeMap::new();
+        if project_sql_tokens(&ordered, &mut values) != projection.structure["sql"] {
+            return None;
+        }
+        projection.values = values;
+        Some(projection)
     }
 
     fn command_name(&self) -> Option<&str> {
@@ -199,7 +274,10 @@ impl ProtocolMessage for RequestMessage {
                     .iter()
                     .enumerate()
                     .map(|(index, value)| {
-                        let projected = project_value(value)?;
+                        let mut projected = project_value(value)?;
+                        if value.kind == "string" && value.raw.is_none() {
+                            projected = projected.with_identity_suffix();
+                        }
                         values.insert(parameter_location(index), projected);
                         Ok(value.kind.clone())
                     })
@@ -229,7 +307,7 @@ impl ProtocolMessage for RequestMessage {
                 let count = self
                     .sql
                     .as_deref()
-                    .and_then(crate::sql::tokens)
+                    .and_then(crate::sql::tokens_shared)
                     .map_or(0, |tokens| {
                         tokens.iter().filter(|token| token.is_value()).count()
                     });
@@ -341,7 +419,8 @@ pub(crate) fn project_sql_tokens(
                 if let Ok(text) = std::str::from_utf8(bytes) {
                     values.insert(
                         location.clone(),
-                        ProjectedValue::bytes(Bytes::copy_from_slice(text.as_bytes())),
+                        ProjectedValue::bytes(Bytes::copy_from_slice(text.as_bytes()))
+                            .with_identity_suffix(),
                     );
                     json!({"text_literal":location})
                 } else {
@@ -357,7 +436,7 @@ pub(crate) fn project_sql_tokens(
                 literal += 1;
                 values.insert(
                     location.clone(),
-                    ProjectedValue::json(Bytes::copy_from_slice(number.as_bytes())),
+                    ProjectedValue::json(Bytes::from(json_number(number).into_owned())),
                 );
                 json!({"numeric_literal":location})
             }
@@ -414,6 +493,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_plain_transaction_ends_can_inherit_a_delivery_owner() {
+        let mut request = RequestMessage {
+            observation: None,
+            command: "COM_QUERY".into(),
+            sql: None,
+            params: None,
+            database: None,
+            username: None,
+        };
+        for sql in [
+            "SELECT 1",
+            "ROLLBACK TO SAVEPOINT s",
+            "COMMIT AND CHAIN",
+            "COMMIT; SELECT 1",
+        ] {
+            request.sql = Some(sql.into());
+            assert!(!request.ends_native_transaction());
+        }
+        for sql in ["COMMIT", " rollback ; "] {
+            request.sql = Some(sql.into());
+            assert!(request.ends_native_transaction());
+        }
+        request.command = "COM_STMT_PREPARE".into();
+        assert!(!request.ends_native_transaction());
+    }
+
+    #[test]
     fn request_projection_matches_a_valid_join_index_hint_without_masking_values() {
         let project = |sql| {
             let mut values = BTreeMap::new();
@@ -445,6 +551,7 @@ mod tests {
     #[test]
     fn protected_request_evidence_includes_sql_shape_without_inlining_literals() {
         let request = RequestMessage {
+            observation: None,
             command: "COM_QUERY".into(),
             sql: Some("SELECT id FROM items WHERE name = 'private value'".into()),
             params: None,

@@ -37,6 +37,7 @@ impl<'a> LogicalProjection<'a> {
 pub struct LogicalValueRef<'a> {
     logical: &'a traffic_value::Value,
     json: Option<&'a Value>,
+    references: Option<&'a crate::identity::SessionReferences>,
 }
 
 impl<'a> LogicalValueRef<'a> {
@@ -44,7 +45,17 @@ impl<'a> LogicalValueRef<'a> {
         Self {
             logical,
             json: Some(json),
+            references: None,
         }
+    }
+
+    /// Use only Session bindings already committed before this comparison.
+    pub fn with_references(
+        mut self,
+        references: Option<&'a crate::identity::SessionReferences>,
+    ) -> Self {
+        self.references = references;
+        self
     }
 
     pub fn logical(self) -> &'a traffic_value::Value {
@@ -57,6 +68,7 @@ impl<'a> From<&'a traffic_value::Value> for LogicalValueRef<'a> {
         Self {
             logical,
             json: None,
+            references: None,
         }
     }
 }
@@ -115,6 +127,7 @@ pub fn compare_projected_logical_all<'a>(
         copies,
         metadata,
         Some((source.logical, target.logical)),
+        target.references,
         None,
     )
 }

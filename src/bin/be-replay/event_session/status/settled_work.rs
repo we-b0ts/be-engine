@@ -76,7 +76,10 @@ impl SettledWorkStatus {
                 let Some(seq) = mismatch_sequence(failed) else {
                     return Ok(None);
                 };
-                if failed.target_commit.as_deref() != Some(repo.head.as_str())
+                if failed
+                    .target_commit
+                    .as_deref()
+                    .is_some_and(|commit| commit != repo.head)
                     || round.workflow.has_diagnostic_retry(failed, seq, &repo.head)
                 {
                     return Ok(None);
@@ -142,7 +145,10 @@ impl FailureInputs {
     ) -> Result<Option<Self>> {
         // A changed Target or dispatch plan can make workflow decisions
         // depend on the full working-tree input fingerprint.
-        if failed.target_commit.as_deref() != Some(repo.head.as_str())
+        if failed
+            .target_commit
+            .as_deref()
+            .is_some_and(|commit| commit != repo.head)
             || execution_identity::session_dispatch_changed(&repo.root, &failed.report)?
         {
             return Ok(None);

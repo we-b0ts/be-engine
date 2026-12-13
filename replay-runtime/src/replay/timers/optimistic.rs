@@ -94,6 +94,7 @@ pub(super) struct Wait {
     pub(super) sequence: Arc<SequenceRuntime>,
     pub(super) delay_micros: u64,
     pub(super) reused_window: bool,
+    pub(super) save_inference: bool,
 }
 
 pub(super) async fn drive<P: ReplayProtocolSet>(
@@ -109,6 +110,7 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
         sequence,
         delay_micros,
         reused_window,
+        save_inference,
     } = wait;
     tracing::debug!(
         site = %request.site,
@@ -126,6 +128,9 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
         biased;
         data = read.fill_buf() => {
             ensure!(data?.is_empty(), "unexpected frame before optimistic timer wake");
+            if !save_inference {
+                return Ok(());
+            }
             return super::inference::record(state, &sequence, &scope, request, None, None).await;
         }
         result = timer.reached() => result,
@@ -162,7 +167,7 @@ pub(super) async fn drive<P: ReplayProtocolSet>(
         session.timer_wakes.push(wake);
     }
     let Completion::End = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
-    if reused_window {
+    if reused_window || !save_inference {
         return Ok(());
     }
     super::inference::record(

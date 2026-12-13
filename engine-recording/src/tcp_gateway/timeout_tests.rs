@@ -31,10 +31,19 @@ async fn fake_ip_https_client_fin_preserves_delayed_response() {
     capture_timeout(true, false, true).await;
 }
 
+#[tokio::test]
+async fn fake_ip_https_fin_then_reset_records_cancelled_late_response() {
+    capture_client_end(true, false, false, true).await;
+}
+
 trait TestStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> TestStream for T {}
 
 async fn capture_timeout(tls: bool, cancel_engine: bool, half_close: bool) {
+    capture_client_end(tls, cancel_engine, half_close, false).await;
+}
+
+async fn capture_client_end(tls: bool, cancel_engine: bool, half_close: bool, late: bool) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let temp = tempfile::tempdir().unwrap();
     let mut config = crate::AppConfig::default();
@@ -60,8 +69,8 @@ async fn capture_timeout(tls: bool, cancel_engine: bool, half_close: bool) {
         let size = stream.read(&mut request).await.unwrap();
         assert!(String::from_utf8_lossy(&request[..size]).contains("POST /timeout"));
         sent.send(()).unwrap();
-        if half_close {
-            tokio::time::sleep(Duration::from_millis(120)).await;
+        if half_close || late {
+            tokio::time::sleep(Duration::from_millis(if late { 280 } else { 120 })).await;
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .await
@@ -151,6 +160,13 @@ async fn capture_timeout(tls: bool, cancel_engine: bool, half_close: bool) {
             .unwrap()
             .unwrap()
             .unwrap();
+    } else if late {
+        drop(control);
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(2), gateway)
+            .await
+            .unwrap()
+            .unwrap();
     } else if cancel_engine {
         gateway.abort();
         assert!(gateway.await.unwrap_err().is_cancelled());
@@ -194,11 +210,26 @@ async fn capture_timeout(tls: bool, cancel_engine: bool, half_close: bool) {
                 events[0]["outcome"].clone()
             )
             .unwrap()
-            .is_client_terminated()
+            .is_client_terminated(),
+            "outcome={}, error={}, status={}",
+            events[0]["outcome"],
+            events[0]["error"],
+            events[0]["response_status"]
         );
         assert!(events[0]["error"].is_null());
     }
     assert_eq!(events[0]["response_status"].is_null(), !half_close);
+    if late {
+        let outcome = serde_json::from_value::<crate::DependencyExchangeOutcome>(
+            events[0]["outcome"].clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.termination().unwrap().kind,
+            traffic_model::TerminationKind::Eof
+        );
+        assert!(events[0]["duration_ms"].as_u64().unwrap() < 250);
+    }
     assert!(events[0]["duration_ms"].as_u64().unwrap() >= 70);
     assert_eq!(events[0]["request_body"]["original_len"], 4);
     upstream_task.abort();

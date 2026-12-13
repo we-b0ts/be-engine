@@ -176,7 +176,7 @@ async fn session_rule_plan_repairs_a_failure(target_subdirectory: &str) {
         root,
         &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
     );
-    publish_mismatch(attempt.clone(), 8);
+    publish_mismatch_with_deferred(&attempt, 8, &[9, 10]);
     register_implementers(root);
     let assigned = assignments(root);
     let worker = group(&assigned, "fixture");
@@ -414,7 +414,8 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
     let attempt = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(attempt.clone(), 10);
     let failed = successful(command(root, &["status", "--with-assignments"]));
-    assert_eq!(failed["action"], Value::Null);
+    assert_eq!(failed["action"]["kind"], "notify_agent");
+    successful(report(root, failed["action"]["next"]["receipt"].clone()));
     assert_eq!(group(&failed, "new-api")["worktree"], worker["worktree"]);
 
     let branch = git(root, &["branch", "--show-current"]);
@@ -461,38 +462,66 @@ async fn new_api_grouping_gates_first_replay_but_implementation_runs_in_parallel
 }
 
 #[tokio::test]
-async fn thirty_second_window_prefers_a_complete_case_inside_its_bounds() {
+async fn api_case_dispatch_opens_fixed_one_minute_windows_after_the_global_pass() {
+    use traffic_e2e::session::case_dispatch;
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     configure(root);
-    fs::write(root.join(".traffic-e2e/apis.yaml"), "items: [/items/*]\n").unwrap();
-    commit_catalog(root);
+    fs::write(
+        root.join(".traffic-e2e/apis.yaml"),
+        "items: [/items/*]\nstatus: [/status]\nfar: [/far]\n",
+    )
+    .unwrap();
+    let recording = recording_dir(root);
     seal_events_with_apis(
-        &recording_dir(root),
+        &recording,
         &[
             (800, "GET", "/items/first"),
-            (3_000_000, "GET", "/items/window"),
-            (33_000_000, "GET", "/items/last"),
-            (33_000_001, "GET", "/items/outside"),
+            (59_000_000, "GET", "/items/same-window"),
+            (60_000_800, "GET", "/status"),
+            (60_000_801, "GET", "/items/next-window"),
+            (60_000_802, "GET", "/items/second-in-window"),
+            (120_000_800, "GET", "/far"),
         ],
     )
     .await;
-    let failed = run_attempt_with_invalid_source(
-        root,
-        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    let dispatch = |frontier, end| {
+        case_dispatch(
+            root,
+            &recording,
+            frontier,
+            &[frontier].into(),
+            &Default::default(),
+            end,
+            &root.join("report.json"),
+        )
+        .unwrap()
+    };
+    let global = dispatch(8, None);
+    assert_eq!(global.window_end_micros, 60_000_800);
+    assert_eq!(
+        global
+            .cases
+            .iter()
+            .map(|case| case.request_seq)
+            .collect::<Vec<_>>(),
+        [8, 10, 13]
     );
-    publish_mismatch(failed, 9);
-    let state = assignments(root);
-    assert_eq!(state["handoff"]["window"]["from_seq"], 9);
-    assert_eq!(state["handoff"]["window"]["through_seq"], 10);
-    let assignment = group(&state, "items");
-    let items = assignment["items"].as_array().unwrap();
-    let sequences = items
-        .iter()
-        .flat_map(|item| item["sequences"].as_array().into_iter().flatten())
-        .filter_map(Value::as_u64)
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(sequences, [9, 10].into());
+    let same = dispatch(9, Some(global.window_end_micros));
+    assert_eq!(same.window_end_micros, global.window_end_micros);
+    assert_eq!(same.cases.len(), 1);
+    assert_eq!(same.cases[0].request_seq, 9);
+    let renewed = dispatch(10, Some(same.window_end_micros));
+    assert_eq!(renewed.window_end_micros, 120_000_800);
+    assert_eq!(
+        renewed
+            .cases
+            .iter()
+            .map(|case| case.request_seq)
+            .collect::<Vec<_>>(),
+        [10, 11]
+    );
 }
 
 #[tokio::test]
@@ -527,6 +556,8 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     let initial = run_attempt_with_invalid_source(root, &["run"]);
     publish_mismatch(initial.clone(), 5);
     let status = || assignments(root);
+    assert_eq!(status()["action"]["role"], "api-implementer");
+    register_implementers(root);
     let failed = status();
     assert_eq!(failed["failure"]["seq"], 5);
     assert_dispatch(&failed, "ownership_required", "issue-analyst");
@@ -538,14 +569,11 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
         3
     );
     assert_eq!(group(&failed, "users")["items"][0]["sequences"], json!([8]));
-    assert_eq!(
-        group(&failed, "batch")["items"][0]["sequences"],
-        json!([9, 10])
-    );
+    assert_eq!(group(&failed, "batch")["items"][0]["sequences"], json!([9]));
     assert!(!command(root, &["run"]).status.success());
     assert_eq!(
         group(&failed, "later")["items"][0]["sequences"],
-        json!([11, 12, 13, 14])
+        json!([11])
     );
     assert_eq!(failed["handoff"]["window"]["api_cases"]["total"], 3);
     let awaiting = register_task(root, &failed, "fixture-analyst");
@@ -616,7 +644,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     successful(report(root, confirmed));
     assert!(!command(root, &["run"]).status.success());
 
-    fs::write(&path, "9\n10\n").unwrap();
+    fs::write(&path, "9\n").unwrap();
     let route_review = json!({"kind":"review", "group":batch_worker["group"],
         "assignment_id":batch_worker["assignment_id"], "sequences_file":file,
         "checks":["Route is registered"]});
@@ -624,7 +652,7 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     let waiting_for_case = successful(report(root, confirmation(batch_worker, file)));
     assert_eq!(
         waiting_for_case["handoff"]["window"]["pending_confirmations"],
-        0
+        1
     );
     assert_eq!(
         waiting_for_case["handoff"]["window"]["api_cases"]["pending"],
@@ -633,10 +661,15 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     assert!(waiting_for_case["action"].is_null());
     assert!(!command(root, &["run"]).status.success());
     let later = group(&assigned, "later");
-    let partial = successful(report(root, window_confirmation(later, &[11, 12, 13])));
+    assert!(
+        !report(root, window_confirmation(later, &[11, 12, 13]))
+            .status
+            .success()
+    );
+    let partial = successful(report(root, window_confirmation(later, &[12, 13])));
     assert_eq!(partial["handoff"]["window"]["api_cases"]["pending"], 1);
     assert!(partial["action"].is_null());
-    let ready = successful(report(root, window_confirmation(later, &[14])));
+    let ready = successful(report(root, window_confirmation(later, &[11, 14])));
     assert_eq!(ready["handoff"]["window"]["api_cases"]["pending"], 0);
     assert_dispatch(&ready, "integration_required", "code-integrator");
     assert_eq!(
@@ -671,8 +704,8 @@ async fn window_requires_every_group_confirmation_and_repair_before_replay() {
     publish_mismatch(next.clone(), 8);
     let retry = status();
     assert_eq!(retry["action"]["kind"], "dispatch_agent");
-    assert_eq!(retry["handoff"]["window"]["from_seq"], 5);
-    assert_eq!(retry["handoff"]["window"]["through_seq"], 10);
+    assert_eq!(retry["handoff"]["window"]["from_seq"], 8);
+    assert_eq!(retry["handoff"]["window"]["through_seq"], 8);
     assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
     assert_eq!(retry["handoff"]["assignments"].as_array().unwrap().len(), 1);
     assert_eq!(group(&retry, "users")["items"][0]["sequences"], json!([8]));
@@ -754,13 +787,14 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     git(root, &["switch", "-qc", "codex/replay/fixture"]);
     successful(command(root, &["switch-recording-id", RECORDING_ID]));
     let initial = run_attempt_with_invalid_source(root, &["run"]);
-    publish_mismatch(initial, 2);
+    publish_mismatch_with_deferred(&initial, 2, &[5, 10]);
+    register_implementers(root);
 
     let dispatch = assignments(root);
     assert_dispatch(&dispatch, "lookahead_ownership_required", "issue-analyst");
     let task = &dispatch["handoff"]["workflow_action"]["details"]["task"];
     assert_eq!(task["from_seq"], 2);
-    assert_eq!(task["through_seq"], 11);
+    assert_eq!(task["through_seq"], 15);
     assert_eq!(task["sequence_count"], 2);
     let worker = group(&dispatch, "users");
     let id = worker["assignment_id"].as_str().unwrap();

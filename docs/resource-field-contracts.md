@@ -77,6 +77,14 @@ fall back to byte comparison. Typed Protobuf still requires a known numeric
 schema; its decoded logical fields can reuse the global policy, while unknown
 wire fields remain exact. Arbitrary bytes are not guessed to be Protobuf.
 
+In Session Replay, ordinary URL query parameters and unsigned UTF-8 URL-encoded
+forms can reuse a complete string identity by its value, including identities
+committed by a different protocol or field name. A field with an explicit
+identity declaration at its root pointer in `json.fields` can establish the
+correspondence if no mapping exists. Both directions must remain consistent.
+Form field names, order, and unchanged values retain their original bytes.
+Forms with repeated field names stay exact.
+
 Each field's `formats` list is ordered. Source chooses a matching format
 independently for each observed leaf; Target must satisfy that same format and
 scalar type. If several numeric epoch units match, the engine chooses the
@@ -235,6 +243,16 @@ not stripped for correspondence, and numeric `1` differs from string `"1"`.
 The same complete value can link fields that declare different compatible
 format lists. Independent replay cases have independent identity state.
 
+Session Replay also checks unclaimed string and integer leaves inside native
+dependency JSON objects and arrays against committed global ID mappings. For
+example, a row ID mapped on an earlier SQL write can appear under a different
+key in a later JSON payload. A request must agree with the mapping in both
+directions. A read delivers the mapped value at that leaf, including when the
+document was prepared before the write. Explicit field contracts take priority.
+This lookup compares whole typed values and leaves substrings untouched.
+An unknown leaf keeps its normal comparison behavior. A positional observation
+alone cannot create a global mapping.
+
 Dependency reads preserve data flow. An established Source ID delivers its
 corresponding Target ID. An unknown recorded ID delivered as input anchors
 itself; a later write or response cannot arbitrarily rename that historical
@@ -255,11 +273,21 @@ lifecycle is required.
 
 ## Protocol expiry
 
-Redis and Memcached TTLs belong to their protocol adapters and need no field
-strategy. Redis relative expirations (`EX`, `PX`, `EXPIRE`, `PEXPIRE`, `SETEX`,
-`PSETEX`) remain exact durations. Absolute `EXAT`, `PXAT`, `EXPIREAT` and
-`PEXPIREAT` compare remaining TTL using independent request clocks, preserving
-units, options, expiry state and finite consumption.
+Redis and Memcached TTLs belong to their protocol adapters. Redis relative
+expirations (`EX`, `PX`, `EXPIRE`, `PEXPIRE`, `SETEX`, `PSETEX`) are exact
+by default. A declared `redis.dynamic_ttl_keys` key or single-wildcard pattern
+allows a different positive TTL in the same unit on Replay. The declaration
+selects the physical Source key, and the ordinary contract still checks the
+command, key, value, other options, and any explicit argument rules. Relative
+expirations outside the declaration remain exact. Absolute `EXAT`, `PXAT`,
+`EXPIREAT` and `PEXPIREAT` compare remaining TTL using independent request
+clocks, preserving units, options, expiry state and finite consumption.
+
+```yaml
+redis:
+  dynamic_ttl_keys:
+    - 'session:*'
+```
 
 Memcached store, touch, gat/gats, flush and supported binary arithmetic commands
 retain their protocol expiration semantics. The binary arithmetic `ffffffff`

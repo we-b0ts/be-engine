@@ -1,8 +1,10 @@
 //! Decode independent batches ahead of ordered Source registration.
 use super::{Entry, PreparedAdmission, RecordSource};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use traffic_engine_replay::{protocols::DependencyProviders, replay::native::SourcePreparation};
+use traffic_recording_store::session::ownership::CaseOwner;
+use uuid::Uuid;
 
 const ADMISSIONS_PER_WORKER: usize = 4;
 
@@ -17,6 +19,7 @@ pub(super) struct Inputs {
     pub(super) providers: Arc<DependencyProviders>,
     pub(super) native: SourcePreparation,
     pub(super) root: PathBuf,
+    pub(super) task_ownership: BTreeMap<Uuid, CaseOwner>,
 }
 
 #[derive(Default)]

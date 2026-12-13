@@ -47,6 +47,7 @@ pub(super) fn decode(event: &Value, payload: &[u8], side: MessageSide) -> Result
         );
     }
     let request = Arc::new(RequestMessage {
+        observation: None,
         method: method.clone(),
         uri: uri
             .path_and_query()

@@ -81,6 +81,14 @@ impl Position {
 }
 
 impl PositionalIdentities {
+    /// Fingerprint an unchanged JSON string representation used in an identity proof.
+    pub fn string_fingerprint(value: &str) -> String {
+        let mut digest = Context::new(&SHA256);
+        digest.update(&[4]);
+        digest.update(value.as_bytes());
+        hex_string(&fingerprint(digest.finish()))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

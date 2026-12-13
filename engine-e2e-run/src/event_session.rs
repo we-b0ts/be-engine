@@ -4,6 +4,7 @@ mod api_progress;
 mod control;
 mod deferred_findings;
 mod http;
+pub(crate) mod ownership;
 pub(crate) mod primary_dispatch;
 mod state;
 mod target;
@@ -129,12 +130,17 @@ pub async fn run_registered_event_session_with_timer_plan(
         registered(&result)?;
         let recording = layout.case_source.clone();
         let target = layout.target_root.clone();
-        let (tape, mut apis) = tokio::task::spawn_blocking(move || {
+        let reports = layout.active_dir.join("reports");
+        let (tape, mut apis, cache_plan) = tokio::task::spawn_blocking(move || {
             let apis = ApiProgress::load(&target, &recording)?;
             // SAFETY: Replay leaves the sealed segments unchanged while the
             // reader and delivery slices are live.
             let tape = unsafe { session::read_for_replay(&recording) }?;
-            Ok::<_, anyhow::Error>((tape, apis))
+            let plan = ownership::prepare(&target, tape.run_id())?;
+            let mut observations =
+                crate::source_observations::load(&recording, &plan.corrected_task_ids())?;
+            ownership::freeze(plan, &recording, &tape, &reports, &mut observations)?;
+            Ok::<_, anyhow::Error>((tape, apis, observations.cache))
         })
         .await
         .context("session recording reader task failed")??;
@@ -151,6 +157,7 @@ pub async fn run_registered_event_session_with_timer_plan(
             ReplayLaunch {
                 pinned_timer_plan,
                 companion: companion.as_ref(),
+                cache_plan,
             },
         )
         .await;
@@ -221,6 +228,7 @@ fn lock(root: &Path) -> Result<state::ReplayLock> {
 }
 
 struct ReplayLaunch<'a> {
+    cache_plan: crate::replay_cache::plan::Plan,
     pinned_timer_plan: Option<E2eEventSessionTimerPlan>,
     companion: Option<&'a PinnedReplayCompanion>,
 }
@@ -251,7 +259,7 @@ async fn run(
     let reports = layout.active_dir.join("reports");
     fs::write(reports.join("replay-timer-plan.json"), &frozen)?;
     let timer = ManagedTimer::stage(Some(&frozen))?;
-    let cache = ManagedCache::start(&layout.case_source, config.replay_case_no_progress_timeout)?;
+    let cache = ManagedCache::start(launch.cache_plan, config.replay_case_no_progress_timeout)?;
     drop(frozen);
     let mut replay = runtime::spawn_event_replay(config, layout, &state, &timer, launch.companion)?;
     state.replay_pid = replay.id();
@@ -539,7 +547,16 @@ async fn run_events(
             continue;
         }
         stopped = stopped || matches!(event, ReplayEvent::Event(SessionEvent::Stop));
-        control.wait(sequence).await?;
+        let response_case = match &event {
+            ReplayEvent::Event(
+                SessionEvent::PrimaryResponseHeaders { exchange, .. }
+                | SessionEvent::PrimaryResponseTrailers { exchange, .. }
+                | SessionEvent::PrimaryResponseEnd { exchange },
+            )
+            | ReplayEvent::ResponsePart { exchange, .. } => Some(*exchange),
+            _ => None,
+        };
+        control.wait(sequence, response_case).await?;
         let handling = apply(config, control, sequence, target, http, event, live).await;
         if let Err(error) = handling {
             if let Err(publication) = control.fail(sequence, &short_error(&error)).await {
@@ -657,7 +674,7 @@ async fn apply(
                 .expect("Replay driver progress")
                 .apis
                 .identify(&request)?;
-            let prepared = http.prepare(&request, exchange, sequence)?;
+            let prepared = http.prepare(&request, exchange, sequence, control).await?;
             control.commit(sequence).await?;
             http.start(exchange, request, prepared, sequence, control)?;
             live.lock()

@@ -2,6 +2,7 @@
 pub mod body_capture;
 pub mod client;
 pub mod content_encoding;
+pub mod form;
 pub mod forward;
 pub mod headers;
 pub mod index;
@@ -9,6 +10,7 @@ pub mod interaction;
 pub mod message;
 pub mod multipart;
 pub mod native;
+pub mod observation;
 pub mod origin;
 pub mod path_pattern;
 pub mod query_token;

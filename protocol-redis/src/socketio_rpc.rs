@@ -22,6 +22,11 @@ pub struct Request {
     pub value: Value,
 }
 
+pub(crate) enum Publication {
+    Request(Request),
+    Callback(Identity, Value),
+}
+
 fn document(bytes: &[u8]) -> Option<Value> {
     if bytes.len() > MAX_RPC_BYTES || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
     {
@@ -62,6 +67,21 @@ pub(crate) fn request_payload(channel: &[u8], payload: &[u8]) -> Result<Option<R
     let Some(value) = document(payload) else {
         return Ok(None);
     };
+    request_document(channel, value)
+}
+
+pub(crate) fn publication(channel: &[u8], payload: &[u8]) -> Result<Option<Publication>> {
+    let Some(value) = document(payload) else {
+        return Ok(None);
+    };
+    if value["method"] == "callback" {
+        return Ok(callback_document(value)?
+            .map(|(identity, value)| Publication::Callback(identity, value)));
+    }
+    Ok(request_document(channel, value)?.map(Publication::Request))
+}
+
+fn request_document(channel: &[u8], value: Value) -> Result<Option<Request>> {
     if value["method"] != "emit" || value["callback"].is_null() {
         return Ok(None);
     }
@@ -144,6 +164,10 @@ pub fn callback(payload: &[u8]) -> Result<Option<(Identity, Value)>> {
     let Some(value) = document(payload) else {
         return Ok(None);
     };
+    callback_document(value)
+}
+
+fn callback_document(value: Value) -> Result<Option<(Identity, Value)>> {
     if value["method"] != "callback" {
         return Ok(None);
     }

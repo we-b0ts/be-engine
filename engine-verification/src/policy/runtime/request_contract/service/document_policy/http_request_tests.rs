@@ -40,6 +40,7 @@ fn request(body: impl Into<Bytes>) -> RequestMessage {
         uri: "/api-call?a=1&b=2".into(),
         headers: Default::default(),
         body: body.into(),
+        observation: None,
     }
 }
 

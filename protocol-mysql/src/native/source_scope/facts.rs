@@ -132,16 +132,16 @@ impl SessionScopeFacts for ScopeFacts {
                     records: &self.records,
                     anchors: &anchors,
                     covered: BTreeSet::new(),
-                    read_only_covered: BTreeSet::new(),
+                    independent_reads: BTreeSet::new(),
                 };
                 let plan = super::prepare_session_facts(&self.records, Some(&mut reproof))?;
-                // A complete write span can prove that a formerly unverified
-                // read in its prefix can replay independently.
+                // Complete Source evidence can make a read independent of the
+                // older schedule's transaction boundary.
                 let cleared = reproof
                     .covered
                     .into_iter()
                     .filter(|&index| anchors.unverified.contains(&(index as u64)))
-                    .chain(reproof.read_only_covered)
+                    .chain(reproof.independent_reads)
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .filter(|index| {

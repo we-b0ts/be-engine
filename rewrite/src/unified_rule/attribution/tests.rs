@@ -24,6 +24,7 @@ async fn fixture_with_global(
     recorder
         .append_global_dependency(
             &RecorderEvent::HttpExchange(HttpExchangeEvent {
+                observation: None,
                 outcome: crate::DependencyExchangeOutcome::Response,
                 id: uuid::Uuid::new_v4(),
                 timestamp: chrono::Utc::now(),

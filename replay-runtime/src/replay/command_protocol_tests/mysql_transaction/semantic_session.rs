@@ -343,7 +343,16 @@ fn exchange(
         effect_index: 0,
         semantic_required: true,
     };
-    let response = if sql.starts_with("SELECT ") {
+    let response = if sql == SHOW_SCHEMA {
+        json!({
+            "status":"resultset", "server_status":after, "row_count":1,
+            "columns":[
+                {"name":"Table","family":"string","sql_type":"VARCHAR","column_type_code":253},
+                {"name":"Create Table","family":"string","sql_type":"VARCHAR","column_type_code":253}
+            ],
+            "rows":[[{"kind":"string","value":"notes"},{"kind":"string","value":"CREATE TABLE notes (id INT)"}]]
+        })
+    } else if sql.starts_with("SELECT ") {
         json!({
             "status":"resultset", "server_status":after,
             "columns":[{"name":"id","family":"integer","sql_type":"INT","column_type_code":3}],
@@ -359,6 +368,9 @@ fn exchange(
         "query_sequence":query_sequence, "target_host":"mysql.test", "target_port":3306,
         "database":"app", "username":"reader", "command":"COM_QUERY", "sql":sql,
         "timestamp":observed, "request_started_at":observed, "server_status_before":before,
+        "observation":matches!(sql, SHOW_SCHEMA | CHECK_SCHEMA).then(|| json!({
+            "scope":{"kind":"process"}, "task_id":connection, "operation_id":Uuid::new_v4()
+        })),
         "response":response,
     })
 }
@@ -536,6 +548,104 @@ async fn semantic_session_matches_implicit_reads_over_two_autocommit_connections
 }
 
 #[tokio::test]
+async fn semantic_session_allows_local_rollback_before_the_recorded_lock() -> Result<()> {
+    const LOCKED_READ: &str = "SELECT seen FROM notes WHERE id = 7 FOR UPDATE";
+    let fixture = SessionFixture::with_sealed_schedule(
+        &[
+            (READ, 0, 1),
+            (READ_AFTER_WRITE, 1, 1),
+            (LOCKED_READ, 1, 1),
+            (WRITE, 1, 1),
+            ("COMMIT", 1, 0),
+        ],
+        None,
+        |decisions| {
+            let Some(ReplaySessionStep::Continue { after, .. }) = &decisions[1].step else {
+                panic!("new schedule must start the write tail at the lock");
+            };
+            let connection =
+                serde_json::from_value(after.fields()["connection_id"].clone()).unwrap();
+            // Simulate an existing recording that pins the entire transaction.
+            decisions[0].step = Some(ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", connection, 2),
+                end: false,
+            });
+            decisions.insert(
+                0,
+                SessionDecision {
+                    sequence: 7,
+                    step: Some(ReplaySessionStep::Continue {
+                        after: ProtocolRef::connection("mysql", connection, 1),
+                        end: false,
+                    }),
+                    driver_prelude: None,
+                },
+            );
+            decisions.insert(
+                0,
+                SessionDecision {
+                    sequence: 3,
+                    step: Some(ReplaySessionStep::Start),
+                    driver_prelude: None,
+                },
+            );
+        },
+    )
+    .await?;
+    let (mut first, first_task) = connect_mysql(&fixture.runtime).await;
+    let (mut second, second_task) = connect_mysql(&fixture.runtime).await;
+    assert_eq!(ok_status(&mut first, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut first, READ).await & 3, 3);
+    assert_eq!(ok_status(&mut first, "ROLLBACK").await & 3, 2);
+    assert_eq!(
+        fixture.control("session_status", 0).await["session_events"]["expected"]["sequence"],
+        7
+    );
+
+    assert_eq!(select_status(&mut second, READ_AFTER_WRITE).await & 3, 2);
+    assert_eq!(ok_status(&mut second, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut second, LOCKED_READ).await & 3, 3);
+    assert_eq!(update_status(&mut second).await & 3, 3);
+    assert_eq!(ok_status(&mut second, "COMMIT").await & 3, 2);
+    fixture.finish().await;
+    drop((first, second));
+    first_task.await??;
+    second_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn semantic_session_local_rollback_does_not_wait_for_a_later_recorded_rollback() -> Result<()>
+{
+    const LOCKED_READ: &str = "SELECT id FROM notes WHERE id = 7 FOR UPDATE";
+    let fixture = SessionFixture::new(&[
+        (READ, 2, 2),
+        ("BEGIN", 2, 3),
+        (LOCKED_READ, 3, 3),
+        ("ROLLBACK", 3, 2),
+        ("ROLLBACK", 2, 2),
+    ])
+    .await?;
+    let (mut client, task) = connect_mysql(&fixture.runtime).await;
+    assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut client, READ).await & 3, 3);
+    assert_eq!(ok_status(&mut client, "ROLLBACK").await & 3, 2);
+    assert_eq!(
+        fixture.control("session_status", 0).await["session_events"]["expected"]["sequence"],
+        7
+    );
+
+    assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
+    assert_eq!(select_status(&mut client, LOCKED_READ).await & 3, 3);
+    assert_eq!(ok_status(&mut client, "ROLLBACK").await & 3, 2);
+    assert_eq!(ok_status(&mut client, "ROLLBACK").await & 3, 2);
+    fixture.finish().await;
+    drop(client);
+    task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn semantic_session_keeps_a_local_begin_ahead_of_a_later_strict_begin() -> Result<()> {
     const LOCKED_READ: &str = "SELECT id FROM notes WHERE id = 7 FOR UPDATE";
     let fixture = SessionFixture::new(&[
@@ -703,5 +813,75 @@ async fn semantic_session_rejects_autocommitting_an_update_that_source_rolled_ba
             ),
         "{response}"
     );
+    Ok(())
+}
+
+const SHOW_SCHEMA: &str = "SHOW CREATE TABLE notes";
+const CHECK_SCHEMA: &str = "SELECT id FROM notes WHERE id = 8";
+
+#[tokio::test]
+async fn extra_show_create_reuses_a_prior_result_without_consuming_a_later_show() -> Result<()> {
+    exercise_schema_cache(true).await
+}
+
+#[tokio::test]
+async fn extra_show_create_after_ordinary_reads_before_first_write() -> Result<()> {
+    exercise_schema_cache(false).await
+}
+
+async fn exercise_schema_cache(write_first: bool) -> Result<()> {
+    let mut statements = Vec::new();
+    for recorded_show in [true, false, true] {
+        statements.push((if write_first { WRITE } else { CHECK_SCHEMA }, 0, 1));
+        if recorded_show {
+            statements.push((SHOW_SCHEMA, 1, 1));
+        }
+        statements.push((CHECK_SCHEMA, 1, 1));
+        if !write_first {
+            statements.push((WRITE, 1, 1));
+        }
+        statements.push(("COMMIT", 1, 0));
+    }
+    let fixture = SessionFixture::new(&statements).await?;
+    let worker = Uuid::new_v4();
+    let observed = |sql: &str| format!("/*REPLAY.META - {worker} {}*/ {sql}", Uuid::new_v4());
+    for _ in 0..3 {
+        let (mut client, task) = connect_mysql(&fixture.runtime).await;
+        assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
+        if write_first {
+            assert_eq!(update_status(&mut client).await & 3, 3);
+        } else {
+            assert_eq!(
+                select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
+                3
+            );
+        }
+        assert_eq!(
+            query(&mut client, &observed(SHOW_SCHEMA))
+                .await
+                .unwrap()
+                .payload,
+            [2]
+        );
+        for _ in 0..3 {
+            packet(&mut client).await.unwrap();
+        }
+        let row = packet(&mut client).await.unwrap().payload;
+        assert!(row.ends_with(b"CREATE TABLE notes (id INT)"));
+        let end = packet(&mut client).await.unwrap().payload;
+        assert_eq!(end[0], 0xfe);
+        assert_eq!(end[3] & 3, 3);
+        assert_eq!(
+            select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
+            3
+        );
+        if !write_first {
+            assert_eq!(update_status(&mut client).await & 3, 3);
+        }
+        assert_eq!(ok_status(&mut client, "COMMIT").await & 3, 2);
+        drop(client);
+        task.await??;
+    }
+    fixture.finish().await;
     Ok(())
 }

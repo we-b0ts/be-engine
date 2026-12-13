@@ -36,6 +36,7 @@ struct Statement {
     bind: PreparedStatement,
     columns: Arc<[MysqlColumn]>,
     database: Option<String>,
+    observation: Option<traffic_model::observation::RequestObservation>,
 }
 
 impl Statements {
@@ -108,6 +109,7 @@ impl Statements {
                 },
                 columns: metadata.columns.clone().into(),
                 database: request.database,
+                observation: request.observation,
             },
         );
         Ok(true)
@@ -140,6 +142,7 @@ impl Statements {
             .context("MySQL prepared parameters cannot bind the proven statement template")?;
         statement.bind.last_param_types = types;
         let request = RequestMessage {
+            observation: statement.observation.take(),
             command: "COM_STMT_EXECUTE".into(),
             sql: Some(statement.bind.sql.clone()),
             params: Some(params),
@@ -175,6 +178,10 @@ pub(super) struct PreparedExecution {
 }
 
 impl ProtocolMessage for PreparedExecution {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.request.request_observation()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -251,6 +258,7 @@ mod tests {
     #[test]
     fn native_prepared_execution_exposes_bound_assignments_for_readback() {
         let source = RequestMessage {
+            observation: None,
             command: "COM_QUERY".into(),
             sql: Some("UPDATE notes SET stamp='old' WHERE id=7".into()),
             database: Some("app".into()),
@@ -269,6 +277,7 @@ mod tests {
                 tokens: crate::sql_match::materialize(sql, &params).unwrap(),
             },
             request: RequestMessage {
+                observation: None,
                 command: "COM_STMT_EXECUTE".into(),
                 sql: Some(sql.into()),
                 params: Some(params),

@@ -8,6 +8,8 @@ use traffic_policy_value::PreparedMessage;
 use traffic_protocol::connection::RecordedExchange;
 use traffic_protocol::message::MessageEncoder;
 
+mod redis_expiration;
+
 pub(super) type PreparedPair = (Option<PreparedMessage>, Option<PreparedMessage>);
 
 pub(super) struct MessagePreparation<'a> {
@@ -93,6 +95,11 @@ impl MessagePreparation<'_> {
                     &request_bindings,
                     request_policy,
                 )?;
+                if exchange.reference.protocol() == "redis"
+                    && let Some(fallback) = redis_expiration::Fallback::select(request, contracts)
+                {
+                    prepared = prepared.with_request_fallback(fallback);
+                }
                 if managed_http_request {
                     use traffic_protocol_http::{
                         headers::{deferred_request_header_name, ignored_by_default},
@@ -133,10 +140,16 @@ impl MessagePreparation<'_> {
                         contracts.native_request_auth().unwrap_or_default(),
                     );
                     let fallback = if managed_http_request {
-                        fallback.with_inferred_uri_values(
-                            &exchange.endpoint,
-                            contracts.document_policy(clocks),
-                        )
+                        let policy = contracts.document_policy(clocks);
+                        let form_policy =
+                            if traffic_protocol_http::form::is_urlencoded(prepared.projection()) {
+                                policy.clone()
+                            } else {
+                                None
+                            };
+                        fallback
+                            .with_inferred_uri_values(&exchange.endpoint, policy)
+                            .with_form_identities(form_policy)
                     } else {
                         fallback
                     };
@@ -186,16 +199,25 @@ impl MessagePreparation<'_> {
             response,
             contracts,
         )?;
-        let mut clocks = stored::comparison_clocks(clocks);
-        clocks.observation = Some(clocks.delivery);
-        let comparison = prepared.compare_source_coverage(clocks, contracts.metadata());
-        ensure!(
-            comparison.passed(),
-            "Source projected response contract failed: {:?}",
-            comparison.differences
-        );
+        let comparison = check_source(&prepared, clocks, contracts)?;
         Ok((prepared, comparison))
     }
+}
+
+pub(super) fn check_source(
+    prepared: &PreparedMessage,
+    clocks: AnchorClocks,
+    contracts: &dyn policy::ValueRuleHost,
+) -> Result<Comparison> {
+    let mut clocks = stored::comparison_clocks(clocks);
+    clocks.observation = Some(clocks.delivery);
+    let comparison = prepared.compare_source_coverage(clocks, contracts.metadata());
+    ensure!(
+        comparison.passed(),
+        "Source projected response contract failed: {:?}",
+        comparison.differences
+    );
+    Ok(comparison)
 }
 
 pub(super) fn prepare_response(
@@ -209,19 +231,20 @@ pub(super) fn prepare_response(
 ) -> Result<PreparedMessage> {
     let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
     let rules = providers.bindings().for_protocol(protocol);
-    let time_bindings = contracts.response_time_bindings(response, clocks.dependency.source)?;
-    let time_rebases = time_bindings
+    let field_bindings = contracts.response_field_bindings(response, clocks.dependency.source)?;
+    let time_rebases = field_bindings
         .iter()
+        .filter(|binding| binding.rule.contract.time().is_some())
         .map(|binding| binding.rule.id.clone())
         .collect();
     let mut bindings = rules.response;
-    bindings.extend(time_bindings);
-    Ok(PreparedMessage::compile_delivery(
+    bindings.extend(field_bindings);
+    Ok(PreparedMessage::compile_response(
         response,
         &bindings,
         policy,
         crate::value_extensions::codecs(),
+        event_session,
     )?
-    .with_response_time_rebases(time_rebases)
-    .with_unchanged_delivery_coverage(event_session))
+    .with_response_time_rebases(time_rebases))
 }

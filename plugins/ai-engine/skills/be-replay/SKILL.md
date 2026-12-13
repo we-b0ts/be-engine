@@ -42,6 +42,20 @@ Use the exact recording, attempt, revision, and worktree supplied with the
 assignment. Preserve sealed recordings, private evidence, and
 engine-generated `progress.yaml`. [Source Session commands and receipt formats](references/session-regression.md)
 
+When Replay stops, the coordinator routes the failed Case and retained deferred
+findings to their known API or process task implementers. The first failure also
+selects the first unconfirmed Case per API through the rest of the recording.
+Later failures can open a new one-minute window in Source time and select the
+first unconfirmed Case per API within it. Workers read their sequences on demand
+with `be-replay sequences --assignment-id UUID`. Use a separate ownership task
+only for evidence whose Source owner remains unresolved. Deferred differences
+accumulate during an active attempt. [Case dispatch and delivery](references/session-regression.md#confirm-assigned-cases)
+
+Register each dispatch as soon as the runtime returns its handle, then read
+`status` for the next ready assignment. A normal Replay becomes available
+after all assigned Cases and tasks deliver. An eligible engine upgrade earns
+one retry and preserves pending deliveries.
+
 Replay infers time, authenticated values, and ID correspondences at aligned
 value positions. The coordinator dispatches the analyst to review new
 strategies at the first mismatch or after a full pass. Commit accepted

@@ -54,6 +54,8 @@ struct EventRequest<'a> {
     sequence: u64,
     keep_alive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    response_case_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     identity_pairs: Option<&'a [IdentityPair]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy_inferences: Option<&'a traffic_contract::compare::InferenceTrace>,
@@ -67,6 +69,7 @@ impl EventRequest<'_> {
             command,
             sequence,
             keep_alive: true,
+            response_case_id: None,
             identity_pairs: None,
             policy_inferences: None,
             deferred_response: None,
@@ -75,7 +78,7 @@ impl EventRequest<'_> {
 }
 
 impl SessionControl {
-    fn new(socket: std::path::PathBuf) -> Self {
+    pub(super) fn new(socket: std::path::PathBuf) -> Self {
         Self {
             socket,
             ordered_events: Default::default(),
@@ -95,11 +98,16 @@ impl SessionControl {
         Ok(Self::new(socket.to_owned()))
     }
 
-    pub(super) async fn wait(&self, sequence: u64) -> Result<()> {
+    pub(super) async fn wait(
+        &self,
+        sequence: u64,
+        response_case: Option<uuid::Uuid>,
+    ) -> Result<()> {
         // Replay enforces a rolling no-progress deadline while the driver
         // independently checks control socket health with session_status.
-        self.ordered_event(EventRequest::new("session_wait", sequence), None)
-            .await
+        let mut event = EventRequest::new("session_wait", sequence);
+        event.response_case_id = response_case;
+        self.ordered_event(event, None).await
     }
 
     pub(super) async fn wait_before_dependency(&self, sequence: u64) -> Result<()> {
@@ -168,6 +176,31 @@ impl SessionControl {
         )
         .await?;
         Ok(())
+    }
+
+    /// Query the dependency runtime after the Session has reached this request.
+    /// Missing values stay unbound and must not establish an identity pair.
+    pub(super) async fn uuid_references(&self, keys: &[&str]) -> Result<Vec<Option<String>>> {
+        #[derive(serde::Deserialize)]
+        struct References {
+            targets: Vec<Option<String>>,
+        }
+        let reply = self
+            .request(
+                json!({"command":"session_uuid_references","keys":keys}),
+                Some(COMMAND_TIMEOUT),
+            )
+            .await?;
+        let References { targets } = serde_json::from_value(reply)?;
+        ensure!(
+            targets.len() == keys.len()
+                && targets
+                    .iter()
+                    .flatten()
+                    .all(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()),
+            "invalid UUID reference reply"
+        );
+        Ok(targets)
     }
 
     async fn request(&self, request: Value, timeout: Option<Duration>) -> Result<Value> {
@@ -327,7 +360,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let socket = temp.path().join("control.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let driver = tokio::spawn(async move { SessionControl::new(socket).wait(50).await });
+        let driver = tokio::spawn(async move { SessionControl::new(socket).wait(50, None).await });
 
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
@@ -354,9 +387,9 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&socket)?;
         let driver = tokio::spawn(async move {
             let control = SessionControl::new(socket);
-            control.wait(19).await?;
+            control.wait(19, None).await?;
             control.commit(19).await?;
-            control.wait(20).await
+            control.wait(20, None).await
         });
 
         let (stream, _) = listener.accept().await?;

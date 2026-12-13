@@ -11,6 +11,7 @@ struct PolicyHost<'a, 'rules> {
     decisions: &'a mut Decisions,
     staged: Option<Decisions>,
     identity: Option<identity::Binding>,
+    observation: Option<traffic_policy::PreparedObservation>,
     pointer: &'a str,
     target_pointer: &'a str,
     projected_source: &'a Value,
@@ -73,6 +74,7 @@ impl Comparator<'_> {
             decisions,
             staged: None,
             identity: None,
+            observation: None,
             pointer,
             target_pointer,
             projected_source: source.projected,
@@ -125,12 +127,15 @@ impl Comparator<'_> {
 }
 
 impl<'a> PolicyHost<'a, '_> {
-    // A scalar identity normally adds one pair. Only policies with additional
-    // effects or speculative children need a complete decision snapshot.
+    // One identity binding and one observation can each stage independently.
+    // Compound or speculative effects use a complete decision snapshot.
     fn stage(&mut self) -> &mut Decisions {
         let staged = self.staged.get_or_insert_with(|| self.decisions.clone());
         if let Some(binding) = self.identity.take() {
             staged.identities.commit(binding);
+        }
+        if let Some(observation) = self.observation.take() {
+            staged.observations.commit(observation);
         }
         staged
     }
@@ -141,6 +146,9 @@ impl<'a> PolicyHost<'a, '_> {
         }
         if let Some(binding) = self.identity {
             self.decisions.identities.commit(binding);
+        }
+        if let Some(observation) = self.observation {
+            self.decisions.observations.commit(observation);
         }
         self.decisions
     }
@@ -181,8 +189,17 @@ impl EvaluationHost for PolicyHost<'_, '_> {
         Ok(())
     }
     fn observe(&mut self, state: Box<dyn traffic_policy::ObservationState>) -> Result<()> {
-        let descriptor = self.descriptor.clone();
-        self.stage().observations.observe(&descriptor, state)
+        if self.staged.is_none() && self.observation.is_none() {
+            self.decisions
+                .observations
+                .prepare(&self.descriptor, state)
+                .map(|prepared| {
+                    self.observation = Some(prepared);
+                })
+        } else {
+            let descriptor = self.descriptor.clone();
+            self.stage().observations.observe(&descriptor, state)
+        }
     }
     fn scope(&mut self, scope: &traffic_policy::ValueScope) -> Result<traffic_policy::ScopeKey> {
         let decisions = if matches!(scope, traffic_policy::ValueScope::Entity { .. }) {

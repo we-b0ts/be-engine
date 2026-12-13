@@ -8,7 +8,7 @@ use traffic_policy::{
     PolicyAction, PolicyDescriptor, PolicyProvider, ScopeKey, ValuePair,
 };
 use traffic_time::{
-    ClockPair, TimeError, TimeMode,
+    ClockPair, TimeError, TimeMode, date_nanos,
     declaration::{
         TimeContract, TimeRelation, TimestampFormat, core_format, parse_time_pair, parse_time_value,
     },
@@ -16,7 +16,9 @@ use traffic_time::{
 use traffic_value::Value;
 
 mod analysis;
+mod dynamic;
 mod observations;
+pub use dynamic::DynamicTimestampPolicy;
 use observations::TimestampObservations;
 
 pub struct TimestampPolicy;
@@ -95,20 +97,7 @@ impl PolicyProvider for TimestampPolicy {
                 || config.format == TimestampFormat::UnixSeconds && !configuration.accept_exact,
             "decimal timestamp text requires strict Unix seconds"
         );
-        ensure!(
-            config.format != TimestampFormat::CalendarDate || config.utc_offset.is_some(),
-            "calendar_date requires an explicit format utc_offset"
-        );
-        ensure!(
-            config.utc_offset.is_none()
-                || matches!(
-                    config.format,
-                    TimestampFormat::CalendarDate
-                        | TimestampFormat::Iso8601Naive
-                        | TimestampFormat::SqlDatetime
-                ),
-            "only calendar and naive time formats accept utc_offset"
-        );
+        validate_format(config)?;
         ensure!(
             config
                 .clock_group
@@ -116,7 +105,6 @@ impl PolicyProvider for TimestampPolicy {
                 .is_none_or(|group| !group.is_empty() && group.len() <= 128),
             "timestamp clock_group requires 1..128 bytes"
         );
-        config.offset()?;
         Ok(Arc::new(configuration))
     }
 
@@ -170,24 +158,7 @@ fn infer_epoch(value: &traffic_value::Number, facts: &Value) -> Option<TimeContr
 
 impl ComparisonPolicy for Configuration {
     fn validate_schema(&self, schema: &traffic_value::schema::FieldSchema) -> Result<()> {
-        use traffic_value::schema::{FieldSchema, ValueType};
-        if matches!(schema, FieldSchema::Dynamic | FieldSchema::Scalar) {
-            return Ok(());
-        }
-        let required = match self.config.format {
-            TimestampFormat::Rfc3339
-            | TimestampFormat::AmzDate
-            | TimestampFormat::Iso8601Naive
-            | TimestampFormat::SqlDatetime
-            | TimestampFormat::CalendarDate => ValueType::String,
-            _ if self.decimal_text => ValueType::String,
-            _ => ValueType::Number,
-        };
-        ensure!(
-            schema == &FieldSchema::Typed(required),
-            "timestamp format requires a compatible scalar field type"
-        );
-        Ok(())
+        validate_schema(schema, self.config.format, self.decimal_text)
     }
 
     fn source_match(&self, source: &Value, facts: &Value) -> Result<traffic_policy::SourceMatch> {
@@ -271,6 +242,89 @@ impl ComparisonPolicy for Configuration {
             )))?;
         }
         Ok(Evaluation::matched().with_count("time_validations", 1))
+    }
+}
+
+fn validate_format(config: &TimeContract) -> Result<()> {
+    ensure!(
+        config.format != TimestampFormat::CalendarDate || config.utc_offset.is_some(),
+        "calendar_date requires an explicit format utc_offset"
+    );
+    ensure!(
+        config.utc_offset.is_none()
+            || matches!(
+                config.format,
+                TimestampFormat::CalendarDate
+                    | TimestampFormat::Iso8601Naive
+                    | TimestampFormat::SqlDatetime
+            ),
+        "only calendar and naive time formats accept utc_offset"
+    );
+    config.offset()?;
+    Ok(())
+}
+
+fn validate_schema(
+    schema: &traffic_value::schema::FieldSchema,
+    format: TimestampFormat,
+    decimal_text: bool,
+) -> Result<()> {
+    use traffic_value::schema::{FieldSchema, ValueType};
+    if matches!(schema, FieldSchema::Dynamic | FieldSchema::Scalar) {
+        return Ok(());
+    }
+    let required = if format.is_epoch() && !decimal_text {
+        ValueType::Number
+    } else {
+        ValueType::String
+    };
+    ensure!(
+        schema == &FieldSchema::Typed(required),
+        "timestamp format requires a compatible scalar field type"
+    );
+    Ok(())
+}
+
+struct ObservationOffsets {
+    source: i128,
+    target: i128,
+}
+
+impl ObservationOffsets {
+    fn new(
+        (source, target): (&serde_json::Value, &serde_json::Value),
+        (source_value, target_value): (i128, i128),
+        config: &TimeContract,
+        facts: &Value,
+    ) -> Result<Self, TimeError> {
+        let clocks = traffic_time::timestamp_clocks(
+            source,
+            target,
+            core_format(config.format)?,
+            clock(facts, "observation")?,
+        );
+        let (source_clock, target_clock) = clocks.require()?;
+        Ok(Self {
+            source: source_value
+                .checked_sub(date_nanos(source_clock))
+                .ok_or(TimeError::InvalidValue)?,
+            target: target_value
+                .checked_sub(date_nanos(target_clock))
+                .ok_or(TimeError::InvalidValue)?,
+        })
+    }
+
+    fn difference(&self) -> u128 {
+        self.source.abs_diff(self.target)
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "Timestamp offsets from their observation clocks are {:.3}s (Source) and {:.3}s (Target), a difference of {:.3}s",
+            self.source as f64 / 1e9,
+            self.target as f64 / 1e9,
+            self.difference() as f64 / 1e9,
+        )
     }
 }
 

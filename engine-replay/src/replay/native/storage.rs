@@ -100,6 +100,26 @@ impl Inventory {
             StorageDelivery::None => {}
         }
     }
+    pub(super) fn mysql_readback(
+        &self,
+        index: usize,
+        encoder: &dyn MessageEncoder,
+    ) -> Vec<readback::ReadValue> {
+        let native = &self.core.exchanges[index].native;
+        native
+            .lane
+            .as_deref()
+            .zip(self.mysql_storage.get(&native.endpoint))
+            .zip(
+                native
+                    .request()
+                    .and_then(mysql_request)
+                    .and_then(|r| r.sql.as_deref()),
+            )
+            .map(|((lane, state), sql)| state.read(lane, sql, encoder))
+            .unwrap_or_default()
+    }
+
     pub(super) fn storage_values(
         &self,
         index: usize,
@@ -112,19 +132,7 @@ impl Inventory {
                 self.redis_storage_values(index, delivery, response)
             }
             StorageDelivery::Mysql(_) => {
-                let native = &self.core.exchanges[index].native;
-                let values = native
-                    .lane
-                    .as_deref()
-                    .zip(self.mysql_storage.get(&native.endpoint))
-                    .zip(
-                        native
-                            .request()
-                            .and_then(mysql_request)
-                            .and_then(|r| r.sql.as_deref()),
-                    )
-                    .map(|((lane, state), sql)| state.read(lane, sql, encoder))
-                    .unwrap_or_default();
+                let values = self.mysql_readback(index, encoder);
                 Ok(values
                     .into_iter()
                     .map(|v| (v.location, StoredValue::from_write(v.writer, v.bytes)))

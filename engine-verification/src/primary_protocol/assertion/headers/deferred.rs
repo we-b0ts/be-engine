@@ -71,5 +71,5 @@ fn stream_content_type(value: &str) -> bool {
     };
     let mut headers = HeaderMap::with_capacity(1);
     headers.insert(CONTENT_TYPE, value);
-    traffic_protocol_http::stream_capture::is_stream(&headers)
+    traffic_protocol_http::stream_capture::has_stream_content_type(&headers)
 }

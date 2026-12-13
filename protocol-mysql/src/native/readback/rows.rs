@@ -149,6 +149,7 @@ pub(super) fn read(
                     && let Some(bytes) = encoded(cell, &response.rows[index][slot])
                 {
                     results.push(ReadValue {
+                        row: index,
                         location: super::super::response::location(index, slot),
                         writer: cell.writer,
                         bytes,

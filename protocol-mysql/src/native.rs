@@ -17,12 +17,13 @@ use crate::{
 };
 
 mod evidence;
+mod field_rules;
 mod prepared;
 pub mod readback;
 mod recording;
 mod response;
-mod response_time;
-pub use response_time::response_time_bindings;
+pub use field_rules::{request_identity_bindings, response_field_bindings};
+pub use response::{RowBatch, RowEdits};
 mod server;
 pub(crate) mod source_scope;
 #[cfg(test)]
@@ -194,6 +195,12 @@ fn recorded_request(
         lane: Some(connection.to_string()),
         response_delay: Duration::from_millis(record.duration_ms),
         input: traffic_protocol::connection::RecordedInput::Request(Arc::new(RequestMessage {
+            observation: record.observation.filter(|_| {
+                record
+                    .sql
+                    .as_deref()
+                    .is_some_and(crate::observation::is_application_sql)
+            }),
             command: record.command,
             sql: record.sql,
             params: record.params,

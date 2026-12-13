@@ -12,6 +12,14 @@ accounts conservatively for keys, tokens, ASTs and bound constant metadata withi
 16 MiB. BLOB/text bytes, predicates, status fields and finite consumption remain
 exact outside the explicitly authorized identity/time fields.
 
+A declared `mysql.tables.<name>.fields.<column>` identity binds direct SQL
+literals and bound parameters to the session ID map. When a result column has
+a known physical origin and an identity declaration, Replay looks up each
+Source value and delivers its mapped Target value. An alias does not change
+the origin. Unmapped values remain unchanged. A later predicate must agree
+with the established mapping. Ambiguous joins and computed expressions do
+not establish a physical column binding.
+
 For `mysql_values.values`, scalar and JSON time fields always use the individual
 dependency request start. Source uses its recorded start (or completion minus
 recorded duration); Target uses its independently observed request start. The `anchor` configuration field is forbidden, including an explicit dependency

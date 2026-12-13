@@ -117,8 +117,8 @@ impl Groups {
             .filter_map(|(group, assignment)| {
                 let status = target_worker_status(assignment, now);
                 let priority = match status {
-                    WorkerStatus::UpdateRequired => 0,
-                    WorkerStatus::DispatchRequired => 1,
+                    WorkerStatus::DispatchRequired => 0,
+                    WorkerStatus::UpdateRequired => 1,
                     WorkerStatus::CheckRequired => 2,
                     WorkerStatus::Running | WorkerStatus::WaitingForEngine => return None,
                 };

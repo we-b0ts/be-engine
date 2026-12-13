@@ -27,7 +27,9 @@ use crate::{
     source::{recording, segment_window::SegmentWindow},
 };
 
+mod case_work;
 mod cases;
+pub use case_work::{CaseWorkOwner, SourceCaseWork, source_case_work};
 pub use cases::primary_case_sequences;
 
 #[derive(Debug, PartialEq, Eq)]

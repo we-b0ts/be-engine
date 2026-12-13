@@ -5,7 +5,7 @@ use std::time::Instant;
 use chrono::Utc;
 
 use crate::active_case::DependencyTargets;
-use crate::http::termination::ClientTermination;
+use crate::http::termination::{ClientTermination, LateResponseDelivery};
 use crate::protocols::recording::events::{HttpExchangeEvent, RecorderEvent};
 use crate::{AppState, DependencyExchangeOutcome};
 use traffic_model::{TerminationSide, trace::OutputKind};
@@ -22,6 +22,61 @@ pub struct HttpCaptureContext {
 }
 
 impl HttpCaptureContext {
+    pub fn record_buffered_response(&self, event: HttpExchangeEvent) {
+        let Some(fin) = self
+            .termination
+            .after_fin()
+            .filter(|fin| fin.at >= self.started)
+        else {
+            self.state
+                .record_event_for_targets(RecorderEvent::HttpExchange(event), self.targets.clone());
+            return;
+        };
+        let state = self.state.clone();
+        let targets = self.targets.clone();
+        let started = self.started;
+        let timeout = std::time::Duration::from_millis(
+            state.config().recording.case_dependency_drain_timeout_ms,
+        );
+        self.termination
+            .confirm_late_response(fin, timeout, move |delivery| {
+                let mut event = event;
+                match delivery {
+                    LateResponseDelivery::Delivered => {}
+                    LateResponseDelivery::Cancelled { fin, confirmed_at } => {
+                        tracing::info!(
+                            dependency_sequence = targets
+                                .capture
+                                .as_ref()
+                                .map(|capture| capture.dependency_id()),
+                            fin_ms = fin.at.saturating_duration_since(started).as_millis(),
+                            confirmation_ms =
+                                confirmed_at.saturating_duration_since(started).as_millis(),
+                            "HTTP client closed before acknowledging a late response"
+                        );
+                        event.timestamp =
+                            crate::dependency::termination::observed_wall_time(fin.at);
+                        event.duration_ms = fin.at.saturating_duration_since(started).as_millis();
+                        event.outcome = DependencyExchangeOutcome::Terminated(fin.termination);
+                        event.response_status = None;
+                        event.response_headers = None;
+                        event.response_body = None;
+                        event.discovered_tcp_targets.clear();
+                        targets.record_output(event.outcome);
+                    }
+                    LateResponseDelivery::Unconfirmed => {
+                        let reason =
+                            "HTTP response delivery after client FIN could not be established";
+                        if let Some(capture) = &targets.capture {
+                            capture.note_terminal(reason.into(), false);
+                        }
+                        event.error = Some(reason.into());
+                    }
+                }
+                state.record_event_for_targets(RecorderEvent::HttpExchange(event), targets);
+            });
+    }
+
     pub async fn collect_response_body(
         &self,
         body: hyper::body::Incoming,

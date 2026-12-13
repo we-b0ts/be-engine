@@ -10,6 +10,7 @@ pub(super) fn analyze(input: &AnalysisInput<'_>) -> Result<Vec<Finding>> {
     }
     let source = serde_json::to_value(pair.source)?;
     let target = serde_json::to_value(pair.target)?;
+    let mut offsets = None;
     if let Some(config) = infer_source(pair.source, input.facts) {
         let automatic = Configuration {
             config,
@@ -18,8 +19,23 @@ pub(super) fn analyze(input: &AnalysisInput<'_>) -> Result<Vec<Finding>> {
             decimal_text: false,
             tolerance: Tolerance::Observed,
         };
-        if automatic.compare(&source, &target, input.facts).is_ok() {
-            return Ok(Vec::new());
+        match automatic.compare(&source, &target, input.facts) {
+            Ok(_) => return Ok(Vec::new()),
+            Err(TimeError::DeltaMismatch) => {
+                offsets = automatic
+                    .time_pair(&source, &target)
+                    .and_then(|values| {
+                        ObservationOffsets::new(
+                            (&source, &target),
+                            values,
+                            &automatic.config,
+                            input.facts,
+                        )
+                    })
+                    .ok()
+                    .map(|offsets| (offsets, automatic.config.format));
+            }
+            Err(_) => {}
         }
     }
     let formats: &[TimestampFormat] = if source.is_number() && target.is_number() {
@@ -64,5 +80,15 @@ pub(super) fn analyze(input: &AnalysisInput<'_>) -> Result<Vec<Finding>> {
             }]);
         }
     }
-    Ok(Vec::new())
+    Ok(offsets
+        .map(|(offsets, format)| Finding {
+            policy: "time".into(),
+            source_path: pair.source_path.into(),
+            summary: format!("{} using {}", offsets.summary(), format.as_str()),
+            hint: "Trace when each value was produced and what influences the difference. If the field permits a variable timestamp, review an explicit dynamic_timestamp policy and choose whether to declare max_difference_ms.".into(),
+            proposal: None,
+            requirements: vec!["source_semantics".into(), "fresh_verification".into()],
+        })
+        .into_iter()
+        .collect())
 }

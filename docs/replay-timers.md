@@ -124,7 +124,16 @@ sites:
     offset_ms: 20
   cache.cleanup_after_request:
     not_before: primary_completion
+  socketio.acknowledgement:
+    case_clock: true
 ```
+
+Use `case_clock` for a request-owned wait that should follow the Source clock
+when its recording has no explicit timer event. This lets an acknowledgement
+win even if Replay spent wall time on a different Case. When Replay cannot
+advance, only that Case's own primary response can move its timer forward.
+The inferred wake is recalculated on each attempt. Recorded timer events still
+take precedence.
 
 Each recording supplies its own request boundaries. A recording-specific
 explicit checkpoint takes precedence. At the Source stop signal, business

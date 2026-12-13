@@ -1,6 +1,8 @@
 //! Classic greeting and CLIENT_SSL upgrade followed by finite native requests.
 mod input;
+mod schema;
 
+use crate::message::is_plain;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -20,6 +22,7 @@ use crate::{
     MysqlPacket,
     message::RequestMessage,
     model::{MysqlColumn, ResultRowEncoding},
+    observation::is_database_observation,
     types::SERVER_STATUS_AUTOCOMMIT,
 };
 use traffic_model::recording::ProtocolRef;
@@ -76,6 +79,11 @@ impl ServerSession for Server {
                 "MySQL compression is unavailable"
             );
             let login_sequence = login.sequence_id;
+            let mut settings = schema::Settings::new(login.payload()[8], identity.capability_flags);
+            let schema = host
+                .provider_state()
+                .filter(|_| host.event_session())
+                .map(|s| s.get_or_init::<schema::Cache>());
             drop(login);
             crate::write_packet(
                 io.as_mut(),
@@ -104,8 +112,17 @@ impl ServerSession for Server {
                 );
                 let sequence_id = packet.sequence_id;
                 let packet_bytes = packet.payload().len();
-                let command =
-                    crate::parse_client_payload(packet.payload()).context("empty MySQL command")?;
+                let code = *packet.payload().first().context("empty MySQL command")?;
+                let mut bytes = &packet.payload()[1..];
+                let observation = if matches!(code, 0x03 | 0x16) {
+                    crate::observation::parse_sql(bytes)?.map(|(observation, sql)| {
+                        bytes = sql;
+                        observation
+                    })
+                } else {
+                    None
+                };
+                let command = crate::parse_client_command_body(code, bytes);
                 if command.command_name == "COM_QUIT" {
                     break;
                 }
@@ -140,6 +157,8 @@ impl ServerSession for Server {
                     read_only_end_alternative: None,
                 };
                 let text_request = || RequestMessage {
+                    observation: observation
+                        .filter(|_| crate::observation::is_application_sql(sql)),
                     command: command.command_name.clone(),
                     sql: command.query.clone(),
                     params: None,
@@ -154,7 +173,7 @@ impl ServerSession for Server {
                                 packet_bytes < crate::continuation::MAX_PACKET_PAYLOAD_LEN,
                                 "fragmented MySQL prepared SQL is unsupported"
                             );
-                            let sql = std::str::from_utf8(&packet.payload()[1..])?;
+                            let sql = std::str::from_utf8(bytes)?;
                             prepare_request = Some(RequestMessage {
                                 sql: Some(sql.to_owned()),
                                 ..text_request()
@@ -221,6 +240,16 @@ impl ServerSession for Server {
                     }
                     bail!("{reason}");
                 }
+                let lookup = schema.and_then(|cache| match &prepared {
+                    Some((execution, _)) => {
+                        settings.observe(cache, &identity, execution.request.sql.as_deref()?);
+                        None
+                    }
+                    None if command.command_name == "COM_QUERY" => {
+                        settings.observe(cache, &identity, sql)
+                    }
+                    _ => None,
+                });
                 if !implicit_start_pending
                     && let Some(response) = session_response(
                         &command.command_name,
@@ -256,6 +285,7 @@ impl ServerSession for Server {
                     transaction: None,
                     requires_active: false,
                     prepared_columns,
+                    schema_response: None,
                 };
                 let proven_control = host.event_session()
                     && command.command_name == "COM_QUERY"
@@ -280,7 +310,30 @@ impl ServerSession for Server {
                         && command.command_name == "COM_QUERY"
                         && is_database_observation(sql)
                 });
-                let mut delivery = if let Some(database) = database {
+                let mut delivery = if let Some(hit) = lookup.as_ref()
+                    && let Some(response) = hit.cached.as_ref()
+                    // Ordinary reads before the first write need not leave
+                    // an anchor, but BEGIN must still be in effect.
+                    && (predecessor.is_some() || status & IN_TRANSACTION != 0)
+                    && !implicit_start_pending
+                    && request.request_observation().is_some()
+                {
+                    if let Some(delivery) = host
+                        .try_execute_cached_observation(request, target_session)
+                        .await?
+                    {
+                        delivery
+                    } else {
+                        ensure!(hit.valid(), "MySQL schema changed during observation");
+                        tracing::info!(
+                            "reused delivered SHOW CREATE TABLE for extra transaction observation"
+                        );
+                        let mut output =
+                            crate::output::response(response, ResultRowEncoding::Text, status);
+                        traffic_replay::output::deliver(&mut io, &mut output, None).await?;
+                        continue;
+                    }
+                } else if let Some(database) = database {
                     if let Some(delivery) = host
                         .try_execute_driver_observation(request, target_session)
                         .await?
@@ -305,8 +358,15 @@ impl ServerSession for Server {
                         host.try_execute_proven_session_control(request, target_session)
                             .await?
                     } else {
-                        host.try_execute_session_control(request, target_session)
-                            .await?
+                        // A safe ROLLBACK must release this connection before the
+                        // application can issue its next dependency request.
+                        let wait_for_later_match = !is_plain(sql, &["rollback"]);
+                        host.try_execute_session_control(
+                            request,
+                            target_session,
+                            wait_for_later_match,
+                        )
+                        .await?
                     };
                     match delivery {
                         Some(delivery) => delivery,
@@ -367,12 +427,16 @@ impl ServerSession for Server {
                     None
                 };
                 delivery.write(&mut io, &mut framer).await?;
+                if let (Some(lookup), Some(response)) = (lookup, framer.schema_response.take()) {
+                    lookup.delivered(response);
+                }
                 if completes_in_autocommit {
                     ensure!(framer.successful, "MySQL autocommit write was unsuccessful");
                     let after = next
                         .take()
                         .context("MySQL autocommit delivery receipt missing")?;
                     let commit = RequestMessage {
+                        observation: None,
                         command: "COM_QUERY".into(),
                         sql: Some("COMMIT".into()),
                         params: None,
@@ -426,14 +490,6 @@ fn read_only_end_alternative(
         sql: Some(alternate.into()),
         ..request.clone()
     }))
-}
-
-fn is_plain(sql: &str, commands: &[&str]) -> bool {
-    let sql = sql.trim();
-    let sql = sql.strip_suffix(';').unwrap_or(sql).trim_end();
-    commands
-        .iter()
-        .any(|command| sql.eq_ignore_ascii_case(command))
 }
 
 fn starts_transaction(sql: &str) -> bool {
@@ -497,11 +553,6 @@ fn session_response(
     }
 }
 
-fn is_database_observation(sql: &str) -> bool {
-    !["/*", "--", "#"].iter().any(|marker| sql.contains(marker))
-        && crate::values::normalize_sql(sql) == "select database()"
-}
-
 struct Framer {
     status: u16,
     sql: String,
@@ -509,6 +560,7 @@ struct Framer {
     transaction: Option<bool>,
     requires_active: bool,
     prepared_columns: Option<Arc<[MysqlColumn]>>,
+    schema_response: Option<Arc<crate::recorded::RecordedMysqlResponse>>,
 }
 impl ResponseFramer for Framer {
     fn prepare_output(
@@ -558,6 +610,14 @@ impl ResponseFramer for Framer {
         }
         if self.requires_active && self.successful {
             self.status |= IN_TRANSACTION;
+        }
+        if self
+            .sql
+            .trim_start()
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("show"))
+        {
+            self.schema_response = Some(envelope.response.clone());
         }
         envelope.into_output(self.status, encoding)
     }
@@ -866,6 +926,7 @@ mod tests {
             transaction: None,
             requires_active: false,
             prepared_columns: None,
+            schema_response: None,
         };
         let mut output = framer
             .prepare_output(response.output(&values).unwrap())

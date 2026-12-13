@@ -486,6 +486,24 @@ fn publish_mismatch(attempt: Value, sequence: u64) {
     publish_mismatch_with_wakes(attempt, sequence, &[]);
 }
 
+fn publish_mismatch_with_deferred(attempt: &Value, failed: u64, sequences: &[u64]) {
+    publish_mismatch(attempt.clone(), failed);
+    let terminal =
+        Path::new(attempt["progress"].as_str().unwrap()).with_file_name("event-result.json");
+    let mut attempt: Value = serde_json::from_slice(&fs::read(&terminal).unwrap()).unwrap();
+    let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
+    let rows: String = sequences
+        .iter()
+        .map(|seq| format!("{{\"sequence\":{seq}}}\n"))
+        .collect();
+    fs::write(&evidence, rows).unwrap();
+    attempt["events"]["deferred_findings"] = json!({
+        "first_sequence": sequences[0], "count": sequences.len(), "retained": sequences.len(),
+        "evidence": evidence
+    });
+    persist_attempt(&attempt);
+}
+
 fn publish_mismatch_with_wakes(mut attempt: Value, sequence: u64, wakes: &[Value]) {
     let expected = json!({"sequence":sequence, "kind":"request", "dependency_sequence":sequence});
     attempt["events"] = json!({"total":null, "matched":2, "complete":false,
@@ -606,13 +624,13 @@ async fn an_engine_update_can_retry_once_after_managed_configuration_is_committe
     allow_engine_retry(root, &mut first);
     let old_engine = first["engine_revision"].clone();
     publish_mismatch(first.clone(), 5);
-    assert_eq!(status()["action"], Value::Null);
-    assert!(!command(root, &["run"]).status.success());
+    assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
+    assert_eq!(status()["action"]["details"]["pending_case_deliveries"], 2);
     let assignment = assignments(root);
     let worker = group(&assignment, "startup");
-    successful(report(root, window_confirmation(worker, &[5])));
-    assert_eq!(status()["action"], Value::Null);
     successful(report(root, window_confirmation(worker, &[7])));
+    assert_eq!(status()["action"]["details"]["pending_case_deliveries"], 1);
+    successful(report(root, window_confirmation(worker, &[5])));
     assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
 
     let policy_contents = fs::read_to_string(root.join(policy)).unwrap();
@@ -807,6 +825,10 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     };
     assert!(!report(root, gap(5)).status.success());
     register_implementers(root);
+    successful(report(
+        root,
+        window_confirmation(group(&details, "startup"), &[7]),
+    ));
     let reported = successful(report(root, gap(5)));
     assert_eq!(reported["action"]["kind"], "engine_update_required");
     let status = || assignments(root);
@@ -836,20 +858,14 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
 
     allow_engine_retry(root, &mut run);
     publish_mismatch(run.clone(), 5);
-    let assignment = assignments(root);
-    let worker = group(&assignment, "startup");
-    let mut legacy = window_confirmation(worker, &[5]);
+    let mut legacy = window_confirmation(group(&details, "startup"), &[5]);
     legacy["rule"] = json!("covered");
     let rejected = report(root, legacy);
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown field `rule`"));
-    successful(report(root, window_confirmation(worker, &[5])));
-    // The later event needs a conclusion before retrying the frontier gap.
-    assert_ne!(status()["action"]["kind"], "advance_required");
-    successful(report(root, gap(7)));
     let retriable = status();
     assert_eq!(retriable["failure"]["seq"], 5);
-    assert_eq!(retriable["action"]["details"]["pending_engine_gaps"], 2);
+    assert_eq!(retriable["action"]["kind"], "advance_required");
     assert_eq!(
         retriable["session"]["engine_revision"],
         run["engine_revision"]
@@ -872,34 +888,17 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
     publish_inference(&run);
     assert_eq!(status()["action"]["details"]["reason"], "engine_changed");
 
-    // The current failure remains at 5. Sequence 7 is a gap from the previous
-    // engine in the lookahead window, represented by an old saved receipt.
-    let round_file = active_round_file(root);
-    let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
-    round["workflow"]["groups"]["gaps"][1]["gap"]
-        .as_object_mut()
-        .unwrap()
-        .remove("engine_revision");
-    fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
-
-    fs::write(root.join("target-code.rs"), "fn changed() {}\n").unwrap();
-    git(root, &["add", "target-code.rs"]);
-    git(root, &["commit", "-qm", "change Target code"]);
-    let head = git(root, &["rev-parse", "HEAD"]);
     let retry = status();
     assert_eq!(retry["action"]["kind"], "advance_required");
     assert_eq!(retry["action"]["command"], json!(["run"]));
-    assert_eq!(retry["action"]["details"]["target_commit"], head);
-    assert_ne!(retry["session"]["target_commit"], head);
-    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 2);
-    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 1);
-    assert!(retry["action"]["details"].get("window").is_none());
+    let head = git(root, &["rev-parse", "HEAD"]);
     let next = run_attempt_with_invalid_source(root, &["run"]);
     assert_ne!(next["attempt_id"], run["attempt_id"]);
     assert_eq!(next["engine_revision"], retry["engine_revision"]);
     assert_eq!(next["target_commit"], head);
     publish_mismatch(next.clone(), 5);
     publish_inference(&next);
+    register_implementers(root);
     let fresh_review = status();
     assert_dispatch(&fresh_review, "policy_review_required", "issue-analyst");
     assert_eq!(
@@ -918,7 +917,7 @@ async fn an_assigned_implementer_can_escalate_the_current_failed_sequence() {
 }
 
 #[tokio::test]
-async fn failed_sequence_engine_gap_waits_for_the_rest_of_the_batch() {
+async fn engine_upgrade_earns_one_run_while_later_case_work_remains_open() {
     let target = tempfile::tempdir().unwrap();
     let root = target.path();
     configure(root);
@@ -944,42 +943,37 @@ async fn failed_sequence_engine_gap_waits_for_the_rest_of_the_batch() {
         json!({"kind":"engine_gap","group":"startup","sequences":[5],
             "assignment_id":worker["assignment_id"], "evidence":"Request observation matched the Source shape."}),
     ));
-    assert_eq!(gap["action"]["kind"], "engine_update_required");
+    assert_ne!(gap["action"]["command"], json!(["run"]));
+    assert_eq!(gap["handoff"]["window"]["pending_confirmations"], 2);
+    assert!(
+        !command(root, &["run", "--wait", "--retry-engine"])
+            .status
+            .success()
+    );
 
-    // An installed engine upgrade must work with the saved handoff, including
-    // a confirmation submitted before the retry while the later work is open.
     allow_engine_retry(root, &mut failed);
-    let round_file = active_round_file(root);
-    let mut round: Value = serde_json::from_slice(&fs::read(&round_file).unwrap()).unwrap();
-    round["workflow"]["groups"]["gaps"][0]["gap"]["engine_revision"] =
-        failed["engine_revision"].clone();
-    fs::write(round_file, serde_json::to_vec(&round).unwrap()).unwrap();
     publish_mismatch(failed.clone(), 5);
-    let status = || assignments(root);
-    let blocked = status();
-    assert_ne!(blocked["action"]["kind"], "advance_required");
-    assert_eq!(blocked["handoff"]["window"]["pending_confirmations"], 2);
-    successful(report(root, window_confirmation(worker, &[5])));
-    assert_ne!(status()["action"]["kind"], "advance_required");
-    assert!(!command(root, &["run"]).status.success());
-
-    successful(report(root, window_confirmation(worker, &[7])));
-    let retry = status();
-    assert_eq!(retry["action"]["kind"], "advance_required");
-    assert_eq!(retry["action"]["details"]["pending_engine_gaps"], 1);
-    assert_eq!(retry["action"]["command"], json!(["run"]));
-    assert_eq!(retry["handoff"]["window"]["pending_confirmations"], 0);
+    let ready = assignments(root);
+    assert_eq!(ready["action"]["command"], json!(["run"]));
+    assert_eq!(ready["action"]["details"]["reason"], "engine_changed");
+    assert_eq!(ready["action"]["details"]["pending_case_deliveries"], 1);
 
     let next = run_attempt_with_invalid_source(root, &["run"]);
     assert_ne!(next["attempt_id"], failed["attempt_id"]);
-    assert_eq!(next["engine_revision"], retry["engine_revision"]);
+    assert_eq!(next["engine_revision"], ready["engine_revision"]);
     publish_mismatch(next, 5);
-    let failed_again = status();
+    let failed_again = assignments(root);
     assert_eq!(failed_again["failure"]["seq"], 5);
-    assert_ne!(failed_again["action"]["kind"], "advance_required");
-    let blocked = command(root, &["run"]);
-    let receipt: Value = serde_json::from_slice(&blocked.stdout).unwrap();
-    assert_eq!(receipt["accepted"], false);
+    assert_ne!(failed_again["action"]["command"], json!(["run"]));
+    assert_eq!(
+        group(&failed_again, "startup")["items"][0]["sequences"],
+        json!([5, 7])
+    );
+    assert!(
+        !command(root, &["run", "--wait", "--retry-engine"])
+            .status
+            .success()
+    );
 }
 
 #[tokio::test]

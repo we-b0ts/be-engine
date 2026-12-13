@@ -7,6 +7,25 @@ use crate::recording_network::{
     RECORDING_NETWORK_FILENAME, RecordedEndpoint, RecordingNetworkManifest,
 };
 
+#[cfg(test)]
+pub(crate) fn http_process_observation() -> traffic_model::observation::RequestObservation {
+    traffic_model::observation::RequestObservation {
+        scope: traffic_model::observation::RequestScope::Process,
+        task_id: uuid::Uuid::new_v4(),
+        operation_id: uuid::Uuid::new_v4(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_http_process_metadata(request: &str) -> String {
+    let (line, rest) = request.split_once("\r\n").expect("HTTP request line");
+    let observation = http_process_observation();
+    format!(
+        "{line}\r\nx-traffic-e2e-request-meta: - {} {}\r\n{rest}",
+        observation.task_id, observation.operation_id
+    )
+}
+
 pub(crate) fn write_test_recording_network_manifest(root_dir: &Path) {
     // Protocol tests author semantic JSONL fixtures directly. Pair those fixtures with the
     // run-level network artifact that the real Recorder now writes.

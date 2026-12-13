@@ -10,7 +10,10 @@ use traffic_policy_value::{
     host::NativeRequestFallback,
 };
 use traffic_protocol::{connection::Endpoint, message::ProjectedMessage};
-use traffic_protocol_http::message::{has_presigned_query_marker, header_signature_covers_uri};
+use traffic_protocol_http::{
+    form,
+    message::{has_presigned_query_marker, header_signature_covers_uri},
+};
 
 mod inferred_values;
 use inferred_values::UriValues;
@@ -22,6 +25,7 @@ const PATH: &str = "/uri/path/";
 pub(super) struct Fallback {
     matcher: Matcher,
     uri_values: Option<UriValues>,
+    form_identities: Option<Arc<dyn DocumentPolicy>>,
 }
 
 impl NativeRequestFallback for Fallback {
@@ -33,6 +37,12 @@ impl NativeRequestFallback for Fallback {
         clocks: AnchorClocks,
     ) -> Comparison {
         let mut result = Comparison::default();
+        if unmatched.contains(&"/body")
+            && let Some(compared) = self.compare_form(source, target, clocks)
+        {
+            unmatched.retain(|location| *location != "/body");
+            result.merge_and_validate(compared);
+        }
         if source.structure["headers"]["authorization"].as_u64() == Some(1) {
             unmatched.retain(|location| {
                 if *location != AUTHORIZATION {
@@ -122,7 +132,41 @@ impl Fallback {
         Self {
             matcher,
             uri_values: None,
+            form_identities: None,
         }
+    }
+
+    pub(super) fn with_form_identities(mut self, policy: Option<Arc<dyn DocumentPolicy>>) -> Self {
+        self.form_identities = policy;
+        self
+    }
+
+    fn compare_form(
+        &self,
+        source: &ProjectedMessage,
+        target: &ProjectedMessage,
+        clocks: AnchorClocks,
+    ) -> Option<Comparison> {
+        let policy = self.form_identities.as_ref()?;
+        let mut result = Comparison::default();
+        let matched = form::matches_values(source, target, |field, before, after| {
+            if let Some(matched) = policy.session_string_identity_match(before, after) {
+                return matched;
+            }
+            let Some(compared) =
+                policy.compare_declared_string_identity(field, before, after, clocks)
+            else {
+                return false;
+            };
+            result.merge_and_validate(compared);
+            result.passed()
+        });
+        if !matched {
+            return None;
+        }
+        result.scope_observations("/body");
+        result.evaluated.insert("builtin.http.form_identity".into());
+        Some(result)
     }
 
     pub(super) fn with_inferred_uri_values(
@@ -250,6 +294,7 @@ mod tests {
         };
 
         let request = |method: &str, uri: &str| RequestMessage {
+            observation: None,
             method: method.into(),
             uri: uri.into(),
             headers: Default::default(),
@@ -316,6 +361,7 @@ mod tests {
             )
         };
         let request = |uri| RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri,
             headers: Default::default(),
@@ -355,6 +401,7 @@ mod tests {
     #[test]
     fn deferred_headers_keep_other_request_facts_exact() -> anyhow::Result<()> {
         let request = || RequestMessage {
+            observation: None,
             method: "POST".into(),
             uri: "/jobs?limit=1".into(),
             body: bytes::Bytes::from_static(b"payload"),
@@ -424,6 +471,7 @@ mod tests {
         use traffic_protocol_http::{headers::ignored_by_default, message::request_integrity};
 
         let request = || RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri: "/issues/7".into(),
             headers: [
@@ -497,6 +545,7 @@ mod tests {
         const SOURCE: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ2ZXJpZmljYXRpb24tZml4dHVyZSIsInNjb3BlIjoicmVhZCIsImlhdCI6MTc5NTY1NDgwMCwiZXhwIjoxNzk1NjU0OTIwfQ.SPEEUZlJ87WXE9VP-JAkouZt4XaOT-8RFCsQFfA4DjI";
         const TARGET: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ2ZXJpZmljYXRpb24tZml4dHVyZSIsInNjb3BlIjoicmVhZCIsImlhdCI6MTc5NTc0MTIwMCwiZXhwIjoxNzk1NzQxMzIwfQ.t184B-rbGL3RlgB2xlOeiOW7xemNDtt8SqZ8g6FFCa8";
         let request = |token: &str, duplicate: bool| RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri: format!(
                 "/download?credential={token}{}",

@@ -22,6 +22,22 @@ use traffic_policy_value::{
     formats::FormatHost,
 };
 
+fn recognize_source(
+    context: &ExecutionContext<'_>,
+    source: &[u8],
+) -> Result<Option<(CodecPlan, DecodedValue)>> {
+    let Some((codec, decoded)) =
+        CodecPlan::try_recognize_source(source, &traffic_value::Value::Null, context.codecs)?
+    else {
+        return Ok(None);
+    };
+    let decoded = match decoded {
+        Some(decoded) => decoded,
+        None => codec.decode(source)?,
+    };
+    Ok(Some((codec, decoded)))
+}
+
 /// Unknown Source bytes remain strict. Recognized Source fixes the codec even
 /// if Target is malformed or does not satisfy a declared field format.
 pub fn compare<R: ValueRule + ?Sized>(
@@ -43,9 +59,7 @@ pub fn compare<R: ValueRule + ?Sized>(
             clocks,
         );
     }
-    let Some(codec) =
-        CodecPlan::try_recognize(source, &traffic_value::Value::Null, context.codecs)?
-    else {
+    let Some((codec, source_value)) = recognize_source(context, source)? else {
         let differences = if source == target {
             vec![]
         } else {
@@ -59,7 +73,6 @@ pub fn compare<R: ValueRule + ?Sized>(
             ..Default::default()
         });
     };
-    let source_value = codec.decode(source)?;
     let target_value = (source != target)
         .then(|| codec.decode(target))
         .transpose()
@@ -123,12 +136,9 @@ pub fn compare_source_coverage<R: ValueRule + ?Sized>(
             clocks,
         );
     }
-    let Some(codec) =
-        CodecPlan::try_recognize(source, &traffic_value::Value::Null, context.codecs)?
-    else {
-        return compare(context, source, source, plan, rules, clocks);
+    let Some((_, decoded)) = recognize_source(context, source)? else {
+        return Ok(Comparison::default());
     };
-    let decoded = codec.decode(source)?;
     compare_decoded_source_coverage(context, &decoded, plan, rules, clocks)
 }
 
@@ -181,8 +191,8 @@ fn compare_decoded_selected<R: ValueRule + ?Sized>(
     };
     let mut comparison = json::compare_values(
         context,
-        &source_view,
-        &target_view,
+        (source, &source_view),
+        target.logical_value_ref(&target_view),
         &fields,
         &verified,
         clocks,
@@ -495,12 +505,9 @@ pub fn materialize<R: ValueRule + ?Sized>(
         let codec = encoded::prepared_codec(context, rules)?;
         return materialize_decoded(context, &codec.decode(source)?, plan, rules, clocks);
     }
-    let Some(codec) =
-        CodecPlan::try_recognize(source, &traffic_value::Value::Null, context.codecs)?
-    else {
+    let Some((_, decoded)) = recognize_source(context, source)? else {
         return Ok(source.to_vec());
     };
-    let decoded = codec.decode(source)?;
     materialize_decoded(context, &decoded, plan, rules, clocks)
 }
 
@@ -650,6 +657,74 @@ pub fn prepared_time_delivery_fields(
     Some(selected)
 }
 
+fn shift_time(
+    original: &Value,
+    contract: &traffic_contract::rule::TimeContract,
+    clocks: AnchorClocks,
+) -> Result<Value> {
+    Ok(if contract.format == TimestampFormat::CalendarDate {
+        time::calendar::rebase(
+            original,
+            contract
+                .offset()?
+                .context("calendar_date requires utc_offset")?,
+            clocks.get(contract.anchor),
+        )?
+    } else {
+        let (a, b) = clocks.get(contract.anchor).require()?;
+        let delta = time::date_nanos(b) - time::date_nanos(a);
+        let quantum = delivery::value_quantum(original, contract.format);
+        delivery::shift(original, contract, delta / quantum * quantum)?
+    })
+}
+
+/// A generated JSON copy with only clock rules can be validated as it is
+/// created. Inferred times are checked but are never authorization to edit.
+pub fn derive_time_document(
+    context: &ExecutionContext<'_>,
+    source: &Value,
+    selected: &[SelectedGlobalField],
+    clocks: AnchorClocks,
+) -> Result<(Value, Comparison)> {
+    let mut delivered = source.clone();
+    let mut positions = std::collections::BTreeSet::new();
+    for field in selected {
+        let pointer = &field.pointer;
+        ensure!(
+            positions.insert(pointer.clone()),
+            "duplicate delivery timestamp"
+        );
+        if field.origin == FieldOrigin::Declared {
+            let time = field
+                .contract
+                .time()
+                .context("missing delivery timestamp contract")?;
+            let value = delivered
+                .pointer_mut(pointer)
+                .context("missing delivery timestamp")?;
+            *value = shift_time(value, &time, clocks)?;
+        }
+    }
+    let fields = field_composition::append(source, Vec::new(), selected);
+    let mut checked = traffic_contract::compare::compare_delivery_times(
+        source,
+        &delivered,
+        &fields,
+        &positions,
+        clocks,
+        context.metadata,
+    );
+    ensure!(
+        checked.passed(),
+        "derived global JSON response violates its contracts: {:?}",
+        checked.differences
+    );
+    checked
+        .evaluated
+        .extend(selected.iter().map(|field| field.rule_id.into()));
+    Ok((delivered, checked))
+}
+
 fn materialize_selected<R: ValueRule + ?Sized>(
     context: &ExecutionContext<'_>,
     source: &Value,
@@ -674,20 +749,7 @@ fn materialize_selected<R: ValueRule + ?Sized>(
         }
         let original =
             json_pointer(source, pointer).context("global delivery field disappeared")?;
-        let translated = if contract.format == TimestampFormat::CalendarDate {
-            time::calendar::rebase(
-                original,
-                contract
-                    .offset()?
-                    .context("calendar_date requires utc_offset")?,
-                clocks.get(contract.anchor),
-            )?
-        } else {
-            let (a, b) = clocks.get(contract.anchor).require()?;
-            let delta = time::date_nanos(b) - time::date_nanos(a);
-            let quantum = delivery::value_quantum(original, contract.format);
-            delivery::shift(original, contract, delta / quantum * quantum)?
-        };
+        let translated = shift_time(original, contract, clocks)?;
         *result
             .pointer_mut(pointer)
             .context("global delivery field disappeared")? = translated;

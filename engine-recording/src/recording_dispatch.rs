@@ -24,8 +24,17 @@ impl AppState {
         self.record_event_for_targets(event, targets);
     }
 
-    pub fn record_event_for_targets(&self, event: RecorderEvent, mut targets: DependencyTargets) {
+    pub fn record_event_for_targets(
+        &self,
+        mut event: RecorderEvent,
+        mut targets: DependencyTargets,
+    ) {
         if self.session_events() {
+            if let RecorderEvent::HttpExchange(exchange) = &mut event
+                && let Some(observation) = targets.http_observation
+            {
+                exchange.observation = Some(observation);
+            }
             let _ = self.enqueue_capture(event, targets, None, false);
             return;
         }

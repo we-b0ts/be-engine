@@ -191,7 +191,37 @@ fn coordinator_snapshot_once(
     {
         return Ok(view);
     }
-    let (location, switching) = repo.inspect_round(id, cache)?;
+    let (location, switching) = match repo.inspect_round(id, cache) {
+        Ok(selected) => selected,
+        Err(error) => {
+            // A lost legacy index blocks dispatch, but the session still owns
+            // authoritative progress. Never issue receipts against partial data.
+            let Some(missing) = error.downcast_ref::<crate::round::MissingCaseIndex>() else {
+                return Err(error);
+            };
+            if detail != AssignmentDetail::Summary {
+                return Err(error);
+            }
+            let Some(location) = repo.inspect_round_location(id)? else {
+                return Err(error);
+            };
+            let recording = location.load_recording(repo)?;
+            let status = status_e2e_event_session(
+                &repo.root,
+                &recording.root,
+                Some(&location.run_key),
+                None,
+            )?;
+            let mut view = attempt_fields(&status, &recording.root);
+            view["recording_id"] = json!(recording.id);
+            view["branch"] = json!(repo.branch);
+            view["state"] = json!(status.state);
+            view["action"] = Value::Null;
+            view["warning"] = json!({"kind": "missing_case_index", "path": missing.0});
+            summarize_failure(&mut view);
+            return Ok(entry_cursor(view));
+        }
+    };
     let Some(mut round) = location else {
         return Ok(entry_cursor(entry_status(repo, id, switching)?));
     };
@@ -257,13 +287,12 @@ fn coordinator_snapshot_once(
     Ok(view)
 }
 
-fn running_without_findings(status: &E2eEventSessionStatus) -> bool {
+fn running_without_failure(status: &E2eEventSessionStatus) -> bool {
     status.state == E2eEventSessionState::Running
-        && status.attempt.as_ref().is_some_and(|attempt| {
-            attempt.error.is_none()
-                && attempt.events.failure.is_none()
-                && attempt.events.first_deferred_sequence().is_none()
-        })
+        && status
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.error.is_none() && attempt.events.failure.is_none())
 }
 
 fn summarize_failure(view: &mut Value) {
@@ -284,7 +313,7 @@ fn projected_snapshot(
     let recording = location.load_recording(repo)?;
     let status =
         status_e2e_event_session(&repo.root, &recording.root, Some(&location.run_key), None)?;
-    let action = if running_without_findings(&status) {
+    let action = if running_without_failure(&status) {
         checkpoint.next_worker().unwrap_or_default()
     } else if status.state == E2eEventSessionState::Running
         || execution_failure(&status).is_some_and(E2eEventSessionResult::failed_before_playback)
@@ -376,7 +405,7 @@ fn publish_round_action(
     };
     if changed {
         repo.publish_actions(lock, round, decisions)?;
-    } else if (running_without_findings(status) || !decisions.is_empty())
+    } else if (running_without_failure(status) || !decisions.is_empty())
         && let Err(error) = repo.publish_actions(lock, round, decisions)
     {
         tracing::debug!(%error, "could not refresh Replay action checkpoint");
@@ -463,7 +492,7 @@ mod tests {
     use traffic_e2e::E2eEventSessionPhase::*;
 
     #[test]
-    fn clean_attempts_share_the_projected_status_across_live_phases() {
+    fn active_attempts_with_deferred_findings_share_the_projected_status() {
         use super::super::tests::attempt;
 
         for phase in [
@@ -475,6 +504,7 @@ mod tests {
             Complete,
         ] {
             let mut status = E2eEventSessionStatus {
+                attempts: None,
                 state: E2eEventSessionState::Running,
                 progress: None,
                 attempt: Some(attempt(phase, None)),
@@ -482,9 +512,9 @@ mod tests {
                 previous_attempt: None,
                 previous_replay_attempt: None,
             };
-            assert!(running_without_findings(&status));
+            assert!(running_without_failure(&status));
             status.state = E2eEventSessionState::Passed;
-            assert!(!running_without_findings(&status));
+            assert!(!running_without_failure(&status));
             status.state = E2eEventSessionState::Running;
             status.attempt.as_mut().unwrap().events.deferred_findings = Some(
                 serde_json::from_value(json!({
@@ -492,11 +522,12 @@ mod tests {
                 }))
                 .unwrap(),
             );
-            assert!(!running_without_findings(&status));
-            status.attempt.as_mut().unwrap().events.deferred_findings = None;
+            assert!(running_without_failure(&status));
+            let view = attempt_fields(&status, std::path::Path::new("."));
+            assert_eq!(view["response_repairs"]["count"], 1);
             status.attempt.as_mut().unwrap().events.failure =
                 Some(json!({"reason":"request mismatch"}));
-            assert!(!running_without_findings(&status));
+            assert!(!running_without_failure(&status));
         }
     }
 

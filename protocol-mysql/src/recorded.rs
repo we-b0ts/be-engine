@@ -35,6 +35,7 @@ pub struct RecordedMysqlExchange<E = ()> {
     pub database: Option<String>,
     pub username: Option<String>,
     pub command: String,
+    pub observation: Option<traffic_model::observation::RequestObservation>,
     pub sql: Option<String>,
     pub params: Option<Vec<RecordedMysqlValue>>,
     pub response: RecordedMysqlResponse<E>,

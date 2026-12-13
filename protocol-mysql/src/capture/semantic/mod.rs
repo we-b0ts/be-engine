@@ -153,6 +153,7 @@ impl MysqlSemanticTracker {
             &response,
         );
         Some(MysqlExchangeEvent {
+            observation: None,
             id: Uuid::new_v4(),
             connection_id: active.connection_id,
             query_sequence: active.query_sequence,

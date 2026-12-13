@@ -48,6 +48,7 @@ mod request_view;
 mod result;
 mod run_config;
 mod runtime;
+mod source_observations;
 mod source_response;
 mod startup_inputs;
 mod store;

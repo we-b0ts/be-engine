@@ -4,13 +4,13 @@ mod locations;
 pub(super) mod pending_requests;
 pub(super) mod prefetch;
 pub(super) mod streaming;
+pub(super) mod task_paths;
 #[cfg(test)]
 mod tests;
 
 use super::*;
 use std::time::Duration;
 use tokio::time::Instant;
-use traffic_contract::identity::IdentityPair;
 use traffic_recording_store::{
     session::PrimaryEventKind,
     session_timeline::{self, SessionTimelineEvent},
@@ -31,6 +31,7 @@ pub(super) struct Session {
     pub(super) timer_wakes: timers::RecentWakes,
     pub(super) timer_decisions: Option<timers::InferenceJournal>,
     pub(super) pending_requests: pending_requests::PendingRequests,
+    pub(super) task_paths: task_paths::TaskPaths,
     first_deferred_response: Option<u64>,
     http_header_findings: Option<http_header_findings::Findings>,
     pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
@@ -92,6 +93,7 @@ impl Session {
             timer_wakes: Default::default(),
             timer_decisions: None,
             pending_requests: Default::default(),
+            task_paths: Default::default(),
             first_deferred_response: None,
             http_header_findings: None,
             policy_inferences: Default::default(),
@@ -438,15 +440,12 @@ async fn control_result<P: ReplayProtocolSet>(
                 },
             )
             .transpose()?;
-        let pairs = request.parameters.get("identity_pairs");
+        let pairs = request.identity_pairs.as_deref();
         let mut stopping = false;
         let committed = if pairs.is_some() || inferences.is_some() || deferred {
             // The driver already asserted the complete response and its formats.
-            let pairs: Vec<IdentityPair> = pairs
-                .map(|pairs| serde_json::from_value(serde_json::to_value(pairs)?))
-                .transpose()?
-                .unwrap_or_default();
-            crate::value_contract::response_constraints::validate_pair_count(&pairs)?;
+            let pairs = pairs.unwrap_or_default();
+            crate::value_contract::response_constraints::validate_pair_count(pairs)?;
             session.runtime.commit_driver_with(sequence, |event| {
                 ensure!(
                     event.kind == EventKind::PrimaryResponseEnd
@@ -457,7 +456,7 @@ async fn control_result<P: ReplayProtocolSet>(
                     "response value observations require a response end or deferred headers"
                 );
                 if !pairs.is_empty() {
-                    native.commit_session_response_identities(&pairs)?;
+                    native.commit_session_response_identities(pairs)?;
                 }
                 Ok(())
             })
@@ -526,6 +525,10 @@ async fn control_result<P: ReplayProtocolSet>(
                     result = changed.changed() => { result.context("session Replay sequence closed")?; },
                 }
                 continue;
+            }
+            if let Some(case) = request.parameters.get("response_case_id") {
+                let id = case.as_str().context("response_case_id must be a UUID")?;
+                runtime.set_primary_response_case(sequence, Uuid::parse_str(id)?)?;
             }
             return Ok(());
         }

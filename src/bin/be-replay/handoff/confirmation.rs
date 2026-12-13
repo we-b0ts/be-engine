@@ -33,7 +33,7 @@ pub(super) struct WindowCoverage {
     applied: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     confirmations: Vec<Confirmation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     unconfirmed: Option<BTreeSet<u64>>,
 }
 
@@ -52,18 +52,6 @@ impl WindowCoverage {
             pending.extend(sequences.difference(&self.required).copied());
         }
         self.required.extend(sequences);
-    }
-
-    pub(super) fn retire(&mut self, sequences: &BTreeSet<u64>) {
-        self.required.retain(|seq| !sequences.contains(seq));
-        if let Some(pending) = &mut self.unconfirmed {
-            pending.retain(|seq| !sequences.contains(seq));
-        }
-        self.applied.retain(|seq| !sequences.contains(seq));
-        self.confirmations.retain_mut(|row| {
-            row.sequences.retain(|seq| !sequences.contains(seq));
-            !row.sequences.is_empty()
-        });
     }
 
     pub(super) fn carry(&mut self, prior: &Self, sequences: &BTreeSet<u64>) {
@@ -307,6 +295,9 @@ impl Workflow {
     }
 
     pub(super) fn window_ready_for_candidate(&self, attempt: &E2eEventSessionResult) -> bool {
+        if self.case_batch_active() {
+            return self.pending_case_deliveries().is_empty();
+        }
         let Some((window, pending)) = self.window.as_ref().zip(self.pending_confirmation()) else {
             return false;
         };

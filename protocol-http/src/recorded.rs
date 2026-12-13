@@ -26,6 +26,8 @@ pub struct RecordedExchange {
     pub authority: Option<String>,
     pub request_body: BodyCapture,
     #[serde(default)]
+    pub observation: Option<traffic_model::observation::RequestObservation>,
+    #[serde(default)]
     pub request_headers: HeaderSnapshot,
     pub response_status: Option<u16>,
     pub response_headers: Option<HeaderSnapshot>,

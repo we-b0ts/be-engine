@@ -2,7 +2,11 @@
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::path::Path;
+pub use traffic_protocol_http::recorded::{
+    RecordedExchange as RecordedHttpExchange, decode_body as decode_recorded_body,
+};
 pub use traffic_protocol_http::{multipart, request_contract::uri_mismatch_reason};
+
 pub mod diagnosis;
 pub mod request_headers {
     pub use traffic_protocol_http::headers::exact_contract_match;

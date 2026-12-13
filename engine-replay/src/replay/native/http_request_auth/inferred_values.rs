@@ -45,15 +45,41 @@ impl UriValues {
         if !query && before.is_empty() != after.is_empty() {
             return None;
         }
-        let position = if query {
-            query_position(source, slot)?
+        let (position, field) = if query {
+            let (name, occurrence) = query_parameter(source, slot)?;
+            let pointer = name.replace('~', "~0").replace('/', "~1");
+            (
+                format!("{QUERY}{pointer}/{occurrence}"),
+                Some(decode_uri_component(name, true)?),
+            )
         } else {
-            slot.to_owned()
+            (slot.to_owned(), None)
         };
         let mut compared = if let Some(policy) = &self.policy {
-            let before = Value::String(before);
-            let after = Value::String(after);
-            policy.compare(&before, &after, &[], clocks).ok()?
+            match field
+                .as_ref()
+                .and_then(|_| policy.session_string_identity_match(&before, &after))
+            {
+                Some(true) => {
+                    let mut comparison = Comparison::default();
+                    comparison
+                        .evaluated
+                        .insert("builtin.http.query_identity".into());
+                    comparison
+                }
+                Some(false) => return None,
+                None => {
+                    if let Some(compared) = field.as_deref().and_then(|field| {
+                        policy.compare_declared_string_identity(field, &before, &after, clocks)
+                    }) {
+                        compared
+                    } else {
+                        let before = Value::String(before);
+                        let after = Value::String(after);
+                        policy.compare(&before, &after, &[], clocks).ok()?
+                    }
+                }
+            }
         } else {
             let mut compared = Comparison::default();
             if before != after {
@@ -80,7 +106,7 @@ impl UriValues {
     }
 }
 
-fn query_position(source: &ProjectedMessage, slot: &str) -> Option<String> {
+fn query_parameter<'a>(source: &'a ProjectedMessage, slot: &str) -> Option<(&'a str, usize)> {
     let index: usize = slot.strip_prefix(QUERY)?.parse().ok()?;
     let query = source.structure["uri"]["query"].as_array()?;
     let name = query.get(index)?["name"].as_str()?;
@@ -88,6 +114,5 @@ fn query_position(source: &ProjectedMessage, slot: &str) -> Option<String> {
         .iter()
         .filter(|part| part["name"].as_str() == Some(name))
         .count();
-    let name = name.replace('~', "~0").replace('/', "~1");
-    Some(format!("{QUERY}{name}/{occurrence}"))
+    Some((name, occurrence))
 }

@@ -1,6 +1,6 @@
 //! Select the first recorded request for one catalog case pattern.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -25,6 +25,7 @@ pub fn first_api_request(
     from_sequence: u64,
     after_sequence: u64,
     through_sequence: Option<u64>,
+    method: Option<&str>,
 ) -> Result<Option<ApiRequest>> {
     let catalog = ApiCatalog::load(&target_root.join(api_catalog::PATH))?.unwrap_or_default();
     ensure!(
@@ -40,7 +41,8 @@ pub fn first_api_request(
     }
     let patterns = catalog.case_paths();
     let request = session::first_primary_request(recording_root, sequences, |route| {
-        api_catalog::matching_case_pattern(&patterns, &route.path) == Some(case_pattern)
+        method.is_none_or(|method| route.method == method)
+            && api_catalog::matching_case_pattern(&patterns, &route.path) == Some(case_pattern)
     })?;
     Ok(request.map(|request| ApiRequest {
         request_seq: request.sequence,
@@ -49,4 +51,13 @@ pub fn first_api_request(
         offset_micros: request.offset_micros,
         exchange: request.exchange,
     }))
+}
+
+/// Resolve the complete business event list for a primary Case request.
+pub fn case_sequences(recording: &Path, request_seq: u64) -> Result<BTreeSet<u64>> {
+    ensure!(request_seq > 0, "Case request sequence must be positive");
+    let mut cases = session::primary_case_sequences(recording, &[request_seq].into())?;
+    cases
+        .remove(&request_seq)
+        .ok_or_else(|| anyhow::anyhow!("Source Case {request_seq} does not exist"))
 }

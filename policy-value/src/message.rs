@@ -26,12 +26,14 @@ use crate::host::NativeRequestFallback;
 mod cache_key;
 mod comparison;
 mod delivery;
+mod output;
 mod request_headers;
 pub use delivery::{
     PrefetchedMessage, PreparedDeliveryGuard, PreparedDocumentDelivery, RenderedMessage,
     StoredValue,
 };
 pub use request_headers::RequestIntegrity;
+mod references;
 mod registry;
 pub use registry::{BindingRegistry, MessageSide};
 
@@ -59,6 +61,12 @@ pub trait DocumentPolicy: Send + Sync {
         Ok(None)
     }
 
+    /// A Session only publishes changed positional IDs from generated responses.
+    /// Opt in only if an unbound scalar needs neither translation nor observations.
+    fn passthrough_scalar(&self, _source: &traffic_value::Value) -> Result<bool> {
+        Ok(false)
+    }
+
     fn paths(&self, source: &traffic_value::Value) -> Result<Vec<String>>;
     /// Retain recognized documents whose unselected values may use built-in comparison.
     fn may_compare_unclaimed(&self) -> bool {
@@ -69,6 +77,27 @@ pub trait DocumentPolicy: Send + Sync {
     }
     fn infers_positional_identities_at(&self, _source: &traffic_value::Value) -> bool {
         self.infers_positional_identities()
+    }
+
+    /// A live lookup, never a snapshot retained with the recorded request.
+    fn session_references(&self) -> Option<traffic_contract::identity::SessionReferences> {
+        None
+    }
+
+    /// Check committed Session correspondences in both directions. Unknown
+    /// pairs can still be evaluated by an explicit field declaration.
+    fn session_string_identity_match(&self, _source: &str, _target: &str) -> Option<bool> {
+        None
+    }
+
+    fn compare_declared_string_identity(
+        &self,
+        _field: &str,
+        _source: &str,
+        _target: &str,
+        _clocks: AnchorClocks,
+    ) -> Option<Comparison> {
+        None
     }
 
     fn authenticated_paths(
@@ -136,6 +165,16 @@ pub struct DocumentPolicyPreparation {
 /// the current Target value to evaluate the selected contracts.
 pub trait PreparedDocumentComparison: Send + Sync {
     fn applies_at(&self, clocks: AnchorClocks) -> bool;
+
+    /// Generate a document whose only active policies are clocks. The result
+    /// includes the evidence collected while applying the selected time fields.
+    fn derive_times(
+        &self,
+        _source: &Value,
+        _clocks: AnchorClocks,
+    ) -> Result<Option<(Value, Comparison)>> {
+        Ok(None)
+    }
 
     /// The whole scalar is covered by a Unix seconds timestamp contract.
     fn compares_unix_seconds_at_root(&self) -> bool {
@@ -210,6 +249,7 @@ struct BoundValue {
     prepared_delivery: Option<Box<dyn PreparedDocumentDelivery>>,
     compare_unclaimed_only: bool,
     document_slot: bool,
+    protocol_identities: &'static [&'static str],
 }
 
 /// Prepared once per immutable Source message. Each attempted candidate keeps
@@ -385,7 +425,7 @@ impl PreparedMessage {
         policy: Option<Arc<dyn DocumentPolicy>>,
         codecs: &CodecRegistry,
     ) -> Result<Self> {
-        Self::compile_projection(native, native.project()?, bindings, policy, codecs)
+        Self::compile_projection(native, native.project()?, bindings, policy, codecs, false)
     }
 
     /// Prepare a frozen Source response and its rule bindings for native delivery.
@@ -395,12 +435,23 @@ impl PreparedMessage {
         policy: Option<Arc<dyn DocumentPolicy>>,
         codecs: &CodecRegistry,
     ) -> Result<Self> {
+        Self::compile_response(native, bindings, policy, codecs, false)
+    }
+
+    /// Session responses do not promote unchanged positions to Target IDs.
+    pub fn compile_response(
+        native: &dyn MessageEncoder,
+        bindings: &[RuleBinding],
+        policy: Option<Arc<dyn DocumentPolicy>>,
+        codecs: &CodecRegistry,
+        event_session: bool,
+    ) -> Result<Self> {
         let projection = if policy.is_some() && codecs.uses_native_recognition_metadata() {
             native.project()?
         } else {
             native.project_delivery()?
         };
-        Self::compile_projection(native, projection, bindings, policy, codecs)
+        Self::compile_projection(native, projection, bindings, policy, codecs, event_session)
     }
 
     fn compile_projection(
@@ -409,6 +460,7 @@ impl PreparedMessage {
         bindings: &[RuleBinding],
         policy: Option<Arc<dyn DocumentPolicy>>,
         codecs: &CodecRegistry,
+        event_session: bool,
     ) -> Result<Self> {
         let document_slots = if policy.is_some() {
             native
@@ -454,6 +506,7 @@ impl PreparedMessage {
                             prepared_delivery: None,
                             compare_unclaimed_only: false,
                             document_slot: document_slot(&location),
+                            protocol_identities: native.protocol_identity_paths(&location),
                         },
                     );
                 }
@@ -523,6 +576,18 @@ impl PreparedMessage {
                     }
                     _ => decode(&plan, &codec, value)?,
                 };
+                if event_session
+                    && (codec == Codec::Scalar
+                        || codec == Codec::Json
+                        || (codec.id() == "string" && codec.configuration().is_null()))
+                    && !matches!(
+                        source.value(),
+                        traffic_value::Value::Object(_) | traffic_value::Value::Array(_)
+                    )
+                    && policy.passthrough_scalar(source.value())?
+                {
+                    continue;
+                }
                 let prepared = prepare_document(policy.as_ref(), &codec, &source)?;
                 let positional = policy.infers_positional_identities_at(source.value())
                     && !matches!(source.value(), traffic_value::Value::Bytes(_));
@@ -548,6 +613,7 @@ impl PreparedMessage {
                         prepared_delivery: None,
                         compare_unclaimed_only,
                         document_slot: true,
+                        protocol_identities: native.protocol_identity_paths(location),
                     },
                 );
             }
@@ -583,7 +649,7 @@ impl PreparedMessage {
             values,
             policy,
             response_time_rebases: Box::default(),
-            unchanged_delivery_coverage: false,
+            unchanged_delivery_coverage: event_session,
             request_fallback: None,
             request_value_alignment: None,
             cache_key: None,
@@ -625,8 +691,7 @@ impl PreparedMessage {
         {
             align(&self.projection, actual.to_mut());
         }
-        let mut comparison =
-            self.compare_projection(&actual, clocks, metadata, &BTreeMap::new(), false);
+        let mut comparison = self.compare_projection(&actual, clocks, metadata, false);
         if let Some(mut alignment) = alignment {
             alignment.scope_identity_positions(&[&self.position_context]);
             comparison.merge_and_validate(alignment);
@@ -635,7 +700,7 @@ impl PreparedMessage {
     }
 
     pub fn compare_source(&self, clocks: AnchorClocks, metadata: &dyn RuleMetadata) -> Comparison {
-        self.compare_projection(&self.projection, clocks, metadata, &BTreeMap::new(), false)
+        self.compare_projection(&self.projection, clocks, metadata, false)
     }
 
     pub fn compare_source_coverage(
@@ -643,7 +708,7 @@ impl PreparedMessage {
         clocks: AnchorClocks,
         metadata: &dyn RuleMetadata,
     ) -> Comparison {
-        self.compare_projection(&self.projection, clocks, metadata, &BTreeMap::new(), true)
+        self.compare_projection(&self.projection, clocks, metadata, true)
     }
 
     /// Estimate retained Source preparation for codecs with a known layout.
@@ -701,75 +766,35 @@ impl PreparedMessage {
         clocks: AnchorClocks,
         metadata: &dyn RuleMetadata,
     ) -> Result<BTreeMap<String, bytes::Bytes>> {
-        let (rendered, _) = self.render_projection(updates, clocks, metadata, &BTreeMap::new())?;
-        Ok(rendered
-            .values
-            .into_iter()
-            .map(|(location, value)| (location, value.bytes))
-            .collect())
-    }
-
-    fn render_projection<'a>(
-        &self,
-        updates: impl IntoIterator<Item = (&'a String, &'a Value)>,
-        clocks: AnchorClocks,
-        metadata: &dyn RuleMetadata,
-        delivered_by_protocol: &BTreeMap<String, StoredValue>,
-    ) -> Result<(ProjectedMessage, Comparison)> {
-        let mut values = self.projection.values.clone();
-        for (location, value) in delivered_by_protocol {
-            values
-                .get_mut(location)
-                .with_context(|| {
-                    format!(
-                        "native write {} has no Source response value slot",
-                        value.write_index
-                    )
-                })?
-                .bytes = value.bytes.clone();
-        }
+        // External updates have no derivation evidence. Keep the complete
+        // message contract for this API, including protected request fields.
+        let mut rendered = self.projection.clone();
         for (location, logical) in updates {
             let bound = self
                 .values
                 .get(location)
                 .context("delivery changes an unbound physical value")?;
-            if bound.codec == Codec::Json
-                && !delivered_by_protocol.contains_key(location)
-                && bound.source.view().logical() == logical
-            {
-                continue;
+            if bound.codec != Codec::Json || bound.source.view().logical() != logical {
+                rendered
+                    .values
+                    .insert(location.clone(), bound.encode_output(logical)?);
             }
-            let encoded = bound.source.encode(logical, &bound.pointers)?;
-            let bytes =
-                if bound.codec == Codec::Scalar && bound.scalar_encoding == ScalarEncoding::Utf8 {
-                    bytes::Bytes::from(serde_json::from_slice::<String>(&encoded)?)
-                } else {
-                    bytes::Bytes::from(encoded)
-                };
-            values.insert(
-                location.clone(),
-                match bound.scalar_encoding {
-                    ScalarEncoding::Utf8 => ProjectedValue::bytes(bytes),
-                    ScalarEncoding::Json => ProjectedValue::json(bytes),
-                },
-            );
         }
-        let rendered = ProjectedMessage {
-            structure: self.projection.structure.clone(),
-            values,
-        };
-        let comparison = self.compare_projection(
-            &rendered,
-            clocks,
-            metadata,
-            delivered_by_protocol,
-            self.unchanged_delivery_coverage,
-        );
         ensure!(
-            comparison.passed(),
+            self.compare_projection(
+                &rendered,
+                clocks,
+                metadata,
+                self.unchanged_delivery_coverage
+            )
+            .passed(),
             "derived native values violate their field contracts"
         );
-        Ok((rendered, comparison))
+        Ok(rendered
+            .values
+            .into_iter()
+            .map(|(location, value)| (location, value.bytes))
+            .collect())
     }
 }
 

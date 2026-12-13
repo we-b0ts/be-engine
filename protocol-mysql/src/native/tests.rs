@@ -19,9 +19,32 @@ fn event() -> Value {
 }
 
 #[test]
+fn recorded_sql_retains_case_ownership_but_driver_controls_use_session_proof() -> Result<()> {
+    use traffic_model::observation::{RequestObservation, RequestScope};
+
+    let observation = RequestObservation {
+        scope: RequestScope::Case {
+            case_id: uuid::Uuid::new_v4(),
+        },
+        task_id: uuid::Uuid::new_v4(),
+        operation_id: uuid::Uuid::new_v4(),
+    };
+    let mut source = event();
+    source["observation"] = serde_json::to_value(observation)?;
+    let exchange = Native.recorded_exchange(&source)?.unwrap();
+    assert_eq!(exchange.observation_scope(), Some(observation.scope));
+
+    source["sql"] = json!("ROLLBACK");
+    let control = Native.recorded_exchange(&source)?.unwrap();
+    assert_eq!(control.observation_scope(), None);
+    Ok(())
+}
+
+#[test]
 fn projection_retains_sql_order_and_exposes_values_without_policy_implementations() {
     let project = |sql: &str| {
         RequestMessage {
+            observation: None,
             command: "COM_QUERY".into(),
             sql: Some(sql.into()),
             params: None,
@@ -166,6 +189,7 @@ fn deferred_session_response_retains_rows_and_source_status() -> Result<()> {
 fn string_carriers_expose_content_bytes_for_codec_recognition() {
     let document = r#"{"id":7,"stable":true}"#;
     let request = RequestMessage {
+        observation: None,
         command: "COM_QUERY".into(),
         sql: Some(format!("SELECT * FROM items WHERE payload='{document}'")),
         params: Some(vec![crate::values::mysql_json("string", json!(document))]),

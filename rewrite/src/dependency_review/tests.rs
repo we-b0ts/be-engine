@@ -14,6 +14,7 @@ const POLICY: &str = "format: traffic-policy/v3\nsource_revision: sha256:aaaaaaa
 
 fn http(path: &str) -> RecorderEvent {
     RecorderEvent::HttpExchange(HttpExchangeEvent {
+        observation: None,
         outcome: crate::DependencyExchangeOutcome::Response,
         id: Uuid::new_v4(),
         timestamp: chrono::Utc::now(),

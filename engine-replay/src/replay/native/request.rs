@@ -26,7 +26,8 @@ pub enum RequestAdmission {
     Required,
     LegacyControl,
     DriverObservation,
-    SessionControl,
+    CachedObservation,
+    SessionControl { wait_for_later_match: bool },
     ProvenSessionControl,
     AutocommitCompletion,
 }
@@ -35,7 +36,7 @@ impl RequestAdmission {
     pub fn allows_local_response(self) -> bool {
         matches!(
             self,
-            Self::LegacyControl | Self::DriverObservation | Self::SessionControl
+            Self::LegacyControl | Self::DriverObservation | Self::SessionControl { .. }
         )
     }
 }
@@ -271,25 +272,12 @@ impl Inventory {
         let clocks = self.clocks(index, observed, true);
         let storage_values = self.storage_values(index, storage, response, encoder)?;
         let storage_receipt = storage.receipt(encoder);
-        let mut rendered = response.render_delivery_with_prepared_documents(
+        let mut rendered = response.render_native_delivery(
             clocks,
-            self.contracts.metadata(),
+            self.contracts.as_ref(),
+            &scope,
             &exchange.delivery,
             &storage_values,
-            |selected| {
-                self.contracts
-                    .identity_deliveries(&scope, selected)
-                    .map(|(values, _)| values)
-            },
-            |source, delivered, prepared| {
-                if let Some(prepared) = prepared
-                    && prepared.apply(&scope, source, delivered, clocks)?
-                {
-                    return Ok(());
-                }
-                self.contracts
-                    .translate_delivery_document(&scope, source, delivered, clocks)
-            },
         )?;
         let proposed = if self.event_session {
             self.contracts.preview_identity_pairs(

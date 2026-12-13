@@ -223,3 +223,47 @@ fn the_semantic_projection_keeps_locking_reads_and_explicit_snapshot_constraints
     assert!(prepared.driver_prelude.is_empty());
     assert_eq!(prepared.steps[&1], ReplaySessionStep::Start);
 }
+
+#[test]
+fn only_a_proven_ordinary_prefix_can_move_before_a_locking_write_tail() {
+    let rows = [
+        record(10, 1, READ, 0, 1),
+        record(20, 2, "SELECT id FROM items WHERE id=7 FOR UPDATE", 1, 1),
+        record(30, 3, WRITE, 1, 1),
+        record(40, 4, "COMMIT", 1, 0),
+    ];
+    let proved = plan(&rows);
+    assert!(!proved.steps.contains_key(&0));
+    assert_eq!(proved.steps[&1], ReplaySessionStep::Start);
+    for (index, end) in [(2, false), (3, true)] {
+        assert_eq!(
+            proved.steps[&index],
+            ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", Uuid::nil(), index as u64),
+                end,
+            }
+        );
+    }
+
+    let mut incomplete = rows.clone();
+    incomplete[0]["capture_complete"] = json!(false);
+    assert_eq!(plan(&incomplete).steps[&0], ReplaySessionStep::Start);
+
+    let mut snapshot = rows.to_vec();
+    for (index, row) in snapshot.iter_mut().enumerate() {
+        let wire = (index + 2) as u64;
+        row["query_sequence"] = json!(wire);
+        row["capture"]["protocol_ref"] = json!(ProtocolRef::connection("mysql", Uuid::nil(), wire));
+    }
+    snapshot.insert(
+        0,
+        record(
+            5,
+            1,
+            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            0,
+            0,
+        ),
+    );
+    assert_eq!(plan(&snapshot).steps[&1], ReplaySessionStep::Start);
+}

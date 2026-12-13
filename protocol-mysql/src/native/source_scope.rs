@@ -98,10 +98,17 @@ struct TransactionReproof<'a> {
     records: &'a BTreeMap<usize, ScopeRecord>,
     anchors: &'a TransactionReproofAnchors,
     covered: BTreeSet<usize>,
-    read_only_covered: BTreeSet<usize>,
+    independent_reads: BTreeSet<usize>,
 }
 
 impl TransactionReproof<'_> {
+    fn starts_at_sealed_boundary(&self, segment: &transaction_source::Segment) -> bool {
+        self.anchors
+            .transaction_starts
+            .contains(&(segment.members[0] as u64))
+            && self.complete(&segment.members)
+    }
+
     fn include(&mut self, members: &[usize]) -> bool {
         if !members
             .iter()
@@ -118,11 +125,7 @@ impl TransactionReproof<'_> {
         !segment.explicit
             && !segment.strict
             && segment.first_write.is_none()
-            && self
-                .anchors
-                .transaction_starts
-                .contains(&(segment.members[0] as u64))
-            && self.complete(&segment.members)
+            && self.starts_at_sealed_boundary(segment)
             && self.records[segment.members.last().expect("proved terminal")]
                 .exchange
                 .sql
@@ -207,16 +210,6 @@ fn prepare_exchanges(
             }
         }
         for segment in plan.transactions {
-            let reprove_read_only = reproof
-                .as_ref()
-                .is_some_and(|proof| proof.read_only_candidate(&segment));
-            if reproof
-                .as_mut()
-                .is_some_and(|proof| !proof.include(&segment.members))
-                && !reprove_read_only
-            {
-                continue;
-            }
             let has_savepoint = segment.members.iter().any(|index| {
                 exchanges[index]
                     .sql
@@ -233,19 +226,48 @@ fn prepare_exchanges(
                         .query_sequence
                         .is_none_or(|sequence| sequence >= *constraint)
                 });
-            if !segment.strict
-                && !has_savepoint
-                && !snapshot_sensitive
-                && let Some(semantic) = semantic
-                && semantic.project(&segment, &controls, &mut projection, reprove_read_only)
+            let semantic = semantic.filter(|_| !has_savepoint && !snapshot_sensitive);
+            let first_lock =
+                semantic.and_then(|scope| scope.first_lock_after_ordinary_reads(&segment));
+            let reprove_read_only = reproof
+                .as_ref()
+                .is_some_and(|proof| proof.read_only_candidate(&segment));
+            let reprove_locked_tail = first_lock.is_some()
+                && reproof
+                    .as_ref()
+                    .is_some_and(|proof| proof.starts_at_sealed_boundary(&segment));
+            if reproof
+                .as_mut()
+                .is_some_and(|proof| !proof.include(&segment.members))
+                && !reprove_read_only
+                && !reprove_locked_tail
             {
-                if reprove_read_only && let Some(proof) = reproof.as_mut() {
-                    proof.read_only_covered.extend(&segment.members);
+                continue;
+            }
+            if let Some(semantic) = semantic
+                && (!segment.strict || first_lock.is_some())
+                && semantic.project(
+                    &segment,
+                    &controls,
+                    &mut projection,
+                    reprove_read_only,
+                    first_lock,
+                )
+            {
+                if let Some(proof) = reproof.as_mut() {
+                    if let Some(first_lock) = first_lock {
+                        proof.covered.extend(&segment.members);
+                        proof
+                            .independent_reads
+                            .extend(&segment.members[..first_lock]);
+                    } else if reprove_read_only {
+                        proof.independent_reads.extend(&segment.members);
+                    }
                 }
                 continue;
             }
-            if reprove_read_only {
-                // Preserve the sealed plan when the complete read-only proof fails.
+            if reprove_read_only || reprove_locked_tail {
+                // Preserve the sealed plan when the complete semantic proof fails.
                 continue;
             }
             let steps = &mut projection.steps;

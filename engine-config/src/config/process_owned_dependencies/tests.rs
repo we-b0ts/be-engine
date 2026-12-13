@@ -12,6 +12,7 @@ use crate::recorder::BodyCapture;
 
 fn http_event(authority: &str, method: &str, uri: &str) -> RecorderEvent {
     RecorderEvent::HttpExchange(HttpExchangeEvent {
+        observation: None,
         outcome: crate::DependencyExchangeOutcome::Response,
         request_started_at: Utc::now(),
         id: Uuid::new_v4(),

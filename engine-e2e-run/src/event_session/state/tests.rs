@@ -39,6 +39,7 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
         report: first_dir.join(".active/reports/replay.json"),
     };
     let running = begin(&attempts, first, &result)?;
+    assert_eq!(status(None)?.attempts, Some(1));
     let progress = status(None)?.progress.unwrap();
     assert_eq!(progress.phase, E2eEventSessionPhase::PreparingReplay);
     assert_eq!(progress.events.total, None);
@@ -112,8 +113,12 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     );
 
     // A pre-upgrade attempt can still supply the next attempt's baseline.
-    store::write_json(&attempts.join(LATEST_ATTEMPT), &first)?;
+    let latest = attempts.join(LATEST_ATTEMPT);
+    let registered = fs::read(&latest)?;
+    store::write_json(&latest, &first)?;
     assert_eq!(status(None)?.previous_events, None);
+    assert_eq!(status(None)?.attempts, None);
+    fs::write(&latest, registered)?;
 
     let first_report = result.report.clone();
     fs::create_dir_all(first_report.parent().unwrap())?;
@@ -132,6 +137,8 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
     result.cases = Default::default();
     let running = begin(&attempts, second, &result)?;
     let current = status(None)?;
+    assert_eq!(current.attempts, Some(2));
+    assert_eq!(status(Some(first))?.attempts, Some(2));
     assert_eq!(current.state, E2eEventSessionState::Running);
     assert_eq!(current.attempt.unwrap().events.last_sequence, None);
     assert_eq!(

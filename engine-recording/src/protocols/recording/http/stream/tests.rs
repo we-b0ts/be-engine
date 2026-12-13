@@ -52,6 +52,7 @@ async fn engine_body_drop_without_peer_termination_remains_a_capture_failure() {
 
 fn context(state: &AppState, termination: ClientTermination) -> stream_capture::CaptureContext {
     let event = HttpExchangeEvent {
+        observation: None,
         id: Uuid::new_v4(),
         timestamp: Utc::now(),
         request_started_at: Utc::now(),

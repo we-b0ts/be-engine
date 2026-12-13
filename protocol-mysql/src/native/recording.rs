@@ -5,7 +5,9 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
-use traffic_model::{DependencyExchangeOutcome, recording::ProtocolRef};
+use traffic_model::{
+    DependencyExchangeOutcome, observation::RequestObservation, recording::ProtocolRef,
+};
 use traffic_protocol::{
     capture::CaptureSnapshot,
     connection::{
@@ -81,6 +83,7 @@ enum Pending {
     Captured {
         permit: Box<dyn CaptureExchange>,
         sequence: u64,
+        observation: Option<RequestObservation>,
     },
     Maintenance(BuiltinMaintenance),
 }
@@ -91,6 +94,25 @@ impl CaptureOutput for RejectedOutput {
 }
 
 impl connection::CaptureHost for Host {
+    fn take_request_observation(
+        &self,
+        packet: &mut crate::MysqlPacket,
+    ) -> anyhow::Result<Option<RequestObservation>> {
+        let required = self.shared.requires_sql_command_observation();
+        let result = crate::observation::take(packet).and_then(|observation| {
+            ensure!(
+                !required || packet.payload.first() != Some(&0x17),
+                "MySQL prepared execution is missing a per-execution observation"
+            );
+            if observation.is_some() || (required && crate::observation::is_sql_command(packet)) {
+                self.shared
+                    .validate_request_observation(observation.as_ref())?;
+            }
+            Ok(observation)
+        });
+        result.inspect_err(|error| self.shared.request_observation_failed(error))
+    }
+
     fn connection_id(&self) -> uuid::Uuid {
         self.shared.connection_id()
     }
@@ -126,12 +148,17 @@ impl connection::CaptureHost for Host {
                 let sequence =
                     request.sequence - self.requests.lock().expect("MySQL capture permits").omitted;
                 let reference = ProtocolRef::connection("mysql", request.connection_id, sequence);
-                let Some(exchange) = self.shared.begin(reference, operation).await? else {
+                let Some(exchange) = self
+                    .shared
+                    .begin_observed(reference, operation, request.observation)
+                    .await?
+                else {
                     return Ok(CaptureDecision::Rejected(Box::new(RejectedOutput)));
                 };
                 Pending::Captured {
                     permit: exchange,
                     sequence,
+                    observation: request.observation,
                 }
             };
             let previous = self
@@ -195,8 +222,13 @@ impl connection::CaptureHost for Host {
                 .remove(&event.query_sequence)
                 .context("MySQL completion has no admitted capture")?;
             match permit {
-                Pending::Captured { permit, sequence } => {
+                Pending::Captured {
+                    permit,
+                    sequence,
+                    observation,
+                } => {
                     event.query_sequence = sequence;
+                    event.observation = observation;
                     if let Some(response) = &mut response {
                         response.query_sequence = sequence;
                         self.shared

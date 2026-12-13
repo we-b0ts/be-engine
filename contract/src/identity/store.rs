@@ -9,6 +9,9 @@ use serde_json::Value;
 
 use super::position::fingerprint;
 
+mod references;
+pub use references::SessionReferences;
+
 pub const MAX_CASE_ENTITIES: usize = 4096;
 const MAX_RUN_ENTITIES: usize = 32768;
 const MAX_SESSION_ENTITIES: usize = 262_144;
@@ -20,6 +23,7 @@ const MAX_PROPOSAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CASE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
 type Fingerprint = [u8; 32];
+const FINGERPRINT_HEX_LEN: usize = 2 * std::mem::size_of::<Fingerprint>();
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IdentityScope {
@@ -67,18 +71,20 @@ struct PreparedPair {
     target: Fingerprint,
 }
 
+fn valid_fingerprint(value: &str) -> bool {
+    value.len() == FINGERPRINT_HEX_LEN
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl PreparedPair {
     fn prepare(pair: IdentityPair) -> Result<Self> {
         let exact = pair.source == pair.target;
         if let Some(position) = &pair.position {
             let at_position = |scalar: &str| -> Result<Fingerprint> {
                 ensure!(
-                    [position.as_str(), scalar].into_iter().all(|digest| {
-                        digest.len() == 64
-                            && digest
-                                .bytes()
-                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-                    }),
+                    valid_fingerprint(position) && valid_fingerprint(scalar),
                     "invalid positional identity fingerprint"
                 );
                 let mut digest = Sha256Context::new(&SHA256);
@@ -173,6 +179,25 @@ impl IdentityDecision {
                 .sum::<usize>()
     }
 
+    /// Check a single response in isolation, before it is sent to the session.
+    /// Equal positional pairs can never contradict one another in an empty
+    /// store. Keep every pair for the independent check against session state.
+    pub fn response_is_consistent(case: &str, pairs: &[IdentityPair]) -> Result<bool> {
+        if pairs.len() <= MAX_CASE_POSITIONS
+            && pairs.len() <= MAX_PROPOSAL_BYTES / (2 * FINGERPRINT_HEX_LEN)
+            && pairs.iter().all(|pair| {
+                pair.position.as_deref().is_some_and(valid_fingerprint)
+                    && pair.source == pair.target
+                    && valid_fingerprint(&pair.source)
+            })
+        {
+            IdentityScope::Case(case.into()).validate()?;
+            return Ok(true);
+        }
+        let proposal = Self::prepare(case, pairs.to_vec())?;
+        Ok(IdentityStore::default().validate(&proposal).is_ok())
+    }
+
     pub fn prepare(case: &str, pairs: Vec<IdentityPair>) -> Result<Self> {
         Self::prepare_in_scope(IdentityScope::Case(case.into()), pairs)
     }
@@ -225,6 +250,7 @@ impl IdentityDecision {
 
 #[derive(Default)]
 struct Bindings {
+    reference_keys: references::KeyFilter,
     forward: BTreeMap<Fingerprint, (Fingerprint, Box<str>)>,
     reverse: BTreeMap<Fingerprint, Fingerprint>,
     positions: BTreeMap<Fingerprint, Fingerprint>,
@@ -598,6 +624,8 @@ impl IdentityStore {
             if bindings.forward.contains_key(&pair.source) {
                 continue;
             }
+            bindings.reference_keys.include(&pair.pair.source);
+            bindings.reference_keys.include(&pair.pair.target);
             bindings.bytes += pair.pair.target.len();
             self.bytes += pair.pair.target.len();
             bindings.reverse.insert(pair.target, pair.source);
@@ -722,6 +750,7 @@ impl CommittedSessionDelivery {
 }
 
 /// A complete string key prepared without imposing a legacy identity format.
+#[derive(Clone, Copy)]
 pub struct PreparedIdentityLookup(Fingerprint);
 
 impl PreparedIdentityLookup {

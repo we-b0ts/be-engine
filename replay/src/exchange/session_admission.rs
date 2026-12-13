@@ -2,6 +2,22 @@
 use super::*;
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
+    /// Cached observations must not bypass protected worker bindings.
+    pub fn same_observation_owner(
+        &self,
+        target: &dyn ProtocolMessage,
+        source: &dyn ProtocolMessage,
+    ) -> bool {
+        let Some(target) = target.request_observation() else {
+            return false;
+        };
+        let Some(source) = source.request_observation() else {
+            return false;
+        };
+        target.scope == source.scope
+            && self.tasks.target_task(Some(target)) == self.tasks.source_task(Some(source))
+    }
+
     pub fn independent_request_at_head(
         &self,
         protocol: ProtocolId,
@@ -44,7 +60,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             return None;
         }
         let prepared = exchange.request.as_ref()?;
-        let forms = RequestForms::new(message, Some(session), None).ok()?;
+        let forms = RequestForms::new(message, Some(session), None, &self.tasks).ok()?;
         forms.matching(prepared, exchange).ok().flatten()?;
         Some(step)
     }

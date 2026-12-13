@@ -218,6 +218,7 @@ fn historical_publication_without_complete_reply_or_warning_evidence_stays_unfin
 
 fn submission() -> RecorderEvent {
     RecorderEvent::HttpExchange(HttpExchangeEvent {
+        observation: None,
         outcome: DependencyExchangeOutcome::Response,
         id: uuid::Uuid::new_v4(),
         timestamp: chrono::Utc::now(),

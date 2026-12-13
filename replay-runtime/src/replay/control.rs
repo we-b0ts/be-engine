@@ -26,6 +26,14 @@ const READY_POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[allow(dead_code)]
 const READY_PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 
+// The driver sends many positional constraints per response. Deserialize them
+// directly, before taking the shared session lock. A present null is invalid.
+fn identity_pairs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<traffic_contract::identity::IdentityPair>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ReplayControlRequest {
     pub(crate) command: String,
@@ -35,6 +43,8 @@ pub(crate) struct ReplayControlRequest {
     pub(crate) fail_on_dirty: bool,
     #[serde(default)]
     pub(crate) fail_on_incomplete: bool,
+    #[serde(default, deserialize_with = "identity_pairs")]
+    pub(crate) identity_pairs: Option<Vec<traffic_contract::identity::IdentityPair>>,
     #[serde(flatten, deserialize_with = "traffic_contract::codec::unique_map")]
     pub(crate) parameters: BTreeMap<String, traffic_value::Value>,
     #[serde(default)]
@@ -48,11 +58,14 @@ pub(crate) struct ReplayControlRequest {
 }
 
 pub(crate) async fn handle_control_request<P: ReplayProtocolSet>(
-    request: ReplayControlRequest,
+    mut request: ReplayControlRequest,
     state: Arc<Mutex<RuntimeState<P>>>,
     report_path: Option<PathBuf>,
     control_socket_path: Option<PathBuf>,
 ) -> (Value, bool) {
+    if request.command != "session_commit" {
+        extensions::restore_parameters(&mut request);
+    }
     let command = request.command.as_str();
     let mut final_report = None;
     let response = match command {

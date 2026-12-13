@@ -1,3 +1,5 @@
+mod client_cancellation;
+
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use traffic_protocol::ProtocolId;
@@ -168,6 +170,10 @@ impl RecordedHost {
 }
 
 impl RequestHost for RecordedHost {
+    fn event_session(&self) -> bool {
+        self.1.is_some()
+    }
+
     fn execute(
         &self,
         request: Arc<dyn ProtocolMessage>,
@@ -507,7 +513,46 @@ fn stopped_sse_event() -> Value {
     event["duration_ms"] = 30.into();
     event["response_stream"]["complete"] = false.into();
     event["response_stream"]["stopped_at_source_exit"] = true.into();
+    event["observation"] = serde_json::json!({
+        "scope": {"kind": "process"},
+        "task_id": "1e475a20-fa43-40b8-8c00-d42039054322",
+        "operation_id": "2c528a04-4f04-402e-872c-e60a9868ca6b"
+    });
     event
+}
+
+const SESSION_HTTP_REQUEST: &[u8] = concat!(
+    "POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n",
+    "x-traffic-e2e-request-meta: - 1e475a20-fa43-40b8-8c00-d42039054322 ",
+    "2c528a04-4f04-402e-872c-e60a9868ca6b\r\n\r\n{}"
+)
+.as_bytes();
+
+#[tokio::test]
+async fn session_rejects_http_request_without_case_metadata_before_body() {
+    let event = stopped_sse_event();
+    let runtime = SequenceRuntime::streaming_session(Some(std::time::Duration::ZERO), []);
+    let host = Arc::new(RecordedHost::with_session(&event, Some(runtime)));
+    let (mut client, io) = tokio::io::duplex(4096);
+    let task = tokio::spawn(
+        Native
+            .server_session(info())
+            .unwrap()
+            .run(Box::new(io), host),
+    );
+    client
+        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 100\r\n\r\n")
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Target HTTP dependency POST /messages is missing Case ID metadata"
+    );
 }
 
 #[test]
@@ -588,10 +633,7 @@ async fn stopped_http_prefix_ends_at_session_stop_without_writing_chunked_eof() 
             .run(Box::new(server), host),
     );
     let mut client = tokio::io::BufReader::new(client);
-    client
-        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
-        .await
-        .unwrap();
+    client.write_all(SESSION_HTTP_REQUEST).await.unwrap();
     let mut line = String::new();
     loop {
         line.clear();
@@ -638,98 +680,6 @@ fn native_replay_requires_unchanged_sse_body_bytes() {
         Bytes::from_static(b"data: x\n\ndata: b\n\n"),
     );
     assert!(response.output(&values).is_err());
-}
-
-#[tokio::test]
-async fn cancelled_http_prefix_waits_for_target_disconnect() {
-    use EventKind::*;
-    use std::time::Duration;
-    use tokio::io::AsyncBufReadExt;
-
-    let mut event = stopped_sse_event();
-    event["outcome"] = serde_json::to_value(traffic_model::DependencyExchangeOutcome::Terminated(
-        traffic_model::DependencyTermination {
-            side: traffic_model::TerminationSide::Client,
-            kind: traffic_model::TerminationKind::Cancelled,
-            scope: traffic_model::TerminationScope::Stream,
-        },
-    ))
-    .unwrap();
-    event["response_stream"]["complete"] = true.into();
-    event["response_stream"]
-        .as_object_mut()
-        .unwrap()
-        .remove("stopped_at_source_exit");
-    event["response_stream"]["chunks"]
-        .as_array_mut()
-        .unwrap()
-        .truncate(1);
-    event["response_body"]["data"] = "data: a".into();
-
-    let runtime = SequenceRuntime::streaming_session(Some(Duration::ZERO), []);
-    runtime
-        .push_stream(
-            [
-                (1, 0, SessionSourceStart, None),
-                (2, 2, Request, None),
-                (3, 2, ResponseHeadersStarted, None),
-                (4, 2, ResponseHeaders, Some(3)),
-                (5, 2, ResponsePartStarted, None),
-                (6, 2, ResponsePart, Some(5)),
-                (7, 2, ClientTerminationStarted, None),
-                (8, 2, ClientTermination, Some(7)),
-            ]
-            .into_iter()
-            .map(
-                |(sequence, dependency_sequence, kind, receipt_start)| StreamEvent {
-                    source: SourceEvent {
-                        sequence,
-                        dependency_sequence,
-                        offset_micros: sequence,
-                        kind,
-                    },
-                    receipt_start,
-                },
-            )
-            .collect(),
-            true,
-        )
-        .unwrap();
-    runtime.commit_driver(1).unwrap();
-    let (client, io) = tokio::io::duplex(4096);
-    let host = Arc::new(RecordedHost::with_session(&event, Some(runtime.clone())));
-    let task = tokio::spawn(
-        Native
-            .server_session(info())
-            .unwrap()
-            .run(Box::new(io), host),
-    );
-    let mut client = tokio::io::BufReader::new(client);
-    client
-        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
-        .await
-        .unwrap();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        assert_ne!(client.read_line(&mut line).await.unwrap(), 0);
-        if line == "\r\n" {
-            break;
-        }
-    }
-    let mut chunk = [0; 12];
-    client.read_exact(&mut chunk).await.unwrap();
-    assert_eq!(&chunk, b"7\r\ndata: a\r\n");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), client.read_u8())
-            .await
-            .is_err()
-    );
-    assert!(!runtime.complete());
-    client.shutdown().await.unwrap();
-    assert_eq!(client.read(&mut [0; 1]).await.unwrap(), 0);
-    task.await.unwrap().unwrap();
-    assert!(runtime.complete());
 }
 
 #[tokio::test]
@@ -784,10 +734,7 @@ async fn session_stop_before_headers_emits_no_http_response() {
             .unwrap()
             .run(Box::new(io), host),
     );
-    client
-        .write_all(b"POST /messages HTTP/1.1\r\nHost: api.test\r\nContent-Length: 2\r\n\r\n{}")
-        .await
-        .unwrap();
+    client.write_all(SESSION_HTTP_REQUEST).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(20), client.read_u8())
             .await

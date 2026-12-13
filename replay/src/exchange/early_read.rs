@@ -40,7 +40,12 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         if !Self::can_cross_read(head_exchange, context.protocol, &keys) {
             return Ok(None);
         }
-        let forms = RequestForms::new(context.request, None, context.request_projection)?;
+        let forms = RequestForms::new(
+            context.request,
+            None,
+            context.request_projection,
+            &self.tasks,
+        )?;
         let mut crossings = HashMap::from([(u64::try_from(head_exchange.index)?, true)]);
         let found = self.find_exact_request(
             head_exchange,

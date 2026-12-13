@@ -3,8 +3,13 @@
 Standard textual dates are ordinary engine value semantics. RFC3339, AMZ Date,
 ISO8601 naive datetime, SQL datetime and calendar dates require no field rule,
 Source-code proof or provisional match. Successful checks do not produce rule
-suggestions or dirty dependencies. Source alone selects the format; Target must
-retain its scalar type, precision, separators and timezone representation.
+suggestions or dirty dependencies. Source alone selects the format. Target
+retains its scalar type, separators and timezone representation. RFC3339 and
+ISO8601 naive timestamps can use different fractional widths, including an
+omitted fraction. Comparison uses the full parsed precision. Naive timestamps
+must remain timezone-free. SQL datetime retains the Source fractional width.
+AMZ Date and calendar dates keep fixed layouts. Unix timestamps retain their
+declared units and numeric categories.
 Other content, member presence, array order and native protocol constraints stay
 strict. Malformed or incompatible Target dates fail the original comparison.
 Exact equal values retain their ordinary strict-equality result without needing
@@ -74,6 +79,38 @@ outside the request interval. Representation precision, duration contracts,
 request-window/signature/JWT checks and calendar relations keep their own
 validation. Calendar values preserve their exact local-day distance from the
 corresponding event's date.
+
+## Dynamic timestamps
+
+Use `dynamic_timestamp` for a field whose instant may vary for reasons established
+by the Target implementer. Declare the field and representation explicitly.
+
+```yaml
+json:
+  fields:
+    /completed_at:
+      kind: policy
+      id: dynamic_timestamp
+      options:
+        format: unix_seconds
+        max_difference_ms: 5000
+```
+
+The policy validates each timestamp against the declared format and applies the
+representation rules above. Equal, valid timestamps pass directly. A configured
+`max_difference_ms` compares differing timestamps using their own Source and
+Target observation clocks. Replay computes each timestamp's offset from its clock
+and compares the absolute difference between those offsets with the inclusive
+limit. Integer epochs use the declared timestamp precision. When omitted, the
+policy checks the format alone. Source values outside the declared format retain
+exact comparison.
+
+Timestamp mismatch evidence reports these offsets when the timestamps parse and
+both observations are available. The Target implementer uses that evidence and
+the business behavior to decide whether to declare this policy and what bound to
+use. Redis `EX` and `PX` still use the [protocol expiry contract](resource-field-contracts.md#protocol-expiry).
+
+## Dependency delivery and review
 
 Automatic recognition grants comparison semantics only. Ordinary dependency
 payloads retain their original recorded bytes, including standard date strings.

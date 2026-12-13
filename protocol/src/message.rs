@@ -81,6 +81,7 @@ pub struct ProjectedValue {
     pub bytes: Bytes,
     pub scalar_encoding: ScalarEncoding,
     equivalent_bytes: Option<Bytes>,
+    allow_identity_suffix: bool,
 }
 
 impl ProjectedValue {
@@ -89,6 +90,7 @@ impl ProjectedValue {
             bytes: bytes.into(),
             scalar_encoding: ScalarEncoding::Utf8,
             equivalent_bytes: None,
+            allow_identity_suffix: false,
         }
     }
 
@@ -97,7 +99,19 @@ impl ProjectedValue {
             bytes: bytes.into(),
             scalar_encoding: ScalarEncoding::Json,
             equivalent_bytes: None,
+            allow_identity_suffix: false,
         }
+    }
+
+    /// Opt in only for native text slots that can carry application links.
+    /// Structural fields, credentials and opaque data must keep exact comparison.
+    pub fn with_identity_suffix(mut self) -> Self {
+        self.allow_identity_suffix = true;
+        self
+    }
+
+    pub fn allows_identity_suffix(&self) -> bool {
+        self.allow_identity_suffix
     }
 
     /// Attach a canonical form for native comparison after an exact value mismatch.
@@ -128,12 +142,23 @@ pub trait ProtocolMessage: Send + Sync {
         None
     }
 
+    /// A plain transaction terminator may rely on a delivered predecessor
+    /// for ownership. This never authorizes an application statement.
+    fn ends_native_transaction(&self) -> bool {
+        false
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
 
     fn command_name(&self) -> Option<&str> {
         None
+    }
+
+    /// Can this observation be answered locally before a different statement?
+    fn can_reuse_before(&self, _next: &dyn ProtocolMessage) -> bool {
+        false
     }
 
     fn same_session_identity(&self, _other: &dyn ProtocolMessage) -> bool {
@@ -160,6 +185,17 @@ pub trait ProtocolMessage: Send + Sync {
     /// value positions without changing any values or other request semantics.
     fn exact_request_reordering_of(&self, _source: &dyn ProtocolMessage) -> bool {
         false
+    }
+
+    /// Project an exact permutation back into Source slot order, substituting
+    /// only identities already committed by this session. The resulting Target
+    /// values must still pass the original field rules.
+    fn mapped_request_order(
+        &self,
+        _source: &dyn ProtocolMessage,
+        _resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<ProjectedMessage> {
+        None
     }
 
     /// The provider binds a separately delivered callback to this request.
@@ -216,6 +252,12 @@ pub trait ProtocolMessage: Send + Sync {
     }
 
     fn project(&self) -> Result<ProjectedMessage>;
+
+    /// JSON paths whose identity is owned by the protocol, for example the
+    /// fields of a composite callback address. Never remap them individually.
+    fn protocol_identity_paths(&self, _location: &str) -> &'static [&'static str] {
+        &[]
+    }
 
     /// Bound positions where the host may use shared document policies.
     /// A protocol can keep keys, metadata and other operands byte-exact.

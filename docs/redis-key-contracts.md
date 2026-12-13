@@ -38,6 +38,12 @@ infers equal Source instants internally without authored clock groups. EVALSHA
 requires its exact `script: {sha1: ...}`; EVAL requires `script: {sha256: ...}`.
 Scripts, numkeys, KEYS and unselected ARGV remain strict.
 
+When Source code proves that an `EVALSHA` script can access only its declared
+keys, list its lowercase SHA-1 and exact key count under
+`redis.script_key_counts`. Replay then invalidates stored values for those keys.
+Unknown digests and different key counts retain endpoint-wide invalidation.
+This declaration does not change how the script invocation is matched.
+
 Finite Replay delivers the actual Target write bytes for supported string and
 hash operations. See [Redis write-to-read delivery](redis-read-back.md).
 
@@ -190,3 +196,23 @@ Authentication, database, case ownership, connection/transaction lanes and
 finite consumption are enforced by the ordinary Replay matcher. Extra SETs,
 changed prefixes, identity mismatches and reordered/duplicate commands remain
 failures. These rules do not accept target-only writes or generated responses.
+
+### Generated IDs in hash field names
+
+Use a reviewed request policy in `.traffic-e2e/policy-reviewed.yaml` when a
+hash field embeds a generated ID shared with other requests.
+
+```yaml
+version: 2
+request_matching:
+  item-index:
+    kind: redis_hash_field
+    key_prefix: 'index:'
+    field_prefix: 'item:'
+    identity: {kind: identity, prefix: obj_, format: {hex: 8}}
+```
+
+For `HSET index:1 item:obj_0123abcd 5` the mapped ID is `obj_0123abcd`.
+The key, field wrapper and value retain their existing checks. Only field
+positions in HGET, HMGET, HDEL, HEXISTS, HSTRLEN, HSET, HMSET and HSETNX
+qualify. Overlapping selectors for the same field are rejected.

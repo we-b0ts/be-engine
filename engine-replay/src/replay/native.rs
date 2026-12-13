@@ -12,6 +12,7 @@ mod global_report;
 mod http_request_auth;
 mod http_request_time;
 mod messages;
+mod mysql_rows;
 mod redis_storage;
 mod report;
 pub mod request;
@@ -427,8 +428,12 @@ impl Inventory {
         )?;
         self.core.set_session_step(index, session_step);
         if self.prepare_redis_storage {
-            self.redis_storage
-                .register(&self.core.exchanges[index], event, self.event_session);
+            self.redis_storage.register(
+                &self.core.exchanges[index],
+                event,
+                self.event_session,
+                self.event_session_request_projection.as_deref(),
+            );
         }
         self.remember_capture(source, case, capture, event, Some(index))?;
         Ok(true)

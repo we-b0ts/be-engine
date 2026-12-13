@@ -181,15 +181,21 @@ pub fn records(root: &Path) -> Result<impl Iterator<Item = Result<Value>> + use<
 
 /// Find a dependency or its lifecycle event by Source sequence.
 pub fn dependency(root: &Path, sequence: u64) -> Result<Value> {
-    dependency_with(root, sequence, ReadPurpose::Evidence)
+    dependency_with(root, sequence, ReadPurpose::Evidence)?
+        .with_context(|| format!("no protected dependency record for Source sequence {sequence}"))
 }
 
 /// Inspect one dependency in the local recording without authenticating the ledger.
 pub fn query_dependency(root: &Path, sequence: u64) -> Result<Value> {
+    find_dependency(root, sequence)?
+        .with_context(|| format!("no protected dependency record for Source sequence {sequence}"))
+}
+
+pub fn find_dependency(root: &Path, sequence: u64) -> Result<Option<Value>> {
     dependency_with(root, sequence, ReadPurpose::Replay)
 }
 
-fn dependency_with(root: &Path, sequence: u64, purpose: ReadPurpose) -> Result<Value> {
+fn dependency_with(root: &Path, sequence: u64, purpose: ReadPurpose) -> Result<Option<Value>> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(manifest.capture_complete, "Source lead-in is incomplete");
     if manifest.schema != SESSION_RECORDING_SCHEMA {
@@ -218,12 +224,13 @@ fn dependency_with(root: &Path, sequence: u64, purpose: ReadPurpose) -> Result<V
                     manifest.run_epoch,
                     cells,
                     purpose,
-                );
+                )
+                .map(Some);
             }
             row.clear();
         }
     }
-    anyhow::bail!("no protected dependency record for Source sequence {sequence}")
+    Ok(None)
 }
 
 fn resolve_admission(
@@ -260,14 +267,14 @@ fn resolve_admission(
     Ok(sequence)
 }
 
-fn legacy_dependency(root: &Path, sequence: u64) -> Result<Value> {
+fn legacy_dependency(root: &Path, sequence: u64) -> Result<Option<Value>> {
     for row in records(root)? {
         let row = row?;
         if row["capture"]["sequence"].as_u64() == Some(sequence) {
-            return Ok(row);
+            return Ok(Some(row));
         }
     }
-    anyhow::bail!("no protected dependency record for Source sequence {sequence}")
+    Ok(None)
 }
 
 pub(crate) fn record_cells(row: &[u8]) -> Result<Option<&[u8]>> {

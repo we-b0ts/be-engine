@@ -28,13 +28,15 @@ use crate::{
 
 pub const FILE: &str = "events.tsv";
 
+pub mod ownership;
 mod request_lookup;
 pub use request_lookup::{
     PrimaryRequestLocation, PrimaryRoute, first_primary_request, primary_completion_offsets,
 };
 mod window;
 pub use window::{
-    PrimaryDispatchWindow, WindowFailureOwner, primary_case_sequences, primary_dispatch_window,
+    CaseWorkOwner, PrimaryDispatchWindow, SourceCaseWork, WindowFailureOwner,
+    primary_case_sequences, primary_dispatch_window, source_case_work,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

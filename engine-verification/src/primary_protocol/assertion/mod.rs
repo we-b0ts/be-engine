@@ -305,19 +305,15 @@ fn assert_recorded_response_with_policy_and_time_copies(
         source_heartbeat_tail,
         max_message_bytes,
     )?;
-    if !report.identity_pairs.is_empty() {
-        let proposal = crate::value_contract::identities::IdentityDecision::prepare(
+    if !report.identity_pairs.is_empty()
+        && !crate::value_contract::identities::IdentityDecision::response_is_consistent(
             &report.case_id,
-            report.identity_pairs.clone(),
-        )?;
-        if crate::value_contract::identities::IdentityStore::default()
-            .validate(&proposal)
-            .is_err()
-        {
-            let mut difference = ResponseDifference::body_value_mismatch();
-            difference.pointer = "$identity".into();
-            report.differences.push(difference);
-        }
+            &report.identity_pairs,
+        )?
+    {
+        let mut difference = ResponseDifference::body_value_mismatch();
+        difference.pointer = "$identity".into();
+        report.differences.push(difference);
     }
     report.passed &= report.differences.is_empty();
     Ok(report)

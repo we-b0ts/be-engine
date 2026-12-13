@@ -22,7 +22,12 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         }
         let first = usize::try_from(head.sequence)?;
         let through = first.saturating_add(crate::early_reply::MAX_EVENTS);
-        let forms = RequestForms::new(context.request, None, context.request_projection)?;
+        let forms = RequestForms::new(
+            context.request,
+            None,
+            context.request_projection,
+            &self.tasks,
+        )?;
         let candidates = self.request_candidates(context, ScopePartition::Run, &forms)?;
         for index in candidates
             .after(first.saturating_sub(1))

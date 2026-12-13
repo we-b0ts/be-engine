@@ -12,18 +12,21 @@ absolute path or a path relative to the receipt JSON.
 Use the ID from the full handoff for the original recording. Pass along any
 required startup inputs so the coordinator can apply them before Replay.
 
-When the window adds sequences covered by a repair awaiting integration,
+When an assignment adds a Case or finding covered by a repair awaiting integration,
 submit the additional sequences with the same commit and current assignment
 ID. Replay adds them to that repair's delivery.
 
-For assigned window sequences that need no change, return `kind: confirmed`
+For assigned Case sequences that need no change, return `kind: confirmed`
 with the group, assignment ID, sequence file, and `format: matches`. Replay
 evaluates value strategies from its own evidence. A first-run API that is
 already implemented uses a `kind: review`
-receipt with route and handler tests. [Confirmation format](session-regression.md#confirm-window-sequences)
+receipt with route and handler tests. [Confirmation format](session-regression.md#confirm-assigned-cases)
 
-Send an evidence-backed `kind: sequence_ownership` receipt for unassigned dependencies
-before submitting a result that covers them. The claim establishes ownership.
+Use a `kind: sequence_ownership` receipt only for an unassigned dependency
+whose owner cannot be recovered from the recording or a frozen correction.
+For a recording-local ownership or task binding adjustment, deliver the
+`.traffic-e2e/regression.yaml` change as a fix, with the recording ID and
+proof for the affected sequences.
 For work added after a reservation ended, use the new assignment ID for delivery. Use a rule
 plan when evidence establishes that Replay needs an explicit policy change.
 [Claim format](session-regression.md#claim-window-dependencies)

@@ -107,6 +107,8 @@ pub struct MysqlExchangeEvent {
     pub command: String,
     pub sql: Option<String>,
     pub statement_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<traffic_model::observation::RequestObservation>,
     pub params: Option<Vec<MysqlValue>>,
     /// Last confirmed status before this command, on the same wire sequence.
     #[serde(skip_serializing_if = "Option::is_none")]

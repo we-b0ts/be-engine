@@ -40,6 +40,10 @@ fn repository_with_dispatch(target_root: &Path, dispatch: Option<&[u8]>) -> Resu
         hash.update(b"session-primary-dispatch/v1");
         hash.update(plan);
     }
+    if let Some(plan) = crate::event_session::ownership::read(target_root)? {
+        hash.update(b"session-dependency-ownership/v1");
+        hash.update(&plan);
+    }
     runtime_inputs_fingerprint(target_root, hash)
 }
 

@@ -272,6 +272,7 @@ impl CaptureContext {
         let recording = &self.state.config().recording;
         let captured_headers = redact_headers(&headers, &recording.redact_headers);
         let event = HttpExchangeEvent {
+            observation: None,
             outcome: crate::DependencyExchangeOutcome::Response,
             id: self.id,
             timestamp,

@@ -1,6 +1,8 @@
 //! Protocol-declared absolute expirations preserve their remaining lifetime.
 use anyhow::{Result, ensure};
 
+pub mod relative;
+
 /// Return a comparison copy with only an independently verified absolute
 /// deadline normalized. Keys, payloads and every other option stay untouched.
 pub fn normalize(
@@ -16,7 +18,7 @@ pub fn normalize(
     let selected = match command {
         "EXPIREAT" if matches!(source.len(), 2 | 3) => Some((1, 1_i128)),
         "PEXPIREAT" if matches!(source.len(), 2 | 3) => Some((1, 1000_i128)),
-        "SET" if source.len() >= 4 => set_deadline(source),
+        "SET" => set_expiration(source, b"EXAT", b"PXAT"),
         _ => None,
     };
     let Some((index, scale)) = selected else {
@@ -56,30 +58,28 @@ pub fn normalize(
     Ok(Some(normalized))
 }
 
-fn set_deadline(args: &[Vec<u8>]) -> Option<(usize, i128)> {
+fn set_expiration(
+    args: &[impl AsRef<[u8]>],
+    seconds: &[u8],
+    milliseconds: &[u8],
+) -> Option<(usize, i128)> {
     let mut result = None;
     let mut index = 2;
     while index < args.len() {
-        let flag = args[index].as_slice();
-        if flag.eq_ignore_ascii_case(b"EXAT") || flag.eq_ignore_ascii_case(b"PXAT") {
+        let flag = args[index].as_ref();
+        if flag.eq_ignore_ascii_case(seconds) || flag.eq_ignore_ascii_case(milliseconds) {
             if result.is_some() || index + 1 >= args.len() {
                 return None;
             }
             result = Some((
                 index + 1,
-                if flag.eq_ignore_ascii_case(b"PXAT") {
+                if flag.eq_ignore_ascii_case(milliseconds) {
                     1000
                 } else {
                     1
                 },
             ));
             index += 2;
-        } else if flag.eq_ignore_ascii_case(b"EX")
-            || flag.eq_ignore_ascii_case(b"PX")
-            || flag.eq_ignore_ascii_case(b"KEEPTTL")
-        {
-            // Conflicting or relative expiry options cannot acquire permission.
-            return None;
         } else if flag.eq_ignore_ascii_case(b"NX")
             || flag.eq_ignore_ascii_case(b"XX")
             || flag.eq_ignore_ascii_case(b"GET")

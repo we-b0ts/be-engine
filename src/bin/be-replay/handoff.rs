@@ -1,19 +1,20 @@
 //! Persist Replay handoffs by recording, and admit candidates that address the current failure.
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::{borrow::Cow, collections::BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(test)]
+use traffic_e2e::session;
 use traffic_e2e::{
     E2eEventSessionResult, build_info,
     config::api_catalog::{self, ApiCatalog},
     event_work::{ApiConfirmation, ApiGrouping},
-    session::{self, RecordedApi},
+    session::RecordedApi,
 };
 use uuid::Uuid;
 
@@ -28,6 +29,7 @@ mod groups;
 mod lookahead;
 mod ownership;
 mod policy_findings;
+mod receipts;
 mod replay_retry;
 pub(crate) mod rule_plans;
 mod sequences;
@@ -40,13 +42,14 @@ use confirmation::{Confirmation, FormatConclusion};
 pub(super) use coordinator_status::AssignmentDetail;
 pub(super) use delegation::{DispatchState, Registration, Task};
 pub(crate) use groups::RunningWorkers;
-use groups::{Fix, Gap, Groups, ImplementerUpdate, WorkItem};
+use groups::{Fix, Gap, Groups, WorkItem};
 pub(super) use lookahead::WindowFinding;
-use lookahead::{Claim, Window, api_scope_path};
+use lookahead::{Window, api_scope_path};
 use ownership::Owners;
 use policy_findings::PolicyFindings;
 pub(crate) use policy_findings::{PolicyDisposition, PolicyFinding, PolicyOwner};
-use replay_retry::{ReplayRetry, RetryReport};
+pub(super) use receipts::Receipt;
+use replay_retry::ReplayRetry;
 use rule_plans::RulePlans;
 pub(super) use sequences::read_receipt;
 pub(crate) use sequences::read_sequence_file;
@@ -61,6 +64,8 @@ pub(super) struct Workflow {
     groups: Groups,
     max_implementers: usize,
     window: Option<Window>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    case_window_end_micros: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_cases: Option<api_cases::ApiCases>,
     failure: Option<Failure>,
@@ -87,6 +92,7 @@ impl Default for Workflow {
             groups: Groups::default(),
             max_implementers: DEFAULT_IMPLEMENTERS,
             window: None,
+            case_window_end_micros: None,
             api_cases: None,
             failure: None,
             owners: Owners::default(),
@@ -168,109 +174,6 @@ struct Candidate {
     checks: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Receipt {
-    PreFinal(crate::event_session::pre_final::Delivery),
-    SetupResolved {
-        attempt_id: Uuid,
-        target_commit: String,
-    },
-    TaskDispatch {
-        task_id: String,
-        agent_handle: String,
-        state: DispatchState,
-    },
-    TaskStatus {
-        task_id: String,
-        agent_handle: String,
-        state: coordinator::AgentState,
-        artifact: Option<String>,
-    },
-    AssignmentNotified {
-        group: String,
-        assignment_id: Uuid,
-        agent_handle: String,
-        revision: Uuid,
-    },
-    Implementers {
-        workers: Vec<ImplementerUpdate>,
-    },
-    #[serde(rename = "sequence_ownership", alias = "claim")]
-    Claim(Claim),
-    OwnershipDispute(lookahead::OwnershipDispute),
-    OwnershipRejected {
-        group: String,
-        assignment_id: Uuid,
-        attempt_id: Uuid,
-        seq: u64,
-        evidence: String,
-    },
-    Confirmed {
-        group: String,
-        assignment_id: Uuid,
-        sequences: BTreeSet<u64>,
-        format: FormatConclusion,
-        #[serde(default)]
-        request_matching: BTreeMap<String, ReviewedRequest>,
-    },
-    Fixes {
-        fixes: Vec<Fix>,
-    },
-    PolicyChecks {
-        group: String,
-        assignment_id: Uuid,
-        findings: BTreeSet<String>,
-        checks: Vec<String>,
-    },
-    TimerPlanFix {
-        group: String,
-        assignment_id: Uuid,
-        attempt_id: Uuid,
-        finding_id: String,
-        checks: Vec<String>,
-    },
-    ReplayRetry(RetryReport),
-    Review {
-        group: String,
-        assignment_id: Uuid,
-        sequences: BTreeSet<u64>,
-        checks: Vec<String>,
-        #[serde(default)]
-        confirms_apis: bool,
-    },
-    EngineGap {
-        group: String,
-        assignment_id: Uuid,
-        sequences: BTreeSet<u64>,
-        evidence: String,
-    },
-    Candidate {
-        task_id: String,
-        agent_handle: String,
-        attempt_id: Uuid,
-        commit: String,
-        included_fixes: BTreeSet<String>,
-        #[serde(default)]
-        included_rule_plans: BTreeSet<String>,
-        #[serde(default)]
-        checks: Vec<String>,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ReviewedRequest {
-    pub seq: u64,
-    pub policy: traffic_e2e::config::reviewed_requests::RequestPolicy,
-}
-
-impl Receipt {
-    pub fn is_candidate(&self) -> bool {
-        matches!(self, Self::Candidate { .. })
-    }
-}
-
 impl Workflow {
     pub fn task_action(&self, task: &Task) -> Value {
         let mut action = task.action(self.registration(task));
@@ -341,6 +244,7 @@ impl Workflow {
         Some(self.failure.as_ref()?.attempt_id)
     }
 
+    #[cfg(test)]
     pub fn observe_failure(
         &mut self,
         target: &Path,
@@ -780,6 +684,9 @@ impl Workflow {
                 evidence,
             } => {
                 self.policy_findings.require_finding_delivery(&sequences)?;
+                let release = self
+                    .case_batch_active()
+                    .then(|| (group.clone(), sequences.clone()));
                 self.groups.accept_gap(Gap {
                     group,
                     assignment_id,
@@ -792,6 +699,9 @@ impl Workflow {
                             .unwrap_or_else(|| build_info::ENGINE_FINGERPRINT.to_owned()),
                     ),
                 })?;
+                if let Some((group, sequences)) = release {
+                    self.groups.withdraw_lookahead(&group, &sequences);
+                }
                 Ok(Vec::new())
             }
             Receipt::Candidate {

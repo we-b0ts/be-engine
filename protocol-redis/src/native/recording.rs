@@ -146,7 +146,7 @@ impl CaptureSession for Capture {
                         let capture = if let Some((kind, guard)) = maintenance {
                             PendingCapture::Maintenance(kind, guard)
                         } else {
-                            let Some(permit) = host.begin(reference, operation).await? else {
+                            let Some(permit) = host.begin_observed(reference, operation, observation).await? else {
                                 client.inner.write_all(b"-ERR recording access denied\r\n").await?;
                                 client.inner.flush().await?;
                                 continue;

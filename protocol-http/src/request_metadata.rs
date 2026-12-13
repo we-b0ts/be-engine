@@ -176,6 +176,10 @@ struct MetadataRequest {
 }
 
 impl ProtocolMessage for MetadataRequest {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.raw.request_observation()
+    }
+
     fn replay_has_isolated_storage(&self) -> bool {
         self.raw.replay_has_isolated_storage()
     }
@@ -248,6 +252,10 @@ pub(crate) fn wire_request(mut raw: &dyn ProtocolMessage) -> Option<&RequestMess
 }
 
 impl ProtocolMessage for TlsRequest {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.raw.request_observation()
+    }
+
     fn replay_has_isolated_storage(&self) -> bool {
         self.raw.replay_has_isolated_storage()
     }
@@ -282,6 +290,10 @@ impl ProtocolMessage for TlsRequest {
 }
 
 impl ProtocolMessage for TargetRequest {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.raw.request_observation()
+    }
+
     fn replay_has_isolated_storage(&self) -> bool {
         self.raw.replay_has_isolated_storage()
     }

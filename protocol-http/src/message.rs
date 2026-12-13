@@ -22,6 +22,7 @@ pub struct RequestMessage {
     pub uri: String,
     pub headers: crate::headers::HeaderSnapshot,
     pub body: Bytes,
+    pub observation: Option<traffic_model::observation::RequestObservation>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +148,10 @@ impl RequestMessage {
 }
 
 impl ProtocolMessage for RequestMessage {
+    fn request_observation(&self) -> Option<&traffic_model::observation::RequestObservation> {
+        self.observation.as_ref()
+    }
+
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -279,6 +284,7 @@ mod tests {
     #[test]
     fn default_accept_is_omitted_from_matching_locations_but_retained_in_evidence() {
         let mut request = RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri: "/archive?location=".into(),
             headers: BTreeMap::from([("Accept".into(), vec![" \t*/* \t".into()])]),
@@ -303,6 +309,7 @@ mod tests {
     #[test]
     fn negotiation_and_tracing_headers_are_evidence_only() {
         let mut request = RequestMessage {
+            observation: None,
             method: "POST".into(),
             uri: "/value".into(),
             headers: BTreeMap::from([("content-encoding".into(), vec!["gzip".into()])]),
@@ -348,6 +355,7 @@ mod tests {
     #[test]
     fn recorder_transport_metadata_is_excluded_while_sdk_headers_remain_strict() {
         let mut request = RequestMessage {
+            observation: None,
             method: "GET".into(),
             uri: "/value".into(),
             headers: BTreeMap::from([

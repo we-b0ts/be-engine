@@ -232,7 +232,7 @@ pub(crate) async fn run_io(
         let mut bytes = 0_u64;
         loop {
             let before = client_read.bytes_read();
-            let packet =
+            let mut packet =
                 match crate::read_packet_with_session(&mut client_read, client_decoder.as_mut())
                     .await
                 {
@@ -251,9 +251,14 @@ pub(crate) async fn run_io(
                 };
             bytes += packet.encoded_len() as u64;
             let mut no_response_ownership = None;
-            if c2s_authenticated.load(Ordering::SeqCst)
-                && let Some(command) = parse_client_command(&packet)
-            {
+            let command_packet =
+                c2s_authenticated.load(Ordering::SeqCst) && packet.sequence_id == 0;
+            let observation = if command_packet {
+                c2s_host.take_request_observation(&mut packet)?
+            } else {
+                None
+            };
+            if command_packet && let Some(command) = parse_client_command(&packet) {
                 let (prepared_sql, current_database) = {
                     let tracker = c2s_query_tracker.lock().await;
                     let prepared_sql = if command.command_name == "COM_STMT_EXECUTE" {
@@ -275,6 +280,7 @@ pub(crate) async fn run_io(
                         prepared_sql: prepared_sql.as_deref(),
                         database: current_database.as_deref(),
                         username: c2s_username.as_deref(),
+                        observation,
                     })
                     .await?;
                 if let CaptureDecision::Rejected(receipt) = admission {

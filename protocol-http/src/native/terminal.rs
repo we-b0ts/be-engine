@@ -1,4 +1,4 @@
-//! Source exit with a complete HTTP request and no downstream response.
+//! A complete HTTP request whose recorded outcome has no response bytes.
 
 use std::collections::BTreeMap;
 
@@ -10,9 +10,9 @@ use traffic_protocol::{
     output::{BufferedOutput, OutputBoundary, OutputChunk, OutputStream},
 };
 
-pub(super) struct StoppedResponse;
+pub(super) struct TerminalResponse(pub OutputBoundary);
 
-impl ProtocolMessage for StoppedResponse {
+impl ProtocolMessage for TerminalResponse {
     fn project(&self) -> Result<ProjectedMessage> {
         Ok(ProjectedMessage {
             structure: Value::Null,
@@ -25,11 +25,11 @@ impl ProtocolMessage for StoppedResponse {
     }
 
     fn evidence(&self, _: &Value) -> Result<Value> {
-        anyhow::bail!("HTTP request stopped before a response was sent")
+        anyhow::bail!("HTTP request terminated before a response was sent")
     }
 }
 
-impl MessageEncoder for StoppedResponse {
+impl MessageEncoder for TerminalResponse {
     fn encode(&self, _: &BTreeMap<String, Bytes>) -> Result<Bytes> {
         anyhow::bail!("HTTP request without a response requires sequenced delivery")
     }
@@ -39,7 +39,7 @@ impl MessageEncoder for StoppedResponse {
             0,
             [OutputChunk {
                 bytes: Bytes::new(),
-                boundary: OutputBoundary::TargetStop,
+                boundary: self.0,
                 complete: true,
             }],
         )))

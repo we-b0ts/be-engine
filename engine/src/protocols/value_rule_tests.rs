@@ -32,6 +32,7 @@ fn binding(rule: &Arc<ValueRule>, selector: Value, codec: Codec, pointer: &str) 
 
 fn http(id: &str) -> traffic_protocol_http::message::RequestMessage {
     traffic_protocol_http::message::RequestMessage {
+        observation: None,
         method: "POST".into(),
         uri: format!("/items/{id}?mode=full"),
         headers: BTreeMap::from([("x-project".into(), vec!["stable".into()])]),
@@ -60,6 +61,7 @@ fn redis(id: &str) -> traffic_protocol_redis::message::RequestMessage {
 
 fn mysql(id: &str) -> traffic_protocol_mysql::message::RequestMessage {
     traffic_protocol_mysql::message::RequestMessage {
+        observation: None,
         command: "COM_STMT_EXECUTE".into(),
         database: Some("app".into()),
         username: None,

@@ -91,10 +91,16 @@ fn protobuf_string_schema_uses_builtin_time_without_a_field_time_rule() {
             .contains(crate::value_contract::time::automatic::RULE_ID)
     );
     assert!(!passed.evaluated.contains(crate::policy::GLOBAL_JSON_ID));
+    let wider = [
+        field(1, "1970-01-01T00:33:20.0000Z"),
+        field(2, "2000-01-01"),
+    ]
+    .concat();
+    assert!(compare(&wider).passed());
     for changed in [
         [field(1, "1970-01-01T00:33:30.000Z"), field(2, "2000-01-01")].concat(),
         [
-            field(1, "1970-01-01T00:33:20.0000Z"),
+            field(1, "1970-01-01T00:33:20.000+00:00"),
             field(2, "2000-01-01"),
         ]
         .concat(),

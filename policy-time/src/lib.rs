@@ -10,7 +10,7 @@ use traffic_policy::{
 use traffic_value::Value;
 
 mod timestamp;
-pub use timestamp::TimestampPolicy;
+pub use timestamp::{DynamicTimestampPolicy, TimestampPolicy};
 
 pub struct DurationPolicy;
 

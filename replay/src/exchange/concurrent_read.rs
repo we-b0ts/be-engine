@@ -53,6 +53,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             context.request,
             context.request_session,
             context.request_projection,
+            &self.tasks,
         )?;
         let mut need_output = false;
         let mut selected: Option<(SelectedExchange<R::Comparison>, EarlyReplyClaim)> = None;
