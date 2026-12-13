@@ -62,6 +62,7 @@ engine-generated `progress.yaml`. [Source Session commands and receipt formats](
 
 [Case dispatch and receipts](references/session-regression.md#confirm-assigned-cases)
 · [Source events, Target SDK and recording corrections](references/source-target-integration.md)
+· [Separate verification hooks from a production release](references/source-target-integration.md#separate-verification-hooks-from-a-production-release)
 
 Replay infers time, authenticated values, and ID correspondences at aligned
 value positions. The coordinator dispatches the analyst to review new
