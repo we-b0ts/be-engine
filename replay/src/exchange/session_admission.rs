@@ -2,6 +2,12 @@
 use super::*;
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
+    /// Resolve a recorded admission on either a streamed or frozen Session.
+    pub fn session_exchange(&self, dependency: u64) -> Option<&PreparedExchange<R>> {
+        let index = self.lifecycle.sequence.session_position(dependency)?;
+        self.exchanges.get(index)
+    }
+
     /// Cached observations must not bypass protected worker bindings.
     pub fn same_observation_owner(
         &self,

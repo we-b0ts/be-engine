@@ -40,6 +40,8 @@ pub(super) struct Session {
 #[derive(Debug, Clone, Serialize)]
 struct Failure {
     expected: Option<SourceEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_context: Option<pending_requests::evidence::RequestContext>,
     reported_sequence: Option<u64>,
     target_observation_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,6 +133,7 @@ impl Session {
         let mut failure = self.first_failure.clone().or_else(|| {
             progress.failed.then(|| Failure {
                 expected: progress.expected,
+                request_context: None,
                 reported_sequence: None,
                 target_observation_id: None,
                 observation_role: None,
@@ -162,20 +165,52 @@ impl Session {
     }
 
     pub(super) fn fail(&mut self, sequence: Option<u64>, observation: Option<Uuid>, reason: &str) {
-        self.record_failure(sequence, observation, reason, None, None);
+        self.record_failure(sequence, observation, reason, None, None, None);
     }
 
     pub(super) fn fail_request(
         &mut self,
+        native: &native::Inventory,
+        rejected: Option<(
+            &traffic_engine_replay::replay::native::request::Request,
+            Uuid,
+            bool,
+        )>,
+        sequence: Option<u64>,
         observation: Option<Uuid>,
         reason: &str,
         later_source_seq: Option<u64>,
     ) {
-        self.record_failure(None, observation, reason, None, later_source_seq);
+        if self.first_failure.is_some() {
+            return;
+        }
+        let context = self
+            .runtime
+            .expected()
+            .filter(|e| e.kind == EventKind::Request)
+            .map(|e| {
+                self.pending_requests
+                    .evidence(native, e, observation, rejected)
+            });
+        self.record_failure(
+            sequence,
+            observation,
+            reason,
+            None,
+            later_source_seq,
+            context,
+        );
     }
 
     pub(super) fn fail_engine(&mut self, sequence: Option<u64>, reason: &str) {
-        self.record_failure(sequence, None, reason, Some(FailureOrigin::Engine), None);
+        self.record_failure(
+            sequence,
+            None,
+            reason,
+            Some(FailureOrigin::Engine),
+            None,
+            None,
+        );
     }
 
     fn record_failure(
@@ -185,12 +220,14 @@ impl Session {
         reason: &str,
         origin: Option<FailureOrigin>,
         later_source_seq: Option<u64>,
+        request_context: Option<pending_requests::evidence::RequestContext>,
     ) {
         if self.first_failure.is_some() {
             return;
         }
         self.first_failure = Some(Failure {
             expected: self.runtime.expected(),
+            request_context,
             reported_sequence: sequence,
             target_observation_id: observation,
             observation_role: (observation.is_some()
@@ -405,7 +442,7 @@ async fn control_result<P: ReplayProtocolSet>(
             .and_then(traffic_value::Value::as_str)
             .filter(|reason| !reason.is_empty())
             .context("session failure requires a reason")?;
-        session.fail(Some(sequence), None, reason);
+        session.fail_request(native, None, Some(sequence), None, reason, None);
         return Ok(());
     }
     let before_dependency = match request.parameters.get("before_dependency_request") {
@@ -549,10 +586,18 @@ async fn control_result<P: ReplayProtocolSet>(
         {
             let mut state = state.lock().await;
             if runtime.progress().last_sequence == previous {
-                state.session_events.as_mut().expect("session mode").fail(
+                let RuntimeState {
+                    session_events,
+                    native,
+                    ..
+                } = &mut *state;
+                session_events.as_mut().expect("session mode").fail_request(
+                    native,
+                    None,
                     Some(sequence),
                     None,
                     "next recorded event did not occur before the Replay progress deadline",
+                    None,
                 );
                 return Ok(());
             }
