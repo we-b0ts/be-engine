@@ -260,7 +260,7 @@ async fn check_response_reference(source_id: &str, target_id: &str, declared: bo
             &mut references,
         );
         let mut next = format!("/sessions/{source_id}/poll").parse()?;
-        references.rewrite(&mut next, None)?;
+        references.rewrite(&mut next, None, &Default::default())?;
         let next_id = if stable == "yes" {
             expected_id
         } else {

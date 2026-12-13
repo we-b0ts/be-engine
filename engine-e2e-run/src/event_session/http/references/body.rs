@@ -1,4 +1,4 @@
-//! Reuse verified JSON string references without reserializing unrelated JSON.
+//! Resolve Session UUIDs once for the URI and the JSON body before primary dispatch.
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
@@ -14,32 +14,51 @@ use crate::event_session::control::SessionControl;
 
 pub(in crate::event_session::http) const ALIASES: &str = "x-traffic-e2e-id-aliases";
 
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36 && uuid::Uuid::parse_str(value).is_ok()
+}
+
 impl ResponseReferences {
-    pub(in crate::event_session::http) async fn rewrite_body(
+    pub(in crate::event_session::http) async fn rewrite_request(
         &self,
         request: &mut Request<Full<Bytes>>,
         control: &SessionControl,
+        original_uri: Option<&str>,
     ) -> Result<Option<HeaderValue>> {
         let headers = request.headers_mut();
         headers.remove(ALIASES);
-        if headers.contains_key(header::CONTENT_ENCODING)
-            || !headers
+        let json = !headers.contains_key(header::CONTENT_ENCODING)
+            && headers
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.split(';').next())
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
-        {
-            return Ok(None);
-        }
-        let body = std::mem::take(request.body_mut())
-            .collect()
-            .await?
-            .to_bytes();
-        let mut uuids = BTreeMap::new();
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+        let uri = request.uri().clone();
+        let query = uri
+            .query()
+            .into_iter()
+            .flat_map(|q| q.split('&'))
+            .filter_map(|pair| pair.split_once('=').map(|(_, value)| value));
+        let mut uuids = uri
+            .path()
+            .split('/')
+            .chain(query)
+            .filter(|part| is_uuid(part))
+            .map(|s| (s, None))
+            .collect::<BTreeMap<_, _>>();
+        let body = if json {
+            std::mem::take(request.body_mut())
+                .collect()
+                .await?
+                .to_bytes()
+        } else {
+            Bytes::new()
+        };
         let mut edits = Vec::new();
         // A dependency write may be the only evidence for a UUID. Resolve distinct
         // candidates in batches without forwarding the body or unrelated fields.
-        if (!self.targets.is_empty() || body.contains(&b'-'))
+        if !body.is_empty()
+            && (!self.targets.is_empty() || body.contains(&b'-'))
             && serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_ok()
         {
             let mut at = 0;
@@ -58,7 +77,7 @@ impl ResponseReferences {
                     continue;
                 }
                 let source = std::str::from_utf8(&body[start..end])?;
-                if len == 36 && uuid::Uuid::parse_str(source).is_ok() {
+                if is_uuid(source) {
                     uuids.entry(source).or_insert(None);
                     edits.push((start, source));
                 } else if positive_decimal(source)
@@ -73,6 +92,10 @@ impl ResponseReferences {
             for (&source, target) in batch.iter().zip(control.uuid_references(batch).await?) {
                 uuids.insert(source, target);
             }
+        }
+        self.rewrite(request.uri_mut(), original_uri, &uuids)?;
+        if !json {
+            return Ok(None);
         }
         let mut aliases = BTreeMap::new();
         let mut rewritten = Vec::new();
@@ -135,7 +158,7 @@ mod tests {
                 .header(ALIASES, "forged")
                 .body(Full::new(Bytes::from_static(raw.as_bytes())))?;
             let aliases = refs
-                .rewrite_body(&mut req, &SessionControl::new("unused".into()))
+                .rewrite_request(&mut req, &SessionControl::new("unused".into()), None)
                 .await?;
             assert!(!req.headers().contains_key(ALIASES));
             assert_eq!(
@@ -176,14 +199,19 @@ mod tests {
                 r#"{{"{source}" : ["{id}", "{unknown}", "note:{source}", {{"nested":"{id}"}}]}}"#
             )
         };
+        let uri = |id: &str| {
+            format!("/notes/{id}?ref={id}&{source}={unknown}&text=pre{source}&filter=a%2Bb")
+        };
         let mut request = Request::builder()
+            .uri(uri(source))
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::CONTENT_LENGTH, document(source).len())
             .body(Full::new(Bytes::from(document(source))))?;
         let aliases = ResponseReferences::default()
-            .rewrite_body(&mut request, &control)
+            .rewrite_request(&mut request, &control, None)
             .await?;
         server.await??;
+        assert_eq!(request.uri().to_string(), uri(target));
         assert!(!request.headers().contains_key(header::CONTENT_LENGTH));
         assert_eq!(
             request.into_body().collect().await?.to_bytes(),

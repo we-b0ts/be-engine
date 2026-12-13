@@ -91,14 +91,17 @@ impl<'a> Http<'a> {
             sent_at,
         )
         .context("could not prepare recorded primary HTTP request")?;
-        self.references.rewrite(
-            outbound.uri_mut(),
-            request.get("uri").and_then(Value::as_str),
-        )?;
         // A captured client header cannot supply Replay's Source clock.
         outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
         outbound.headers_mut().remove(CASE_ID_HEADER);
-        let aliases = self.references.rewrite_body(&mut outbound, control).await?;
+        let aliases = self
+            .references
+            .rewrite_request(
+                &mut outbound,
+                control,
+                request.get("uri").and_then(Value::as_str),
+            )
+            .await?;
         let headers = snapshot_headers(outbound.headers());
         if let Some(value) = aliases {
             outbound.headers_mut().insert(references::ALIASES, value);

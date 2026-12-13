@@ -174,6 +174,17 @@ impl ResponseReferences {
             .as_ref()
     }
 
+    fn uri_replacement<'a>(
+        &'a self,
+        value: &str,
+        mapped: &'a BTreeMap<&str, Option<String>>,
+    ) -> Option<&'a str> {
+        match mapped.get(value) {
+            Some(Some(target)) => (target != value).then_some(target.as_str()),
+            _ => self.replacement(value),
+        }
+    }
+
     fn signed_query_replacement(
         &self,
         name: &str,
@@ -196,8 +207,13 @@ impl ResponseReferences {
         (reference.target != current).then_some(reference.target.as_str())
     }
 
-    pub(super) fn rewrite(&self, uri: &mut Uri, original_uri: Option<&str>) -> Result<()> {
-        if self.targets.is_empty() {
+    pub(super) fn rewrite(
+        &self,
+        uri: &mut Uri,
+        original_uri: Option<&str>,
+        mapped: &BTreeMap<&str, Option<String>>,
+    ) -> Result<()> {
+        if self.targets.is_empty() && !mapped.values().any(Option::is_some) {
             return Ok(());
         }
         let mut rewritten = String::new();
@@ -206,7 +222,7 @@ impl ResponseReferences {
             if index != 0 {
                 rewritten.push('/');
             }
-            if let Some(replacement) = self.replacement(part) {
+            if let Some(replacement) = self.uri_replacement(part, mapped) {
                 rewritten.push_str(replacement);
                 changed = true;
             } else {
@@ -224,7 +240,7 @@ impl ResponseReferences {
                     let replacement = if is_signed_reference(value) {
                         self.signed_query_replacement(key, value, original_uri?, outbound_uri?)
                     } else {
-                        self.replacement(value)
+                        self.uri_replacement(value, mapped)
                     };
                     replacement.map(|value| (key, value))
                 });
@@ -314,7 +330,7 @@ mod tests {
                 proof("10", "11"),
             ],
         );
-        refs.rewrite(&mut uri, None)?;
+        refs.rewrite(&mut uri, None, &BTreeMap::new())?;
         assert_eq!(
             uri.to_string(),
             format!("/orders/{b}/10?ref={b}&suffix=x{a}")
@@ -343,7 +359,7 @@ mod tests {
             "/sessions/{source_id}/poll?token={source_token}&filter=a%2Bb&x=pre{source_token}"
         )
         .parse()?;
-        references.rewrite(&mut uri, None)?;
+        references.rewrite(&mut uri, None, &BTreeMap::new())?;
         assert_eq!(
             uri.to_string(),
             format!(
@@ -368,7 +384,7 @@ mod tests {
             );
         }
         let mut uri = format!("/sessions/{source}").parse()?;
-        references.rewrite(&mut uri, None)?;
+        references.rewrite(&mut uri, None, &BTreeMap::new())?;
         assert_eq!(uri.path(), format!("/sessions/{source}"));
         Ok(())
     }
@@ -392,7 +408,7 @@ mod tests {
             body(target).as_bytes(),
             &[proof("another-source", target)],
         );
-        references.rewrite(&mut uri, Some(&original))?;
+        references.rewrite(&mut uri, Some(&original), &BTreeMap::new())?;
         assert_eq!(uri.to_string(), outbound);
 
         references.observe(
@@ -400,7 +416,7 @@ mod tests {
             body(target).as_bytes(),
             &[proof(source, target)],
         );
-        references.rewrite(&mut uri, Some(&original))?;
+        references.rewrite(&mut uri, Some(&original), &BTreeMap::new())?;
         assert_eq!(uri.to_string(), expected);
 
         for (original, outbound) in [
@@ -415,7 +431,7 @@ mod tests {
             (original, format!("{outbound}&state=another")),
         ] {
             let mut uri: Uri = outbound.parse()?;
-            references.rewrite(&mut uri, Some(&original))?;
+            references.rewrite(&mut uri, Some(&original), &BTreeMap::new())?;
             assert_eq!(uri.to_string(), outbound);
         }
         Ok(())
