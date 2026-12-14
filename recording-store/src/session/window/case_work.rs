@@ -108,6 +108,13 @@ impl WindowScanner {
         fields: &[u8],
     ) -> Result<Option<CaseWorkOwner>> {
         use PrimaryEventKind::*;
+        let owner = |context: traffic_model::observation::RequestObservation| match context.scope {
+            RequestScope::Case { case_id } => IdentityKind::Case
+                .sequence(self.epoch, case_id)
+                .map(CaseWorkOwner::Request),
+            RequestScope::Process if self.source_stopped => Some(CaseWorkOwner::Shutdown),
+            RequestScope::Process => Some(CaseWorkOwner::ProcessTask(context.task_id)),
+        };
         let dependency = match primary_kind(kind) {
             Some(SourceStart | Ready) => return Ok(Some(CaseWorkOwner::Startup)),
             Some(Stop | SourceExit) => return Ok(Some(CaseWorkOwner::Shutdown)),
@@ -124,18 +131,6 @@ impl WindowScanner {
                     seq,
                 )?)));
             }
-            None if kind == SOURCE_TIMER_KIND.as_bytes() => {
-                let timer: SourceTimerEvent = serde_json::from_slice(fields)?;
-                return Ok(match timer.context.scope {
-                    RequestScope::Case { case_id } => IdentityKind::Case
-                        .sequence(self.epoch, case_id)
-                        .map(CaseWorkOwner::Request),
-                    RequestScope::Process if self.source_stopped => Some(CaseWorkOwner::Shutdown),
-                    RequestScope::Process => {
-                        Some(CaseWorkOwner::ProcessTask(timer.context.task_id))
-                    }
-                });
-            }
             None if kind == b"capture_started" => seq,
             None if matches!(
                 kind,
@@ -146,6 +141,12 @@ impl WindowScanner {
             ) =>
             {
                 parse(first_field(fields), "dependency sequence")?
+            }
+            Some(Scheduler) => return Ok(owner(serde_json::from_slice(first_field(fields))?)),
+            None if kind == SOURCE_TIMER_KIND.as_bytes() => {
+                return Ok(owner(
+                    serde_json::from_slice::<SourceTimerEvent>(fields)?.context,
+                ));
             }
             None => return Ok(None),
         };

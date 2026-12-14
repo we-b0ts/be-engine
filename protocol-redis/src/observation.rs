@@ -39,7 +39,7 @@ pub fn encode_prefix(observation: &RequestObservation) -> Vec<u8> {
 
 /// Connection-local state shared by the recorder and the native Replay reader.
 #[derive(Default)]
-pub(crate) struct Prefix(Option<RequestObservation>);
+pub(crate) struct Prefix(Option<RequestObservation>, bool);
 
 impl Prefix {
     pub(crate) fn consume(&mut self, command: &RedisCommand) -> Result<bool> {
@@ -50,11 +50,22 @@ impl Prefix {
             self.0.is_none(),
             "Redis REPLAY.META already awaits a command"
         );
-        self.0 = Some(decode_prefix(&command.args)?);
+        self.1 = matches!(command.args.as_slice(), [_,_,_,tag] if tag==b"scheduler");
+        let fields = if self.1 {
+            &command.args[..3]
+        } else {
+            &command.args
+        };
+        self.0 = Some(decode_prefix(fields)?);
         Ok(true)
     }
 
+    pub(crate) fn scheduler(&self) -> bool {
+        self.1
+    }
+
     pub(crate) fn take(&mut self) -> Option<RequestObservation> {
+        self.1 = false;
         self.0.take()
     }
 
@@ -110,6 +121,14 @@ mod tests {
         assert_eq!(prefix.take(), Some(observation));
         assert!(prefix.take().is_none());
         prefix.finish()?;
+        let mut tagged = marker;
+        tagged.args.push(b"scheduler".to_vec());
+        assert!(prefix.consume(&tagged)?);
+        assert!(prefix.scheduler());
+        assert_eq!(prefix.take(), Some(observation));
+        assert!(!prefix.scheduler());
+        tagged.args[3] = b"unknown".to_vec();
+        assert!(prefix.consume(&tagged).is_err());
         let invalid = RedisCommand {
             name: COMMAND.into(),
             args: vec![b"invalid".to_vec()],

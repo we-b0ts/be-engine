@@ -71,6 +71,7 @@ pub enum EventKind {
     /// Source clock position retained for a timer on an excluded dependency event.
     TimerAnchor,
     SessionSourceStart,
+    SessionScheduler,
     SessionReady,
     SessionStop,
     SessionSourceExit,
@@ -88,6 +89,7 @@ impl EventKind {
             || matches!(
                 self,
                 Self::SessionSourceStart
+                    | Self::SessionScheduler
                     | Self::SessionReady
                     | Self::SessionStop
                     | Self::SessionSourceExit

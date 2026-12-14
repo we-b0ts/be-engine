@@ -166,6 +166,10 @@ impl ManagedTimer {
         args
     }
 
+    pub(crate) fn scheduler_socket(&self) -> PathBuf {
+        self.directory.join("scheduler.sock")
+    }
+
     pub(crate) fn socket_for_target(&self) -> Result<&Path> {
         let directory = fs::symlink_metadata(&self.directory)
             .context("inspect private Replay timer directory before Target launch")?;

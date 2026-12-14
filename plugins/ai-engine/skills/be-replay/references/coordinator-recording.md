@@ -31,6 +31,11 @@ separators. A recorded 404 is normal assertion evidence. Selected ingress
 HTTP upgrades, CONNECT, and request trailers fail Session capture. Ordinary
 response streams and response trailers have recorded events.
 
+## Scheduled jobs
+
+For a queue framework migration, [record logical job events](scheduler.md#record-source-events)
+and verify that business dependencies still carry their owners.
+
 ## Local cache
 
 1. Locate the Source cache used by the selected requests. Check whether a hit,

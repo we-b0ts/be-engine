@@ -19,6 +19,7 @@ Only the engine assigns it. Target code never needs a recorded seq or UUID.
 | Redis | Prefix each packed command with RESP `REPLAY.META` and the same three fields on the same connection. Recorder consumes the prefix without a reply. | Bind the shared pool once to the request, e.g. `redis.with_ctx(context)` for `RequestRedis` in OAuth. Pass the regular Redis interface to services. Check pipeline order and TTL units. |
 | Outbound HTTP | Instrument the final transport, including sync clients and WebSocket handshakes. Recorder strips `x-traffic-e2e-request-meta`. | Inject `#[inject(upstream_http)] http: RequestHttp<'_>`. Bind every client, including the separate credentials lookup in `llm-proxy/src/route.rs`. |
 | Async work | The task factory records lifecycle and parentage. Use `bind_worker_context` at thread, executor and MinIO submission. Restore context after each callback. | Use `brz_replay::context::spawn`, `child` or `scope` at the actual handoff. Keep context with queued work, including work after the response. Preserve parallelism. |
+| Scheduled jobs | Record schedules, submissions, deliveries and outcomes. Tag only queue transport connections. | Share the replay provider with submitters and Worker. Scope each handler. [Scheduler matching](scheduler.md) |
 | Timers | Distinguish generic sleep/wait observations from replayable register → wake or cancel events. Instrument waits that affect I/O, such as reconnect, SSE ping and HTTP timeout. | Keep business deadlines. Wrap the corresponding wait with `process_sleep!` or `request_timeout!` using matching site and stream. [Timer evidence](target-timers.md) |
 | Local cache | Observe hit, miss, joining an in-flight load, write with TTL and invalidation. No cached payload is required. | Use `brz_ds::LocalCache` as in `project-coordination/src/loop_item_pages/page_cache.rs`. The recorded decision controls lookup and the local cache supplies the value. [Cache checks](api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state) |
 
@@ -68,3 +69,31 @@ seqs for dependencies. Leave sealed data untouched. Deliver the config commit,
 recording ID, proof and tests as a fix. Check membership with `sequences` after
 integration. Replay freezes the bindings for the attempt. Fix propagation in
 Source for future recordings when possible.
+
+## Separate verification hooks from a production release
+
+The examples above describe a verification checkout. On a release branch the
+observation module and task wrappers may be absent. Before recording or replay,
+check the branch, restore commit and build environment. A missing hook can
+explain a missing Case or timer even when the handler is correct.
+
+When preparing a release, review the verification commit against its parent.
+A diff between branches after a rebase can include unrelated upstream changes.
+
+- Keep route ownership, authentication, business fixes, request context and
+  injected HTTP, MySQL and Redis clients. Keep the ordinary SQL bindings,
+  transaction boundaries, queue order, cancellation, timeouts and cache TTL.
+- Isolate Source startup hooks **and** their call sites in thread pools, named
+  tasks, cache operations and waits. On Target, check runtime startup, queued
+  context, timer macros, clock overrides and the cache controller. Preserve
+  native task spawning, parallelism and the actual cache.
+- Inspect paths that bypass SDKs. A raw Redis `SUBSCRIBE` writer can prepend
+  metadata. A SQL adapter can render bound values only for replay. An
+  `x-traffic-e2e-id-aliases` reader can affect set iteration through hashing.
+  Keep real IDs and normal parameter binding in production.
+- Build production with `BRZ_REPLAY_TIMER_SOCKET` **unset** at compile time.
+  Check the pinned SDK's build guards. A transitive dependency in the lockfile
+  alone says nothing about emitted metadata. Test the ordinary wire path.
+- Hand off the verification base and restore commit together. Check that
+  applying it on that base reproduces the verified tree. After upstream
+  changes, reconcile the hooks and revalidate before reusing the evidence.

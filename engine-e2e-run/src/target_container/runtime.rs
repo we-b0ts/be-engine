@@ -238,6 +238,19 @@ pub(crate) async fn start_target(options: TargetStartOptions<'_>) -> Result<Targ
         command.args(["--env", &python_hash_seed_entry(seed)]);
     }
     if let Some(replay_timer_mount) = &replay_timer_mount {
+        if let Some(path) = options
+            .replay_timer_socket
+            .map(|p| p.with_file_name("scheduler.sock"))
+            .filter(|p| p.exists())
+        {
+            let target = "/tmp/brz-replay-scheduler.sock";
+            command.args([
+                "--mount",
+                &bind_mount(&path, target, false)?,
+                "--env",
+                &format!("BRZ_REPLAY_SCHEDULER_SOCKET={target}"),
+            ]);
+        }
         command.args(["--mount", replay_timer_mount]);
         command.args(["--env", &format!("{TARGET_SOCKET_ENV}={TARGET_SOCKET}")]);
     }

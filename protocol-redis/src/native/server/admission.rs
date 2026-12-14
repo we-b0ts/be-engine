@@ -56,6 +56,10 @@ async fn read_command(
         };
         let command = crate::redis_command(&frame.raw)?;
         if prefix.consume(&command)? {
+            anyhow::ensure!(
+                !prefix.scheduler(),
+                "Target scheduler must use the Replay provider"
+            );
             continue;
         }
         ensure!(
