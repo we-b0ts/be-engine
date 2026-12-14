@@ -718,11 +718,16 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                     identity,
                     storage_receipt,
                 } = response;
-                let response = framer
-                    .prepare_output(response)
-                    .inspect_err(|_| response_preparation_failed = true)?;
-                let mut output = traffic_protocol::output::FramedOutput::new(response, framer);
                 let sequence = matched.ticket.sequence();
+                let response = if sequence.is_some_and(|s| {
+                    s.reserved_kind() == Some(traffic_replay::EventKind::ResponseHeaders)
+                }) {
+                    framer.prepare_streamed_output(response)
+                } else {
+                    framer.prepare_output(response)
+                }
+                .inspect_err(|_| response_preparation_failed = true)?;
+                let mut output = traffic_protocol::output::FramedOutput::new(response, framer);
                 let reserve_tail = sequence
                     .filter(|sequence| {
                         matched.read_reply.after_stall && sequence.can_resume_stalled_reply()

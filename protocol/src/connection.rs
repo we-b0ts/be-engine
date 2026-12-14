@@ -321,6 +321,14 @@ pub trait RequestInput: Send {}
 impl RequestInput for () {}
 
 pub trait ResponseFramer: Send {
+    /// Source delivered a header boundary before the terminal response.
+    fn prepare_streamed_output(
+        &mut self,
+        output: Box<dyn crate::output::OutputStream>,
+    ) -> Result<Box<dyn crate::output::OutputStream>> {
+        self.prepare_output(output)
+    }
+
     /// Prepare session-local encoding and logical boundaries before shared delivery.
     fn prepare_output(
         &mut self,

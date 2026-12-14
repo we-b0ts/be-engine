@@ -104,10 +104,12 @@ fn complete_error<E>(record: &RecordedMysqlExchange<E>) -> bool {
         && record.response.last_insert_id.is_none()
         && !record.response.rows_truncated
         && record.response.no_rows()
-        && record.response.columns.is_empty()
 }
 
 fn failed_dml<E>(record: &RecordedMysqlExchange<E>) -> bool {
+    if !record.response.columns.is_empty() {
+        return false;
+    }
     let Some(sql) = record.sql.as_deref() else {
         return false;
     };
