@@ -15,7 +15,19 @@ pub fn prove<E>(
     let (end_index, end) = *records.get(position + 1)?;
     let before = error.server_status_before?;
     let after = status_after(end)?;
-    if !failed_dml(error)
+    let read_timeout = !explicit
+        && active.iter().all(|(_, write, strict)| !write && !strict)
+        && before & 2 == 0
+        && error.response.error_code == Some(3024)
+        && error.sql.as_deref().is_some_and(|sql| {
+            optional_session::read::classify(sql) == optional_session::read::Effect::ReadOnly
+                && crate::sql::tokens(sql).is_some_and(|tokens| {
+                    tokens.first().is_some_and(|first| first.is("select"))
+                        && !optional_session::read::has_session_effect(&tokens)
+                })
+        });
+    if !complete_error(error)
+        || !(read_timeout || failed_dml(error))
         || before & 0x2009 != 1
         || end.server_status_before.is_some()
         || !optional_session::successful_end(end, &["rollback"])
@@ -72,8 +84,8 @@ pub fn prove<E>(
     members.extend([error_index, end_index]);
     Some(Segment {
         members,
-        first_write: Some(first_write),
-        write_count,
+        first_write: (!read_timeout).then_some(first_write),
+        write_count: if read_timeout { 0 } else { write_count },
         explicit,
         // No autocommit equivalence, free reads or end omission. The existing
         // delivery witness must retain the whole ordered physical transaction.
@@ -81,24 +93,24 @@ pub fn prove<E>(
     })
 }
 
+fn complete_error<E>(record: &RecordedMysqlExchange<E>) -> bool {
+    matches!(record.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
+        && record.outcome == traffic_model::DependencyExchangeOutcome::Response
+        && record.parse_warnings.is_empty()
+        && record.response.status == "error"
+        && record.response.error_code.is_some()
+        && record.response.server_status.is_none()
+        && record.response.affected_rows.is_none()
+        && record.response.last_insert_id.is_none()
+        && !record.response.rows_truncated
+        && record.response.no_rows()
+        && record.response.columns.is_empty()
+}
+
 fn failed_dml<E>(record: &RecordedMysqlExchange<E>) -> bool {
     let Some(sql) = record.sql.as_deref() else {
         return false;
     };
-    if !matches!(record.command.as_str(), "COM_QUERY" | "COM_STMT_EXECUTE")
-        || record.outcome != traffic_model::DependencyExchangeOutcome::Response
-        || !record.parse_warnings.is_empty()
-        || record.response.status != "error"
-        || record.response.error_code.is_none()
-        || record.response.server_status.is_some()
-        || record.response.affected_rows.is_some()
-        || record.response.last_insert_id.is_some()
-        || record.response.rows_truncated
-        || !record.response.no_rows()
-        || !record.response.columns.is_empty()
-    {
-        return false;
-    }
     crate::sql::tokens(sql).is_some_and(|tokens| {
         tokens.first().is_some_and(|first| {
             ["insert", "update", "delete", "replace"]
