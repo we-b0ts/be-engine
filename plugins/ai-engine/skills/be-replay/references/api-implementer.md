@@ -18,6 +18,7 @@ under the same reservation.
    the required [Source collection compatibility](target-code-rules.md#source-collection-compatibility).
    Return any Source-proven [startup inputs](api-implementer-startup-inputs.md)
    to the coordinator.
+   For queued jobs or unexpected broker Redis calls, check [scheduler matching](scheduler.md).
    For observable waits and shared deadlines, follow [Target timers](target-timers.md).
 3. Compare the assigned Case's Source inputs, outputs and downstream dependencies
    against the Target path, including the seqs after the failure and any

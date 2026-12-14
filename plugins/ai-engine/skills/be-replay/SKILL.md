@@ -14,6 +14,9 @@ what it returns, evaluate Source instrumentation before recording and plan the
 Target cache integration. [Source recording](references/coordinator-recording.md#local-cache)
 · [Target cache use](references/api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state)
 
+For queued work, check recorded job kinds before the first run. Follow the
+[scheduler guide](references/scheduler.md) for submission, delivery and handler binding.
+
 ## Start or resume as coordinator
 
 For an explicit Target initialization, use [Project initialization](references/project-init.md).
