@@ -80,11 +80,30 @@ pub fn source_case_work(
         .values()
         .filter_map(CaseWorkOwner::request)
         .collect::<BTreeSet<_>>();
+    let mut probes = BTreeSet::new();
     for request in resolved {
-        if !work.requests.contains_key(&request)
-            && let Some(WindowFailureOwner::Request(route)) = scanner.request_owner(request)?
-        {
-            work.requests.insert(request, route);
+        match scanner.request_owner(request)? {
+            Some(WindowFailureOwner::Request(route)) => {
+                work.requests.insert(request, route);
+            }
+            Some(WindowFailureOwner::Startup) => {
+                probes.insert(request);
+            }
+            _ => {}
+        }
+    }
+    // Readiness probes have Case IDs on the wire but no API assignment.
+    // Preserve the admission number for dependent wire evidence.
+    if !probes.is_empty() {
+        for owner in work.owners.values_mut() {
+            if owner.request().is_some_and(|seq| probes.contains(&seq)) {
+                match owner {
+                    CaseWorkOwner::Dependency { owner, .. } => {
+                        *owner = Some(Box::new(CaseWorkOwner::Startup));
+                    }
+                    _ => *owner = CaseWorkOwner::Startup,
+                }
+            }
         }
     }
     Ok(work)

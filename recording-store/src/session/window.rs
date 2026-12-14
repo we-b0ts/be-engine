@@ -671,6 +671,11 @@ mod tests {
         let identities = ledger.seal_with_schedule(&mut files, decisions).await?;
         write_session_manifest(root, epoch, process, identities)?;
 
+        let work = source_case_work(root, 13, &[12, 13].into_iter().collect())?;
+        assert!(matches!(work.owners[&13], CaseWorkOwner::Startup));
+        assert!(!work.requests.contains_key(&13));
+        assert_eq!(work.requests[&12].path, "/included");
+
         for seq in [3, 4, 5] {
             let exact = primary_dispatch_window(root, seq, 0, 0)?;
             assert_eq!(exact.through_sequence, seq);
