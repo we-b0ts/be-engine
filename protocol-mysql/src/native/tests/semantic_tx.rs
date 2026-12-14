@@ -275,6 +275,7 @@ fn timed_out_read_requires_a_contiguous_ordinary_span_and_rollback() {
         record(2, 41, READ, 1, 1),
         record(3, 42, READ, 1, 1),
         record(4, 43, "ROLLBACK", 1, 0),
+        record(5, 44, "ROLLBACK", 0, 0),
     ];
     rows[2]["response"] = json!({"status":"error","error_code":3024,"error_message":"timeout"});
     rows[3]["server_status_before"] = Value::Null;
@@ -282,7 +283,11 @@ fn timed_out_read_requires_a_contiguous_ordinary_span_and_rollback() {
     assert!(prepared.steps.is_empty(), "{:?}", prepared.steps);
     assert_eq!(
         prepared.driver_prelude,
-        [(3, DriverPrelude::MysqlReadOnlyTransactionEnd)].into()
+        [
+            (3, DriverPrelude::MysqlReadOnlyTransactionEnd),
+            (4, DriverPrelude::MysqlPostTransactionIdleRollback)
+        ]
+        .into()
     );
     let mut facts = Box::new(
         crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
@@ -296,7 +301,9 @@ fn timed_out_read_requires_a_contiguous_ordinary_span_and_rollback() {
         facts.observe(row).unwrap();
     }
     let decisions = facts.finish().unwrap();
-    assert_eq!(decisions.len(), 4);
+    assert_eq!(decisions.len(), 5);
+    assert!(decisions.iter().any(|d| d.sequence == 5
+        && d.driver_prelude == Some(DriverPrelude::MysqlPostTransactionIdleRollback)));
     assert!(decisions.iter().all(|d| d.step.is_none()));
     for (i, key, value) in [
         (2, "sql", json!("SELECT id FROM items FOR UPDATE")),

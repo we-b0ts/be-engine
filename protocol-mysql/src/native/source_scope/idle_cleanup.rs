@@ -67,19 +67,29 @@ pub(super) fn prove(
         if !proved_end || !end.complete || !cleanup.complete {
             continue;
         }
-        if idle_rollback_after(&end.exchange, &cleanup.exchange) {
+        // ERR has no status flags. The read-only proof already verified the
+        // uninterrupted transaction through its successful rollback.
+        let after_error = end.exchange.server_status_before.is_none()
+            && exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
+        if idle_rollback_after(&end.exchange, &cleanup.exchange, after_error) {
             excluded.insert(position, DriverPrelude::MysqlPostTransactionIdleRollback);
         }
     }
     excluded
 }
 
-fn idle_rollback_after(end: &RecordedMysqlExchange, cleanup: &RecordedMysqlExchange) -> bool {
+fn idle_rollback_after(
+    end: &RecordedMysqlExchange,
+    cleanup: &RecordedMysqlExchange,
+    after_error: bool,
+) -> bool {
     let identity = session_identity::identity_from_exchange(end);
     // The prior query's index diagnostics can still be set on entry to
     // COMMIT or ROLLBACK. They do not change the transaction state.
-    end.server_status_before
-        .is_some_and(|flags| flags & !SERVER_QUERY_INDEX_FLAGS == SERVER_STATUS_IN_TRANS)
+    (after_error
+        || end
+            .server_status_before
+            .is_some_and(|flags| flags & !SERVER_QUERY_INDEX_FLAGS == SERVER_STATUS_IN_TRANS))
         && end.response.server_status == Some(0)
         && cleanup.server_status_before == Some(0)
         && cleanup.response.server_status == Some(0)
