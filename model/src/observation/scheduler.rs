@@ -53,6 +53,8 @@ pub enum Action {
     Revoke {
         id: String,
         attempt: u32,
+        #[serde(default)]
+        backlog: bool,
     },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

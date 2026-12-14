@@ -371,7 +371,21 @@ impl Scheduler {
                 item.send(Reply::Ok).await?;
                 self.submitted.remove(&key);
             }
-            Action::Revoke { id, attempt } => {
+            Action::Revoke {
+                id,
+                attempt,
+                backlog,
+            } => {
+                if *backlog {
+                    let key = (id.clone(), *attempt);
+                    ensure!(
+                        scope == RequestScope::Process
+                            && !self.submitted.contains_key(&key)
+                            && !self.running.contains_key(&key),
+                        "invalid backlog revocation"
+                    );
+                    return Ok(());
+                }
                 let sub = self
                     .submitted
                     .remove(&(id.clone(), *attempt))
