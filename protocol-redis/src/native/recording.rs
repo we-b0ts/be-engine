@@ -22,12 +22,31 @@ use crate::{
 pub(super) struct Capture(pub ConnectionInfo);
 
 struct Pending {
+    scheduler: bool,
     sequence: u64,
     command: RedisCommand,
     observation: Option<RequestObservation>,
     capture: PendingCapture,
     started: Instant,
     wall: DateTime<Utc>,
+}
+
+#[derive(serde::Serialize)]
+struct SchedulerTraffic<'a> {
+    #[serde(flatten)]
+    exchange: &'a crate::events::RedisExchangeEvent,
+    resource: &'static str,
+}
+impl traffic_protocol::capture::CaptureEvidence for SchedulerTraffic<'_> {
+    fn event_type(&self) -> &'static str {
+        self.exchange.event_type()
+    }
+    fn capture_facts(&self) -> traffic_protocol::capture::CaptureFacts {
+        let mut facts = self.exchange.capture_facts();
+        facts.semantic = traffic_protocol::capture::SemanticRequirement::Observation;
+        facts.case_dependency = false;
+        facts
+    }
 }
 
 enum PendingCapture {
@@ -131,6 +150,7 @@ impl CaptureSession for Capture {
                         if prefix.consume(&command).inspect_err(report)? {
                             continue;
                         }
+                        let scheduler = prefix.scheduler();
                         let observation = prefix.take();
                         host.validate_request_observation(observation.as_ref()).inspect_err(report)?;
                         if observation.is_some() {
@@ -153,7 +173,7 @@ impl CaptureSession for Capture {
                             };
                             PendingCapture::Exchange(permit)
                         };
-                        pending = Some(Pending {sequence, command, observation, capture, started: Instant::now(), wall: Utc::now()});
+                        pending = Some(Pending {scheduler,sequence, command, observation, capture, started: Instant::now(), wall: Utc::now()});
                         upstream.inner.write_all(&frame.raw).await?;
                         upstream.inner.flush().await?;
                     }
@@ -234,7 +254,10 @@ impl CaptureSession for Capture {
                             parse_warnings: warnings,
                         };
                         let dependency_id = permit.dependency_id();
-                        permit.complete(CaptureSnapshot::capture(&event)?).await?;
+                        let snapshot = if request.scheduler {
+                            CaptureSnapshot::capture(&SchedulerTraffic { exchange:&event, resource:"scheduler" })?
+                        } else { CaptureSnapshot::capture(&event)? };
+                        permit.complete(snapshot).await?;
                         if !supported || (crate::is_pubsub_command(&request.command.name) && !replay_safe) {
                             if request.observation.is_some() {
                                 let error = anyhow::anyhow!("Redis REPLAY.META request produced an unsupported response");

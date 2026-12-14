@@ -1,5 +1,7 @@
 //! Integrity checks for the independently progressing primary exchanges.
 
+mod scheduler;
+
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
@@ -22,6 +24,7 @@ enum Phase {
 
 #[derive(Default)]
 pub(super) struct SessionCapture {
+    jobs: scheduler::Jobs,
     phase: Phase,
     ready: bool,
     known: HashSet<Uuid>,
@@ -53,6 +56,20 @@ impl SessionCapture {
                 self.phase = Phase::Stopping;
             }
             SourceExit { .. } => self.transition(Phase::Stopping, Phase::Exited)?,
+            Scheduler { job } => {
+                ensure!(
+                    matches!(self.phase, Phase::Starting | Phase::Ready | Phase::Stopping)
+                        && job.valid(),
+                    "invalid scheduler event"
+                );
+                if let RequestScope::Case { case_id } = job.context.scope {
+                    ensure!(
+                        self.known.contains(&case_id),
+                        "scheduler has no Source API case"
+                    );
+                }
+                self.jobs.observe(job)?;
+            }
             SourceTimer { timer } => self.timer(timer)?,
             PrimaryRequest { exchange, .. } => {
                 ensure!(
@@ -167,6 +184,7 @@ impl SessionCapture {
             && self.phase == Phase::Exited
             && self.pending.is_empty()
             && self.timers.is_empty()
+            && self.jobs.idle()
     }
 }
 

@@ -6,6 +6,7 @@ mod deferred_findings;
 mod http;
 pub(crate) mod ownership;
 pub(crate) mod primary_dispatch;
+mod scheduler;
 mod state;
 mod target;
 
@@ -293,7 +294,7 @@ async fn run(
         }
     };
     result.target_image_id = Some(image.id.clone());
-    let mut target = Target::new(state, config, layout, image, &timer, &ca, cache.as_ref());
+    let mut target = Target::new(state, config, layout, image, &timer, &ca, cache.as_ref())?;
     let live = Mutex::new(DriverProgress {
         phase: E2eEventSessionPhase::StartingTarget,
         apis,
@@ -635,6 +636,13 @@ async fn apply(
     };
     let mut response_values = control::ResponseValues::default();
     let completed = match event {
+        SessionEvent::Scheduler { job } => {
+            target
+                .scheduler
+                .apply(&job, config.replay_case_no_progress_timeout)
+                .await?;
+            return control.commit(sequence).await;
+        }
         SessionEvent::SourceTimer { .. } => {
             bail!("Source timers are driven by the Replay runtime")
         }
@@ -653,6 +661,7 @@ async fn apply(
             return Ok(());
         }
         SessionEvent::Stop => {
+            target.scheduler.stop().await?;
             control.commit(sequence).await?;
             http.close_at_stop();
             live.lock()

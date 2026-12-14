@@ -48,13 +48,17 @@ pub fn assigned_case_sequences(
                 }
             }
             _ => match kind {
-                kind if kind == SOURCE_TIMER_KIND.as_bytes() => {
-                    let timer: SourceTimerEvent = serde_json::from_slice(fields)?;
-                    let request = match timer.context.scope {
+                kind if kind == b"scheduler" || kind == SOURCE_TIMER_KIND.as_bytes() => {
+                    let context = if kind == b"scheduler" {
+                        serde_json::from_slice(first_field(fields))?
+                    } else {
+                        serde_json::from_slice::<SourceTimerEvent>(fields)?.context
+                    };
+                    let request = match context.scope {
                         RequestScope::Case { case_id } => {
                             IdentityKind::Case.sequence(scanner.epoch, case_id)
                         }
-                        RequestScope::Process => tasks.get(&timer.context.task_id).copied(),
+                        RequestScope::Process => tasks.get(&context.task_id).copied(),
                     };
                     if let Some(request) = request
                         && let Some(sequences) = cases.get_mut(&request)

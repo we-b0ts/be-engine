@@ -764,3 +764,38 @@ When the workload or capture configuration changes, have the recording owner
 seal a new run and use its identity for a new round. Keep earlier recordings
 immutable.
 [Source session regression](session-regression.md)
+
+## Scheduled work across different job frameworks
+
+Use the logical scheduler only when Source and Target implement the same jobs
+using different queue transports. Record each transition on the Source timer
+socket as one `scheduler <JSON>\n` frame, at most 1 MiB including framing.
+Wait for the sequence acknowledgement before continuing. See
+[SchedulerEvent](../model/src/observation/scheduler.rs) for the wire types.
+Payloads and successful results are private recording data. Keep them out of
+logs, commits and handoffs.
+
+- Register periodic job names, triggers and payloads. Mark only the scheduler's
+  own periodic submissions as periodic.
+- Preserve the caller's Case and parent task on publication. Record a start
+  under a fresh named task `scheduler/<source-task-uuid>` per delivery. A job
+  present before recording can start as explicit process backlog. Never use
+  backlog to repair lost context in the current session.
+- Record completion under the same task, including failure, retry or cancellation.
+  A retry publishes its next attempt before ending the current one. A queued
+  revocation removes that pending delivery. Queued jobs may survive the recording.
+- Tag only broker and result-store connections by adding the final argument
+  `scheduler` to each Redis REPLAY.META prefix. Those exchanges are observed
+  for diagnostics. Business Redis, including locks, MySQL and HTTP still require
+  normal matching. Never apply this tag by Redis host, key or worker thread.
+
+Use the scheduler feature of brz-replay and share one ReplayJobs adapter between
+the registry and worker. Register the same named schedules and keep the normal
+business handlers. When the managed provider is present the engine controls
+delivery, so skip local ticking. Register and process startup submissions can
+be acknowledged early to let startup finish. The driver validates them at the
+recorded boundary. An unexpected registration or submission fails verification.
+Compare the job name, Case, parent delivery, attempt and payload when diagnosing
+a stalled submission. For a stalled start check the worker's enabled kinds.
+For a stalled finish check the handler's dependencies, outcome and result.
+This protocol does not transfer queued production work or disable any worker.

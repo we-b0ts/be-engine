@@ -19,6 +19,7 @@ pub(super) struct Target<'a> {
     config: &'a ResolvedProjectConfig,
     layout: &'a RunLayout,
     image: TargetImage,
+    pub(super) scheduler: super::scheduler::Scheduler,
     timer: &'a ManagedTimer,
     cache: Option<&'a ManagedCache>,
     ca: &'a Path,
@@ -35,8 +36,9 @@ impl<'a> Target<'a> {
         timer: &'a ManagedTimer,
         ca: &'a Path,
         cache: Option<&'a ManagedCache>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
+            scheduler: super::scheduler::Scheduler::bind(&timer.scheduler_socket())?,
             state,
             config,
             layout,
@@ -46,7 +48,7 @@ impl<'a> Target<'a> {
             ca,
             checks: None,
             stopping: None,
-        }
+        })
     }
 
     pub(super) async fn start(&mut self) -> Result<()> {
@@ -97,7 +99,11 @@ impl<'a> Target<'a> {
             .stopping
             .as_mut()
             .context("recorded Source exit has no stop boundary")?;
-        let (state, result) = stopping.await.context("Target stop task failed")?;
+        let (state, result) = tokio::select! {
+            result = stopping => result.context("Target stop task failed")?,
+            result = self.scheduler.drain() => return result,
+        };
+        self.scheduler.stop().await?;
         self.stopping = None;
         self.state = state;
         result?;

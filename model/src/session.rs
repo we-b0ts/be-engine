@@ -15,6 +15,9 @@ pub const SIGKILL_EXIT_STATUS: i32 = 128 + 9;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event_type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionEvent {
+    Scheduler {
+        job: Box<crate::observation::scheduler::SchedulerEvent>,
+    },
     SourceStart,
     Ready,
     Stop,
@@ -56,6 +59,7 @@ pub enum SessionEvent {
 impl SessionEvent {
     pub const fn kind(&self) -> &'static str {
         match self {
+            Self::Scheduler { .. } => "scheduler",
             Self::SourceStart => "source_start",
             Self::Ready => "ready",
             Self::Stop => "stop",

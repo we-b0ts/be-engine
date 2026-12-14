@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod local_cache;
+pub mod scheduler;
 pub mod task;
 pub mod timer;
 

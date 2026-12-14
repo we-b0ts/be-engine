@@ -20,6 +20,7 @@ use traffic_model::{
 };
 
 use crate::{AppState, TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID};
+use traffic_model::observation::scheduler::{FRAME_LIMIT, SchedulerEvent};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLIENTS: usize = 64;
@@ -40,7 +41,9 @@ impl Collector {
         let state = state.clone();
         let task = tokio::spawn(async move {
             collect(&state, socket, stopped).await.inspect_err(|error| {
-                state.fail_session_recording(format_args!("Source timer events: {error:#}"));
+                state.fail_session_recording(format_args!(
+                    "Source timer or scheduler events: {error:#}"
+                ));
             })
         });
         Ok(Self { path, stop, task })
@@ -88,19 +91,27 @@ async fn collect(
 async fn receive(state: &AppState, mut stream: UnixStream) -> Result<()> {
     let mut frame = Vec::new();
     BufReader::new(&mut stream)
-        .take(MAX_SOURCE_TIMER_FRAME_BYTES as u64 + 1)
+        .take(FRAME_LIMIT as u64 + 1)
         .read_until(b'\n', &mut frame)
         .await?;
     ensure!(
-        frame.len() <= MAX_SOURCE_TIMER_FRAME_BYTES && frame.pop() == Some(b'\n'),
+        frame.len() <= FRAME_LIMIT && frame.pop() == Some(b'\n'),
         "invalid Source timer event frame"
     );
-    let timer: SourceTimerEvent = serde_json::from_slice(&frame)?;
-    ensure!(timer.is_valid(), "invalid Source timer identity");
-    let sequence = state
-        .recorder()
-        .capture
-        .session_event(SessionEvent::SourceTimer { timer })?;
+    let event = if let Some(payload) = frame.strip_prefix(b"scheduler ") {
+        let job: Box<SchedulerEvent> = serde_json::from_slice(payload)?;
+        ensure!(job.valid(), "invalid Source scheduler event");
+        SessionEvent::Scheduler { job }
+    } else {
+        ensure!(
+            frame.len() < MAX_SOURCE_TIMER_FRAME_BYTES,
+            "oversized timer"
+        );
+        let timer: SourceTimerEvent = serde_json::from_slice(&frame)?;
+        ensure!(timer.is_valid(), "invalid Source timer identity");
+        SessionEvent::SourceTimer { timer }
+    };
+    let sequence = state.recorder().capture.session_event(event)?;
     stream.write_all(format!("{sequence}\n").as_bytes()).await?;
     Ok(())
 }

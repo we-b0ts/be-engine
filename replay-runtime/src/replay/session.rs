@@ -271,6 +271,7 @@ fn driver_event(event: traffic_model::trace::RecordedEvent<PrimaryEventKind>) ->
         offset_micros: event.offset_micros,
         kind: match event.event {
             PrimaryEventKind::SourceStart => EventKind::SessionSourceStart,
+            PrimaryEventKind::Scheduler => EventKind::SessionScheduler,
             PrimaryEventKind::Ready => EventKind::SessionReady,
             PrimaryEventKind::Stop => EventKind::SessionStop,
             PrimaryEventKind::SourceExit => EventKind::SessionSourceExit,

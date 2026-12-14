@@ -333,6 +333,16 @@ impl WindowScanner {
         fields: &[u8],
     ) -> Result<Option<WindowFailureOwner>> {
         use PrimaryEventKind::*;
+        let mut owner = |scope| match scope {
+            RequestScope::Case { case_id } => {
+                let request = IdentityKind::Case
+                    .sequence(self.epoch, case_id)
+                    .context("Source event has an invalid Case identity")?;
+                self.request_owner(request)
+            }
+            RequestScope::Process if self.source_stopped => Ok(Some(WindowFailureOwner::Shutdown)),
+            RequestScope::Process => Ok(None),
+        };
         match primary_kind(kind) {
             Some(SourceStart | Ready) => Ok(Some(WindowFailureOwner::Startup)),
             Some(Stop | SourceExit) => Ok(Some(WindowFailureOwner::Shutdown)),
@@ -344,21 +354,6 @@ impl WindowScanner {
                 | PrimaryResponseEnd
                 | PrimaryCancel,
             ) => self.request_owner(linked_request_sequence(first_field(fields), sequence)?),
-            None if kind == SOURCE_TIMER_KIND.as_bytes() => {
-                let timer: SourceTimerEvent = serde_json::from_slice(fields)?;
-                match timer.context.scope {
-                    RequestScope::Case { case_id } => {
-                        let request = IdentityKind::Case
-                            .sequence(self.epoch, case_id)
-                            .context("Source timer has an invalid Case identity")?;
-                        self.request_owner(request)
-                    }
-                    RequestScope::Process if self.source_stopped => {
-                        Ok(Some(WindowFailureOwner::Shutdown))
-                    }
-                    RequestScope::Process => Ok(None),
-                }
-            }
             None if kind == b"capture_started" => self.dependency_owner(sequence),
             None if matches!(
                 kind,
@@ -371,6 +366,17 @@ impl WindowScanner {
                 let dependency = parse(first_field(fields), "dependency sequence")?;
                 self.dependency_owner(dependency)
             }
+            Some(Scheduler) => owner(
+                serde_json::from_slice::<traffic_model::observation::RequestObservation>(
+                    first_field(fields),
+                )?
+                .scope,
+            ),
+            None if kind == SOURCE_TIMER_KIND.as_bytes() => owner(
+                serde_json::from_slice::<SourceTimerEvent>(fields)?
+                    .context
+                    .scope,
+            ),
             None => Ok(None),
         }
     }

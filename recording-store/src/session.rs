@@ -41,6 +41,7 @@ pub use window::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimaryEventKind {
+    Scheduler,
     SourceStart,
     Ready,
     Stop,
@@ -56,6 +57,7 @@ pub enum PrimaryEventKind {
 pub(crate) fn primary_kind(token: &[u8]) -> Option<PrimaryEventKind> {
     use PrimaryEventKind::*;
     Some(match token {
+        b"scheduler" => Scheduler,
         b"source_start" => SourceStart,
         b"ready" => Ready,
         b"stop" => Stop,
@@ -94,6 +96,12 @@ pub(crate) fn split(
             .context("primary event has no preceding request sequence")
     };
     let payload = match &event.event {
+        Scheduler { job } => {
+            row.push(b'\t');
+            serde_json::to_writer(&mut row, &job.context)?;
+            row.push(b'\t');
+            Some(serde_json::to_vec(job)?)
+        }
         SourceStart | Ready | Stop => None,
         SourceExit {
             status,
@@ -428,6 +436,16 @@ fn decode(
         .into_iter()
         .flatten();
     let event = match kind {
+        PrimaryEventKind::Scheduler => {
+            let context = serde_json::from_slice(field(&mut cells, "job owner")?)?;
+            let job: Box<traffic_model::observation::scheduler::SchedulerEvent> =
+                decode_document(field(&mut cells, "scheduler")?, segments)?;
+            ensure!(
+                job.context == context && job.valid(),
+                "invalid scheduler owner"
+            );
+            SessionEvent::Scheduler { job }
+        }
         PrimaryEventKind::SourceStart => SessionEvent::SourceStart,
         PrimaryEventKind::Ready => SessionEvent::Ready,
         PrimaryEventKind::Stop => SessionEvent::Stop,
