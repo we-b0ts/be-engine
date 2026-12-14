@@ -58,6 +58,12 @@ impl std::fmt::Debug for Observations {
 }
 
 impl Observations {
+    pub fn get<T: ObservationState>(&self, descriptor: &PolicyDescriptor) -> Option<&T> {
+        let (version, state) = self.states.get(descriptor.id)?;
+        (*version == descriptor.version)
+            .then(|| state.as_any().downcast_ref())
+            .flatten()
+    }
     pub fn is_empty(&self) -> bool {
         self.states.is_empty()
     }

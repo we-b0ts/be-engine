@@ -33,6 +33,7 @@ pub(super) struct GlobalDocumentPolicy {
     scalar_facts: std::sync::OnceLock<Value>,
     http_request: bool,
     time_precision_tolerance: bool,
+    process_task: Option<uuid::Uuid>,
     sigv4_expiries: Vec<sigv4_expiry::Declaration>,
 }
 
@@ -44,6 +45,7 @@ impl GlobalDocumentPolicy {
             scalar_facts: Default::default(),
             http_request: false,
             time_precision_tolerance: false,
+            process_task: None,
             sigv4_expiries: Vec::new(),
         }
     }
@@ -53,8 +55,9 @@ impl GlobalDocumentPolicy {
         self
     }
 
-    pub(super) fn with_time_precision_tolerance(mut self, enabled: bool) -> Self {
-        self.time_precision_tolerance = enabled;
+    pub(super) fn for_mysql(mut self, task: Option<uuid::Uuid>) -> Self {
+        self.time_precision_tolerance = true;
+        self.process_task = task;
         self
     }
 
@@ -255,7 +258,7 @@ impl DocumentPolicy for GlobalDocumentPolicy {
             self.comparison_metadata(),
             source,
             target,
-            plan,
+            &self.owner,
             fields,
             &selected,
             clocks,
@@ -269,6 +272,7 @@ impl GlobalDocumentPolicy {
         CompareMetadata {
             http_request: self.http_request,
             time_precision_tolerance: self.time_precision_tolerance,
+            process_task: self.process_task,
         }
     }
 
@@ -428,7 +432,7 @@ impl PreparedDocumentComparison for PreparedFields {
             self.metadata,
             source,
             target,
-            policy(&self.owner),
+            &self.owner,
             fields,
             &self.fields,
             clocks,
@@ -514,6 +518,7 @@ fn policy(owner: &RequestContracts) -> &crate::policy::CompiledJsonPolicy {
 struct CompareMetadata {
     http_request: bool,
     time_precision_tolerance: bool,
+    process_task: Option<uuid::Uuid>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -521,12 +526,13 @@ fn compare_projected(
     metadata: CompareMetadata,
     source: &LogicalProjection<'_>,
     target: LogicalValueRef<'_>,
-    plan: &crate::policy::CompiledJsonPolicy,
+    owner: &RequestContracts,
     fields: &[Field<'_>],
     selected: &[SelectedGlobalField],
     clocks: AnchorClocks,
     sigv4_expiries: &[sigv4_expiry::Declaration],
 ) -> Result<Comparison> {
+    let plan = policy(owner);
     let base = crate::value_contract::execution_context();
     let auth = traffic_policy_value::auth::Metadata::new(base.metadata, None)
         .with_empty_string_presence(metadata.http_request)
@@ -548,15 +554,36 @@ fn compare_projected(
             &context, source, target, fields, &selected, &checks, clocks,
         ));
     }
-    traffic_policy_execution::global::compare_projected_fields(
-        &context,
-        source,
-        target,
-        plan,
-        fields,
-        Some(selected),
-        clocks,
-    )
+    let compare = |clocks| {
+        traffic_policy_execution::global::compare_projected_fields(
+            &context,
+            source,
+            target,
+            plan,
+            fields,
+            Some(selected),
+            clocks,
+        )
+    };
+    if let Some(task) = metadata.process_task
+        && fields.is_empty()
+        && let [field] = selected
+        && field.origin == FieldOrigin::Inferred
+        && field.pointer.is_empty()
+        && field.rule_id == "builtin.time"
+        && matches!(
+            field.contract,
+            FieldContract::Time {
+                format: TimestampFormat::SqlDatetime,
+                ..
+            }
+        )
+        && let (Some(left), Some(right)) = (source.logical().as_str(), target.logical().as_str())
+        && left != right
+    {
+        return owner.compare_task_time((task, left.into(), right.into()), clocks, compare);
+    }
+    compare(clocks)
 }
 
 fn add_sigv4_checks(

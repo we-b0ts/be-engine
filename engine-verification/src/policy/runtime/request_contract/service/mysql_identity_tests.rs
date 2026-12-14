@@ -333,3 +333,46 @@ json:
     );
     Ok(())
 }
+
+#[test]
+fn repeated_process_cutoff_requires_committed_matching_pair_and_task() -> Result<()> {
+    use traffic_contract::time::ClockPair;
+    use traffic_model::observation::{RequestObservation, RequestScope};
+    let owner = owner()?;
+    let task = uuid::Uuid::new_v4();
+    let compare = |task_id, seconds, stamp: &str| {
+        let mut source =
+            query("SELECT id FROM notes WHERE created_at >= '2026-11-25 16:00:00.123456'");
+        source.observation = Some(RequestObservation {
+            scope: RequestScope::Process,
+            task_id,
+            operation_id: uuid::Uuid::new_v4(),
+        });
+        let target = query(&format!(
+            "SELECT id FROM notes WHERE created_at >= '{stamp}'"
+        ));
+        let clocks = AnchorClocks::for_request(
+            Default::default(),
+            ClockPair {
+                source: Some(format!("2026-11-26T08:00:{seconds:02}Z").parse().unwrap()),
+                target: Some("2026-11-29T08:00:00Z".parse().unwrap()),
+            },
+            Default::default(),
+        );
+        let prepared = crate::value_extensions::prepare_message_with_policy(
+            &source,
+            &[],
+            owner.native_request_document_policy("mysql", Some(&source), clocks),
+        )?;
+        prepared.compare(&target, clocks, owner.metadata())
+    };
+    let stamp = "2026-11-28 16:00:00.123456";
+    let first = compare(task, 1, stamp)?;
+    assert!(first.passed(), "{:?}", first.differences);
+    assert!(!compare(task, 20, stamp)?.passed());
+    commit(&owner, first)?;
+    assert!(compare(task, 20, stamp)?.passed());
+    assert!(!compare(uuid::Uuid::new_v4(), 20, stamp)?.passed());
+    assert!(!compare(task, 20, "2026-11-28 16:00:00.123457")?.passed());
+    Ok(())
+}

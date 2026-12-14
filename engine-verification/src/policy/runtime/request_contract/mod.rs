@@ -3,6 +3,7 @@ mod case_plan;
 pub mod config;
 mod derived_inputs;
 mod service;
+mod sql_times;
 pub use derived_inputs::PreparedDerivedInputs;
 pub mod evidence;
 mod global_value;
@@ -82,6 +83,7 @@ impl CaseAnchor {
 
 #[derive(Default)]
 struct State {
+    sql_times: sql_times::Cache,
     source_plan_facts: BTreeMap<String, BTreeSet<case_plan::SourceFact>>,
     primary_protocols: BTreeMap<String, Option<crate::protocol_contract::ProtocolKind>>,
     hypothesis_attempts: Vec<HypothesisAttempt>,
