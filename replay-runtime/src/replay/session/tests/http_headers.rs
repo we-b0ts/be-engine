@@ -659,6 +659,47 @@ async fn managed_http_uri_fallback_keeps_the_request_endpoint_and_method() -> Re
 }
 
 #[tokio::test]
+async fn reviewed_session_clock_query_is_not_an_identity() -> Result<()> {
+    let reviewed = r#"
+version: 2
+request_matching:
+  report-window:
+    kind: http_query
+    host: api.test
+    port: 80
+    method: GET
+    path: /report
+    exact_query: [start]
+    session_timestamp_ms: {end: 100}
+"#;
+    let source = http_exchange(SEQUENCE, "/report?start=1&end=1700000000000", None);
+    let rules = traffic_engine_config::config::reviewed_requests::decode(reviewed.as_bytes())?;
+    rules["report-window"].validate_example(&source)?;
+    let fixture = Fixture::with_exchanges(vec![source], true, Some(reviewed), None).await?;
+    let (delivered, served) = fixture
+        .request(
+            "api.test",
+            "GET",
+            "/report?start=1&end=1700000000015",
+            "private-source",
+            None,
+        )
+        .await?;
+    served?;
+    assert!(delivered.ends_with("recorded body"));
+    assert!(
+        fixture
+            .runtime
+            .state
+            .lock()
+            .await
+            .policy_inferences()
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn reviewed_http_query_rejects_a_different_business_filter() -> Result<()> {
     let reviewed = r#"
 version: 2

@@ -1,5 +1,5 @@
-//! Select exact HTTP query parameters by dependency endpoint and route.
-use std::collections::BTreeSet;
+//! Select HTTP query comparisons by dependency endpoint and route.
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use hyper::{Method, Uri, http::uri::Authority};
@@ -18,10 +18,20 @@ pub struct HttpQueryPolicy {
     pub port: u16,
     pub method: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub exact_query: BTreeSet<String>,
+    /// Epoch milliseconds read on the session clock, with an absolute limit in milliseconds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_timestamp_ms: BTreeMap<String, u64>,
 }
 
 impl HttpQueryPolicy {
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.exact_query
+            .iter()
+            .chain(self.session_timestamp_ms.keys())
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         let authority = self.host.parse::<Authority>().ok();
         ensure!(
@@ -41,8 +51,14 @@ impl HttpQueryPolicy {
         ensure!(self.path.len() <= 1024, "reviewed HTTP path is too long");
         validate_path_selector(&self.path)?;
         ensure!(
-            (1..=64).contains(&self.exact_query.len())
-                && self.exact_query.iter().all(|name| {
+            self.session_timestamp_ms
+                .keys()
+                .all(|key| !self.exact_query.contains(key)),
+            "session_timestamp_ms requires a parameter distinct from exact_query"
+        );
+        ensure!(
+            (1..=64).contains(&self.names().count())
+                && self.names().all(|name| {
                     !name.is_empty()
                         && name.len() <= 128
                         && name
@@ -82,9 +98,7 @@ impl HttpQueryPolicy {
             .filter_map(|part| part.split_once('=').map(|(name, _)| name))
             .collect();
         ensure!(
-            self.exact_query
-                .iter()
-                .all(|name| names.contains(name.as_str())),
+            self.names().all(|name| names.contains(name.as_str())),
             "reviewed HTTP query parameter is absent from the recorded example"
         );
         Ok(())
