@@ -34,6 +34,7 @@ pub(super) struct GlobalDocumentPolicy {
     http_request: bool,
     time_precision_tolerance: bool,
     process_task: Option<uuid::Uuid>,
+    bounds: Option<[chrono::NaiveDateTime; 2]>,
     sigv4_expiries: Vec<sigv4_expiry::Declaration>,
 }
 
@@ -46,6 +47,7 @@ impl GlobalDocumentPolicy {
             http_request: false,
             time_precision_tolerance: false,
             process_task: None,
+            bounds: None,
             sigv4_expiries: Vec::new(),
         }
     }
@@ -55,9 +57,10 @@ impl GlobalDocumentPolicy {
         self
     }
 
-    pub(super) fn for_mysql(mut self, task: Option<uuid::Uuid>) -> Self {
+    pub(super) fn for_mysql(mut self, task: Option<uuid::Uuid>, sql: Option<&str>) -> Self {
         self.time_precision_tolerance = true;
         self.process_task = task;
+        self.bounds = task.and(sql).and_then(super::super::sql_times::bounds);
         self
     }
 
@@ -273,6 +276,7 @@ impl GlobalDocumentPolicy {
             http_request: self.http_request,
             time_precision_tolerance: self.time_precision_tolerance,
             process_task: self.process_task,
+            bounds: self.bounds,
         }
     }
 
@@ -519,6 +523,7 @@ struct CompareMetadata {
     http_request: bool,
     time_precision_tolerance: bool,
     process_task: Option<uuid::Uuid>,
+    bounds: Option<[chrono::NaiveDateTime; 2]>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -581,7 +586,12 @@ fn compare_projected(
         && let (Some(left), Some(right)) = (source.logical().as_str(), target.logical().as_str())
         && left != right
     {
-        return owner.compare_task_time((task, left.into(), right.into()), clocks, compare);
+        return owner.compare_task_time(
+            (task, left.into(), right.into()),
+            metadata.bounds,
+            clocks,
+            compare,
+        );
     }
     compare(clocks)
 }

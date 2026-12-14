@@ -147,6 +147,12 @@ impl ValueRuleHost for RequestContracts {
                             matches!(o.scope, traffic_model::observation::RequestScope::Process)
                         })
                         .map(|o| o.task_id),
+                    request
+                        .and_then(|r| r.as_any())
+                        .and_then(|r| {
+                            r.downcast_ref::<traffic_protocol_mysql::message::RequestMessage>()
+                        })
+                        .and_then(|r| r.sql.as_deref()),
                 )
             } else {
                 policy

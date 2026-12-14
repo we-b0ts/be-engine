@@ -366,11 +366,44 @@ fn repeated_process_cutoff_requires_committed_matching_pair_and_task() -> Result
         )?;
         prepared.compare(&target, clocks, owner.metadata())
     };
+    let window = |task_id, lower: &str| {
+        let mut source = query(
+            "SELECT id FROM notes WHERE created_at > '2026-11-22 16:00:00.123456' AND created_at <= '2026-11-25 16:00:00.123456'",
+        );
+        source.observation = Some(RequestObservation {
+            scope: RequestScope::Process,
+            task_id,
+            operation_id: uuid::Uuid::new_v4(),
+        });
+        let target = query(&format!(
+            "SELECT id FROM notes WHERE created_at > '{lower}' AND created_at <= '2026-11-28 16:00:00.123456'"
+        ));
+        let clocks = AnchorClocks::for_request(
+            Default::default(),
+            ClockPair {
+                source: Some("2026-11-26T08:00:20Z".parse().unwrap()),
+                target: Some("2026-11-29T08:00:00Z".parse().unwrap()),
+            },
+            Default::default(),
+        );
+        let prepared = crate::value_extensions::prepare_message_with_policy(
+            &source,
+            &[],
+            owner.native_request_document_policy("mysql", Some(&source), clocks),
+        )?;
+        prepared.compare(&target, clocks, owner.metadata())
+    };
+    let lower = "2026-11-25 16:00:00.123456";
+    assert!(!window(task, lower)?.passed());
     let stamp = "2026-11-28 16:00:00.123456";
     let first = compare(task, 1, stamp)?;
     assert!(first.passed(), "{:?}", first.differences);
     assert!(!compare(task, 20, stamp)?.passed());
     commit(&owner, first)?;
+    let range = window(task, lower)?;
+    assert!(range.passed(), "{:?}", range.differences);
+    assert!(!window(task, "2026-11-25 16:00:00.123457")?.passed());
+    assert!(!window(uuid::Uuid::new_v4(), lower)?.passed());
     assert!(compare(task, 20, stamp)?.passed());
     assert!(!compare(uuid::Uuid::new_v4(), 20, stamp)?.passed());
     assert!(!compare(task, 20, "2026-11-28 16:00:00.123457")?.passed());
