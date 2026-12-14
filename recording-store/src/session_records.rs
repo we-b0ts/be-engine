@@ -40,6 +40,47 @@ pub fn visit_connection_tails_for_replay(
     visit_tails(root, anchors, recording::ReadPurpose::Replay, observe)
 }
 
+/// Recheck bounded driver setup on old recordings. Setup commands can be
+/// stored off the mandatory timeline, so retain a prefix from each tape.
+/// The protocol validates physical query sequence and completeness.
+pub fn visit_connection_prefixes_for_replay(
+    root: &Path,
+    protocol: &str,
+    limit: usize,
+    mut observe: impl FnMut(&Value) -> Result<()>,
+) -> Result<()> {
+    let [timeline, observations] = sealed_session_paths(root, ReadPurpose::Replay)?;
+    let mut lanes = BTreeMap::<Vec<u8>, usize>::new();
+    for (is_setup, path) in [(true, observations), (false, timeline)] {
+        if !is_setup && lanes.is_empty() {
+            break;
+        }
+        let mut records = RecordStream::open_for_replay(&path)?;
+        while let Some(row) = records.next_filtered_session_value(|cells| {
+            let (kind, connection) = compact_connection(cells)?;
+            if kind != protocol.as_bytes() || matches!(connection, b"-" | b"~") {
+                return Ok(false);
+            }
+            let count = if is_setup {
+                lanes.entry(connection.to_vec()).or_default()
+            } else if let Some(count) = lanes.get_mut(connection) {
+                count
+            } else {
+                return Ok(false);
+            };
+            if *count >= limit {
+                return Ok(false);
+            }
+            *count += 1;
+            Ok(true)
+        })? {
+            observe(&row)?;
+        }
+        lanes.values_mut().for_each(|count| *count = 0);
+    }
+    Ok(())
+}
+
 /// Visit the full native connection of each supplied admission so the protocol
 /// can recheck both the start and the end of its transaction.
 pub fn visit_connections_for_replay(

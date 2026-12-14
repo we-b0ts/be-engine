@@ -470,3 +470,31 @@ fn idle_rollback_exclusion_requires_an_unchanged_complete_adjacent_wire_control(
     delayed["capture"]["sequence"] = json!(124);
     assert!(proven(&[rows[0].clone(), rows[1].clone(), interposed, delayed]).is_empty());
 }
+
+#[test]
+fn timezone_init_commit_requires_a_complete_idle_driver_prefix() {
+    let mut rows = startup();
+    for row in &mut rows {
+        row["capture_complete"] = json!(true);
+    }
+    rows[0]["sql"] = json!("SET time_zone = '+08:00'");
+    rows[1]["sql"] = json!("COMMIT");
+    rows[1]["capture"]["semantic_required"] = json!(true);
+    let expected = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11]
+        .map(|i| (i, DriverPrelude::MysqlSqlalchemyPymysql))
+        .into();
+    assert_eq!(proven(&rows), expected);
+    assert!(proven(&rows[..6]).is_empty());
+    for (pos, field, value) in [
+        (0, "sql", json!("SET NAMES utf8mb4")),
+        (1, "server_status_before", json!(3)),
+        (1, "sql", json!("COMMIT AND CHAIN")),
+        (2, "sql", json!("SELECT 1")),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[pos][field] = value;
+        assert!(!proven(&invalid).contains_key(&1));
+    }
+    rows[1]["response"]["server_status"] = json!(0);
+    assert!(!proven(&rows).contains_key(&1));
+}
