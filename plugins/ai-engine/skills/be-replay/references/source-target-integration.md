@@ -37,6 +37,11 @@ For example, Source `create_named_task` and Target `spawn_named` use
 before the first dependency. Reconnect stays with that worker. The runtime
 binds the two local task IDs by path. Their UUID strings can differ.
 
+When a Source task starts with `parent_task_id` and no path, its dependencies
+inherit the nearest named ancestor in the same scope. Keep that ancestor's
+context on Target for equivalent inline or joined work. A named child has
+its own binding. A missing parent or a different Case cannot supply a binding.
+
 Choose the narrowest proven correction in `.traffic-e2e/regression.yaml`.
 These independent examples apply only to the quoted recording ID.
 
