@@ -69,8 +69,7 @@ impl ResponseAssertionRuntime {
         Self::from_policy(policy)
     }
 
-    fn from_policy(mut policy: LoadedReplayPolicy) -> Result<Self> {
-        policy.enable_positional_identities();
+    fn from_policy(policy: LoadedReplayPolicy) -> Result<Self> {
         policy.prepare_signatures()?;
         Ok(Self { policy })
     }

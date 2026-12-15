@@ -322,9 +322,9 @@ pub(super) fn evaluate_response(
         && native_context
             .as_ref()
             .is_none_or(|context| context.is_empty())
-        && global_json
-            .is_some_and(|plan| !plan.fields.is_empty() || plan.infers_positional_identities())
-    {
+        && global_json.is_some_and(|plan| {
+            opaque_response_values || !plan.fields.is_empty() || plan.infers_positional_identities()
+        }) {
         unified::JsonBodies::decode(expected_body.body(), actual_body.body())
     } else {
         None

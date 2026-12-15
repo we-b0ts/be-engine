@@ -121,7 +121,7 @@ impl RuleMetadata for Metadata<'_> {
     ) -> Option<(&'static str, Comparison)> {
         let members = Self {
             base: self.base,
-            positional_identities: true,
+            positional_identities: self.positional_identities,
             opaque_response_values: self.opaque_response_values,
             preserve_empty_string_presence: true,
             time_precision_tolerance: self.time_precision_tolerance,

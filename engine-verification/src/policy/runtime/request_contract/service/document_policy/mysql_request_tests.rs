@@ -5,7 +5,7 @@ use traffic_protocol_mysql::message::RequestMessage;
 use super::*;
 
 #[test]
-fn mysql_text_query_compares_json_datetime_and_date_literals_by_precision() -> Result<()> {
+fn mysql_text_query_rejects_undeclared_shifts_in_json_datetime_and_date() -> Result<()> {
     let policy = crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n")?;
     let mut owner = RequestContracts::default();
     owner.configure_compiled(Some(Arc::new(policy)))?;
@@ -38,8 +38,13 @@ fn mysql_text_query_compares_json_datetime_and_date_literals_by_precision() -> R
     let compare =
         |date, time| prepared.compare(&request("2026-11-29", date, time), clocks, owner.metadata());
     let matched = compare("2026-11-30", "01:02.123456")?;
-    assert!(matched.passed(), "{:?}", matched.differences);
-    assert_eq!(matched.time_validations["builtin.time"], 3);
+    assert!(!matched.passed());
+    assert!(matched.time_validations.is_empty());
+    assert!(
+        prepared
+            .compare(&source, clocks, owner.metadata())?
+            .passed()
+    );
     assert!(!compare("2026-11-30", "01:02.123457")?.passed());
     assert!(!compare("2026-12-01", "01:00.123456")?.passed());
     Ok(())

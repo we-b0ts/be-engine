@@ -134,7 +134,7 @@ impl MessagePreparation<'_> {
                     }
                     return Ok(prepared);
                 }
-                let prepared = prepared.with_cache_key(request, &exchange.endpoint)?;
+                let prepared = prepared.with_cache_key(request)?;
                 if http {
                     let fallback = http_request_auth::Fallback::new(
                         contracts.native_request_auth().unwrap_or_default(),

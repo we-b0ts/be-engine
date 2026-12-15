@@ -313,7 +313,6 @@ fn prefetch_defers_clock_sensitive_document_rules() {
     let owner = owner();
     for body in [
         br#"{"created_at":1010}"#.as_slice(),
-        br#"{"observed_at":"2024-02-15T12:34:56Z"}"#.as_slice(),
         br#"{"url":"https://example.test/path?created_at=1010"}"#.as_slice(),
     ] {
         let message = prepare(&owner, body);
@@ -475,7 +474,7 @@ fn generated_times_keep_wire_bytes_and_evidence_with_and_without_ids() -> Result
 }
 
 #[test]
-fn inferred_string_clock_retains_coverage_without_rebasing() -> Result<()> {
+fn ordinary_string_clock_is_delivered_without_rebasing() -> Result<()> {
     let owner = owner();
     let source = Body(b"2026-12-10T00:00:00Z");
     let message = PreparedMessage::compile_response(
@@ -486,7 +485,7 @@ fn inferred_string_clock_retains_coverage_without_rebasing() -> Result<()> {
         true,
     )?;
     let preflight = message.compare_source_coverage(clock(1000), owner.metadata());
-    assert!(preflight.evaluated.contains("builtin.time"));
+    assert!(!preflight.evaluated.contains("builtin.time"));
     let rendered = message.render_native_delivery(
         clock(2000),
         &owner,

@@ -143,6 +143,9 @@ impl<'a> FieldPlan<'a> {
         source: &Value,
         clocks: AnchorClocks,
     ) -> Result<Option<FieldContract>> {
+        if !self.policies.has_inferers() {
+            return Ok(None);
+        }
         let source = source.logical()?;
         self.policies
             .infer(&source, &self.inference_facts(clocks)?)?
@@ -213,6 +216,9 @@ impl<'a> FieldPlan<'a> {
         source: &Value,
         clocks: AnchorClocks,
     ) -> Result<Vec<SelectedGlobalField>> {
+        if self.fields.is_empty() && !self.policies.has_inferers() {
+            return Ok(Vec::new());
+        }
         let logical = source.logical()?;
         self.select_value_fields(&logical, clocks)
     }
@@ -341,6 +347,9 @@ impl<'a> FieldPlan<'a> {
         if self.fields.contains_key("") {
             return Ok(false);
         }
+        if !self.policies.has_inferers() {
+            return Ok(true);
+        }
         if facts.get().is_none() {
             let _ = facts.set(self.inference_facts(clocks)?);
         }
@@ -391,10 +400,16 @@ impl<'a> FieldPlan<'a> {
         clocks: AnchorClocks,
         protocol_owned: impl Fn(&str) -> bool,
     ) -> Result<Vec<SelectedGlobalField>> {
+        if !self.policies.has_inferers() && authored.is_empty() {
+            return Ok(authored);
+        }
         let mut selected = authored
             .into_iter()
             .map(|field| (field.pointer.clone(), field))
             .collect::<BTreeMap<_, _>>();
+        if !self.policies.has_inferers() {
+            return Ok(selected.into_values().collect());
+        }
         let exact_subtrees = selected
             .iter()
             .filter(|(_, field)| matches!(self.fields[&field.pattern], GlobalField::Exact))

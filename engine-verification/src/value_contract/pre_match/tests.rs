@@ -55,7 +55,7 @@ fn structural_changes_business_scalars_unknown_bytes_and_declared_failures_stay_
 }
 
 #[test]
-fn builtins_never_become_provisional_rule_hints_even_when_another_field_needs_one() {
+fn standalone_preview_requires_proof_for_all_generated_values() {
     let source =
         br#"{"id":"123e4567-e89b-42d3-a456-426614174000","at":"2020-01-01T00:00:00.123Z","old_epoch":1000000000}"#;
     let target =
@@ -71,23 +71,19 @@ fn builtins_never_become_provisional_rule_hints_even_when_another_field_needs_on
     let plan = plan();
     let preview = super::super::hypothesis::preview_json("case", source, target, &plan, clocks);
     let comparison = preview.comparison.unwrap();
-    assert_eq!(comparison.pre_matches.len(), 2);
-    assert!(
-        preview
-            .attempts
-            .iter()
-            .all(|attempt| matches!(attempt.candidate.pointer.as_str(), "/old_epoch" | "/id"))
-    );
+    assert_eq!(comparison.pre_matches.len(), 3);
+    assert!(preview.attempts.iter().all(|attempt| matches!(
+        attempt.candidate.pointer.as_str(),
+        "/old_epoch" | "/id" | "/at"
+    )));
     let wider =
         br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123000Z","old_epoch":1031622400}"#;
     let preview = super::super::hypothesis::preview_json("case", source, wider, &plan, clocks);
-    assert_eq!(preview.comparison.unwrap().pre_matches.len(), 2);
-    assert!(
-        preview
-            .attempts
-            .iter()
-            .all(|attempt| matches!(attempt.candidate.pointer.as_str(), "/old_epoch" | "/id"))
-    );
+    assert_eq!(preview.comparison.unwrap().pre_matches.len(), 3);
+    assert!(preview.attempts.iter().all(|attempt| matches!(
+        attempt.candidate.pointer.as_str(),
+        "/old_epoch" | "/id" | "/at"
+    )));
     let changed_zone =
         br#"{"id":"123e4567-e89b-42d3-a456-426614174001","at":"2021-01-01T00:00:00.123+00:00","old_epoch":1031622400}"#;
     let rejected =
@@ -97,6 +93,6 @@ fn builtins_never_become_provisional_rule_hints_even_when_another_field_needs_on
         rejected
             .attempts
             .iter()
-            .all(|attempt| attempt.candidate.pointer != "/at")
+            .any(|attempt| attempt.candidate.pointer == "/at")
     );
 }

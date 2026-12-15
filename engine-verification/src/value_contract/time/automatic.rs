@@ -2,8 +2,6 @@
 #[cfg(test)]
 use crate::policy::{FieldContract, TimePolicy};
 #[cfg(test)]
-use crate::policy::{TimeAnchor, TimestampFormat};
-#[cfg(test)]
 use anyhow::Result;
 #[cfg(test)]
 use serde_json::Value;
@@ -48,9 +46,6 @@ pub fn fields(source: &Value, settings: &TimePolicy) -> Result<Vec<(String, Fiel
             .collect(),
     )
 }
-
-#[cfg(test)]
-pub use traffic_policy_value::fields::pointer_pattern;
 
 #[cfg(test)]
 mod tests;

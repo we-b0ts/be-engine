@@ -18,6 +18,7 @@ pub enum OptionalState {
     Missing,
     Null,
     EmptyString,
+    EmptyArray,
 }
 
 pub(super) fn normalize(
@@ -80,13 +81,22 @@ impl<F: Fn(&str) -> bool> Normalizer<F> {
         let base = self.pointer.len();
         for (key, source) in source {
             if let Some(target) = target.get_mut(key) {
+                if let Some((before, after)) = collection_transition(source, target) {
+                    self.push_key(key);
+                    if !(self.is_owned)(&self.pointer) {
+                        self.record(before, after);
+                        *target = source.clone();
+                    }
+                    self.pointer.truncate(base);
+                    continue;
+                }
                 if !may_normalize(source, target) {
                     continue;
                 }
                 self.push_key(key);
                 self.pair(source, target);
                 self.pointer.truncate(base);
-            } else if let Some(before) = present_state(source) {
+            } else if let Some(before) = member_state(source) {
                 self.push_key(key);
                 if !(self.is_owned)(&self.pointer) {
                     self.record(before, OptionalState::Missing);
@@ -99,7 +109,7 @@ impl<F: Fn(&str) -> bool> Normalizer<F> {
             if source.contains_key(key) {
                 return true;
             }
-            let Some(after) = present_state(target) else {
+            let Some(after) = member_state(target) else {
                 return true;
             };
             self.push_key(key);
@@ -134,6 +144,24 @@ fn may_normalize(source: &Value, target: &Value) -> bool {
             (present_state(source), present_state(target)),
             (Some(before), Some(after)) if before != after
         ),
+    }
+}
+
+// An absent collection can be rendered as [] only on an object member.
+// Array elements and the top-level payload retain their original shape.
+fn collection_transition(source: &Value, target: &Value) -> Option<(OptionalState, OptionalState)> {
+    use OptionalState::{EmptyArray, Null};
+    match (source, target) {
+        (Value::Null, Value::Array(items)) if items.is_empty() => Some((Null, EmptyArray)),
+        (Value::Array(items), Value::Null) if items.is_empty() => Some((EmptyArray, Null)),
+        _ => None,
+    }
+}
+
+fn member_state(value: &Value) -> Option<OptionalState> {
+    match value {
+        Value::Array(items) if items.is_empty() => Some(OptionalState::EmptyArray),
+        _ => present_state(value),
     }
 }
 

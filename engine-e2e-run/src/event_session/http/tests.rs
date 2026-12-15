@@ -261,12 +261,21 @@ async fn check_response_reference(source_id: &str, target_id: &str, declared: bo
         );
         let mut next = format!("/sessions/{source_id}/poll").parse()?;
         references.rewrite(&mut next, None, &Default::default())?;
-        let next_id = if stable == "yes" {
+        let next_id = if declared && stable == "yes" {
             expected_id
         } else {
             source_id
         };
         assert_eq!(next.path(), format!("/sessions/{next_id}/poll"));
+        if !declared {
+            if stable == "yes" && source_id == expected_id {
+                let result = verified?;
+                assert!(result.identities.is_empty() && result.inferences.is_empty());
+            } else {
+                assert!(verified.is_err());
+            }
+            continue;
+        }
         if stable == "yes" {
             let verified = verified?;
             assert_eq!(

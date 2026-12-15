@@ -34,7 +34,7 @@ json:
 }
 
 #[test]
-fn automatic_redis_text_preflight_keeps_builtin_coverage_separate_and_checks_request_clocks() {
+fn redis_text_preflight_does_not_infer_time() {
     let policy = crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap();
     let event = json!({"event_type":"redis_exchange","command":"SET",
         "target_host":"cache.test","target_port":6379,"database":0});
@@ -60,11 +60,7 @@ fn automatic_redis_text_preflight_keeps_builtin_coverage_separate_and_checks_req
     )
     .unwrap();
     assert!(coverage.passed(), "{:?}", coverage.differences);
-    assert!(
-        coverage
-            .evaluated
-            .contains(crate::value_contract::time::automatic::RULE_ID)
-    );
+    assert!(coverage.evaluated.is_empty());
     assert!(!coverage.evaluated.contains(GLOBAL_JSON_ID));
     for target in ["2026-10-16T00:02:30Z", "2026-10-16T00:04:03Z"] {
         let checked = compare(
@@ -75,11 +71,7 @@ fn automatic_redis_text_preflight_keeps_builtin_coverage_separate_and_checks_req
             &policy,
             clocks,
         );
-        if target.ends_with("02:30Z") {
-            assert!(checked.unwrap().passed());
-        } else {
-            assert!(checked.is_err() || !checked.unwrap().passed());
-        }
+        assert!(checked.is_err() || !checked.unwrap().passed());
     }
 }
 

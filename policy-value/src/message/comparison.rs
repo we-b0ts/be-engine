@@ -52,7 +52,7 @@ impl PreparedMessage {
             return result;
         }
         if let Some(key) = &self.cache_key {
-            result = key.compare(self.position_kind, &self.projection, actual);
+            result = key.compare(&self.projection, actual);
             if !result.passed() {
                 return result;
             }

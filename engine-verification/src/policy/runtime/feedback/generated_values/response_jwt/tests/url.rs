@@ -90,7 +90,7 @@ fn response_jwt_url_plan_apply_owns_expiry_and_preserves_evidence() {
 }
 
 #[test]
-fn jwt_companion_keeps_request_relation_while_other_business_times_use_response_completion() {
+fn jwt_companion_keeps_request_relation_while_business_times_remain_exact() {
     let (_temp, options, feedback) = url_fixture();
     install_jwt_fixture(feedback).unwrap();
     let at = |seconds| {
@@ -108,7 +108,7 @@ fn jwt_companion_keeps_request_relation_while_other_business_times_use_response_
         ),
     ] {
         change_body(&options, source, |body| {
-            body["createdAt"] = json!(at(seconds))
+            body["createdAt"] = json!(at(SOURCE + 30))
         });
         let mut response: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         response[clock] = json!(at(seconds));

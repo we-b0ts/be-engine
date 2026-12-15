@@ -58,7 +58,9 @@ fn hypothesis_failed_json_candidate_keeps_all_considered_leaf_rules() {
     );
     assert!(owner.retain_hypothesis_preview(preview).is_none());
     let attempts = owner.hypothesis_attempts();
-    assert_eq!(attempts.len(), 2);
+    assert!(attempts.iter().any(|a| a.candidate.pointer == "/time"));
+    assert!(attempts.iter().any(|a| a.candidate.pointer == "/id"));
+    assert!(attempts.iter().any(|a| a.candidate.pointer == "/old_epoch"));
     assert!(attempts.iter().all(|a| a.status == "rejected"));
     assert_eq!(
         attempts.iter().filter(|a| a.validation == "passed").count(),

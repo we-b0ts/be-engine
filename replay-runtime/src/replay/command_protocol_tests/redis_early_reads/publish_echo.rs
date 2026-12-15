@@ -6,7 +6,7 @@ async fn subscriber_receives_the_admitted_publishers_exact_wire_payload() -> Res
     let subscriber = Uuid::new_v4();
     let id = Uuid::new_v4();
     let source = r#"{"id":"old"}"#;
-    let target = r#"{  "id" : "new" }"#;
+    let target = r#"{  "id" : "old" }"#;
     let push = |payload: &str| {
         traffic_protocol_redis::encode_array(&[b"message", b"events", payload.as_bytes()])
     };

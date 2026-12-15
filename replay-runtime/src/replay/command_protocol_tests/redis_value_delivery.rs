@@ -170,7 +170,7 @@ async fn assert_all_consumed(report: &Path, expected: usize) {
 }
 
 #[tokio::test]
-async fn first_redis_key_uses_its_affix_and_preserves_its_mapping_across_commands() {
+async fn first_redis_key_requires_exact_value_across_commands() {
     const SCRIPT: &str = "return redis.call('GET', KEYS[1])";
     let source: &[(&[&str], &[u8])] = &[
         (&["SET", "source_session", ORIGINAL], OK),
@@ -178,8 +178,8 @@ async fn first_redis_key_uses_its_affix_and_preserves_its_mapping_across_command
         (&["GET", "source_session"], NIL),
     ];
     let (_temp, report, mut client, task) = start(source).await;
-    request(&mut client, &["SET", "target_session", ORIGINAL], OK).await;
-    request(&mut client, &["EVAL", SCRIPT, "1", "target_session"], NIL).await;
+    request(&mut client, &["SET", "source_session", ORIGINAL], OK).await;
+    request(&mut client, &["EVAL", SCRIPT, "1", "source_session"], NIL).await;
     send(&mut client, &["GET", "another_session"]).await;
     assert_closed(&mut client).await;
     let report = wait_for_unmatched_count(&report, "redis", 1).await;

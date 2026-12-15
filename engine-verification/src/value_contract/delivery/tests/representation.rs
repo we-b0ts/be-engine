@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn standard_text_delivery_preserves_source_fraction_width_and_timezone_spelling() {
-    let settings = crate::policy::TimePolicy::default();
     for (source, target) in [
         ("2020-01-01T00:00:00Z", "2020-01-01T00:00:01Z"),
         ("2020-01-01T00:00:00.0Z", "2020-01-01T00:00:01.2Z"),
@@ -19,11 +18,10 @@ fn standard_text_delivery_preserves_source_fraction_width_and_timezone_spelling(
         ("2020-01-01T08:00:00.000000", "2020-01-01T08:00:01.234567"),
         ("2020-01-01 08:00:00.000000", "2020-01-01 08:00:01.234567"),
     ] {
+        let contract =
+            traffic_contract::time::declaration::recognize_timestamp_text(source, "+08:00")
+                .unwrap();
         let source = json!(source);
-        let contract = crate::value_contract::time::automatic::contract(&source, &settings)
-            .unwrap()
-            .time()
-            .unwrap();
         let delivered = shift(&source, &contract, 1_234_567_890).unwrap();
         assert_eq!(delivered, json!(target));
         crate::value_contract::json::parse_time_pair(&source, &delivered, &contract).unwrap();

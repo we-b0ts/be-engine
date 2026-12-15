@@ -145,7 +145,7 @@ fn response_identity_preserves_presence_cardinality_and_unowned_values() {
 }
 
 #[test]
-fn session_response_defaults_to_opaque_identifiers_without_loading_inferred_keys() {
+fn session_response_requires_exact_identifiers_without_loading_inferred_keys() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("policy.yaml");
     std::fs::write(
@@ -160,12 +160,10 @@ fn session_response_defaults_to_opaque_identifiers_without_loading_inferred_keys
         (&[SOURCE], json!({"payload": SOURCE})),
         (&[TARGET], json!({"payload": TARGET})),
     );
-    assert!(report.passed, "{:?}", report.differences);
-    assert_eq!(report.identity_pairs.len(), 2);
-    assert!(report.header_jwt_candidates.is_empty());
-    let evidence = serde_json::to_string(&report.inferences).unwrap();
-    assert!(evidence.contains("/payload") && evidence.contains("/location/0"));
-    assert!(!evidence.contains("builtin.auth"));
+    assert!(!report.passed);
+    assert!(report.identity_pairs.is_empty());
+    assert!(report.inferences.is_empty());
+    assert!(report.differences.iter().any(|d| d.pointer == "/payload"));
 }
 
 #[test]
@@ -360,5 +358,45 @@ fn session_response_keeps_stream_and_explicit_header_failures_blocking() {
                 .iter()
                 .any(|difference| difference.pointer == pointer)
         );
+    }
+}
+
+#[test]
+fn session_defers_empty_collections_only_for_missing_or_null_members() {
+    let (_directory, mut loaded) = fixture();
+    loaded.use_opaque_response_values();
+    let check =
+        |source, target| compare_response(&loaded, "/example/7", (&[], source), (&[], target));
+    let array = json!({"items":[{"a/b": []}]});
+    for (other, state) in [
+        (json!({"items":[{}]}), OptionalState::Missing),
+        (json!({"items":[{"a/b":null}]}), OptionalState::Null),
+    ] {
+        for (before, after, source, target) in [
+            (&array, &other, OptionalState::EmptyArray, state),
+            (&other, &array, state, OptionalState::EmptyArray),
+        ] {
+            let result = check(before.clone(), after.clone());
+            assert!(result.passed, "{:?}", result.differences);
+            assert_eq!(
+                result.deferred_optional_differences,
+                [OptionalDifference {
+                    pointer: "/items/0/a~1b".into(),
+                    source,
+                    target
+                }]
+            );
+        }
+    }
+    for (source, target) in [
+        (json!({"a":[]}), json!({"a":[0]})),
+        (json!({"a":[]}), json!({"a":""})),
+        (json!({"a":[null]}), json!({"a":[[]]})),
+        (json!({"links":[null]}), json!({"links":[[]]})),
+        (json!([]), json!(null)),
+    ] {
+        let result = check(source, target);
+        assert!(!result.passed);
+        assert!(result.deferred_optional_differences.is_empty());
     }
 }

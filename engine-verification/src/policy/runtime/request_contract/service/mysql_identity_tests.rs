@@ -335,7 +335,7 @@ json:
 }
 
 #[test]
-fn repeated_process_cutoff_requires_committed_matching_pair_and_task() -> Result<()> {
+fn repeated_process_cutoff_is_exact_even_after_commit() -> Result<()> {
     use traffic_contract::time::ClockPair;
     use traffic_model::observation::{RequestObservation, RequestScope};
     let owner = owner()?;
@@ -396,16 +396,13 @@ fn repeated_process_cutoff_requires_committed_matching_pair_and_task() -> Result
     let lower = "2026-11-25 16:00:00.123456";
     assert!(!window(task, lower)?.passed());
     let stamp = "2026-11-28 16:00:00.123456";
-    let first = compare(task, 1, stamp)?;
-    assert!(first.passed(), "{:?}", first.differences);
-    assert!(!compare(task, 20, stamp)?.passed());
+    assert!(!compare(task, 1, stamp)?.passed());
+    let first = compare(task, 1, lower)?;
+    assert!(first.passed());
     commit(&owner, first)?;
-    let range = window(task, lower)?;
-    assert!(range.passed(), "{:?}", range.differences);
-    assert!(!window(task, "2026-11-25 16:00:00.123457")?.passed());
-    assert!(!window(uuid::Uuid::new_v4(), lower)?.passed());
-    assert!(compare(task, 20, stamp)?.passed());
+    assert!(compare(task, 20, lower)?.passed());
+    assert!(!compare(task, 20, stamp)?.passed());
+    assert!(!window(task, lower)?.passed());
     assert!(!compare(uuid::Uuid::new_v4(), 20, stamp)?.passed());
-    assert!(!compare(task, 20, "2026-11-28 16:00:00.123457")?.passed());
     Ok(())
 }

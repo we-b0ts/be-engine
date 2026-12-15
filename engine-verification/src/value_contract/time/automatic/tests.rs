@@ -20,25 +20,13 @@ fn clocks() -> AnchorClocks {
 }
 
 #[test]
-fn only_complete_valid_standard_strings_are_builtin_times() {
-    for (value, format) in [
-        (
-            "2020-01-01T08:00:00.123456789+08:00",
-            TimestampFormat::Rfc3339,
-        ),
-        ("2020-01-01T00:00:00Z", TimestampFormat::Rfc3339),
-        ("2020-01-01T08:00:00.123456", TimestampFormat::Iso8601Naive),
-        ("2020-01-01 08:00:00", TimestampFormat::SqlDatetime),
-        ("2020-01-01", TimestampFormat::CalendarDate),
-    ] {
-        let selected = contract(&json!(value), &TimePolicy::default())
-            .unwrap()
-            .time()
-            .unwrap();
-        assert_eq!(selected.format, format);
-        assert_eq!(selected.anchor, TimeAnchor::Observation);
-    }
+fn standard_times_and_invalid_lookalikes_remain_exact() {
     for value in [
+        json!("2020-01-01T08:00:00.123456789+08:00"),
+        json!("2020-01-01T00:00:00Z"),
+        json!("2020-01-01T08:00:00.123456"),
+        json!("2020-01-01 08:00:00"),
+        json!("2020-01-01"),
         json!(1_700_000_000),
         json!(1_700_000_000.25),
         json!(null),
@@ -59,18 +47,21 @@ fn only_complete_valid_standard_strings_are_builtin_times() {
 }
 
 #[test]
-fn nested_standard_times_compare_without_authored_paths_and_keep_strict_remainder() {
+fn nested_standard_times_require_exact_values() {
     let source = json!({"rows":[{"id":7,"when":"2020-01-01T00:00:02.123Z"}], "nested":{"sql":"2020-01-01 08:00:02", "date":"2020-01-01"},"counter":17});
     let target = json!({"rows":[{"id":7,"when":"2021-01-01T00:00:02.123Z"}], "nested":{"sql":"2021-01-01 08:00:02", "date":"2021-01-01"},"counter":17});
     let check = global::compare_logical(&source, &target, &plan(), &[], clocks()).unwrap();
-    assert!(check.passed(), "{:?}", check.differences);
-    assert!(check.evaluated.contains(RULE_ID));
-    assert!(!check.evaluated.contains(crate::policy::GLOBAL_JSON_ID));
-    assert!(check.pre_matches.is_empty());
-    let mut wider = target.clone();
-    wider["rows"][0]["when"] = json!("2021-01-01T00:00:02.123000Z");
+    assert!(!check.passed());
+    assert!(check.time_validations.is_empty());
     assert!(
-        global::compare_logical(&source, &wider, &plan(), &[], clocks())
+        global::compare_logical(&source, &source, &plan(), &[], clocks())
+            .unwrap()
+            .passed()
+    );
+    let mut wider = source.clone();
+    wider["rows"][0]["when"] = json!("2020-01-01T00:00:02.123000Z");
+    assert!(
+        !global::compare_logical(&source, &wider, &plan(), &[], clocks())
             .unwrap()
             .passed()
     );
@@ -117,7 +108,7 @@ fn missing_event_clock_cannot_borrow_primary_request_time() {
 }
 
 #[test]
-fn preflight_source_coverage_retains_builtin_witnesses_without_authored_evidence() {
+fn preflight_source_coverage_does_not_invent_unrequested_rules() {
     let source = br#"{"when":"2020-01-01T00:00:02.123Z","strict":7}"#;
     let plan = plan();
     let replay = global::compare(source, source, &plan, &[], clocks()).unwrap();
@@ -128,27 +119,21 @@ fn preflight_source_coverage_retains_builtin_witnesses_without_authored_evidence
     );
     let coverage = global::compare_source_coverage(source, &plan, &[], clocks()).unwrap();
     assert!(coverage.passed());
-    assert!(coverage.evaluated.contains(RULE_ID));
+    assert!(!coverage.evaluated.contains(RULE_ID));
     assert!(!coverage.evaluated.contains(crate::policy::GLOBAL_JSON_ID));
 }
 
 #[test]
-fn automatic_patterns_generalize_array_positions_but_keep_numeric_object_keys_exact() {
+fn nested_dates_do_not_create_implicit_json_paths() {
     let source = json!({"0":{"at":"2020-01-01"}, "rows":[{"a/b":{"1":"2020-01-01"}}]});
     let selected = plan()
         .selected_fields_with_clocks(&source, clocks())
         .unwrap();
-    let patterns = selected
-        .iter()
-        .map(|field| (field.pointer.as_str(), field.pattern.as_str()))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(patterns["/0/at"], "/0/at");
-    assert_eq!(patterns["/rows/0/a~1b/1"], "/rows/*/a~1b/1");
-    assert_eq!(pointer_pattern(&json!("2020-01-01"), ""), "");
+    assert!(selected.is_empty());
 }
 
 #[test]
-fn numeric_only_rules_keep_numeric_semantics_and_builtin_string_branch() {
+fn numeric_only_rules_do_not_infer_other_time_formats() {
     let policy: JsonPolicy =
         serde_yaml::from_str("fields:\n  /at: {kind: time, formats: [unix_seconds]}\n").unwrap();
     let plan = policy.compile().unwrap();
@@ -156,11 +141,7 @@ fn numeric_only_rules_keep_numeric_semantics_and_builtin_string_branch() {
         .selected_fields_with_clocks(&json!({"at":"2020-01-01T08:00:00"}), clocks())
         .unwrap();
     assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0].rule_id, RULE_ID);
-    assert_eq!(
-        selected[0].contract.time().unwrap().utc_offset.as_deref(),
-        Some("+08:00")
-    );
+    assert_eq!(selected[0].rule_id, crate::policy::GLOBAL_JSON_ID);
     let selected = plan
         .selected_fields_with_clocks(&json!({"at":1_577_836_800}), clocks())
         .unwrap();
@@ -237,7 +218,7 @@ fn explicit_value_rule_keeps_ownership_without_granting_automatic_delivery() {
 }
 
 #[test]
-fn builtin_time_compares_mixed_precision_but_never_changes_delivered_source_bytes() {
+fn timestamps_of_all_precisions_require_original_values_and_keep_source_bytes() {
     let source = br#"{ "whole":"2020-01-01T00:00:02Z", "milli":"2020-01-01T00:00:02.123Z", "micro":"2020-01-01 08:00:02.123456", "nano":"2020-01-01T08:00:02.123456789+08:00", "strict":7 }"#;
     let clocks = AnchorClocks::for_request(
         Default::default(),
@@ -256,14 +237,14 @@ fn builtin_time_compares_mixed_precision_but_never_changes_delivered_source_byte
     );
     let target = br#"{ "whole":"2021-01-01T00:00:02Z", "milli":"2021-01-01T00:00:02.579Z", "micro":"2021-01-01 08:00:02.580245", "nano":"2021-01-01T08:00:02.580245912+08:00", "strict":7 }"#;
     assert!(
-        global::compare(source, target, &plan(), &[], clocks)
+        !global::compare(source, target, &plan(), &[], clocks)
             .unwrap()
             .passed()
     );
 }
 
 #[test]
-fn typed_protobuf_string_times_reuse_the_same_automatic_kernel_and_protect_unknown_wire() {
+fn typed_protobuf_string_times_and_unknown_wire_are_exact() {
     let codec = crate::value_codec::protobuf(crate::policy::ProtobufCodec {
         fields: std::collections::BTreeMap::from([(
             "/at".into(),
@@ -286,9 +267,14 @@ fn typed_protobuf_string_times_reuse_the_same_automatic_kernel_and_protect_unkno
     let source = CodecView::decode(&codec, &wire("2020", 7)).unwrap();
     let target = CodecView::decode(&codec, &wire("2021", 7)).unwrap();
     let check = global::compare_decoded(&source, &target, &plan(), &[], clocks()).unwrap();
-    assert!(check.passed(), "{:?}", check.differences);
-    assert!(check.evaluated.contains(RULE_ID));
-    let changed = CodecView::decode(&codec, &wire("2021", 8)).unwrap();
+    assert!(!check.passed());
+    assert!(check.time_validations.is_empty());
+    assert!(
+        global::compare_decoded(&source, &source, &plan(), &[], clocks())
+            .unwrap()
+            .passed()
+    );
+    let changed = CodecView::decode(&codec, &wire("2020", 8)).unwrap();
     assert!(
         !global::compare_decoded(&source, &changed, &plan(), &[], clocks())
             .unwrap()
