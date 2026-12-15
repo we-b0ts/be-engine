@@ -74,8 +74,13 @@ fn source_coverage_keeps_rule_results_and_skips_implicit_identity_anchors() {
 }
 
 #[test]
-fn managed_http_body_combines_pending_time_ids_and_deferred_headers() {
-    let owner = owner();
+fn managed_http_body_requires_exact_time_and_ids_even_with_deferred_headers() {
+    let mut owner = RequestContracts::default();
+    owner
+        .configure_compiled(Some(Arc::new(
+            crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap(),
+        )))
+        .unwrap();
     let clocks = AnchorClocks {
         dependency: ClockPair {
             source: Some("2026-11-28T00:00:00Z".parse().unwrap()),
@@ -92,19 +97,19 @@ fn managed_http_body_combines_pending_time_ids_and_deferred_headers() {
         .insert("x-new".into(), vec!["ignored on admission".into()]);
     let prepared = prepared(&source, &owner, clocks);
     let comparison = prepared.compare(&target, clocks, owner.metadata()).unwrap();
-    assert!(comparison.passed(), "{:?}", comparison.differences);
-    assert_eq!(comparison.deferred_http_request_headers, ["x-new"]);
-    assert!(comparison.inferences.used_ordinary_value_inference());
-    let trace = serde_json::to_value(&comparison.inferences).unwrap();
-    let entries = trace["entries"].as_array().unwrap();
-    for (rule, pointer) in [("builtin.identity", "/localIp"), ("builtin.time", "/at")] {
-        assert!(
-            entries.iter().any(|entry| {
-                entry["rule"] == rule && entry["pointer"] == pointer && entry["location"] == "/body"
-            }),
-            "{entries:?}"
-        );
-    }
+    assert!(!comparison.passed());
+    assert_eq!(comparison.differences.len(), 1);
+    assert!(
+        comparison.differences[0].pointer.ends_with("/localIp"),
+        "{:?}",
+        comparison.differences
+    );
+    assert!(comparison.identity_pairs().is_empty());
+    assert!(comparison.inferences.is_empty());
+    target.body = source.body.clone();
+    let exact = prepared.compare(&target, clocks, owner.metadata()).unwrap();
+    assert!(exact.passed());
+    assert_eq!(exact.deferred_http_request_headers, ["x-new"]);
 }
 
 #[test]

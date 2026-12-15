@@ -20,6 +20,8 @@ pub(super) type Headers = BTreeMap<String, Vec<String>>;
 
 pub(super) struct Response {
     expected: Value,
+    checked_headers: Option<ResponseValues>,
+    source_headers: Headers,
     source_body: Vec<u8>,
     target_headers: Headers,
     target_status: u16,
@@ -55,6 +57,8 @@ impl Response {
             });
         Ok(Self {
             expected,
+            checked_headers: None,
+            source_headers,
             source_body: Vec::new(),
             target_headers: snapshot_headers(&parts.headers),
             target_status: parts.status.as_u16(),
@@ -195,8 +199,11 @@ impl Response {
         Ok(())
     }
 
-    pub(super) fn verify_headers(&self, verification: Verification<'_>) -> Result<Vec<String>> {
-        Ok(self.assert(verification, true)?.deferred_header_differences)
+    pub(super) fn verify_headers(&mut self, verification: Verification<'_>) -> Result<Vec<String>> {
+        let checked = self.assert(verification, true)?;
+        let findings = checked.deferred_header_differences.clone();
+        self.checked_headers = Some(checked);
+        Ok(findings)
     }
 
     pub(super) fn verify(
@@ -205,11 +212,25 @@ impl Response {
         references: &mut ResponseReferences,
     ) -> Result<ResponseValues> {
         if !self.streaming {
-            let source_headers: Headers = serde_json::from_value(self.expected["headers"].clone())?;
-            self.source_body = decoded_body(&self.source_body, &source_headers, self.limit)?;
-            self.actual_body = BytesMut::from(
-                decoded_body(&self.actual_body, &self.target_headers, self.limit)?.as_slice(),
-            );
+            if let Some(decoded) =
+                decoded_body(&self.source_body, &self.source_headers, self.limit)?
+            {
+                self.source_body = decoded;
+            }
+            if let Some(decoded) =
+                decoded_body(&self.actual_body, &self.target_headers, self.limit)?
+            {
+                self.actual_body = bytes::Bytes::from(decoded).into();
+            }
+            if let Some(mut checked) = self.checked_headers.take()
+                && let Some(findings) = verification
+                    .assertions
+                    .verify_session_json(&self.source_body, &self.actual_body)
+            {
+                checked.deferred_optional_differences = findings?;
+                references.observe(&self.source_body, &self.actual_body, &checked.identities);
+                return Ok(checked);
+            }
         }
         self.expected["body"] = capture_body(&self.source_body);
         let values = self.assert(verification, false)?;
@@ -304,9 +325,9 @@ pub(super) struct Verification<'a> {
     pub(super) assertions: &'a ResponseAssertionRuntime,
 }
 
-fn decoded_body(bytes: &[u8], headers: &Headers, limit: usize) -> Result<Vec<u8>> {
+fn decoded_body(bytes: &[u8], headers: &Headers, limit: usize) -> Result<Option<Vec<u8>>> {
     let Some(encoding) = headers.get(header::CONTENT_ENCODING.as_str()) else {
-        return Ok(bytes.to_vec());
+        return Ok(None);
     };
     let body = traffic_engine_verification::http::content_encoding::decode(
         bytes,
@@ -317,7 +338,7 @@ fn decoded_body(bytes: &[u8], headers: &Headers, limit: usize) -> Result<Vec<u8>
         !body.truncated,
         "decoded primary HTTP body exceeds the response budget"
     );
-    Ok(body.body)
+    Ok(Some(body.body))
 }
 
 fn capture_body(bytes: &[u8]) -> Value {

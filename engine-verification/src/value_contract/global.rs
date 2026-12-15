@@ -13,6 +13,43 @@ use serde_json::Value;
 use traffic_contract::compare::LogicalProjection;
 use traffic_policy_execution::global as execution;
 
+/// Generated values already have their recorded contents at the point of use.
+/// An inconclusive comparison still needs the full codec for diagnostics.
+pub(crate) fn plain_session_json(
+    source: &[u8],
+    target: &[u8],
+    plan: &CompiledJsonPolicy,
+    defer_optional: bool,
+) -> Option<Comparison> {
+    use traffic_value::codec::WireComparison;
+    if !plan.opaque_response_values()
+        || !plan.fields.is_empty()
+        || plan.infers_positional_identities()
+        || !traffic_extensions::codecs()
+            .descriptors()
+            .any(|codec| codec.id == "json")
+    {
+        return None;
+    }
+    let mut comparison = Comparison::default();
+    match crate::json_value::compare_containers(
+        source,
+        target,
+        traffic_contract::compare::MAX_VALUE_NODES,
+        defer_optional,
+    ) {
+        WireComparison::Equal => {}
+        WireComparison::Different { pointer, reason } => {
+            comparison.differences.push(json::Difference {
+                pointer,
+                reason: reason.into(),
+            });
+        }
+        WireComparison::Inconclusive => return None,
+    }
+    Some(comparison)
+}
+
 pub fn compare(
     source: &[u8],
     target: &[u8],
@@ -20,6 +57,11 @@ pub fn compare(
     rules: &[&CompiledRule],
     clocks: AnchorClocks,
 ) -> Result<Comparison> {
+    if rules.is_empty()
+        && let Some(comparison) = plain_session_json(source, target, plan, false)
+    {
+        return Ok(comparison);
+    }
     if rules.is_empty()
         && let Ok(source) = crate::value_codec::sse::Document::decode(source)
     {

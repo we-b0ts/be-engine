@@ -90,3 +90,12 @@ fn protects_explicit_fields_and_their_subtrees_but_preserves_array_positions() {
         ]
     );
 }
+
+#[test]
+fn empty_array_is_strict_at_explicit_pointers() {
+    for other in [json!({}), json!({"key":null})] {
+        let mut after = other.clone();
+        assert!(normalize(&json!({"key":[]}), &mut after, |p| p == "/key").is_empty());
+        assert_eq!(after, other);
+    }
+}

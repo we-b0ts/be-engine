@@ -87,9 +87,27 @@ pub trait ValueCodec: Send + Sync {
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>>;
 }
 
+/// Result of comparing a wire value without decoding a second document.
+/// An inconclusive result requires the normal codec path.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WireComparison {
+    Equal,
+    Different {
+        pointer: String,
+        reason: &'static str,
+    },
+    Inconclusive,
+}
+
 /// Codecs keep native wire details behind this interface. An execution caller
 /// observes logical fields and delegates derived encoding to the same owner.
 pub trait ValueDocument: Send + Sync {
+    /// A positive proof permits reuse of this document's logical view. The
+    /// caller still owns wire integrity, protocol checks and observations.
+    fn compare_wire(&self, _target: &[u8], _max_nodes: usize) -> WireComparison {
+        WireComparison::Inconclusive
+    }
+
     fn value(&self) -> &Value;
     fn original_bytes(&self) -> &[u8];
     fn comparison_view<'a>(&'a self, selected: &[String]) -> Cow<'a, Value>;

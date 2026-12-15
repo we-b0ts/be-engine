@@ -9,6 +9,15 @@ Use `be-replay` to verify a Target against a sealed Source recording.
 The recording owner supplies the sealed directory under
 `.traffic-e2e/local/artifacts/recordings/<run-id>/`. [Recording handoff](references/coordinator-recording.md)
 
+Before recording, trace observable values and branch decisions back to their
+inputs. Use [generated inputs](references/generated-inputs.md) for local IDs,
+randomness and business clock reads. Declare ID format and timestamp unit at
+Source. Target validates a local ID candidate through the SDK and uses the
+recorded input for all derived values. Wrap the native expression once at
+its call site, e.g. `brz_replay::now!("jobs.due.now", Utc::now()).await?`.
+Keep formatting and business helpers free of Replay. Removing the wrapper
+must leave the native operation intact. Check the same guide at a failed seq.
+
 When an in-process cache can change which dependencies a request reaches or
 what it returns, evaluate Source instrumentation before recording and plan the
 Target cache integration. [Source recording](references/coordinator-recording.md#local-cache)
@@ -56,7 +65,9 @@ engine-generated `progress.yaml`. [Source Session commands and receipt formats](
    unresolved ownership and pending strategy reviews.
 3. Read `case_review` for counts and the failure owner. Give each worker the
    exact `action.query`. Its `task.guide` and `failure.queries` lead to the
-   evidence and delivery. Finish the Case through its response, cancellation
+   evidence and delivery. Replay reports the first blocking JSON difference.
+   The Target implementer checks the remaining fields and related uses of
+   the same input. Finish the Case through its response, cancellation
    and any linked work after the response. Confirm unchanged sequences,
    test and commit repairs, and supply evidence for policy or binding changes.
 4. Register each worker immediately and keep dispatching. Integrate all
@@ -67,10 +78,9 @@ engine-generated `progress.yaml`. [Source Session commands and receipt formats](
 · [Source events, Target SDK and recording corrections](references/source-target-integration.md)
 · [Separate verification hooks from a production release](references/source-target-integration.md#separate-verification-hooks-from-a-production-release)
 
-Replay infers time, authenticated values, and ID correspondences at aligned
-value positions. The coordinator dispatches the analyst to review new
-strategies at the first mismatch or after a full pass. Commit accepted
-strategies in `.traffic-e2e/policy-reviewed.yaml`. [Automatic comparison and review](references/rule-policy.md)
+Compare ordinary values exactly after protocol decoding. Fix a divergent
+generation site or computation first. For a separate protocol contract see
+[rule evidence](references/rule-policy.md).
 
 For waits that affect observable I/O or a task with `timer_review`, use the
 [Target timers guide](references/target-timers.md).

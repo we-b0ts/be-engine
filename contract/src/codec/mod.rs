@@ -63,6 +63,14 @@ impl CodecView {
 }
 
 impl DecodedDocument {
+    pub fn compare_wire(
+        &self,
+        target: &[u8],
+        max_nodes: usize,
+    ) -> traffic_value::codec::WireComparison {
+        self.document.compare_wire(target, max_nodes)
+    }
+
     pub fn codec_id(&self) -> &str {
         self.kind.as_str()
     }

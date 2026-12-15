@@ -1,9 +1,16 @@
 # External Recording Evidence
 
+Trace [generated inputs](generated-inputs.md) before capture or when an ID,
+time, signature or derived value differs.
+
 For new instrumentation or old ownership corrections, start with
 [Source events and Target bindings](source-target-integration.md).
 
 The deployment caller owns the `traffic-e2e record` process and container.
+When both runs share host networking and interception rules, finish recording
+and cleanup before launching Replay. A recorder exiting during Replay can
+remove the active redirects. Use separate network namespaces or hosts for
+concurrent runs.
 Place the completed run in the initialized Target's
 `.traffic-e2e/local/artifacts/recordings/<run-id>/` directory. Preserve the
 entire sealed tree, including `dependency-manifest.json`, `events.tsv`, the

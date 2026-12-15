@@ -209,7 +209,8 @@ impl<'a> Http<'a> {
         if exchange.probe && actual == self.config.target_readiness_status {
             self.ready_probe_seen = true;
         }
-        let response = Response::begin(expected, response, self.config.target_max_response_bytes)?;
+        let mut response =
+            Response::begin(expected, response, self.config.target_max_response_bytes)?;
         let findings = response.verify_headers(Verification {
             id,
             request: &exchange.request,

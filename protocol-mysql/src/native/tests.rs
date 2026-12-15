@@ -154,6 +154,28 @@ fn incomplete_capture_and_unimplemented_prepared_commands_fail_at_projection() {
 }
 
 #[test]
+fn unchanged_delivery_shares_the_complete_result_and_retains_status() -> Result<()> {
+    let mut record = event();
+    record["server_status_before"] = json!(2);
+    record["response"]["rows"] = json!([
+        [{"kind":"integer","value":7}],
+        [{"kind":"integer","value":8}]
+    ]);
+    let encoder = Native.recorded_exchange(&record)?.unwrap().response;
+    let message = encoder
+        .as_any()
+        .unwrap()
+        .downcast_ref::<response::ResponseMessage>()
+        .unwrap();
+    let mut output = unchanged_output(encoder.as_ref()).unwrap();
+    let delivered = response::ResponseMessage::read_output(output.as_mut())?;
+    assert!(Arc::ptr_eq(&message.response, &delivered.response));
+    assert_eq!(delivered.source_status_before, Some(2));
+    assert!(output.next()?.is_none());
+    Ok(())
+}
+
+#[test]
 fn deferred_session_response_retains_rows_and_source_status() -> Result<()> {
     let mut record = event();
     record["server_status_before"] = json!(2);

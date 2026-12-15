@@ -1,3 +1,4 @@
+mod generated;
 mod learned;
 
 use super::super::{

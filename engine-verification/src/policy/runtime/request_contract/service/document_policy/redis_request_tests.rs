@@ -110,14 +110,8 @@ request_matching:
 }
 
 #[test]
-fn redis_eval_classifies_fractional_argv_timestamps_as_time() {
-    let mut policy =
-        crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap();
-    policy
-        .global_json
-        .as_mut()
-        .unwrap()
-        .enable_positional_identities();
+fn redis_eval_requires_exact_argv_even_for_fractional_timestamps() {
+    let policy = crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap();
     let mut owner = RequestContracts::default();
     owner.configure_compiled(Some(Arc::new(policy))).unwrap();
     let times = ClockPair {
@@ -148,38 +142,24 @@ fn redis_eval_classifies_fractional_argv_timestamps_as_time() {
         owner.document_policy(clocks),
     )
     .unwrap();
-    let compare = |start, end| {
+    assert!(
         prepared
-            .compare(&request(start, end, "target"), clocks, owner.metadata())
+            .compare(&source, clocks, owner.metadata())
             .unwrap()
-    };
-    let compared = compare("1700010000.0001", "1700010005.0001");
-    assert!(compared.passed(), "{:?}", compared.differences);
-    assert_eq!(compared.time_validations["builtin.time"], 2);
-    assert_eq!(compared.identity_pairs().len(), 1);
-    assert!(!compare("1700010000.0001", "1700010007.5").passed());
-    let trace = serde_json::to_value(&compared.inferences).unwrap();
-    let entries = trace["entries"].as_array().unwrap();
-    for (index, argv) in [(3, 1), (4, 2), (5, 3)] {
-        let entry = entries
-            .iter()
-            .find(|entry| entry["location"] == format!("/args/{index}"))
-            .unwrap();
-        assert!(
-            entry["review_position"]
-                .as_str()
-                .unwrap()
-                .ends_with(&format!("/argv/{argv}"))
-        );
-        if argv <= 2 {
-            assert_eq!(entry["rule"], "builtin.time");
-            assert_eq!(entry["format"], "unix_seconds");
-        }
+            .passed()
+    );
+    for target in [
+        request("1700010000.0001", "1700010005.0001", "source"),
+        request("1699999999.999628", "1700000004.999628", "target"),
+    ] {
+        let result = prepared.compare(&target, clocks, owner.metadata()).unwrap();
+        assert!(!result.passed());
+        assert!(result.identity_pairs().is_empty() && result.time_validations.is_empty());
     }
 }
 
 #[test]
-fn redis_eval_compares_rust_fractional_epoch_spelling_under_time_rules() -> Result<()> {
+fn redis_eval_rejects_a_shift_even_when_duration_is_unchanged() -> Result<()> {
     let policy = crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n")?;
     let mut owner = RequestContracts::default();
     owner.configure_compiled(Some(Arc::new(policy)))?;
@@ -220,8 +200,8 @@ fn redis_eval_compares_rust_fractional_epoch_spelling_under_time_rules() -> Resu
         )
     };
     let compared = compare("1796661255.4570313", "4")?;
-    assert!(compared.passed(), "{:?}", compared.differences);
-    assert_eq!(compared.time_validations["builtin.time"], 2);
+    assert!(!compared.passed());
+    assert!(compared.time_validations.is_empty());
     assert!(!compare("1796661261.4570313", "4")?.passed());
     assert!(!compare("1796661255.4570313", "5")?.passed());
     Ok(())

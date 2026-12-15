@@ -52,6 +52,55 @@ pub struct ResponseAssertionRuntime {
 }
 
 impl ResponseAssertionRuntime {
+    /// Complete an already verified HTTP head without packaging the two live
+    /// bodies as recording artifacts. A hard mismatch is final. Only return
+    /// None when the regular assertion must handle this payload or policy.
+    pub fn verify_session_json(
+        &self,
+        source: &[u8],
+        target: &[u8],
+    ) -> Option<Result<Vec<OptionalDifference>>> {
+        let compiled = self.policy.compiled.as_ref()?;
+        let plan = compiled.global_json.as_ref()?;
+        if !plan.opaque_response_values()
+            || !plan.fields.is_empty()
+            || plan.infers_positional_identities()
+            || compiled
+                .native
+                .iter()
+                .any(|rule| rule.rule.effect.is_response_body())
+            || !matches!(
+                source.iter().find(|b| !b.is_ascii_whitespace()),
+                Some(b'{' | b'[')
+            )
+        {
+            return None;
+        }
+        // Identical wire bodies require no parsing or codec classification.
+        if source == target {
+            return Some(Ok(Vec::new()));
+        }
+        if let Some(comparison) =
+            crate::value_contract::global::plain_session_json(source, target, plan, true)
+        {
+            if let Some(diff) = comparison.differences.into_iter().next() {
+                let diff = unified::contract_difference(diff);
+                let pointer: String = diff.pointer.chars().take(256).collect();
+                return Some(Err(anyhow::anyhow!(
+                    "Target primary HTTP response differs. First difference {:?} at {:?}.",
+                    diff.kind,
+                    pointer
+                )));
+            }
+            return Some(Ok(Vec::new()));
+        }
+        // Optional candidates still need exact evidence and array order checks.
+        let source = crate::json_value::parse(source)?;
+        let mut target = crate::json_value::parse(target)?;
+        let findings = json_optional::normalize(&source, &mut target, |_| false);
+        (source == target).then_some(Ok(findings))
+    }
+
     pub fn needs_time_copies(&self) -> bool {
         self.policy
             .compiled
@@ -69,8 +118,7 @@ impl ResponseAssertionRuntime {
         Self::from_policy(policy)
     }
 
-    fn from_policy(mut policy: LoadedReplayPolicy) -> Result<Self> {
-        policy.enable_positional_identities();
+    fn from_policy(policy: LoadedReplayPolicy) -> Result<Self> {
         policy.prepare_signatures()?;
         Ok(Self { policy })
     }

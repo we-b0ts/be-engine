@@ -545,6 +545,19 @@ deployment without project YAML, mount the policy and supply
 the Target catalog during regression. `--no-interception` supports local
 adapter tests.
 
+## Local generation sites
+
+Before capture, trace observable IDs and business timestamps to the first
+random draw or clock read. Emit `generated_value` with its operation context
+from that location. Keep the native generator and the original result in
+Source. Declare ID format or clock unit in that event. During Replay, ID
+generators supply a candidate for the same format check, while clocks read
+the recorded instant directly. The recorder validates the event and seals it in
+`source-observations.jsonl`. Replay supplies the corresponding input to
+Target once per owner, site and occurrence. See the
+[Source and SDK contract](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md).
+Keep samples out of logs, source control and status output.
+
 ## Direct standby and run identity
 
 Without `--coordination`, the service waits for direct HTTP requests after Source

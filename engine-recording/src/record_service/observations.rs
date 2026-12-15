@@ -33,10 +33,29 @@ struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_cache: Option<LocalCacheEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    generated_value: Option<traffic_model::observation::generated::Sample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     task_path: Option<String>,
 }
 
 impl Event {
+    fn validate_generated(&self) -> Result<()> {
+        ensure!(
+            matches!(self.kind, Kind::GeneratedValue) == self.generated_value.is_some(),
+            "generated_value requires exactly one input"
+        );
+        if let Some(sample) = &self.generated_value {
+            ensure!(
+                matches!(self.phase, Phase::Complete) && self.parent_task_id.is_none(),
+                "generated_value requires phase complete and current task"
+            );
+            sample
+                .validate()
+                .with_context(|| "invalid generated input at Source")?;
+        }
+        Ok(())
+    }
+
     fn validate_task(&self) -> Result<()> {
         if let Some(path) = &self.task_path {
             ensure!(
@@ -78,6 +97,7 @@ enum Kind {
     HttpIn,
     HttpOut,
     LocalCache,
+    GeneratedValue,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -160,6 +180,7 @@ async fn receive(
         );
         let event: Event =
             serde_json::from_slice(&bytes[..size]).context("decode Source observation")?;
+        event.validate_generated()?;
         event.validate_local_cache()?;
         event.validate_task()?;
         if let RequestScope::Case { case_id } = event.context.scope {
@@ -179,6 +200,10 @@ async fn receive(
             event,
         })?;
         row.push(b'\n');
+        ensure!(
+            row.len() <= bytes.len(),
+            "stored Source observation exceeds the frame limit"
+        );
         output.write_all(&row).await?;
     }
     output.flush().await?;

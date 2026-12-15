@@ -38,6 +38,22 @@ impl StorageDelivery {
 }
 
 impl Inventory {
+    /// Generated inputs already agree at the point of use. A write's Target
+    /// spelling must never replace the immutable bytes of a subsequent read.
+    pub(super) fn can_forward_recorded(&self, index: usize) -> bool {
+        let exchange = &self.core.exchanges[index];
+        let protocol = exchange.protocol.as_str();
+        self.event_session
+            && exchange.delivery.is_empty()
+            && self.contracts.can_skip_response_rules(protocol)
+            && self
+                .providers
+                .bindings()
+                .for_protocol(protocol)
+                .response
+                .is_empty()
+    }
+
     pub fn prepare_storage_delivery(
         &self,
         index: usize,
@@ -45,7 +61,7 @@ impl Inventory {
     ) -> StorageDelivery {
         let exchange = &self.core.exchanges[index];
         match exchange.protocol.as_str() {
-            "mysql" if self.event_session => {
+            "mysql" if self.event_session && !self.can_forward_recorded(index) => {
                 if let Some(source) = exchange.native.request().and_then(mysql_request) {
                     return StorageDelivery::Mysql(readback::prepare(
                         source,

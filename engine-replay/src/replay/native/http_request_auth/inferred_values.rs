@@ -81,13 +81,10 @@ impl UriValues {
                 }
             }
         } else {
-            let mut compared = Comparison::default();
             if before != after {
-                compared.observe_positional_bytes("", before.as_bytes(), after.as_bytes());
-                compared.evaluated.insert("builtin.identity".into());
-                compared.inferences.record("builtin.identity", "");
+                return None;
             }
-            compared
+            Comparison::default()
         };
         if !compared.passed() {
             return None;

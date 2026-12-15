@@ -34,7 +34,8 @@ fn prepare_session_facts(
     records: &BTreeMap<usize, ScopeRecord>,
     mut reproof: Option<&mut TransactionReproof<'_>>,
 ) -> Result<EventSessionPreparation> {
-    let mut driver_prelude = driver_prelude::prove(records);
+    let mut independent_tail = BTreeSet::new();
+    let mut driver_prelude = driver_prelude::prove(records, &mut independent_tail);
     let mandatory: BTreeMap<_, _> = records
         .iter()
         .filter(|(position, _)| !driver_prelude.contains_key(position))
@@ -52,6 +53,15 @@ fn prepare_session_facts(
         Some(&semantic),
         reproof.as_deref_mut(),
     )?;
+    // Prove only ordinary reads. Never drop SQL or create a synthetic end.
+    for index in independent_tail {
+        if plan.steps.get(&index) == Some(&ReplaySessionStep::InTransaction) {
+            plan.steps.remove(&index);
+        }
+        if let Some(proof) = reproof.as_mut() {
+            proof.independent_reads.insert(index);
+        }
+    }
     if !complete_session {
         // Keep the sealed classifications for independent driver setup.
         driver_prelude.clear();

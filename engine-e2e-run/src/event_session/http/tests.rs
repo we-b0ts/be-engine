@@ -261,12 +261,21 @@ async fn check_response_reference(source_id: &str, target_id: &str, declared: bo
         );
         let mut next = format!("/sessions/{source_id}/poll").parse()?;
         references.rewrite(&mut next, None, &Default::default())?;
-        let next_id = if stable == "yes" {
+        let next_id = if declared && stable == "yes" {
             expected_id
         } else {
             source_id
         };
         assert_eq!(next.path(), format!("/sessions/{next_id}/poll"));
+        if !declared {
+            if stable == "yes" && source_id == expected_id {
+                let result = verified?;
+                assert!(result.identities.is_empty() && result.inferences.is_empty());
+            } else {
+                assert!(verified.is_err());
+            }
+            continue;
+        }
         if stable == "yes" {
             let verified = verified?;
             assert_eq!(
@@ -326,4 +335,68 @@ async fn opened_target_response(wire: Bytes) -> Opened {
         .await
         .unwrap()
         .unwrap()
+}
+
+#[tokio::test]
+async fn live_json_reuses_checked_headers_and_keeps_difference_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let policy = dir.path().join("policy.yaml");
+    std::fs::write(&policy, "format: traffic-policy/v3\n")?;
+    let assertions = ResponseAssertionRuntime::load_for_session(&policy)?;
+    let request = json!({"method":"GET", "uri":"/items", "timestamp":Utc::now()});
+    let request_headers = Default::default();
+    let id = Uuid::new_v4();
+    let sent = Utc::now();
+    let verification = || Verification {
+        id,
+        request: &request,
+        request_headers: &request_headers,
+        request_sent_at: sent,
+        source: dir.path(),
+        policy: &policy,
+        assertions: &assertions,
+    };
+    let text = "x".repeat(1024 * 1024);
+    let source = format!(r#"{{"text":"{text}","id":7,"note":null}}"#);
+    for (index, target) in [
+        source.clone(),
+        format!(r#"{{ "note":null, "id":7,"text":"{text}"}}"#),
+        source.replace(r#","note":null"#, ""),
+        source.replace(r#""id":7"#, r#""id":8"#),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            assertions
+                .verify_session_json(source.as_bytes(), target.as_bytes())
+                .expect("plain JSON is conclusive")
+                .is_ok(),
+            index < 3
+        );
+        let length = target.len();
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{target}"
+        );
+        let mut response = target_response(wire.into(), json!({
+            "status":200, "headers":{"content-type":["application/json"],"content-length":[length.to_string()]}
+        }), 2 * 1024 * 1024).await;
+        let headers = response.verify_headers(verification())?;
+        for (part, bytes) in source.as_bytes().chunks(65536).enumerate() {
+            response.part(part as u64, bytes).await?;
+        }
+        response.end().await?;
+        let result = response.verify(verification(), &mut ResponseReferences::default());
+        if index == 3 {
+            assert!(result.err().unwrap().to_string().contains("/id"));
+        } else {
+            let values = result?;
+            assert_eq!(values.deferred_header_differences, headers);
+            assert_eq!(
+                values.deferred_optional_differences.len(),
+                usize::from(index == 2)
+            );
+        }
+    }
+    Ok(())
 }

@@ -1,12 +1,65 @@
 use super::*;
 
+async fn generated_session() -> Result<Fixture> {
+    let fixture = Fixture::new().await?;
+    let path = fixture.directory.path().join(".traffic-e2e/policy.yaml");
+    std::fs::write(&path, "format: traffic-policy/v3\n")?;
+    let policy =
+        traffic_engine_verification::policy::runtime::ReplayPolicyRuntime::load_with_sources(
+            &path,
+            &Default::default(),
+            false,
+        )?;
+    fixture
+        .runtime
+        .state
+        .lock()
+        .await
+        .native
+        .install_contracts(std::sync::Arc::new(policy.request_contracts))?;
+    Ok(fixture)
+}
+
 #[tokio::test]
-async fn subscriber_receives_the_admitted_publishers_exact_wire_payload() -> Result<()> {
-    let fixture = Fixture::load(true).await?;
+async fn read_after_write_returns_recorded_bytes_when_json_spelling_changed() -> Result<()> {
+    let fixture = generated_session().await?;
+    let source = r#"{"id":"old"}"#;
+    let target = r#"{  "id" : "old" }"#;
+    let bulk = format!("${}\r\n{}\r\n", source.len(), source);
+    fixture
+        .install(vec![
+            exchange(
+                Uuid::new_v4(),
+                "SET",
+                &["item", source],
+                b"+OK\r\n",
+                "simple_string",
+            ),
+            exchange(
+                Uuid::new_v4(),
+                "GET",
+                &["item"],
+                bulk.as_bytes(),
+                "bulk_string",
+            ),
+        ])
+        .await?;
+    let (mut client, task) = fixture.connect().await?;
+    request(&mut client, &["SET", "item", target], b"+OK\r\n").await;
+    request(&mut client, &["GET", "item"], bulk.as_bytes()).await;
+    drop(client);
+    task.await??;
+    assert!(fixture.timeline.complete());
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscriber_receives_recorded_bytes_after_an_equivalent_json_publish() -> Result<()> {
+    let fixture = generated_session().await?;
     let subscriber = Uuid::new_v4();
     let id = Uuid::new_v4();
     let source = r#"{"id":"old"}"#;
-    let target = r#"{  "id" : "new" }"#;
+    let target = r#"{  "id" : "old" }"#;
     let push = |payload: &str| {
         traffic_protocol_redis::encode_array(&[b"message", b"events", payload.as_bytes()])
     };
@@ -26,7 +79,7 @@ async fn subscriber_receives_the_admitted_publishers_exact_wire_payload() -> Res
     request(&mut listener, &["SUBSCRIBE", "events"], CONFIRMED).await;
     let (mut publisher, publishing) = fixture.connect().await?;
     request(&mut publisher, &["PUBLISH", "events", target], b":1\r\n").await;
-    receive(&mut listener, &push(target)).await?;
+    receive(&mut listener, &push(source)).await?;
     drop((publisher, listener));
     publishing.await??;
     listening.await??;

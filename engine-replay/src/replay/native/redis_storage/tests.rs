@@ -4,7 +4,7 @@ use std::path::Path;
 use traffic_model::{capture::capture_body, recording::CapturePhase};
 
 #[test]
-fn managed_session_reads_reuse_the_set_value_after_exchange_eviction() -> Result<()> {
+fn managed_session_reads_keep_recorded_bytes_before_and_after_write_eviction() -> Result<()> {
     let mut inventory = Inventory::new(crate::protocols::default_providers());
     inventory.prepare_event_session();
     inventory.core.enable_streaming()?;
@@ -139,11 +139,11 @@ fn managed_session_reads_reuse_the_set_value_after_exchange_eviction() -> Result
         assert_eq!(response.output.next()?.unwrap().bytes, expected);
         Ok(())
     };
-    check(&inventory, 2, b"$6\r\ntarget\r\n")?;
+    check(&inventory, 2, b"$6\r\nsource\r\n")?;
     let sequence = traffic_replay::SequenceRuntime::streaming_session(None, []);
     inventory.core.discard_completed(&sequence)?;
     assert!(inventory.core.exchanges.get(1).is_none());
-    check(&inventory, 3, b"$6\r\ntarget\r\n")?;
+    check(&inventory, 3, b"$6\r\nsource\r\n")?;
     check(&inventory, 4, b"$5\r\nother\r\n")?;
     check(&inventory, 5, b"$6\r\nsource\r\n")?;
     Ok(())

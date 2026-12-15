@@ -16,17 +16,30 @@ use crate::{
 
 mod evidence;
 pub(crate) mod notification;
-mod publish_echo;
 mod recording;
 mod rpc_replay;
 mod server;
 mod subscription;
 
-pub use publish_echo::PublicationEchoes;
 pub use rpc_replay::RpcBindings;
 
 #[cfg(test)]
 mod tests;
+
+/// The RESP frame was validated at decode time. Reuse its storage for
+/// ordinary replies and server pushes, including out-of-line captures.
+pub fn original_frame(encoder: &dyn traffic_protocol::message::MessageEncoder) -> Option<Bytes> {
+    let message = encoder.as_any()?;
+    if let Some(reply) = message.downcast_ref::<ResponseMessage>() {
+        return Some(reply.original.clone());
+    }
+    Some(
+        message
+            .downcast_ref::<notification::NotificationMessage>()?
+            .original
+            .clone(),
+    )
+}
 
 pub struct Native;
 
@@ -133,7 +146,7 @@ impl NativeProtocol for Native {
         );
         let mut response = ResponseMessage::decode(decoded.response.into())?;
         if record.command == "PUBLISH" && response.published_to_subscribers() {
-            response.published_until = record.timestamp;
+            response.published = true;
         }
         Ok(Some(RecordedExchange {
             reference: ProtocolRef::connection("redis", record.connection_id, record.sequence),

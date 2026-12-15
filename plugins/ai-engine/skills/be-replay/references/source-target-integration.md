@@ -1,5 +1,8 @@
 # Source events and Target bindings
 
+Trace [generated inputs](generated-inputs.md) before capture or when an ID,
+time, signature or derived value differs.
+
 Use this guide for a new port or when [failure evidence](api-implementer-diagnosis.md)
 points to missing or misattributed I/O. The examples describe Wegent's Python
 `backend` and Rust `backend-rs`. Use equivalent boundaries in other projects.

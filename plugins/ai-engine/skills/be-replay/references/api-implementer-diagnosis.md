@@ -17,9 +17,13 @@ match your assigned findings to `failure.seq`, `response_repairs` or
    `same_endpoint` counts protocol and destination matches. Use `target` and
    `other_targets` for retained payloads. A pending witness can be unrelated.
    A `later` query identifies a later exact Source match when available.
-3. **Where did behavior first diverge?** Pick one row below. Follow the Case
-   through its remaining seqs and fix related branches together. Distinguish
-   code review and focused tests from a subsequent verified Replay.
+3. **Where did behavior first diverge?** Pick one row below. For JSON,
+   Replay stops at the first blocking difference. Use the reported pointer
+   to trace the value back to its producer. Compare the rest of the payload
+   yourself. Check sibling fields, consumers of the same input and deferred
+   findings across the assigned Case or task, including post-response work.
+   Fix related branches together. Distinguish code review and focused tests
+   from a subsequent verified Replay.
 
 | Signal | Check first | Typical action |
 | --- | --- | --- |
@@ -39,7 +43,7 @@ with the cause, proof, tested fix or remaining evidence gap.
 | --- | --- |
 | Dependency mismatch, missing traffic, or protocol compatibility | [Dependency diagnosis](api-implementer-dependency-diagnosis.md) |
 | Startup, local cache, rejected egress, or incomplete Replay | [Runtime diagnosis](api-implementer-runtime-diagnosis.md) |
-| Generated time, ID, or token | [Rule diagnosis](api-implementer-rule-diagnosis.md) |
+| Generated time, ID, or token | [Generated inputs](generated-inputs.md) |
 
 For a status mismatch, start with authentication, preconditions and error
 mapping. For a body mismatch, distinguish JSON null, absent fields, missing
@@ -88,27 +92,10 @@ exercised by the event's inputs.
 2. Implement a missing call, handler, or branch and correct format
    differences. If Source selects both `a.id` and `b.id` while Target selects
    only `a.id`, add the required projection and test the query.
-3. Check whether a generated ID, timestamp, or similar value needs a rule.
-   Use the existing rule when it covers the behavior. Prepare a rule plan
-   for a new Source-proven relationship.
-
-For a Redis `PUBLISH` JSON request, submit reusable matching rules in
-`request_matching` with the `confirmed` receipt. Each entry names an example
-`seq` in the receipt and a `policy` that selects the channel and stable JSON
-discriminators. List only the ID and time fields whose relationships are known.
-The engine compares the remaining fields exactly before claiming a request.
-The reviewed policy applies to the same request across recordings.
-[Receipt fields](../../../../../docs/session-regression.md#reviewed-request-matching)
-
-For an outgoing HTTP query parameter that selects a business result, compare
-the recorded and live requests at that parameter and check which response each
-request received. Use an `http_query` policy in the same receipt to keep the
-named parameters exact for the selected host, port, method, and path.
-
-When a Redis PUBLISH includes a SigV4 URL and a separate expiry timestamp,
-compare the expiry to the URL's own signing time and lifetime. Use a
-`redis_sigv4_expiry` policy with the observed message selector and sibling
-fields in the confirmation receipt.
+3. For a changing ID, time, token or derived key, walk back to the first
+   [generated input](generated-inputs.md). Compare owner, site, occurrence
+   and format. Verify every later use including queued jobs and cleanup.
+   Fix a wrong draw or calculation before considering a separate rule.
 
 Batch sequences that share the same implementation, input/output shape,
 and outcome in one sequence file. Include every sequence the result covers.

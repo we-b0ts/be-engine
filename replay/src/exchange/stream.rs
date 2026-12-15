@@ -12,7 +12,6 @@ use crate::{index::ScopePartition, rules::RuleRuntime};
 
 pub struct ExchangeEntries<R: RuleRuntime> {
     frozen: Vec<PreparedExchange<R>>,
-    last_request: Option<u64>,
     stream: Option<BTreeMap<usize, PreparedExchange<R>>>,
 }
 
@@ -20,7 +19,6 @@ impl<R: RuleRuntime> Default for ExchangeEntries<R> {
     fn default() -> Self {
         Self {
             frozen: Vec::new(),
-            last_request: None,
             stream: None,
         }
     }
@@ -102,12 +100,8 @@ impl<R: RuleRuntime> ExchangeEntries<R> {
         Ok(index)
     }
 
-    pub(super) fn push(&mut self, mut exchange: PreparedExchange<R>) {
+    pub(super) fn push(&mut self, exchange: PreparedExchange<R>) {
         if let Some(stream) = &mut self.stream {
-            exchange.previous_stream_input = self.last_request;
-            if matches!(&exchange.native.input, RecordedInput::Request(_)) {
-                self.last_request = Some(exchange.index as u64);
-            }
             stream.insert(exchange.index, exchange);
         } else {
             self.frozen.push(exchange);

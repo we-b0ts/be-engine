@@ -357,10 +357,10 @@ async fn a_verified_later_match_waits_for_the_head_past_fifty_milliseconds() -> 
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_later_rpc_with_a_fresh_request_id_waits_for_the_closer_source_slot() -> Result<()> {
+async fn a_later_rpc_with_a_replayed_request_id_waits_for_its_source_slot() -> Result<()> {
     let fixture = Fixture::load(true).await?;
     let source_host = Uuid::new_v4().simple().to_string();
-    let target_host = Uuid::new_v4().simple().to_string();
+    let target_host = source_host.clone();
     let payload = |host: &str, task: &str, callback: u64| {
         json!({
             "method": "emit", "event": "runtime:rpc", "host_id": host,
@@ -368,7 +368,7 @@ async fn a_later_rpc_with_a_fresh_request_id_waits_for_the_closer_source_slot() 
             "skip_sid": null, "callback": ["device", "/local-executor", callback],
             "data": [{
                 "method": "tasks.read",
-                "request_id": Uuid::new_v4().simple().to_string(),
+                "request_id": format!("{task:0>32}"),
                 "payload": {"taskId": task, "workspacePath": format!("/work/{task}")}
             }]
         })
@@ -415,8 +415,8 @@ async fn a_later_rpc_with_a_fresh_request_id_waits_for_the_closer_source_slot() 
             username: None,
         })
     };
-    head.message = message("a", 2);
-    later.message = message("b", 1);
+    head.message = message("a", 1);
+    later.message = message("b", 2);
     let deadline = Instant::now() + Duration::from_secs(2);
     let state = &fixture.runtime.state;
     let mut parked = Box::pin(execute(state, &mut later, deadline));
@@ -427,7 +427,7 @@ async fn a_later_rpc_with_a_fresh_request_id_waits_for_the_closer_source_slot() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn concurrent_lease_writes_keep_exact_keys_with_fresh_tokens() -> Result<()> {
+async fn concurrent_lease_writes_keep_exact_keys_with_replayed_tokens() -> Result<()> {
     let fixture = Fixture::load(true).await?;
     let lease = |key, token| {
         exchange(
@@ -459,8 +459,8 @@ async fn concurrent_lease_writes_keep_exact_keys_with_fresh_tokens() -> Result<(
     };
     let mut head = recorded_request(&fixture, 1).await;
     let mut later = recorded_request(&fixture, 4).await;
-    head.message = write("lease:first", "88888888888888888888888888888881");
-    later.message = write("lease:second", "88888888888888888888888888888882");
+    head.message = write("lease:first", "00000000000000000000000000000001");
+    later.message = write("lease:second", "00000000000000000000000000000002");
     let deadline = Instant::now() + Duration::from_secs(2);
     let state = &fixture.runtime.state;
     let mut early = Box::pin(execute(state, &mut later, deadline));

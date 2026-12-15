@@ -93,11 +93,10 @@ fn conflicting_patterns_and_overlapping_named_captures_are_ambiguous() -> Result
 }
 
 #[test]
-fn source_without_a_matching_identity_expression_keeps_builtin_time_inference() -> Result<()> {
+fn source_without_a_matching_identity_expression_remains_exact() -> Result<()> {
     use std::collections::BTreeMap;
 
-    use crate::fields::{FieldOrigin, FieldPlan, TimePolicy};
-    use traffic_contract::rule::FieldContract;
+    use crate::fields::{FieldPlan, TimePolicy};
 
     let fields = BTreeMap::from([(
         "/value".into(),
@@ -108,12 +107,7 @@ fn source_without_a_matching_identity_expression_keeps_builtin_time_inference() 
     let source = serde_json::from_value(json!({"value": "2026-11-29T02:00:01Z"}))?;
     let unmatched = plan.prepare_json_fields(&source, AnchorClocks::default())?;
     assert!(unmatched.native.is_empty());
-    assert!(matches!(
-        &*unmatched.comparison,
-        [field] if field.origin == FieldOrigin::Inferred
-            && matches!(field.contract, FieldContract::Time { .. })
-    ));
-
+    assert!(unmatched.comparison.is_empty());
     let source = serde_json::from_value(json!({"value": "id-712"}))?;
     let matched = plan.prepare_json_fields(&source, AnchorClocks::default())?;
     assert_eq!(matched.native[0].pointer, "/value");

@@ -1,4 +1,4 @@
-//! Automatic textual times need observations, without authored permissions.
+//! Undeclared times must match the original values.
 use super::*;
 
 fn fixture(target_at: &str) -> Fixture {
@@ -15,8 +15,12 @@ fn fixture(target_at: &str) -> Fixture {
 }
 
 #[test]
-fn automatic_response_time_preflight_uses_completion_without_an_authored_time_field() {
-    for target in ["2026-10-16T00:02:30Z", "2026-10-16T00:04:03Z"] {
+fn response_time_preflight_requires_exact_values_by_default() {
+    for target in [
+        "2026-10-16T00:00:30Z",
+        "2026-10-16T00:02:30Z",
+        "2026-10-16T00:04:03Z",
+    ] {
         let fixture = fixture(target);
         let planned = fixture.plan().unwrap();
         let report = &planned.traffic_e2e_report;
@@ -24,7 +28,7 @@ fn automatic_response_time_preflight_uses_completion_without_an_authored_time_fi
         assert_eq!(report["source_proofs"]["rules"], json!([]));
         assert_eq!(
             report["preflight"]["independent_target_validations"],
-            u64::from(target == "2026-10-16T00:02:30Z")
+            u64::from(target == "2026-10-16T00:00:30Z")
         );
         assert!(
             report["rule_ids"]

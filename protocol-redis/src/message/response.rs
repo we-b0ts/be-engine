@@ -4,8 +4,8 @@ use redis_protocol::resp2::types::BytesFrame as Frame;
 
 pub struct ResponseMessage {
     frame: Frame,
-    original: Bytes,
-    pub(crate) published_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) original: Bytes,
+    pub(crate) published: bool,
 }
 
 impl ResponseMessage {
@@ -19,7 +19,7 @@ impl ResponseMessage {
         Ok(Self {
             frame,
             original: bytes,
-            published_until: None,
+            published: false,
         })
     }
 
@@ -81,7 +81,7 @@ impl MessageEncoder for ResponseMessage {
                 _ => true,
             }
         }
-        self.published_until.is_none() && successful(&self.frame)
+        !self.published && successful(&self.frame)
     }
 
     fn replay_equivalent_read_result(&self, other: &dyn MessageEncoder) -> bool {

@@ -41,6 +41,11 @@ impl PolicyRegistry {
             policies,
         })
     }
+    /// Allow callers to skip building inference facts and walking documents.
+    pub fn has_inferers(&self) -> bool {
+        !self.inferers.is_empty()
+    }
+
     pub fn infer(&self, source: &Value, facts: &Value) -> Result<Option<crate::PolicyInference>> {
         let mut selected = None;
         for (id, provider) in &self.inferers {

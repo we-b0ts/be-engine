@@ -104,7 +104,7 @@ async fn identical_mysql_requests_cannot_consume_another_cases_exchange() -> Res
 }
 
 #[tokio::test(start_paused = true)]
-async fn exact_mysql_arrival_during_grace_wins_even_if_queued_behind_inferred_match() -> Result<()>
+async fn later_mysql_request_cannot_steal_the_head_even_after_grace_or_cancellation() -> Result<()>
 {
     for (exact_arrival_micros, cancel) in [(73_507, false), (73_507, true), (101_000, false)] {
         let fixture = StreamingFixture::load(true).await?;
@@ -143,24 +143,15 @@ async fn exact_mysql_arrival_during_grace_wins_even_if_queued_behind_inferred_ma
         advance(Duration::from_millis(30)).await;
         drop(guard);
         let selected = futures_util::poll!(&mut inferred);
-        if exact_arrival_micros < 100_000 {
-            assert!(
-                selected.is_pending(),
-                "queued exact query must get the Source head"
-            );
-            if cancel {
-                drop(exact);
-                let same_time = Instant::now();
-                assert_eq!(inferred.await?.index, 1);
-                assert_eq!(Instant::now(), same_time);
-            } else {
-                assert_eq!(exact.await?.index, 1);
-            }
+        assert!(
+            selected.is_pending(),
+            "only the exact query can claim the Source head"
+        );
+        if cancel {
+            drop(exact);
+            assert!(inferred.await.is_err());
         } else {
-            let std::task::Poll::Ready(matched) = selected else {
-                panic!("an arrival after grace must not defer the fallback");
-            };
-            assert_eq!(matched?.index, 1);
+            assert_eq!(exact.await?.index, 1);
         }
     }
     Ok(())

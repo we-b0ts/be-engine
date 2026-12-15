@@ -598,44 +598,28 @@ async fn managed_http_uri_fallback_keeps_the_request_endpoint_and_method() -> Re
         let (delivered, served) = fixture
             .request("api.test", method, target, "private-source", target_body)
             .await?;
+        assert!(served.is_err());
+        assert!(!delivered.ends_with("recorded body"));
+        assert!(
+            fixture
+                .runtime
+                .state
+                .lock()
+                .await
+                .policy_inferences()
+                .is_empty()
+        );
+        let fixture = Fixture::new(source, source_body).await?;
+        let (delivered, served) = fixture
+            .request("api.test", method, source, "private-source", source_body)
+            .await?;
         served?;
         assert!(delivered.ends_with("recorded body"));
-        let status = fixture.control("session_status").await?;
-        assert_eq!(status["session_events"]["complete"], true);
-        assert!(status["session_events"]["deferred_http_header_findings"].is_null());
-
-        let trace = fixture.runtime.state.lock().await.policy_inferences();
-        let entries = serde_json::to_value(trace)?["entries"]
-            .as_array()
-            .cloned()
-            .context("request inference entries")?;
-        let locations = entries
-            .iter()
-            .map(|entry| {
-                assert_eq!(entry["rule"], "builtin.identity");
-                assert_eq!(entry["sequence"], fixture.sequence);
-                Ok((
-                    entry["location"].as_str().context("inference location")?,
-                    entry["pointer"].as_str().context("inference pointer")?,
-                    entry["codec"].as_str().context("inference codec")?,
-                ))
-            })
-            .collect::<Result<std::collections::BTreeSet<_>>>()?;
-        let mut expected = [
-            ("/uri/path/1", "", "http"),
-            ("/uri/query/term/0", "", "http"),
-        ]
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
-        if source_body.is_some() {
-            expected.insert(("/body", "/localIp", "json"));
-        }
-        assert_eq!(locations, expected);
-        let trace = serde_json::to_string(&entries)?;
-        assert!(!trace.contains("target-term"));
-        assert!(!trace.contains("192.0.2."));
+        assert_eq!(
+            fixture.control("session_status").await?["session_events"]["complete"],
+            true
+        );
     }
-
     for (endpoint, method) in [("foreign.test", "GET"), ("api.test", "POST")] {
         let fixture = Fixture::new(source, None).await?;
         let (delivered, served) = fixture

@@ -52,7 +52,7 @@ and integrate the Target as follows.
    diagnosis and does not yet drive Target cache decisions.
 
 If a generated time affects the runtime branch, establish the Source clock,
-time value, and delivery. Check [rule diagnosis](api-implementer-rule-diagnosis.md)
+time value, and delivery. Check [generated inputs](generated-inputs.md)
 and preserve the application expiry and refresh semantics.
 
 ## Target runtime inputs

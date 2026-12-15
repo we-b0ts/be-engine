@@ -103,6 +103,25 @@ impl Inventory {
                 None => Some(loaded.unwrap_or(exchange.native.response.as_ref())),
             };
             if let Some(encoder) = encoder
+                && self.can_forward_recorded(index)
+                && let Some(output) = traffic_protocol_mysql::native::unchanged_output(encoder)
+            {
+                let identity = self.contracts.preview_identity_pairs(
+                    &self.scope(index),
+                    &[],
+                    exchange.source.source == ReplaySource::Case,
+                )?;
+                return Ok((
+                    ResponsePlan {
+                        output,
+                        comparison: Comparison::default(),
+                        identity,
+                        storage_receipt: storage.receipt(encoder),
+                    },
+                    false,
+                ));
+            }
+            if let Some(encoder) = encoder
                 && parallel(encoder)
                 && let Some(batches) =
                     RowBatch::split(encoder, workers().limit * BATCHES_PER_WORKER)

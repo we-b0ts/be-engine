@@ -27,7 +27,7 @@ Compare each recorded application command at its admission sequence. Check the
 command, full arguments, preceding trigger, and corresponding reply or push at
 its recorded delivery boundary. Each business command has a finite occurrence
 on the timeline. Trace generated times, IDs, or tokens through Source and
-Target with [rule diagnosis](api-implementer-rule-diagnosis.md).
+Target with [generated inputs](generated-inputs.md).
 
 Preserve production client and pooling behavior. Distinguish canonical Redis
 connection maintenance handled by the protocol adapter from business commands.
@@ -44,6 +44,18 @@ span can use autocommit. Ordinary reads before the first write can also run
 before Target starts its transaction. The first write anchors the remaining
 statements and the recorded end to one Target connection. Locks, savepoints,
 and explicit snapshot semantics retain their transaction constraints.
+
+For example, `BEGIN → S1 → S2 → U3 → U4 → S5 → COMMIT` can match
+`S1 → S2 → BEGIN → U3 → U4 → S5 → COMMIT` for ordinary SELECTs and
+UPDATEs. S5 must still observe the writes in the same transaction.
+
+If a matching statement waits at shutdown, check whether capture stopped
+during a scan. For a proven pooled READ COMMITTED connection the engine can
+recheck a contiguous implicit read-only suffix from the first application
+read to the last captured query, even without a final rollback. All reads
+remain mandatory. Check every response, owner and query sequence on the
+connection. A gap, lock, write, owner change or incomplete result prevents
+this proof. Never synthesize a transaction end to make a scan pass.
 
 A proven standalone successful `UPDATE` followed by `COMMIT` can match one
 autocommit `UPDATE`. Its successful delivery covers the sealed commit slot.
@@ -66,9 +78,9 @@ in the Replay report. Ordinary application reads remain required even when
 they repeat the same result. Preserve normal production driver behavior and
 proven business transaction boundaries.
 
-The recorder seals these decisions in `session-schedule.jsonl`. Use a fresh
-recording to run with updated semantics when an earlier capture sealed
-different decisions.
+The recorder seals decisions in `session-schedule.jsonl`. Replay can recheck
+supported transaction boundaries from the sealed connection evidence.
+Re-record if the required evidence was never captured.
 
 ## Outbound HTTP
 

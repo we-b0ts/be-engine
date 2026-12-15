@@ -313,7 +313,6 @@ fn prefetch_defers_clock_sensitive_document_rules() {
     let owner = owner();
     for body in [
         br#"{"created_at":1010}"#.as_slice(),
-        br#"{"observed_at":"2024-02-15T12:34:56Z"}"#.as_slice(),
         br#"{"url":"https://example.test/path?created_at=1010"}"#.as_slice(),
     ] {
         let message = prepare(&owner, body);
@@ -375,6 +374,45 @@ impl traffic_protocol::message::MessageEncoder for Body {
     fn encode(&self, values: &BTreeMap<String, bytes::Bytes>) -> Result<bytes::Bytes> {
         Ok(values["payload"].clone())
     }
+}
+
+#[test]
+fn empty_session_policy_skips_response_rules_but_retains_request_comparison() -> Result<()> {
+    let mut strict = RequestContracts::default();
+    strict.configure_compiled(Some(Arc::new(crate::policy::parse_and_compile_policy(
+        "format: traffic-policy/v3\n",
+    )?)))?;
+    strict.configure_pre_match(true);
+    strict.configure_session_identities("session", 4096)?;
+    for protocol in ["mysql", "redis", "http"] {
+        assert!(strict.can_skip_response_rules(protocol));
+        assert!(!owner().can_skip_response_rules(protocol));
+    }
+    let source = Body(br#"{"id":"abc","n":1}"#);
+    let prepared = crate::value_extensions::prepare_message_with_policy(
+        &source,
+        &[],
+        strict.native_request_document_policy("redis", Some(&source), clock(1000)),
+    )?;
+    assert!(
+        prepared
+            .compare(
+                &Body(br#"{"n":1, "id":"abc"}"#),
+                clock(1000),
+                strict.metadata()
+            )?
+            .passed()
+    );
+    assert!(
+        !prepared
+            .compare(
+                &Body(br#"{"n":1, "id":"xyz"}"#),
+                clock(1000),
+                strict.metadata()
+            )?
+            .passed()
+    );
+    Ok(())
 }
 
 #[test]
@@ -475,7 +513,7 @@ fn generated_times_keep_wire_bytes_and_evidence_with_and_without_ids() -> Result
 }
 
 #[test]
-fn inferred_string_clock_retains_coverage_without_rebasing() -> Result<()> {
+fn ordinary_string_clock_is_delivered_without_rebasing() -> Result<()> {
     let owner = owner();
     let source = Body(b"2026-12-10T00:00:00Z");
     let message = PreparedMessage::compile_response(
@@ -486,7 +524,7 @@ fn inferred_string_clock_retains_coverage_without_rebasing() -> Result<()> {
         true,
     )?;
     let preflight = message.compare_source_coverage(clock(1000), owner.metadata());
-    assert!(preflight.evaluated.contains("builtin.time"));
+    assert!(!preflight.evaluated.contains("builtin.time"));
     let rendered = message.render_native_delivery(
         clock(2000),
         &owner,

@@ -28,7 +28,6 @@ impl ReplayPolicyRuntime {
         observe_sources: bool,
     ) -> Result<Self> {
         let mut loaded = load_replay_policy(path)?;
-        loaded.enable_positional_identities();
         for case in cases.values() {
             ensure!(
                 case.dir.join("expected-response.json").is_file()

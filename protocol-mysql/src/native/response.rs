@@ -23,6 +23,16 @@ pub(super) struct ResponseMessage {
     pub source_status_before: Option<u16>,
 }
 
+/// Keep the decoded result set shared until the connection encodes it with
+/// the negotiated row encoding, packet sequence and transaction status.
+pub fn unchanged_output(encoder: &dyn MessageEncoder) -> Option<Box<dyn OutputStream>> {
+    let message = encoder.as_any()?.downcast_ref::<ResponseMessage>()?;
+    Some(Box::new(NativeOutput {
+        message: Some(message.clone()),
+        changes: Vec::new(),
+    }))
+}
+
 impl ResponseMessage {
     pub(super) fn into_output(
         self,

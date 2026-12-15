@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_uri_guesses_require_the_same_method_path_and_query_shape() -> anyhow::Result<()> {
+    fn managed_uri_rejects_undeclared_changes_even_for_the_same_shape() -> anyhow::Result<()> {
         use traffic_protocol_http::message::{
             align_managed_request, managed_request_candidate_structure,
         };
@@ -323,9 +323,8 @@ mod tests {
             "GET",
             "https://dependency.test/target/id?b=keep&a=target",
         ))?;
-        assert!(changed.passed(), "{:?}", changed.differences);
-        assert_eq!(changed.identity_pairs().len(), 2);
-        assert!(!changed.inferences.is_empty());
+        assert!(!changed.passed());
+        assert!(changed.identity_pairs().is_empty() && changed.inferences.is_empty());
         for request in [
             request("POST", "https://dependency.test/target/id?b=keep&a=target"),
             request("GET", "https://other.test/target/id?b=keep&a=target"),

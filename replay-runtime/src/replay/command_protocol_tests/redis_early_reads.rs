@@ -75,7 +75,8 @@ impl Fixture {
             let path = directory.path().join(".traffic-e2e/policy.yaml");
             std::fs::write(
                 &path,
-                crate::config::SourceTrafficPolicyConfig::empty().render()?,
+                // Arbitration tests opt in to a second, weaker candidate explicitly.
+                "format: traffic-policy/v3\njson:\n  fields:\n    /item: {kind: identity, formats: [string]}\n",
             )?;
             let policy = traffic_engine_verification::policy::runtime::ReplayPolicyRuntime::load_with_sources(
                 &path, &Default::default(), false,
@@ -415,7 +416,7 @@ async fn a_fifo_prefix_replies_on_its_own_socket_before_the_next_dependent_get()
     other
         .write_all(&traffic_protocol_redis::encode_array(&[b"INCR", b"other"]))
         .await?;
-    let set = traffic_protocol_redis::encode_array(&[b"SET", b"lease", b"target-token"]);
+    let set = traffic_protocol_redis::encode_array(&[b"SET", b"lease", b"recorded-token"]);
     pooled.write_all(&[incr, set].concat()).await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(25), pooled.read_u8())

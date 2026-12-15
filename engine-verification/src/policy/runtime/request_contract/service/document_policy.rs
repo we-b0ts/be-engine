@@ -88,6 +88,22 @@ impl DocumentPolicy for GlobalDocumentPolicy {
         plan.infers_positional_identities() || plan.auth_matcher().is_some()
     }
 
+    fn strict_document_at(&self, source: &Value, pointer: &str) -> bool {
+        let plan = policy(&self.owner);
+        // The default matcher also exists with no signing keys. Only an
+        // authenticated candidate needs the full policy comparison.
+        plan.fields.is_empty()
+            && !plan.infers_positional_identities()
+            && self.sigv4_expiries.is_empty()
+            && !source
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .is_some_and(|value| {
+                    plan.auth_matcher()
+                        .is_some_and(|matcher| matcher.may_recognize_value(value))
+                })
+    }
+
     fn infers_positional_identities(&self) -> bool {
         policy(&self.owner).infers_positional_identities()
     }

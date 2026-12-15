@@ -134,7 +134,7 @@ impl MessagePreparation<'_> {
                     }
                     return Ok(prepared);
                 }
-                let prepared = prepared.with_cache_key(request, &exchange.endpoint)?;
+                let prepared = prepared.with_cache_key(request)?;
                 if http {
                     let fallback = http_request_auth::Fallback::new(
                         contracts.native_request_auth().unwrap_or_default(),
@@ -229,8 +229,18 @@ pub(super) fn prepare_response(
     response: &dyn MessageEncoder,
     contracts: &dyn policy::ValueRuleHost,
 ) -> Result<PreparedMessage> {
-    let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
     let rules = providers.bindings().for_protocol(protocol);
+    if event_session && rules.response.is_empty() && contracts.can_skip_response_rules(protocol) {
+        // Retain native slots for protocol framing and dependency ordering.
+        return PreparedMessage::compile_response(
+            response,
+            &[],
+            None,
+            crate::value_extensions::codecs(),
+            true,
+        );
+    }
+    let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
     let field_bindings = contracts.response_field_bindings(response, clocks.dependency.source)?;
     let time_rebases = field_bindings
         .iter()

@@ -28,7 +28,7 @@ mod tests {
     }
 
     #[test]
-    fn calendar_dates_use_the_configured_local_response_day_without_a_field_rule() {
+    fn calendar_dates_are_exact_regardless_of_timezone_without_a_field_rule() {
         let source_clock = Some("2026-01-01T15:00:00Z".parse().unwrap());
         let target_clock = Some("2026-01-01T17:00:00Z".parse().unwrap());
         let clocks = AnchorClocks::for_response(
@@ -50,14 +50,9 @@ mod tests {
             .unwrap()
         };
         let local = check("format: traffic-policy/v3\n");
-        assert!(local.passed(), "{:?}", local.differences);
+        assert!(!local.passed());
         assert!(local.pre_matches.is_empty());
-        assert!(
-            local
-                .evaluated
-                .contains(crate::value_contract::time::automatic::RULE_ID)
-        );
-        assert!(!local.evaluated.contains(crate::policy::GLOBAL_JSON_ID));
+        assert!(local.evaluated.is_empty());
         assert!(
             !check("format: traffic-policy/v3\ntime: {default_utc_offset: '+00:00'}\n").passed()
         );

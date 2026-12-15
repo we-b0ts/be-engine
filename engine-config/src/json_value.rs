@@ -1,2 +1,2 @@
 //! Shared strict JSON parsing and lossless derived rendering.
-pub use traffic_codec_json::{parse, parse_with_limit};
+pub use traffic_codec_json::{compare_containers, parse, parse_with_limit};

@@ -47,8 +47,8 @@ Target share a component responsible for the recorded behavior. Use
 When `policy_review_required` includes `inference_file`, read it and review the zero-based
 `pending_indices` in its `entries` array. Use each sample sequence to locate
 the Source value and available Target observations. Check whether the
-inferred time, signature, or ID comparison preserves the Source behavior.
-Check fixed business values especially when Replay inferred an ID mapping.
+proposed contract preserves Source behavior. A missing generated input or
+wrong derived result requires a repair. [Trace the producer](generated-inputs.md).
 If the list is marked `truncated`, describe the evidence limit in your
 findings. The task requests only the supplied indices.
 
@@ -60,18 +60,8 @@ disposition. Use `target_defect` with `scope` and `group` when the Target
 must change. Use `engine_gap` when evidence shows incorrect Replay behavior.
 Each approval and engine gap can include an `owner` object with the scope
 and group. Supply it when the Source evidence requires API or job ownership
-beyond the engine's existing assignment. Trace inferred ID and timestamp
-patterns to the value-producing code. A fixed field that triggered a
-heuristic needs a field-level `kind: exact` rule at the proven position.
-Keep other fields under their existing comparison rules.
-For parallel requests, compare complete requests and related values as a
-group before attributing a positional mismatch. An approved ID can
-include `patterns` to record its reviewed format in
-`.traffic-e2e/policy-reviewed.yaml`. Fill `example.source` and `example.target`
-with values from the same Source event and its corresponding authenticated
-Target observation when the pair is suitable for Git. Keep credentials and
-other protected values in local evidence and refer to observation IDs or
-sequences in the finding. When the task also
+beyond the engine's existing assignment. Check the original inputs and the full
+Case including retries. Keep protected data local. When the task also
 requests ownership, include an `ownership` finding for its failed sequence.
 The coordinator submits the findings after Replay finalizes.
 [Strategy review receipt](session-regression.md#review-automatic-strategies)

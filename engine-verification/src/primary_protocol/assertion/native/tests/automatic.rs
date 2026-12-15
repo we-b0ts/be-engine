@@ -28,12 +28,7 @@ fn protobuf_uses_value_shapes_and_explicit_path_precedence() {
     let clocks = AnchorClocks::for_response(observations, observations);
     let empty = "format: traffic-policy/v3\n";
     let compare = |target: &[u8], policy: &str| {
-        let mut policy = crate::policy::parse_and_compile_policy(policy).unwrap();
-        policy
-            .global_json
-            .as_mut()
-            .unwrap()
-            .enable_positional_identities();
+        let policy = crate::policy::parse_and_compile_policy(policy).unwrap();
         context
             .compare_encoded_global(
                 &message(first, a),
@@ -45,10 +40,12 @@ fn protobuf_uses_value_shapes_and_explicit_path_precedence() {
             .unwrap()
     };
     let target = message(second, b);
-    let passed = compare(&target, empty);
-    assert!(passed.passed(), "{:?}", passed.differences);
-    assert_eq!(passed.identity_pairs().len(), 1);
-    assert_eq!(passed.time_validations["builtin.time"], 1);
+    assert!(compare(&message(first, a), empty).passed());
+    for changed in [&target, &message(first, b), &message(second, a)] {
+        let result = compare(changed, empty);
+        assert!(!result.passed());
+        assert!(result.identity_pairs().is_empty() && result.time_validations.is_empty());
+    }
     assert!(!compare(&message(second + 3, b), empty).passed());
     assert!(
         !compare(
@@ -60,7 +57,7 @@ fn protobuf_uses_value_shapes_and_explicit_path_precedence() {
 }
 
 #[test]
-fn protobuf_string_schema_uses_builtin_time_without_a_field_time_rule() {
+fn protobuf_string_schema_requires_exact_time() {
     let mut context =
         NativeResponseContext::from_rules(&[], Path::new("."), Path::new(".")).unwrap();
     context.codec = Some(
@@ -83,20 +80,14 @@ fn protobuf_string_schema_uses_builtin_time_without_a_field_time_rule() {
             .compare_encoded_global(&source, target, &[], policy.global_json.as_ref(), clocks)
             .unwrap()
     };
-    let passed = compare(&target);
-    assert!(passed.passed(), "{:?}", passed.differences);
-    assert!(
-        passed
-            .evaluated
-            .contains(crate::value_contract::time::automatic::RULE_ID)
-    );
-    assert!(!passed.evaluated.contains(crate::policy::GLOBAL_JSON_ID));
+    assert!(compare(&source).passed());
+    assert!(!compare(&target).passed());
     let wider = [
         field(1, "1970-01-01T00:33:20.0000Z"),
         field(2, "2000-01-01"),
     ]
     .concat();
-    assert!(compare(&wider).passed());
+    assert!(!compare(&wider).passed());
     for changed in [
         [field(1, "1970-01-01T00:33:30.000Z"), field(2, "2000-01-01")].concat(),
         [
@@ -175,7 +166,7 @@ fn protobuf_infers_auth_for_one_logical_string_and_preserves_wire_remainder() {
 }
 
 #[test]
-fn protobuf_url_members_use_wire_field_paths_and_the_shared_time_contract() {
+fn protobuf_url_members_require_exact_query_ids_and_times() {
     let mut context =
         NativeResponseContext::from_rules(&[], Path::new("."), Path::new(".")).unwrap();
     let codec = |alias: &str| {
@@ -187,7 +178,7 @@ fn protobuf_url_members_use_wire_field_paths_and_the_shared_time_contract() {
     let mut policies =
         crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap();
     let settings = policies.global_json.as_mut().unwrap();
-    settings.enable_positional_identities();
+
     let time_pair = traffic_contract::time::ClockPair {
         source: chrono::DateTime::from_timestamp(1_700_000_000, 0),
         target: chrono::DateTime::from_timestamp(1_700_001_000, 0),
@@ -207,25 +198,20 @@ fn protobuf_url_members_use_wire_field_paths_and_the_shared_time_contract() {
             .unwrap()
     };
     context.codec = Some(codec("link"));
-    let compared = evaluate(&context, &target);
-    assert!(compared.passed(), "{:?}", compared.differences);
-    assert_eq!(compared.time_validations["builtin.time"], 1);
-    assert_eq!(compared.identity_pairs().len(), 1);
-    let trace = serde_json::to_value(&compared.inferences).unwrap();
-    assert!(trace["entries"].as_array().unwrap().iter().any(|entry| {
-        entry["rule"] == "builtin.identity"
-            && entry["codec"] == "protobuf"
-            && entry["pointer"] == "/7"
-            && entry["member"] == "url.query:/opaque~1key"
-    }));
+    for changed in [
+        &target,
+        &message("1700000000.25", "target"),
+        &message("1700001000.25", "source"),
+    ] {
+        let compared = evaluate(&context, changed);
+        assert!(!compared.passed());
+        assert!(compared.inferences.is_empty());
+    }
     assert!(evaluate(&context, &source).inferences.is_empty());
     assert!(!evaluate(&context, &message("1700001002.5", "target")).passed());
     assert!(!evaluate(&context, &message("invalid", "target")).passed());
     assert!(!evaluate(&context, &message("1700001000.25", "")).passed());
 
     context.codec = Some(codec("renamed"));
-    assert_eq!(
-        compared.identity_pairs(),
-        evaluate(&context, &target).identity_pairs()
-    );
+    assert!(!evaluate(&context, &target).passed());
 }

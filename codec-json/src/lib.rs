@@ -8,7 +8,7 @@ use traffic_value::{
 };
 
 mod parse;
-pub use parse::{parse, parse_with_limit};
+pub use parse::{compare_containers, parse, parse_with_limit};
 pub mod render;
 
 pub const MAX_VALUE_BYTES: usize = traffic_value::MAX_VALUE_BYTES;
@@ -145,6 +145,14 @@ struct JsonDocument {
 }
 
 impl ValueDocument for JsonDocument {
+    fn compare_wire(
+        &self,
+        target: &[u8],
+        max_nodes: usize,
+    ) -> traffic_value::codec::WireComparison {
+        parse::compare_prepared(&self.value, target, max_nodes)
+    }
+
     fn value(&self) -> &Value {
         &self.value
     }

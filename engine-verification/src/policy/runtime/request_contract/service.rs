@@ -276,6 +276,27 @@ impl ValueRuleHost for RequestContracts {
         self.global_json()
             .is_some_and(|policy| !policy.fields.is_empty())
     }
+    fn can_skip_response_rules(&self, protocol: &str) -> bool {
+        if protocol == "redis" && self.reviewed_requests.values().any(|rule| {
+            matches!(
+                rule,
+                traffic_engine_config::config::reviewed_requests::RequestPolicy::RedisPublish { .. }
+            )
+        }) {
+            // Explicit RPC mappings can require a correlated callback.
+            return false;
+        }
+        self.global_json().is_none_or(|plan| {
+            plan.fields.is_empty()
+                && !plan.infers_positional_identities()
+                && plan.signatures.is_empty()
+                && !traffic_extensions::policies().has_inferers()
+        }) && (protocol != "mysql"
+            || self
+                .compiled
+                .as_ref()
+                .is_none_or(|plan| plan.mysql.is_none()))
+    }
     fn redis_script_key_count(&self, sha: &str) -> Option<usize> {
         self.compiled
             .as_ref()?

@@ -11,12 +11,7 @@ pub(super) fn normalize<'a>(
     authored: impl Iterator<Item = &'a str>,
     decoded: &mut Option<super::super::unified::JsonBodies>,
 ) -> Result<Vec<OptionalDifference>> {
-    if source.body() == target.body()
-        || ![source.body(), target.body()].into_iter().any(|body| {
-            body.windows(4).any(|span| span == b"null")
-                || body.windows(2).any(|span| span == b"\"\"")
-        })
-    {
+    if source.body() == target.body() {
         return Ok(Vec::new());
     }
     let (source_json, mut target_json);

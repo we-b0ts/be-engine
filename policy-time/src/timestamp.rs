@@ -51,32 +51,8 @@ impl PolicyProvider for TimestampPolicy {
             id: "time",
             version: 1,
             description: "Validate timestamp representations, observation deltas and clock relationships",
-            actions: &[
-                PolicyAction::Compare,
-                PolicyAction::Analyze,
-                PolicyAction::Infer,
-            ],
+            actions: &[PolicyAction::Compare, PolicyAction::Analyze],
         }
-    }
-
-    fn infer(
-        &self,
-        source: &Value,
-        facts: &Value,
-    ) -> Result<Option<traffic_policy::PolicyInference>> {
-        let Some(config) = infer_source(source, facts) else {
-            return Ok(None);
-        };
-        let mut declaration = serde_json::to_value(&config)?;
-        declaration["kind"] = "time".into();
-        Ok(Some(traffic_policy::PolicyInference {
-            rule_id: "builtin.time",
-            definition: traffic_policy::PolicyDefinition {
-                options: serde_json::json!({"config":config,"clock":"observation","accept_exact":true}),
-                ..traffic_policy::PolicyDefinition::new("time")
-            },
-            declaration: Some(serde_json::from_value(declaration)?),
-        }))
     }
 
     fn prepare(&self, configuration: &Value) -> Result<Arc<dyn ComparisonPolicy>> {

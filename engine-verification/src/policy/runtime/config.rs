@@ -290,6 +290,7 @@ pub struct LoadedReplayPolicy {
 }
 
 impl LoadedReplayPolicy {
+    #[cfg(test)]
     pub(crate) fn enable_positional_identities(&mut self) {
         if let Some(compiled) = &mut self.compiled
             && let Some(global) = &mut std::sync::Arc::make_mut(compiled).global_json

@@ -72,6 +72,10 @@ pub trait DocumentPolicy: Send + Sync {
     fn may_compare_unclaimed(&self) -> bool {
         false
     }
+    /// A structural mismatch is final only if this policy cannot reinterpret it.
+    fn strict_document_at(&self, _source: &traffic_value::Value, _pointer: &str) -> bool {
+        false
+    }
     fn infers_positional_identities(&self) -> bool {
         false
     }
@@ -372,11 +376,7 @@ impl PreparedMessage {
             .is_some_and(|headers| headers.same_values_except_headers(source, actual))
     }
 
-    pub fn with_cache_key(
-        mut self,
-        message: &dyn ProtocolMessage,
-        endpoint: &traffic_protocol::connection::Endpoint,
-    ) -> Result<Self> {
+    pub fn with_cache_key(mut self, message: &dyn ProtocolMessage) -> Result<Self> {
         if let Some(slot) = message.cache_key_slot()?
             && !self.has_value_rules(&slot.location)
         {
@@ -384,7 +384,7 @@ impl PreparedMessage {
                 self.projection.values.contains_key(&slot.location),
                 "cache key slot is absent from the projected request"
             );
-            self.cache_key = Some(Box::new(cache_key::PreparedKey::new(slot, endpoint)?));
+            self.cache_key = Some(Box::new(cache_key::PreparedKey::new(slot)));
         }
         Ok(self)
     }
@@ -425,7 +425,15 @@ impl PreparedMessage {
         policy: Option<Arc<dyn DocumentPolicy>>,
         codecs: &CodecRegistry,
     ) -> Result<Self> {
-        Self::compile_projection(native, native.project()?, bindings, policy, codecs, false)
+        Self::compile_projection(
+            native,
+            native.project()?,
+            bindings,
+            policy,
+            codecs,
+            MessageSide::Request,
+            false,
+        )
     }
 
     /// Prepare a frozen Source response and its rule bindings for native delivery.
@@ -451,7 +459,15 @@ impl PreparedMessage {
         } else {
             native.project_delivery()?
         };
-        Self::compile_projection(native, projection, bindings, policy, codecs, event_session)
+        Self::compile_projection(
+            native,
+            projection,
+            bindings,
+            policy,
+            codecs,
+            MessageSide::Response,
+            event_session,
+        )
     }
 
     fn compile_projection(
@@ -460,6 +476,7 @@ impl PreparedMessage {
         bindings: &[RuleBinding],
         policy: Option<Arc<dyn DocumentPolicy>>,
         codecs: &CodecRegistry,
+        side: MessageSide,
         event_session: bool,
     ) -> Result<Self> {
         let document_slots = if policy.is_some() {
@@ -591,7 +608,16 @@ impl PreparedMessage {
                 let prepared = prepare_document(policy.as_ref(), &codec, &source)?;
                 let positional = policy.infers_positional_identities_at(source.value())
                     && !matches!(source.value(), traffic_value::Value::Bytes(_));
-                let compare_unclaimed_only = prepared.paths.is_empty() && !positional;
+                // Compare recognized request documents by their logical content even
+                // when there is no value rule. Responses still keep the original wire.
+                let logical_request = matches!(side, MessageSide::Request)
+                    && codec == Codec::Json
+                    && matches!(
+                        source.value(),
+                        traffic_value::Value::Array(_) | traffic_value::Value::Object(_)
+                    );
+                let compare_unclaimed_only =
+                    prepared.paths.is_empty() && !positional && !logical_request;
                 let compare_unclaimed = policy.may_compare_unclaimed()
                     && matches!(
                         source.value(),

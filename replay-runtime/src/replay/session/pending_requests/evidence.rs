@@ -11,6 +11,8 @@ const LIMIT: usize = 8;
 pub(in crate::replay) struct RequestContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<RequestInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    generated_inputs: Vec<super::super::generated::SiteEvidence>,
     total: usize,
     same_endpoint: usize,
     arrivals: Vec<ArrivalInfo>,
@@ -99,6 +101,16 @@ fn owner(
     }
 }
 
+impl RequestContext {
+    pub(in crate::replay::session) fn attach_inputs(
+        &mut self,
+        inputs: &super::super::generated::Inputs,
+    ) {
+        if let Some(meta) = self.source.as_ref().and_then(|info| info.metadata) {
+            self.generated_inputs = inputs.evidence(meta);
+        }
+    }
+}
 impl PendingRequests {
     pub(in crate::replay) fn evidence(
         &self,
@@ -113,6 +125,7 @@ impl PendingRequests {
             source: exchange
                 .zip(source)
                 .map(|(e, m)| RequestInfo::new(e.protocol, m)),
+            generated_inputs: Vec::new(),
             total: 0,
             same_endpoint: 0,
             arrivals: Vec::new(),

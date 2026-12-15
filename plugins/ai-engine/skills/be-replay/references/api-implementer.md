@@ -1,5 +1,8 @@
 # Implementer
 
+Trace [generated inputs](generated-inputs.md) before capture or when an ID,
+time, signature or derived value differs.
+
 Use the engine-assigned group, `assignment_id`, and Case or process task scope.
 The coordinator binds the assignment to the recording and Target attempt.
 Edit and test within the assigned `.traffic-e2e/local/rewrite-worktrees/api-implementer-<n>`
@@ -23,8 +26,7 @@ under the same reservation.
 3. Compare the assigned Case's Source inputs, outputs and downstream dependencies
    against the Target path, including the seqs after the failure and any
    deferred findings linked to the Case. Implement missing or
-   mismatched behavior. Replay evaluates automatic value strategies from
-   its own evidence. Prepare a rule proposal when evidence establishes that
+   mismatched behavior. Trace the earliest difference to its input. Prepare a rule proposal when evidence establishes that
    Replay needs an explicit policy change.
    Run focused tests for changes and first-run API reviews through normal
    Target entrypoints. [Confirm assigned events](api-implementer-diagnosis.md#confirm-assigned-events)

@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn calendar_day_failures_use_response_observation_clocks_and_keep_time_diagnostics() {
+fn calendar_day_differences_are_value_mismatches_by_default() {
     let plan = crate::policy::JsonPolicy::default().compile().unwrap();
     let clocks = AnchorClocks::for_response(
         Default::default(),
@@ -25,11 +25,11 @@ fn calendar_day_failures_use_response_observation_clocks_and_keep_time_diagnosti
         .into_iter()
         .find(|difference| difference.pointer == "/date")
         .unwrap();
-    assert!(difference.reason.contains("observation clock"));
+    assert!(!difference.reason.contains("observation clock"));
     assert!(!difference.reason.contains("request"));
     assert_eq!(
         contract_difference(difference).kind,
-        ResponseDifferenceKind::DurationDeltaMismatch
+        ResponseDifferenceKind::ValueMismatch
     );
 }
 
