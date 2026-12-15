@@ -16,24 +16,48 @@ pub trait SqlRequest {
 
 pub const MAX_SQL_TOKENS: usize = crate::sql::bounds::MAX_TOKENS;
 
-fn membership_statement(sql: &str) -> Option<std::sync::Arc<Vec<Token>>> {
+fn membership_statement(sql: &str, allow_join: bool) -> Option<std::sync::Arc<Vec<Token>>> {
     crate::sql::bounds::statement_shared(sql).filter(|tokens| {
         tokens.first().is_some_and(|token| token.is("select"))
             && tokens.iter().any(|token| token.is("in"))
             && !tokens
                 .iter()
-                .any(|token| *token == Token::Placeholder || token.is("join"))
+                .any(|token| *token == Token::Placeholder || (!allow_join && token.is("join")))
             && !traffic_protocol_mysql_sql::read_effect::has_session_effect(tokens)
     })
 }
 
-pub(crate) fn exact_membership_reordering(recorded: &str, actual: &str) -> bool {
-    let (Some(recorded), Some(actual)) =
-        (membership_statement(recorded), membership_statement(actual))
-    else {
+pub(crate) fn exact_membership_reordering(source_sql: &str, target_sql: &str) -> bool {
+    let (Some(recorded), Some(actual)) = (
+        membership_statement(source_sql, true),
+        membership_statement(target_sql, true),
+    ) else {
         return false;
     };
-    recorded != actual && same_membership(&recorded, &actual)
+    if recorded == actual || recorded.len() != actual.len() {
+        return false;
+    }
+    if recorded.iter().any(|token| token.is("join")) {
+        // A derived table can have its own WHERE and GROUP BY. Keep that
+        // entire prefix exact and normalize just the outer WHERE literals.
+        use traffic_protocol_mysql_sql::read_effect::{Effect, classify};
+        let canonical = |sql: &str, tokens: &[Token]| {
+            if tokens
+                .iter()
+                .take_while(|t| !t.is("from"))
+                .any(|t| t.is("("))
+                || tokens.iter().any(|t| t.is("union") || t.is("into"))
+                || classify(sql) != Effect::ReadOnly
+            {
+                return None;
+            }
+            predicate::Template::parse(tokens, false)?.canonical_in_literals(tokens)
+        };
+        return canonical(source_sql, &recorded)
+            .zip(canonical(target_sql, &actual))
+            .is_some_and(|(left, right)| left == right);
+    }
+    same_membership(&recorded, &actual)
 }
 
 /// Work on tokens, never render a substitute SQL string. The existing
@@ -43,8 +67,8 @@ pub(crate) fn mapped_membership_order(
     actual: &str,
     resolve: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Vec<Token>> {
-    let target = membership_statement(actual)?;
-    let source = membership_statement(recorded)?;
+    let target = membership_statement(actual, false)?;
+    let source = membership_statement(recorded, false)?;
     if source.len() != target.len() || source == target {
         return None;
     }
