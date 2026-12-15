@@ -138,6 +138,12 @@ pub trait ValueRuleHost: std::fmt::Debug + Send + Sync {
     fn may_bind_native_documents(&self) -> bool {
         true
     }
+    /// Opt in only when no implicit document policy or protocol field rule
+    /// can inspect a dependency response. The caller still checks explicit
+    /// bindings, live storage and protocol-owned edits.
+    fn can_skip_response_rules(&self, _protocol: &str) -> bool {
+        false
+    }
     /// Opt in when Source validation is independent of live Target state and
     /// publication of a Source comparison needs only the evaluated rule IDs.
     fn prefetch_source_response(&self) -> bool {

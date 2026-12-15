@@ -23,7 +23,7 @@ pub mod readback;
 mod recording;
 mod response;
 pub use field_rules::{request_identity_bindings, response_field_bindings};
-pub use response::{RowBatch, RowEdits};
+pub use response::{RowBatch, RowEdits, unchanged_output};
 mod server;
 pub(crate) mod source_scope;
 #[cfg(test)]

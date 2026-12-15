@@ -377,6 +377,45 @@ impl traffic_protocol::message::MessageEncoder for Body {
 }
 
 #[test]
+fn empty_session_policy_skips_response_rules_but_retains_request_comparison() -> Result<()> {
+    let mut strict = RequestContracts::default();
+    strict.configure_compiled(Some(Arc::new(crate::policy::parse_and_compile_policy(
+        "format: traffic-policy/v3\n",
+    )?)))?;
+    strict.configure_pre_match(true);
+    strict.configure_session_identities("session", 4096)?;
+    for protocol in ["mysql", "redis", "http"] {
+        assert!(strict.can_skip_response_rules(protocol));
+        assert!(!owner().can_skip_response_rules(protocol));
+    }
+    let source = Body(br#"{"id":"abc","n":1}"#);
+    let prepared = crate::value_extensions::prepare_message_with_policy(
+        &source,
+        &[],
+        strict.native_request_document_policy("redis", Some(&source), clock(1000)),
+    )?;
+    assert!(
+        prepared
+            .compare(
+                &Body(br#"{"n":1, "id":"abc"}"#),
+                clock(1000),
+                strict.metadata()
+            )?
+            .passed()
+    );
+    assert!(
+        !prepared
+            .compare(
+                &Body(br#"{"n":1, "id":"xyz"}"#),
+                clock(1000),
+                strict.metadata()
+            )?
+            .passed()
+    );
+    Ok(())
+}
+
+#[test]
 fn session_delivery_omits_only_unselected_scalar_positions() -> Result<()> {
     let mut owner = owner();
     let mut policy = crate::policy::parse_and_compile_policy(

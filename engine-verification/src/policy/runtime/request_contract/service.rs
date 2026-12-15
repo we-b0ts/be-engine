@@ -276,6 +276,18 @@ impl ValueRuleHost for RequestContracts {
         self.global_json()
             .is_some_and(|policy| !policy.fields.is_empty())
     }
+    fn can_skip_response_rules(&self, protocol: &str) -> bool {
+        self.global_json().is_none_or(|plan| {
+            plan.fields.is_empty()
+                && !plan.infers_positional_identities()
+                && plan.signatures.is_empty()
+                && !traffic_extensions::policies().has_inferers()
+        }) && (protocol != "mysql"
+            || self
+                .compiled
+                .as_ref()
+                .is_none_or(|plan| plan.mysql.is_none()))
+    }
     fn redis_script_key_count(&self, sha: &str) -> Option<usize> {
         self.compiled
             .as_ref()?

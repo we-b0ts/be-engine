@@ -96,7 +96,10 @@ impl Inventory {
         let response = &exchange.native.response;
         response.stored()?;
         let mut preparation = ResponsePreparation::decode_only(response.clone());
-        if exchange.source.case_id.is_none() && self.contracts.prefetch_source_response() {
+        if exchange.source.case_id.is_none()
+            && self.contracts.prefetch_source_response()
+            && !self.can_forward_mysql(index)
+        {
             let (clocks, delivered) = recorded_clocks(
                 self.contracts.as_ref(),
                 None,

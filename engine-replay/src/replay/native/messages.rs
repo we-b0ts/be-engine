@@ -229,8 +229,19 @@ pub(super) fn prepare_response(
     response: &dyn MessageEncoder,
     contracts: &dyn policy::ValueRuleHost,
 ) -> Result<PreparedMessage> {
-    let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
     let rules = providers.bindings().for_protocol(protocol);
+    if event_session && rules.response.is_empty() && contracts.can_skip_response_rules(protocol) {
+        // Keep the native slots for storage readback, publication echoes and
+        // callbacks. No rule can select a path inside their payloads.
+        return PreparedMessage::compile_response(
+            response,
+            &[],
+            None,
+            crate::value_extensions::codecs(),
+            true,
+        );
+    }
+    let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
     let field_bindings = contracts.response_field_bindings(response, clocks.dependency.source)?;
     let time_rebases = field_bindings
         .iter()
