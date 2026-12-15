@@ -355,3 +355,34 @@ fn reproof_keeps_an_already_sealed_transaction_and_excludes_its_idle_cleanup() {
     gap[3]["query_sequence"] = json!(44);
     assert!(decisions(&gap, 1).is_empty());
 }
+
+#[test]
+fn two_prefix_reads_are_independent_but_a_read_after_two_writes_is_not() {
+    for end in ["COMMIT", "ROLLBACK"] {
+        let rows = [
+            record(10, 1, "BEGIN", 2, 3),
+            record(20, 2, READ, 3, 3),
+            record(30, 3, "SELECT id FROM items WHERE id=8", 3, 3),
+            record(40, 4, WRITE, 3, 3),
+            record(50, 5, "UPDATE items SET seen=1 WHERE id=8", 3, 3),
+            record(60, 6, "SELECT seen FROM items WHERE id=7", 3, 3),
+            record(70, 7, end, 3, 2),
+        ];
+        let prepared = plan(&rows);
+        assert_eq!(
+            prepared.driver_prelude,
+            [(0, DriverPrelude::MysqlTransactionBegin)].into()
+        );
+        assert_eq!(prepared.steps.len(), 4);
+        assert_eq!(prepared.steps[&3], ReplaySessionStep::Start);
+        for index in 4..=6 {
+            assert_eq!(
+                prepared.steps[&index],
+                ReplaySessionStep::Continue {
+                    after: ProtocolRef::connection("mysql", Uuid::nil(), index as u64),
+                    end: index == 6,
+                }
+            );
+        }
+    }
+}
