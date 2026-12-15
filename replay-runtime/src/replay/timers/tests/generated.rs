@@ -35,6 +35,7 @@ async fn generated_values_are_single_use_and_preserve_the_recorded_spelling() ->
                 input: Input::UuidV4(id.clone()),
                 constraint: Some(Constraint::Hex { length: 32 }),
             },
+            None,
         )?;
     }
     let request = json!({"version":1,"generated_value":"auth.nonce","format":"uuid_v4","candidate":Uuid::new_v4().simple().to_string(),"scope":case,"task_id":task});

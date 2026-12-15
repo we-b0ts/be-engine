@@ -2,7 +2,6 @@
 use std::{
     os::unix::fs::{PermissionsExt, chown},
     path::{Path, PathBuf},
-    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -164,7 +163,6 @@ async fn receive(
     file: tokio::fs::File,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let start = Instant::now();
     let mut output = BufWriter::new(file);
     let mut sequence = 0_u64;
     let mut bytes = [0_u8; 4096];
@@ -174,6 +172,7 @@ async fn receive(
             received = socket.recv(&mut bytes) => received?,
             _ = &mut stopped => break,
         };
+        let received_offset_micros = state.recorder().capture.observation_offset_micros()?;
         ensure!(
             size < bytes.len(),
             "Source observation exceeds the frame limit"
@@ -205,7 +204,7 @@ async fn receive(
         sequence += 1;
         let mut row = serde_json::to_vec(&Row {
             sequence,
-            received_offset_micros: start.elapsed().as_micros().try_into()?,
+            received_offset_micros,
             event,
         })?;
         row.push(b'\n');

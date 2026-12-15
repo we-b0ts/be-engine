@@ -17,6 +17,7 @@ const MAX_FRAME_BYTES: usize = 4096;
 #[derive(Deserialize)]
 pub struct Row<'a> {
     pub sequence: u64,
+    pub received_offset_micros: Option<u64>,
     #[serde(borrow)]
     pub event: Observation<'a>,
 }

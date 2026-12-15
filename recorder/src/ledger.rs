@@ -127,6 +127,11 @@ impl std::fmt::Debug for CaptureReservation {
 }
 
 impl CaptureRegistry {
+    /// Timestamp sidecar observations on the same timeline as SessionStop.
+    pub fn observation_offset_micros(&self) -> anyhow::Result<u64> {
+        self.0.writer.clock.offset_micros()
+    }
+
     pub fn task_start(
         &self,
         ctx: traffic_model::observation::RequestObservation,
