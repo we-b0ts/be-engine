@@ -140,6 +140,7 @@ fn unsupported_native_evidence_is_rejected_before_inventory_preparation() {
 struct CaptureSink(
     Arc<Mutex<Vec<CaptureSnapshot>>>,
     Mutex<Vec<RequestObservation>>,
+    std::sync::atomic::AtomicBool,
 );
 struct Permit(Arc<Mutex<Vec<CaptureSnapshot>>>);
 struct Receipt;
@@ -165,6 +166,9 @@ impl CaptureHost for CaptureSink {
         &self,
         event: &CaptureSnapshot,
     ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>> {
+        if self.2.load(std::sync::atomic::Ordering::Relaxed) {
+            return Box::pin(async { Ok(None) });
+        }
         self.begin(event.facts().reference.clone(), Operation::Unknown)
     }
 

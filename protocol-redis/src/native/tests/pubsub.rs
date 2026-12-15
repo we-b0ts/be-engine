@@ -41,12 +41,22 @@ async fn recording_assigns_an_interleaved_binary_push_to_its_confirmed_subscript
         client.read_exact(&mut frames).await.unwrap();
         assert_eq!(&frames[..PUSH.len()], PUSH);
         assert_eq!(&frames[PUSH.len()..], PONG);
+        // Stop accepting pushes while a new command is pending. Only the
+        // reply should be delivered and recorded.
+        sink.2.store(true, std::sync::atomic::Ordering::Relaxed);
+        client.write_all(PING).await.unwrap();
+        source.read_exact(&mut command).await.unwrap();
+        source.write_all(PUSH).await.unwrap();
+        source.write_all(PONG).await.unwrap();
+        let mut reply = [0; PONG.len()];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, PONG);
         client.shutdown().await.unwrap();
         recorder.await.unwrap().unwrap();
 
         let events = sink.0.lock().unwrap();
-        let [subscribe, push, ping] = events.as_slice() else {
-            panic!("expected one exchange, then one push, then another exchange");
+        let [subscribe, push, ping, _cleanup] = events.as_slice() else {
+            panic!("expected subscribe, one admitted push and both command replies");
         };
         let subscribe = Native
             .recorded_exchange(subscribe.payload())

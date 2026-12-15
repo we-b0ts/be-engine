@@ -180,6 +180,8 @@ async fn verify_session_notification(delivered: bool) -> Result<()> {
     let sequence = pending
         .dependency_id()
         .context("missing notification sequence")?;
+    state.begin_case_quiescing();
+    assert!(host.begin_message(&event).await?.is_none());
     let receipt = pending.stage_output(event, OutputKind::End).await?;
     if delivered {
         receipt.commit();
