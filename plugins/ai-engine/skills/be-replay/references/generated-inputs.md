@@ -142,7 +142,12 @@ When recording a process singleton, observe it once. Bind it before the
 first consumer can create a different value. For example, a Socket.IO
 subscriber checking an incoming message for self-echo should only read an
 existing local identity. Allocating a fresh identity there can prevent the
-ACK worker from binding the recorded value.
+ACK worker from binding the recorded value. Also inspect early publishers.
+A startup job can emit before the first ACK probe. Bind the shared identity
+before starting jobs, leaving the first probe and its timer at their usual
+point. For new captures observe the ID at manager initialization. For a
+sample already owned by a named worker, prepare that worker under its bound
+context once and start its I/O later. Check that all senders reuse the ID.
 
 Observation numbers are local to the sealed sidecar, separate from traffic seq.
 
