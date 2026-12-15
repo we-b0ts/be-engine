@@ -636,31 +636,35 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     });
     let runtime = SequenceRuntime::streaming_session_with_timers(cap, gates, recorded);
     let providers = state.providers.clone();
-    let (source, first, task_paths, inherited) = tokio::task::spawn_blocking(move || {
-        let ownership = ownership::load(&root, &report)?;
-        let retained_requests = anchors
-            .values()
-            .flatten()
-            .filter_map(|anchor| match *anchor {
-                timers::TimerAnchor::BeforeRequest(sequence) => Some(sequence),
-                _ => None,
-            })
-            .collect();
-        let supplemental = schedule_continuation::collect(&root, &providers, retained_requests)?;
-        let (mut source, first) = Source::open(&root, summary, mandatory_count, anchors, reader)?;
-        let (task_paths, inherited) = if let Some(ownership) = ownership {
-            source.ownership = ownership.dependencies;
-            source.task_ownership = ownership.task_ownership;
-            (ownership.task_paths, ownership.inherited_tasks)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        source.supplemental_preludes = supplemental;
-        source.reproved_transactions = transaction_reproof::collect(&root, &providers)?;
-        Ok::<_, anyhow::Error>((source, first, task_paths, inherited))
-    })
-    .await
-    .context("Session source opening task failed")??;
+    let (source, first, task_paths, inherited, generated) =
+        tokio::task::spawn_blocking(move || {
+            let ownership = ownership::load(&root, &report)?;
+            let generated = super::generated::Inputs::load(&root, ownership.as_ref())?;
+            let retained_requests = anchors
+                .values()
+                .flatten()
+                .filter_map(|anchor| match *anchor {
+                    timers::TimerAnchor::BeforeRequest(sequence) => Some(sequence),
+                    _ => None,
+                })
+                .collect();
+            let supplemental =
+                schedule_continuation::collect(&root, &providers, retained_requests)?;
+            let (mut source, first) =
+                Source::open(&root, summary, mandatory_count, anchors, reader)?;
+            let (task_paths, inherited) = if let Some(ownership) = ownership {
+                source.ownership = ownership.dependencies;
+                source.task_ownership = ownership.task_ownership;
+                (ownership.task_paths, ownership.inherited_tasks)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            source.supplemental_preludes = supplemental;
+            source.reproved_transactions = transaction_reproof::collect(&root, &providers)?;
+            Ok::<_, anyhow::Error>((source, first, task_paths, inherited, generated))
+        })
+        .await
+        .context("Session source opening task failed")??;
     runtime.push_stream(vec![first], false)?;
     state.native.configure_session_identities(mandatory_count)?;
     state.timers.activate(Some(TIMER_SCOPE));
@@ -668,6 +672,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
         traffic_replay::SequenceBinding::streaming_session(runtime.clone()),
     );
     let mut session = Session::new(runtime, timeout);
+    session.generated = generated;
     session.task_paths = super::task_paths::TaskPaths::new(&task_paths);
     for task in task_paths {
         state.native.core.protect_task(task.scope, task.task_id);

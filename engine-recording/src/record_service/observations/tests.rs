@@ -39,3 +39,25 @@ fn local_cache_observations_validate_outcomes_without_values() -> anyhow::Result
     assert!(event.validate_local_cache().is_err());
     Ok(())
 }
+
+#[test]
+fn generation_requires_typed_completed_input() -> anyhow::Result<()> {
+    let mut row = json!({"kind":"generated_value","phase":"complete","monotonic_ns":1,
+        "context":{"scope":{"kind":"process"},"task_id":Uuid::new_v4(),"operation_id":Uuid::new_v4()},
+        "generated_value":{"site":"jobs.scan","input":{"format":"unix_micros","value":12345}}});
+    serde_json::from_value::<Event>(row.clone())?.validate_generated()?;
+    row["phase"] = json!("start");
+    assert!(
+        serde_json::from_value::<Event>(row.clone())?
+            .validate_generated()
+            .is_err()
+    );
+    row["phase"] = json!("complete");
+    row["generated_value"]["input"] = json!({"format":"uuid_v4","value":Uuid::nil()});
+    assert!(
+        serde_json::from_value::<Event>(row)?
+            .validate_generated()
+            .is_err()
+    );
+    Ok(())
+}

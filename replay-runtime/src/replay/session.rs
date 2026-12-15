@@ -1,4 +1,5 @@
 //! One frozen timeline for dependency providers and the primary input driver.
+pub(super) mod generated;
 mod http_header_findings;
 mod locations;
 pub(super) mod pending_requests;
@@ -31,6 +32,7 @@ pub(super) struct Session {
     pub(super) timer_wakes: timers::RecentWakes,
     pub(super) timer_decisions: Option<timers::InferenceJournal>,
     pub(super) pending_requests: pending_requests::PendingRequests,
+    pub(super) generated: generated::Inputs,
     pub(super) task_paths: task_paths::TaskPaths,
     first_deferred_response: Option<u64>,
     http_header_findings: Option<http_header_findings::Findings>,
@@ -95,6 +97,7 @@ impl Session {
             timer_wakes: Default::default(),
             timer_decisions: None,
             pending_requests: Default::default(),
+            generated: Default::default(),
             task_paths: Default::default(),
             first_deferred_response: None,
             http_header_findings: None,
@@ -224,6 +227,10 @@ impl Session {
     ) {
         if self.first_failure.is_some() {
             return;
+        }
+        let mut request_context = request_context;
+        if let Some(context) = &mut request_context {
+            context.attach_inputs(&self.generated);
         }
         self.first_failure = Some(Failure {
             expected: self.runtime.expected(),
@@ -500,6 +507,9 @@ async fn control_result<P: ReplayProtocolSet>(
             })
         } else {
             session.runtime.commit_driver_with(sequence, |event| {
+                if event.kind == EventKind::SessionSourceExit {
+                    session.generated.verify()?;
+                }
                 stopping = event.kind == EventKind::SessionStop;
                 Ok(())
             })

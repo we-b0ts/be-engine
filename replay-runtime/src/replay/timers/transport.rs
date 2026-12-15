@@ -40,6 +40,7 @@ pub(super) struct Registration {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Request {
+    Generated(super::super::session::generated::Request),
     Task(task::Registration),
     Timer(Registration),
     Clock(ClockRequest),
@@ -163,6 +164,29 @@ async fn serve_wait<P: ReplayProtocolSet>(
 ) -> Result<()> {
     let request = match timeout(FRAME_TIMEOUT, read_frame(read)).await?? {
         Request::Timer(request) => request,
+        Request::Generated(request) => {
+            let input = {
+                let mut locked = state.lock().await;
+                let session = locked
+                    .session_events
+                    .as_mut()
+                    .context("generated input requires an active session")?;
+                session
+                    .generated
+                    .take(request)
+                    .inspect_err(|error| session.fail(None, None, &error.to_string()))?
+            };
+            let delivered = timeout(FRAME_TIMEOUT, write_frame(write, &input))
+                .await
+                .context("generated input delivery timed out")
+                .and_then(std::convert::identity);
+            if delivered.is_err()
+                && let Some(session) = state.lock().await.session_events.as_mut()
+            {
+                session.fail(None, None, "generated input delivery failed");
+            }
+            return delivered;
+        }
         Request::Clock(ClockRequest {
             version,
             clock: Clock::Session,

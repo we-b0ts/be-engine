@@ -1,0 +1,331 @@
+//! Consume non-deterministic inputs once in recording order within each owner/site.
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+};
+use traffic_model::observation::{
+    RequestScope,
+    generated::{Format, Input, Sample, validate_site},
+};
+use traffic_recording_store::session::ownership::OwnershipOverrides;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::replay) struct Request {
+    pub version: u16,
+    pub generated_value: String,
+    pub scope: RequestScope,
+    pub task_id: Uuid,
+    pub format: Format,
+    pub candidate: Option<String>,
+}
+
+type Owner = (RequestScope, Option<Uuid>);
+type Key = (Owner, String);
+
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct SiteEvidence {
+    site: String,
+    consumed: usize,
+    last_observation: Option<u64>,
+    next_observation: Option<u64>,
+    remaining: usize,
+}
+
+#[derive(Default)]
+struct Stream {
+    queue: VecDeque<(u64, Sample)>,
+    last: Option<u64>,
+    consumed: usize,
+}
+
+#[derive(Default)]
+pub(in crate::replay) struct Inputs {
+    streams: HashMap<Key, Stream>,
+    source_owners: HashMap<(RequestScope, Uuid), Owner>,
+    bindings: HashMap<(RequestScope, Uuid), Uuid>,
+    pending: usize,
+}
+
+impl std::fmt::Debug for Inputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedInputs")
+            .field("pending", &self.pending)
+            .finish()
+    }
+}
+
+impl Inputs {
+    pub(super) fn load(root: &Path, ownership: Option<&OwnershipOverrides>) -> Result<Self> {
+        let mut owners = HashMap::new();
+        if let Some(plan) = ownership {
+            for task in &plan.task_paths {
+                owners.insert((task.scope, task.task_id), task.task_id);
+            }
+            for task in &plan.inherited_tasks {
+                owners.insert((task.scope, task.task_id), task.owner);
+            }
+        }
+        let mut inputs = Self::default();
+        traffic_recording_store::observations::visit(root, |row| {
+            let event = row.event;
+            ensure!(
+                (event.kind == Some("generated_value")) == event.generated_value.is_some(),
+                "invalid generated input observation {}",
+                row.sequence
+            );
+            if let Some(sample) = event.generated_value {
+                ensure!(
+                    event.phase == Some("complete"),
+                    "incomplete generated input observation {}",
+                    row.sequence
+                );
+                let task = event.context.task_id;
+                let scope = ownership
+                    .and_then(|plan| plan.task_ownership.get(&task))
+                    .map_or(event.context.scope, |c| RequestScope::Case {
+                        case_id: c.case_id,
+                    });
+                let owner = owners.get(&(scope, task)).copied();
+                ensure!(
+                    owner.is_some() || scope != RequestScope::Process,
+                    "generated input {} at observation {} requires a named Source process task ({task})",
+                    sample.site,
+                    row.sequence
+                );
+                inputs.source_owners.insert((scope, task), (scope, owner));
+                inputs.push((scope, owner), row.sequence, sample)?;
+            }
+            Ok(())
+        })?;
+        Ok(inputs)
+    }
+
+    pub(in crate::replay) fn push(
+        &mut self,
+        owner: Owner,
+        sequence: u64,
+        sample: Sample,
+    ) -> Result<()> {
+        sample.validate()?;
+        self.streams
+            .entry((owner, sample.site.clone()))
+            .or_default()
+            .queue
+            .push_back((sequence, sample));
+        self.pending += 1;
+        Ok(())
+    }
+
+    pub(super) fn bind(&mut self, scope: RequestScope, target: Uuid, source: Uuid) {
+        self.bindings.insert((scope, target), source);
+    }
+
+    pub(in crate::replay) fn take(&mut self, request: Request) -> Result<Input> {
+        let Request {
+            version,
+            generated_value: site,
+            scope,
+            task_id,
+            format,
+            candidate,
+        } = request;
+        ensure!(
+            version == 1 && !task_id.is_nil(),
+            "generated input requires version 1 and Target task ID"
+        );
+        validate_site(&site)?;
+        let owner = self.bindings.get(&(scope, task_id)).copied();
+        ensure!(
+            scope != RequestScope::Process || owner.is_some(),
+            "generated input {site}: unbound Target process task {task_id}; check named task path and BrzCtx"
+        );
+        let key = ((scope, owner), site);
+        let stream = self.streams.get_mut(&key).with_context(|| {
+            format!(
+                "generated input {} ({format:?}) has no Source event for {scope:?}, task {owner:?}; check site, BrzCtx and Source instrumentation",
+                key.1
+            )
+        })?;
+        let queue = &mut stream.queue;
+        let (seq, next) = queue.front().with_context(|| {
+            format!(
+                "extra generated input {} for {scope:?}, task {owner:?}",
+                key.1
+            )
+        })?;
+        ensure!(
+            next.input.format() == format,
+            "generated input {} for {scope:?}, task {owner:?} at observation {seq}: expected {:?}, got {format:?}",
+            key.1,
+            next.input.format()
+        );
+        next.validate_candidate(candidate.as_deref()).map_err(|error| {
+            anyhow::anyhow!("generated input {} for {scope:?}, task {owner:?} at observation {seq}: invalid Target candidate for {format:?}: {error}", key.1)
+        })?;
+        stream.last = Some(*seq);
+        stream.consumed += 1;
+        self.pending -= 1;
+        Ok(queue.pop_front().expect("checked input").1.input)
+    }
+
+    // Snapshot only the failing owner's recent sites. Values never enter failure reports.
+    pub(super) fn evidence(
+        &self,
+        context: traffic_model::observation::RequestObservation,
+    ) -> Vec<SiteEvidence> {
+        let scope = context.scope;
+        let owner = self
+            .source_owners
+            .get(&(scope, context.task_id))
+            .copied()
+            .unwrap_or((scope, Some(context.task_id)));
+        let mut sites: Vec<_> = self
+            .streams
+            .iter()
+            .filter(|((key, _), _)| *key == owner)
+            .map(|((_, site), stream)| SiteEvidence {
+                site: site.clone(),
+                consumed: stream.consumed,
+                last_observation: stream.last,
+                next_observation: stream.queue.front().map(|item| item.0),
+                remaining: stream.queue.len(),
+            })
+            .collect();
+        sites.sort_by_key(|s| (std::cmp::Reverse(s.last_observation), s.next_observation));
+        sites.truncate(4);
+        sites
+    }
+
+    pub(super) fn verify(&self) -> Result<()> {
+        if self.pending > 0 {
+            let ((owner, site), seq, format) = self
+                .streams
+                .iter()
+                .filter_map(|(key, q)| q.queue.front().map(|(s, v)| (key, s, v.input.format())))
+                .min_by_key(|(_, seq, _)| *seq)
+                .context("missing generated input queue")?;
+            anyhow::bail!(
+                "{} unconsumed generated inputs; first observation {seq}, {owner:?}, site {site}, format {format:?}; check Target branch and SDK call",
+                self.pending
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn request(scope: RequestScope, task_id: Uuid, format: Format) -> Request {
+        Request {
+            version: 1,
+            generated_value: "jobs.sample".to_owned(),
+            scope,
+            task_id,
+            format,
+            candidate: (format == Format::Text).then(|| "candidate-value".into()),
+        }
+    }
+    #[test]
+    fn exact_scope_task_format_order_and_exhaustion() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let proc = RequestScope::Process;
+        let case = RequestScope::Case {
+            case_id: Uuid::new_v4(),
+        };
+        let [source, target, other] = std::array::from_fn(|_| Uuid::new_v4());
+        for (index, (owner, input)) in [
+            ((proc, Some(source)), Input::UnixMicros(1234567890123456)),
+            ((case, None), Input::Text("sensitive-test-value".into())),
+            ((proc, Some(source)), Input::UnixMicros(987)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            inputs.push(
+                owner,
+                index as u64 + 1,
+                Sample {
+                    site: "jobs.sample".into(),
+                    constraint: matches!(input, Input::Text(_)).then(|| {
+                        traffic_model::observation::generated::Constraint::Regex {
+                            pattern: "[a-z-]+".into(),
+                        }
+                    }),
+                    input,
+                },
+            )?;
+        }
+        assert!(
+            inputs
+                .take(request(proc, target, Format::UnixMicros))
+                .is_err()
+        );
+        inputs.bind(proc, target, source);
+        inputs.bind(proc, other, other);
+        assert!(
+            inputs
+                .take(request(proc, other, Format::UnixMicros))
+                .is_err()
+        );
+        assert!(inputs.take(request(proc, target, Format::Integer)).is_err());
+        assert!(inputs.verify().is_err());
+        let context = traffic_model::observation::RequestObservation {
+            scope: proc,
+            task_id: source,
+            operation_id: Uuid::new_v4(),
+        };
+        let sites = inputs.evidence(context);
+        assert_eq!(sites[0].next_observation, Some(1));
+        assert!(matches!(
+            inputs.take(request(proc, target, Format::UnixMicros))?,
+            Input::UnixMicros(1234567890123456)
+        ));
+        assert!(
+            !inputs
+                .verify()
+                .unwrap_err()
+                .to_string()
+                .contains("sensitive-test-value")
+        );
+        assert!(
+            inputs
+                .take(request(
+                    RequestScope::Case {
+                        case_id: Uuid::new_v4()
+                    },
+                    target,
+                    Format::Text
+                ))
+                .is_err()
+        );
+        let mut bad = request(case, target, Format::Text);
+        bad.candidate = Some("not-permitted-1".into());
+        let error = inputs.take(bad).err().unwrap().to_string();
+        assert!(error.contains("observation 2") && error.contains("Source regex"));
+        assert!(!error.contains("not-permitted-1") && !error.contains("sensitive-test-value"));
+        assert!(matches!(
+            inputs.take(request(case, target, Format::Text))?,
+            Input::Text(_)
+        ));
+        assert!(matches!(
+            inputs.take(request(proc, target, Format::UnixMicros))?,
+            Input::UnixMicros(987)
+        ));
+        assert!(
+            inputs
+                .take(request(proc, target, Format::UnixMicros))
+                .is_err()
+        );
+        let sites = inputs.evidence(context);
+        assert_eq!(sites[0].consumed, 2);
+        assert_eq!(sites[0].last_observation, Some(3));
+        assert!(sites[0].next_observation.is_none());
+        assert!(!serde_json::to_string(&sites)?.contains("1234567890123456"));
+        inputs.verify()
+    }
+}

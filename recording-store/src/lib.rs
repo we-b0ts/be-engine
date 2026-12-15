@@ -5,6 +5,7 @@ mod dependency_columns;
 mod event_format;
 mod event_index;
 mod format;
+pub mod observations;
 mod original_scope;
 mod partitions;
 pub mod session;

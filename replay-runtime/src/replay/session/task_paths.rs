@@ -56,6 +56,7 @@ pub(in crate::replay) fn register<P: ReplayProtocolSet>(
         session.fail(None, None, &reason);
         anyhow::bail!(reason);
     }
+    session.generated.bind(task.scope, task.task_id, source);
     tracing::debug!(scope = ?task.scope, path = %task.path, source_task_id = %source, target_task_id = %task.task_id, "bound Replay task");
     Ok(())
 }
