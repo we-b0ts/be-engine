@@ -52,6 +52,44 @@ pub struct ResponseAssertionRuntime {
 }
 
 impl ResponseAssertionRuntime {
+    /// Complete an already verified HTTP head without packaging the two live
+    /// bodies as recording artifacts. Return deferred findings on success or
+    /// None when the regular assertion must evaluate rules or diagnose a diff.
+    pub fn verify_session_json(
+        &self,
+        source: &[u8],
+        target: &[u8],
+    ) -> Option<Vec<OptionalDifference>> {
+        let compiled = self.policy.compiled.as_ref()?;
+        let plan = compiled.global_json.as_ref()?;
+        if !plan.opaque_response_values()
+            || !plan.fields.is_empty()
+            || plan.infers_positional_identities()
+            || compiled
+                .native
+                .iter()
+                .any(|rule| rule.rule.effect.is_response_body())
+            || !matches!(
+                source.iter().find(|b| !b.is_ascii_whitespace()),
+                Some(b'{' | b'[')
+            )
+        {
+            return None;
+        }
+        // Identical wire bodies require no parsing or codec classification.
+        if source == target
+            || crate::value_contract::global::plain_session_json_equal(source, target, plan)
+        {
+            return Some(Vec::new());
+        }
+        // Only a genuine difference needs mutable data. Keep normalization
+        // in memory instead of rendering and decoding another full response.
+        let source = crate::json_value::parse(source)?;
+        let mut target = crate::json_value::parse(target)?;
+        let findings = json_optional::normalize(&source, &mut target, |_| false);
+        (source == target).then_some(findings)
+    }
+
     pub fn needs_time_copies(&self) -> bool {
         self.policy
             .compiled
