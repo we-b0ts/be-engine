@@ -153,7 +153,7 @@ impl RecordProjection {
         }
         if session
             && let Some(value) = self.native.get("observation")
-            && atoms::write_owner(out, value, epoch)?
+            && atoms::write_owner(out, value, terms)?
         {
             self.native.remove("observation");
         }
@@ -245,6 +245,15 @@ impl RecordProjection {
                     "duplicate dependency defaults"
                 ),
                 "t" => restore_clocks(&mut capture, &mut native, value, terms)?,
+                "case" | "task" | "schedule" => insert(
+                    &mut native,
+                    "observation".into(),
+                    atoms::observation(
+                        terms.bindings.resolve(epoch, key, &atoms::untext(value)?)?,
+                        epoch,
+                        sequence,
+                    )?,
+                )?,
                 "owner" => insert(
                     &mut native,
                     "observation".into(),

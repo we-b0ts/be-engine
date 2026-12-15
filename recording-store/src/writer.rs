@@ -183,6 +183,9 @@ impl LedgerFiles {
             .await?;
         let session = self.session.as_mut().expect("Session state");
         session.summary.observe(event.sequence, &event.event)?;
+        if let Scheduler { job } = &event.event {
+            self.terms.owners.scheduler(event.sequence, job)?;
+        }
         match event.event {
             PrimaryRequest { exchange, .. } => {
                 session.requests.insert(exchange, event.sequence);
@@ -193,6 +196,17 @@ impl LedgerFiles {
             _ => {}
         }
         Ok(())
+    }
+
+    pub fn task_start(
+        &mut self,
+        ctx: traffic_model::observation::RequestObservation,
+        path: Option<String>,
+        parent: Option<uuid::Uuid>,
+    ) -> anyhow::Result<()> {
+        self.terms
+            .owners
+            .start(self.recording_id, ctx, path, parent)
     }
 
     pub fn note_successful_connection(&mut self) {
@@ -538,6 +552,7 @@ impl LedgerFiles {
         files.flush_all().await?;
         let mut identities = Vec::new();
         if let Some(session) = &self.session {
+            identities.extend(self.terms.owners.seal(&self.root).await?);
             let bytes = session.summary.bytes()?;
             let path = crate::session_summary::FILE;
             crate::storage::write(&self.root.join(path), &bytes).await?;

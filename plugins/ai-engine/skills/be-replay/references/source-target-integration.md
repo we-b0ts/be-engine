@@ -32,7 +32,7 @@ again. Keep socket configuration and metadata encoding in adapters and SDKs.
 Avoid reading `BRZ_REPLAY_TIMER_SOCKET` in handlers, creating a fresh default
 context during a request, or matching on credentials.
 
-## Repair old ownership only with proof
+## Choose task ownership
 
 For named workers, both sides build a unique full path inside the scope.
 For example, Source `create_named_task` and Target `spawn_named` use
@@ -44,6 +44,33 @@ When a Source task starts with `parent_task_id` and no path, its dependencies
 inherit the nearest named ancestor in the same scope. Keep that ancestor's
 context on Target for equivalent inline or joined work. A named child has
 its own binding. A missing parent or a different Case cannot supply a binding.
+
+Choose by the trigger. Trace the first I/O back to its creator on each side.
+
+| Trigger | Source and Target contract | Dependency example |
+| --- | --- | --- |
+| Request | Carry the ingress Case through response cleanup and callbacks. | `case=12345` |
+| Long-running loop | Register once around the loop. Reuse context across ticks and reconnects. | `task=executor.stalled_sweep` |
+| Concurrent configured workers | Append a stable instance key available to both sides. | `task=stream/channel:123` |
+| Scheduler delivery | Supply the job name, emit Start before handler I/O and finish in that scope. Each retry gets a fresh Start. | `schedule=celery.scan_robot_queue/23456` |
+| Temporary child | Inherit by default. Name only independently matched branches with a reproducible discriminator. | `case=12345/upload:1` |
+
+Keep each full path unique within its scope for the recording. Use slash-separated
+segments of ASCII letters, digits, dots, underscores, hyphens or colons, up to
+512 bytes total. Empty, `.` and `..` segments are invalid. Avoid thread IDs,
+spawn order, credentials and random suffixes. Repeated callbacks from a periodic
+scheduler need a persistent owner or distinct deliveries. Re-registering the
+same process path with a fresh UUID every tick breaks the binding.
+
+At a blocked seq compare the inline owner with the arriving context. Inspect
+`source-observations.jsonl` for task starts and parents, and the scheduler
+Start for a delivery. A raw `owner=` can indicate an early or missing process
+declaration. Check the task factory, thread handoff and Target registration
+before relaxing any comparison. Test two concurrent instances, two successive
+ticks or retries, and a child running after its parent returns. Keep recorded
+sequences and UUIDs out of business code.
+
+## Repair old ownership only with proof
 
 Choose the narrowest proven correction in `.traffic-e2e/regression.yaml`.
 These independent examples apply only to the quoted recording ID.

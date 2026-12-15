@@ -133,10 +133,15 @@ impl SerializedCell {
 pub(super) fn take_fields(
     native: &mut Map<String, Value>,
     layout: Option<RecordingLayout>,
+    session: bool,
 ) -> (Map<String, Value>, Map<String, Value>) {
     let mut request = Map::new();
     let mut response = Map::new();
     native.retain(|key, value| {
+        // Keep Session ownership visible to readers that skip request bodies.
+        if session && key == "observation" {
+            return true;
+        }
         let response_field = layout.map_or_else(
             || key == "response" || key.starts_with("response_") && key != "response_kind",
             |layout| layout.response_fields.contains(&key.as_str()),

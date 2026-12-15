@@ -90,6 +90,11 @@ enum WriterCommand {
     },
     Lifecycle(RecordedEvent<super::ledger::LifecycleRecord>),
     SessionEvent(RecordedEvent<SessionEvent>),
+    TaskStart(
+        traffic_model::observation::RequestObservation,
+        Option<String>,
+        Option<Uuid>,
+    ),
     SuccessfulConnection,
     RegisterInput {
         case_id: Uuid,
@@ -264,6 +269,16 @@ impl RecorderWriter {
         self.try_publish_lifecycle(|_| record).map(|_| ())
     }
 
+    pub(crate) fn task_start(
+        &self,
+        ctx: traffic_model::observation::RequestObservation,
+        path: Option<String>,
+        parent: Option<uuid::Uuid>,
+    ) -> Result<()> {
+        let permit = self.try_reserve("recording task queue is full")?;
+        permit.send(Box::new(WriterCommand::TaskStart(ctx, path, parent)));
+        Ok(())
+    }
     pub(crate) fn try_record_successful_connection(&self) -> Result<()> {
         let permit = self.try_reserve("recording connection statistics queue is full")?;
         permit.send(Box::new(WriterCommand::SuccessfulConnection));
@@ -530,6 +545,11 @@ async fn process_command(
             {
                 record_failure(failure, error.to_string());
                 warn!(%error, seq = record.sequence, "failed to persist Source session event");
+            }
+        }
+        WriterCommand::TaskStart(ctx, path, parent) => {
+            if let Err(error) = state.ledger.task_start(ctx, path, parent) {
+                record_failure(failure, error.to_string());
             }
         }
         WriterCommand::SuccessfulConnection => state.ledger.note_successful_connection(),

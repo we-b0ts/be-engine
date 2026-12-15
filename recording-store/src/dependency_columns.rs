@@ -62,6 +62,7 @@ impl From<RecordingLayout> for Layout {
 }
 
 pub(crate) struct WriteTerms {
+    pub(crate) owners: crate::task_owners::Owners,
     anchor: DateTime<Utc>,
     recording_id: Uuid,
     process_epoch: String,
@@ -77,6 +78,7 @@ impl WriteTerms {
         let pending = format!("{}\t{process_epoch}\n", timestamp(anchor)).into_bytes();
         Self {
             anchor,
+            owners: Default::default(),
             recording_id,
             process_epoch,
             layouts: BTreeMap::new(),
@@ -181,6 +183,7 @@ impl WriteTerms {
 
 #[derive(Debug)]
 pub(crate) struct ReadTerms {
+    pub(crate) bindings: crate::task_owners::Bindings,
     anchor: DateTime<Utc>,
     process_epoch: String,
     // Read-only support for numbered metadata in sealed recordings.
@@ -234,8 +237,10 @@ impl ReadTerms {
         let sha256 = crate::source::digest(&bytes);
         let manifest = root.join(MANIFEST_FILE);
         let sealed = manifest.is_file();
+        let mut terms = Self::decode(&bytes)?;
         if sealed {
             let manifest: RecordingManifest = serde_json::from_slice(&fs::read(manifest)?)?;
+            terms.bindings = crate::task_owners::Bindings::open(root, &manifest)?;
             let identity = manifest
                 .files
                 .iter()
@@ -252,7 +257,7 @@ impl ReadTerms {
             sealed,
         };
         stamp.validate(&path)?;
-        Ok((Self::decode(&bytes)?, stamp))
+        Ok((terms, stamp))
     }
 
     pub(crate) fn open_for_replay(root: &Path) -> Result<Self> {
@@ -264,7 +269,12 @@ impl ReadTerms {
             bytes.len() <= MAX_TABLE_BYTES,
             "dependency term table is too large"
         );
-        Self::decode(&bytes)
+        let mut terms = Self::decode(&bytes)?;
+        if root.join(MANIFEST_FILE).is_file() {
+            let (_, manifest) = crate::source::recording::manifest(root)?;
+            terms.bindings = crate::task_owners::Bindings::open(root, &manifest)?;
+        }
+        Ok(terms)
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
@@ -327,6 +337,7 @@ impl ReadTerms {
             }
         }
         Ok(Self {
+            bindings: Default::default(),
             anchor: anchor.parse()?,
             process_epoch: process_epoch.parse::<Uuid>()?.to_string(),
             values,

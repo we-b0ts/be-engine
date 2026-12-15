@@ -127,6 +127,15 @@ impl std::fmt::Debug for CaptureReservation {
 }
 
 impl CaptureRegistry {
+    pub fn task_start(
+        &self,
+        ctx: traffic_model::observation::RequestObservation,
+        path: Option<String>,
+        parent: Option<uuid::Uuid>,
+    ) -> anyhow::Result<()> {
+        self.0.writer.task_start(ctx, path, parent)
+    }
+
     pub fn note_successful_connection(&self) -> anyhow::Result<()> {
         let result = self.0.writer.try_record_successful_connection();
         if result.is_err() {

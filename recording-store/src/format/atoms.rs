@@ -155,23 +155,26 @@ pub(super) fn read_named(value: &str, terms: &ReadTerms) -> Result<Value> {
     })
 }
 
-// Task paths are declared once by Source task-start observations. The task
-// reference also identifies unnamed children whose parent owns the path.
-// A Case carries its own entry sequence, never a dictionary index.
-pub(super) fn write_owner(out: &mut Vec<u8>, value: &Value, epoch: Uuid) -> Result<bool> {
+// Preserve the original ID when a process task has no declaration yet.
+pub(super) fn write_owner(
+    out: &mut Vec<u8>,
+    value: &Value,
+    terms: &mut WriteTerms,
+) -> Result<bool> {
+    let epoch = terms.recording_id();
     let Ok(owner) = RequestObservation::deserialize(value) else {
         return Ok(false);
     };
+    if let Some(name) = terms.owners.token(epoch, owner)? {
+        let (kind, data) = name.split_once('=').context("missing owner kind")?;
+        write!(out, " {kind}=")?;
+        text(out, data);
+        return Ok(true);
+    }
     out.extend_from_slice(b" owner=");
     let mut encoded = [0; 22];
     URL_SAFE_NO_PAD.encode_slice(owner.task_id.as_bytes(), &mut encoded)?;
     out.extend_from_slice(&encoded);
-    if let RequestScope::Case { case_id } = owner.scope {
-        match IdentityKind::Case.sequence(epoch, case_id) {
-            Some(seq) => write!(out, ":{seq}")?,
-            None => write!(out, ":{case_id}")?,
-        }
-    }
     Ok(true)
 }
 
@@ -191,9 +194,16 @@ pub(super) fn read_owner(data: &str, epoch: Uuid, sequence: u64) -> Result<Value
     let mut bytes = [0; 16];
     let size = URL_SAFE_NO_PAD.decode_slice(task, &mut bytes)?;
     ensure!(size == bytes.len(), "invalid task reference");
+    observation((scope, Uuid::from_bytes(bytes)), epoch, sequence)
+}
+pub(super) fn observation(
+    (scope, task_id): (RequestScope, Uuid),
+    epoch: Uuid,
+    sequence: u64,
+) -> Result<Value> {
     Ok(serde_json::to_value(RequestObservation {
         scope,
-        task_id: Uuid::from_bytes(bytes),
+        task_id,
         // Ordinary dependency operations have a unique ledger identity.
         // Timer and scheduler lifecycle IDs use separate, lossless records.
         operation_id: IdentityKind::Dependency.bridge(epoch, sequence),
@@ -231,14 +241,21 @@ mod tests {
                 scope,
             };
             out.clear();
-            write_owner(&mut out, &serde_json::to_value(observation)?, epoch)?;
-            let token = std::str::from_utf8(&out)?.strip_prefix(" owner=").unwrap();
-            if n == 1 {
-                assert!(token.ends_with(":745"));
+            write_owner(&mut out, &serde_json::to_value(observation)?, &mut terms)?;
+            let raw = std::str::from_utf8(&out)?;
+            if let RequestScope::Case { case_id } = scope {
+                if n == 1 {
+                    assert_eq!(raw, " case=745");
+                }
+                let token = raw.strip_prefix(" case=").unwrap();
+                assert_eq!(
+                    read.bindings.resolve(epoch, "case", token)?,
+                    (scope, case_id)
+                );
+                continue;
             }
-            if n % 2 == 0 {
-                assert_eq!(token.len(), 22);
-            }
+            let token = raw.strip_prefix(" owner=").unwrap();
+            assert_eq!(token.len(), 22);
             observation.operation_id = IdentityKind::Dependency.bridge(epoch, n as u64);
             assert_eq!(
                 read_owner(token, epoch, n as u64)?,

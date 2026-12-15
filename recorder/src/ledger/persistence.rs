@@ -139,6 +139,15 @@ impl LedgerWriter {
         self.source_python_hash_seed = python_hash_seed;
     }
 
+    pub(crate) fn task_start(
+        &mut self,
+        ctx: traffic_model::observation::RequestObservation,
+        path: Option<String>,
+        parent: Option<uuid::Uuid>,
+    ) -> anyhow::Result<()> {
+        self.storage.task_start(ctx, path, parent)
+    }
+
     pub(crate) fn note_successful_connection(&mut self) {
         self.storage.note_successful_connection();
     }
