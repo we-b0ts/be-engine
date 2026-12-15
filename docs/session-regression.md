@@ -500,7 +500,7 @@ findings. `session` continues to identify the latest execution attempt.
 `reported_engine_gap`, `action.details.seq` locates the reported blocker and
 `action.details.reported_engine_revision` identifies the CLI that received the
 report when available. Use `status --with-assignments` to read its evidence.
-Inspect the exact failure, previously inferred strategies and related timer
+Inspect the exact failure, recorded generation sites and related timer
 evidence. Use the assigned Case through its last linked event. An ownership
 dispute reopens the specific exchange. A subsequent failure reopens only
 the affected Case or task and retained differences. Integrate all accepted
@@ -585,8 +585,8 @@ The analyst submits ownership or unresolved findings with `plan --findings`.
 Implementers compare each assigned event's input and output formats and
 check the applicable Target branch. They implement missing or mismatched
 behavior and run tests specific to their changes. Submit the unchanged events
-with `kind: confirmed` and `format: matches`. Replay evaluates automatic value
-strategies from its own evidence. Use one
+with `kind: confirmed` and `format: matches`. Check the original generation
+site for a changing timestamp, ID or derived value. Use one
 `sequences_file` per group and assignment for each shared outcome, with
 comma-separated or newline-separated Source sequences. Register each worker
 before delivery. Initial work uses the same Case receipts.

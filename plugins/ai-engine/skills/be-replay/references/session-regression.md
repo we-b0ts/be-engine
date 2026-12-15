@@ -467,14 +467,15 @@ Reviewed patterns and examples document the analyst's confirmation. Keep
 executable translation rules and corrections in the policy selected by
 `project.policy`. [Rule corrections](rule-policy.md)
 
-Managed outbound HTTP prefers exact matches and always requires an exact
-normalized host and port and an exact HTTP method. When path segments,
-query parameters, and decoded request bodies align structurally, changed
-values can appear among the pending strategy indices. Confirm each changed
-value at its recorded location, including repeated query occurrences.
+Managed outbound HTTP checks the normalized host and port, method, path,
+query parameters and decoded body. Trace changing application values to
+[generated inputs](generated-inputs.md).
 
 For managed JSON responses, differences among a missing field, `null` and
-an empty string can be deferred while Replay consumes the remaining events.
+an empty string are deferred. An empty array in an object can also be
+deferred against a missing field or `null`, in either direction.
+The evidence retains the JSON Pointer and the two states, including
+`empty_array`. Preserve explicit field rules, array contents and order.
 An empty value paired with a meaningful value still blocks Replay. Ordinary
 HTTP response headers and outgoing dependency request headers also defer to
 repair. The analyst action includes `response_repairs.evidence` and
@@ -674,8 +675,7 @@ plan and receipt files in the ignored Target runtime directory or outside the
 checkout. [Implementer diagnosis](api-implementer-diagnosis.md#confirm-assigned-events)
 
 When the format matches and the branch is implemented, submit this receipt.
-Each file can cover multiple sequences with the same result. Replay evaluates
-automatic strategies and requests review for the ones it uses.
+Each file can cover multiple sequences with the same result.
 
 ```json
 {

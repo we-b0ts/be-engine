@@ -1,5 +1,8 @@
 # External Recording Evidence
 
+Trace [generated inputs](generated-inputs.md) before capture or when an ID,
+time, signature or derived value differs.
+
 For new instrumentation or old ownership corrections, start with
 [Source events and Target bindings](source-target-integration.md).
 

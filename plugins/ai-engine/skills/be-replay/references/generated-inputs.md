@@ -1,0 +1,153 @@
+# Generated inputs
+
+Reproduce each independent input once. Let Target compute and verify every
+consequence. Start with the first effect that can differ across two executions
+of the same Source request with the same dependency replies.
+
+## Find the boundary before recording
+
+1. For each route, startup hook and job, walk **back** from branch conditions,
+   SQL arguments, Redis keys and scripts, outbound headers, payloads, returned
+   values and work after the response. Include error, retry and cancellation
+   paths. Look through helpers, ORM defaults and client libraries.
+2. Stop at the first origin. A request field, startup setting or database
+   result already has a replay source. A pure transformation belongs in
+   Target code. A local clock read or random draw affecting the result needs
+   an observation. Search for candidates, then follow their uses.
+   `rg 'uuid[47]|uuid1|token_hex|randint|time\.time|datetime\.now|utcnow|default_factory|do_acquire'`
+   and `rg 'new_v[47]|random|Utc::now|SystemTime::now|from_entropy'` are starting points.
+3. Choose a shared helper when it has one meaning. Instrument only the
+   relevant calls. Leave logging, metrics, tracing and the global clock alone.
+   Use [timers](target-timers.md) for wake/cancel order, [cache](api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state)
+   for hit/miss and [scheduler](scheduler.md) for job delivery.
+4. Record under the original Case or a named process task. Register full
+   paths before sampling. Unnamed children inherit the nearest named owner,
+   or the Case for ordinary request work. Give parallel workers independent
+   deterministic paths when their samples could race. [Context transfer](source-target-integration.md)
+
+| First input | Record once | Recompute on Target |
+| --- | --- | --- |
+| Redis lock owner | The token actually passed to the acquire operation | SET, renewal and Lua release with that same token |
+| Time used in a query | Actual wall time at the read site | Cutoff, rounding, timezone conversion, SQL literal and TTL |
+| Locally generated ID | UUID or integer before formatting | Redis key, row references, URL encoding and response |
+| Signed request | Authorized non-secret nonce and clock inputs | Claims, serialization and signing using configured key references |
+
+Never record keys, credentials, bearer tokens, final signatures or a computed
+business decision as generated inputs. Keep protected observations local.
+When an auth library uses its own clock, inject the sampled instant at its
+supported signing or validation boundary. Preserve verification.
+
+## Choose the smallest contract the application needs
+
+Declare it at Source, never in policy YAML. Use the generator's return type
+and its consumers, not the appearance of one captured value. Changing this
+contract requires a new recording. Use the same site string on both sides.
+
+| What Source actually reads | Python adapter arguments | Target SDK function |
+| --- | --- | --- |
+| UTC instant used as a datetime | `observed_time(site, dt)` (naive UTC needs `utc=True`) | `now(site)` returns a UTC datetime at microsecond precision |
+| Integer Unix time | `format="unix_seconds"`, `"unix_millis"` or `"unix_micros"` | same name, returns i64 |
+| Fractional Unix seconds, e.g. `time.time()` | `format="unix_seconds_f64"` | `unix_seconds_f64`, returns f64 |
+| Clock supplying RFC 3339 text with offset | `format="rfc3339"` | `rfc3339`, preserves original spelling |
+| UUID with version and RFC variant | `format="uuid_v4"` or `"uuid_v7"`, add `encoding="hex"` for compact | `uuid_v4` or `uuid_v7`, returns String |
+| Opaque lowercase hex or ASCII letters and digits | `format="hex"` or `"alphanumeric"`, `length=N` | `text` |
+| Digit string, possibly leading zeros | `format="decimal"`, optional `length=N` | `text` |
+| Random signed 64-bit number | `format="integer"` | `integer` |
+| Other non-secret string | `format="regex", pattern=r"job-[A-Z]{6}"` | `text` |
+
+All functions except `now` take the site and a native generator closure.
+Clocks skip the closure during Replay. Never infer units from digit count or
+sample a formatted result when the program formats a clock read itself.
+For IDs the SDK calls a side-effect-free generator once. The engine validates
+the Source draw on capture and the candidate on Replay against the same
+contract. It returns the original Source value. A format check cannot prove
+randomness or uniqueness. Keep database sequences and stateful allocation
+in their owning resource.
+
+Socket.IO host IDs are UUID v4 in compact lowercase hex. A Redis lock owner
+can be opaque 32-digit hex even if its producer happens to use a UUID.
+Choose `hex` only when UUID semantics do not matter. Regex is a last resort,
+full string Rust regex, 1–512 pattern bytes. Never use a catch-all.
+
+## Bind both ends
+
+Example using Wegent's Python recording adapter and brz-replay 0.1.26.
+Capture the actual draw once, return the original value unchanged, and
+reuse it wherever Source did. Preserve naive versus aware time semantics.
+
+```python
+now = observed_time("jobs.due.now", datetime.now(timezone.utc))
+owner = generated("jobs.lock_owner", make_owner(), format="hex", length=32)
+host = generated("socketio.host", uuid.uuid4().hex, format="uuid_v4", encoding="hex")
+seconds = generated("pipeline.due.seconds", time.time(), format="unix_seconds_f64")
+```
+
+```rust
+let now = brz_replay::generated::now("jobs.due.now").await?;
+let owner = brz_replay::generated::text("jobs.lock_owner", make_owner).await?;
+let host = brz_replay::generated::uuid_v4("socketio.host", uuid4_hex).await?;
+let seconds = brz_replay::generated::unix_seconds_f64("pipeline.due.seconds", read_seconds).await?;
+```
+
+Use the current BrzCtx. SDK generators run normally outside Replay. Propagate
+SDK failures. Avoid process-global hooks, direct socket access, fallback to
+a fresh draw, recording IDs and hardcoded seq numbers in Target.
+
+The Source adapter sends the following event through its normal observation
+transport, using a fresh operation ID and the actual monotonic timestamp.
+
+```json
+{"kind":"generated_value","phase":"complete","monotonic_ns":123,"context":{"scope":{"kind":"process"},"task_id":"00000000-0000-4000-8000-000000000001","operation_id":"00000000-0000-4000-8000-000000000002"},"generated_value":{"site":"jobs.due.now","input":{"format":"unix_micros","value":1700000000123456}}}
+```
+
+Use stable semantic sites (1–128 ASCII letters, digits or `._-/`).
+On the wire, string contracts use `input.format="text"` and a sibling
+`constraint` such as `{"kind":"hex","length":32}` or
+`{"kind":"regex","pattern":"job-[A-Z]{6}"}`. Text requires 1–1024 UTF-8 bytes
+without control characters. UUID formats default to lowercase hyphenated
+spelling and use the hex constraint of length 32 for compact spelling.
+Fractional seconds use the round-trippable decimal string from `repr`.
+Other numeric inputs are JSON integers. RFC 3339 is a string.
+
+Each owner/site consumes occurrences in recording order with
+an exact format check. Independent sites do not serialize each other.
+When recording a process singleton, observe it once. Bind it before the
+first consumer can create a different value. For example, a Socket.IO
+subscriber checking an incoming message for self-echo should only read an
+existing local identity. Allocating a fresh identity there can prevent the
+ACK worker from binding the recorded value.
+
+Observation numbers are local to the sealed sidecar, separate from traffic seq.
+
+## Diagnose the first divergence
+
+Read `be-replay status` and the assigned `be-replay task TASK_ID`. Compare
+`failure.request_context.source` with all `arrivals`. Check missing context
+and owner first, then the earliest unequal field. Read the entire Case/task.
+When available, `request_context.generated_inputs` lists up to four sites for
+the expected owner with consumption counts and last/next observation numbers.
+It is a diagnostic hint. An earlier draw may still affect later work.
+
+```sh
+be-replay sequences --assignment-id "$assignment"
+be-replay events --recording-run-id "$run" --seq "$seq"
+be-replay dependency --recording-run-id "$run" "$admission_seq"
+jq -c 'select(.event.generated_value) | [.sequence,.event.context.scope,.event.context.task_id,.event.generated_value.site,.event.generated_value.input.format]' \
+  ".traffic-e2e/local/artifacts/recordings/$run/source-observations.jsonl"
+```
+
+| Evidence | Next check |
+| --- | --- |
+| No arrival | Trace the preceding branch, task start, cache decision, timer or missing dependency reply. |
+| Wrong owner or unbound process task | Check BrzCtx across thread, spawn, callback and scheduler boundaries and the full registered path. |
+| No Source event | Check scope, site and recording build. If Source omitted the draw, instrument and re-record. Never edit sealed evidence. |
+| Extra or unconsumed input | Compare call counts, memoization, retries and exits. Find the first skipped or repeated call, including shutdown work. |
+| Format mismatch | Check clock units, precision and the typed SDK function. |
+| Invalid candidate | Inspect Source constraint and native Target generator, including UUID variant, spelling and length. The failed draw is not consumed. Keep both values out of reports. |
+| Input consumed but output differs | Check reuse, arithmetic, serialization, ordering and authentication. Fix the implementation. Adding a mapping would hide the defect. |
+
+Deliver the owner, site, occurrence, Source symbol, first divergent seq,
+affected sequences, fix commit and focused checks. Escalate missing Source
+coverage to the coordinator with the required capture change. For a Target-only
+fix reuse the same recording. Verify the full session including exhaustion and
+deferred differences. [Handoff](api-implementer-delivery.md)

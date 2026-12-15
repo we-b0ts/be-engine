@@ -27,7 +27,7 @@ Compare each recorded application command at its admission sequence. Check the
 command, full arguments, preceding trigger, and corresponding reply or push at
 its recorded delivery boundary. Each business command has a finite occurrence
 on the timeline. Trace generated times, IDs, or tokens through Source and
-Target with [rule diagnosis](api-implementer-rule-diagnosis.md).
+Target with [generated inputs](generated-inputs.md).
 
 Preserve production client and pooling behavior. Distinguish canonical Redis
 connection maintenance handled by the protocol adapter from business commands.

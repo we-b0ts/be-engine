@@ -1,9 +1,13 @@
-# Built-in time semantics
+# Explicit time semantics
 
-Standard textual dates are ordinary engine value semantics. RFC3339, AMZ Date,
-ISO8601 naive datetime, SQL datetime and calendar dates require no field rule,
-Source-code proof or provisional match. Successful checks do not produce rule
-suggestions or dirty dependencies. Source alone selects the format. Target
+Ordinary application timestamps compare exactly. Capture a business clock
+read once at its origin and consume it at the corresponding Target read.
+[Generated inputs](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md)
+covers call-site discovery and missing observations. A wait still belongs
+to the timer lifecycle.
+
+The following relative comparison rules apply to a selected time contract.
+Target
 retains its scalar type, separators and timezone representation. RFC3339 and
 ISO8601 naive timestamps can use different fractional widths, including an
 omitted fraction. Comparison uses the full parsed precision. Naive timestamps
@@ -13,18 +17,15 @@ declared units and numeric categories.
 Other content, member presence, array order and native protocol constraints stay
 strict. Malformed or incompatible Target dates fail the original comparison.
 Exact equal values retain their ordinary strict-equality result without needing
-a clock; automatic temporal validation explains differing standard date values.
+a clock.
 
 The same value contract applies to decoded JSON and Protobuf, supported SQL
 arguments and result values, and Redis value arguments. A carrier adapter owns
 decoding and native rendering; it does not implement another timestamp parser.
 Protobuf still needs an admitted schema, and unknown wire content stays exact.
-An integer is an automatic epoch when exactly one of seconds, milliseconds,
-microseconds or nanoseconds puts it within 90 days of the corresponding
-Source event. The window selects the representation. Relative validation uses
-the same tolerance as textual timestamps. An explicit path format takes
-precedence, and `kind: exact` pins equality for a path with an ambiguous
-business value.
+A number resembling a recent epoch does not select a time contract. The
+recognition window is useful for analysis of candidate formats. A selected
+format specifies the unit used for comparison.
 
 Projects configure the interpretation of naive and calendar values once, near
 the top of their unified policy:

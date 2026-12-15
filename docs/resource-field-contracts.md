@@ -216,7 +216,10 @@ deletions, container changes and scalar type changes still fail. A present
 nulls without a clock or identity mapping. Null against a value or missing field
 still fails; no null format entry is needed.
 
-Explicit field policies override automatic comparison at their selectors.
+Selected field policies apply at their selectors. Managed HTTP responses
+retain differences among missing, null and empty string for later repair.
+An empty array can also be deferred against missing or null on an unowned
+object member. Nonempty arrays and explicit rules keep their normal checks.
 JSON arrays compare whole elements in Source order. Preserve this order in
 the Target with `brz-collections`. Candidate comparison publishes identity
 decisions only when the candidate matches.
