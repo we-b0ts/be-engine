@@ -471,6 +471,10 @@ Managed outbound HTTP checks the normalized host and port, method, path,
 query parameters and decoded body. Trace changing application values to
 [generated inputs](generated-inputs.md).
 
+A JSON comparison stops at the first blocking difference. Use the reported
+pointer to start diagnosis. Compare the remaining fields of the same payload
+during the repair, including any other uses of a generated value.
+
 For managed JSON responses, differences among a missing field, `null` and
 an empty string are deferred. An empty array in an object can also be
 deferred against a missing field or `null`, in either direction.

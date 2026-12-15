@@ -65,7 +65,9 @@ engine-generated `progress.yaml`. [Source Session commands and receipt formats](
    unresolved ownership and pending strategy reviews.
 3. Read `case_review` for counts and the failure owner. Give each worker the
    exact `action.query`. Its `task.guide` and `failure.queries` lead to the
-   evidence and delivery. Finish the Case through its response, cancellation
+   evidence and delivery. Replay reports the first blocking JSON difference.
+   The Target implementer checks the remaining fields and related uses of
+   the same input. Finish the Case through its response, cancellation
    and any linked work after the response. Confirm unchanged sequences,
    test and commit repairs, and supply evidence for policy or binding changes.
 4. Register each worker immediately and keep dispatching. Integrate all

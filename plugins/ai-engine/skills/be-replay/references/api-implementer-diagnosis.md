@@ -17,9 +17,13 @@ match your assigned findings to `failure.seq`, `response_repairs` or
    `same_endpoint` counts protocol and destination matches. Use `target` and
    `other_targets` for retained payloads. A pending witness can be unrelated.
    A `later` query identifies a later exact Source match when available.
-3. **Where did behavior first diverge?** Pick one row below. Follow the Case
-   through its remaining seqs and fix related branches together. Distinguish
-   code review and focused tests from a subsequent verified Replay.
+3. **Where did behavior first diverge?** Pick one row below. For JSON,
+   Replay stops at the first blocking difference. Use the reported pointer
+   to trace the value back to its producer. Compare the rest of the payload
+   yourself. Check sibling fields, consumers of the same input and deferred
+   findings across the assigned Case or task, including post-response work.
+   Fix related branches together. Distinguish code review and focused tests
+   from a subsequent verified Replay.
 
 | Signal | Check first | Typical action |
 | --- | --- | --- |
