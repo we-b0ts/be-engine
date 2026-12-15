@@ -239,12 +239,12 @@ impl RecordProjection {
                     "duplicate dependency defaults"
                 ),
                 "t" => restore_clocks(&mut capture, &mut native, value, terms)?,
-                "outcome" => outcome = atoms::read_named(value, terms)?,
+                "outcome" => outcome = atoms::read_named(value, terms, epoch)?,
                 _ => {
                     let (scope, field) =
                         key.split_once('.').context("unknown dependency metadata")?;
                     let field = atoms::untext(field)?;
-                    let mut value = atoms::read_named(value, terms)?;
+                    let mut value = atoms::read_named(value, terms, epoch)?;
                     let map = match scope {
                         "c" => {
                             if matches!(field.as_str(), "observed_case" | "admitted_case")
