@@ -38,12 +38,14 @@ struct Observation<'a> {
     context: RequestObservation,
     local_cache: Option<LocalCacheEvent>,
     task_path: Option<String>,
+    parent_task_id: Option<Uuid>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Plans {
     pub(crate) cache: Plan,
     pub(crate) tasks: Vec<NamedTask>,
+    pub(crate) parents: HashMap<(RequestScope, Uuid), Uuid>,
     pub(crate) declared_process_tasks: BTreeSet<Uuid>,
     pub(crate) cases_by_task: HashMap<Uuid, HashSet<Uuid>>,
 }
@@ -68,6 +70,7 @@ pub(crate) fn load(recording_root: &Path, corrected_tasks: &BTreeSet<Uuid>) -> R
     let mut previous = 0;
     let mut cache = CachePlan::default();
     let mut tasks = Vec::new();
+    let mut parents = HashMap::new();
     let mut declared_process_tasks = BTreeSet::new();
     let mut cases_by_task = HashMap::<_, HashSet<_>>::new();
     loop {
@@ -104,6 +107,18 @@ pub(crate) fn load(recording_root: &Path, corrected_tasks: &BTreeSet<Uuid>) -> R
                 RequestScope::Process => {}
             }
         }
+        if start
+            && row.event.task_path.is_none()
+            && let Some(parent) = row.event.parent_task_id
+        {
+            let ctx = row.event.context;
+            ensure!(
+                parents
+                    .insert((ctx.scope, ctx.task_id), parent)
+                    .is_none_or(|existing| existing == parent),
+                "conflicting Source task parents"
+            );
+        }
         if let Some(path) = row.event.task_path {
             ensure!(start, "task path requires a Source task start");
             let task = NamedTask {
@@ -127,6 +142,7 @@ pub(crate) fn load(recording_root: &Path, corrected_tasks: &BTreeSet<Uuid>) -> R
         ensure!(
             cache.plan.is_empty()
                 && tasks.is_empty()
+                && parents.is_empty()
                 && declared_process_tasks.is_empty()
                 && cases_by_task.is_empty(),
             "Source cache and task observations are not sealed"
@@ -135,6 +151,7 @@ pub(crate) fn load(recording_root: &Path, corrected_tasks: &BTreeSet<Uuid>) -> R
     Ok(Plans {
         cache: cache.plan,
         tasks,
+        parents,
         declared_process_tasks,
         cases_by_task,
     })

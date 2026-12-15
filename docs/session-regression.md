@@ -320,6 +320,14 @@ select `GET /api/v4/projects/*/issues` and set `exact_query: [labels]`.
 Each recorded occurrence of `labels` must match the corresponding live
 value. A request with another label waits for its own recorded exchange.
 
+For a query value generated from the SDK session clock, use
+`session_timestamp_ms: {end: 500}` on the same endpoint selector. Each entry
+requires 13 decimal digits and bounds the absolute difference in milliseconds.
+Choose the limit from observed sampling delays. This compares both readings on
+the same Source timeline without applying the wall-clock offset a second time.
+Keep stable filters and calendar boundaries in `exact_query`. The two parameter
+sets must be disjoint. Never use an identity rule for a sampled clock.
+
 For a SigV4 expiry copied into a Redis message, `kind: redis_sigv4_expiry`
 selects the PUBLISH through its `channel` and stable `when` fields. Set
 `expiry.path` to the timestamp selector and `expiry.url_member` to the

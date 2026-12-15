@@ -66,7 +66,15 @@ pub(super) fn http_query_bindings(
         if !query.matches(&exchange.endpoint, &request.method, &request.uri) {
             continue;
         }
-        for name in &query.exact_query {
+        for name in query.names() {
+            let contract = if let Some(limit) = query.session_timestamp_ms.get(name) {
+                FieldContract::Policy(serde_json::from_value(json!({
+                    "id": "dynamic_timestamp",
+                    "options": {"format":"unix_milliseconds", "session_clock_text":true, "max_difference_ms":limit}
+                }))?)
+            } else {
+                FieldContract::Exact
+            };
             let selector = json!({"kind":"query_parameter","name":name});
             ensure!(
                 !bindings
@@ -77,7 +85,7 @@ pub(super) fn http_query_bindings(
             bindings.push(RuleBinding {
                 rule: Arc::new(ValueRule {
                     id: format!("reviewed-request:{id}:{name}"),
-                    contract: FieldContract::Exact,
+                    contract,
                 }),
                 selector,
                 codec: Codec::registered("string", Value::Null)?,

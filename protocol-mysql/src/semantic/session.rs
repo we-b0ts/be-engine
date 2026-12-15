@@ -191,6 +191,27 @@ impl SemanticSession {
                     &mut active.parse_warnings,
                 );
             }
+            "error" if active.packets.len() > 1 => {
+                // An ERR after the metadata EOF has a real Headers boundary.
+                // Never silently discard already streamed result rows.
+                if let [count, fields @ .., eof, error] = active.packets.as_slice()
+                    && !fields.is_empty()
+                    && is_eof_packet(eof)
+                    && error.payload.first() == Some(&0xff)
+                    && read_lenenc_int(&count.payload, 0)
+                        == Some((fields.len() as u64, count.payload.len()))
+                    && let Some(columns) = fields
+                        .iter()
+                        .map(|p| parse_column_definition(&p.payload))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    response.columns = columns;
+                } else {
+                    active
+                        .parse_warnings
+                        .push("unsupported partial MySQL result before error".into());
+                }
+            }
             "error" | "eof" | "incomplete" | "client_terminated" | "server_terminated" => {}
             _ => {
                 active

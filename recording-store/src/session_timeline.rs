@@ -29,6 +29,24 @@ pub fn read_for_replay(
     read_with(root, recording::ReadPurpose::Replay)
 }
 
+/// Read the clock origin from the sealed terms header without loading its dictionary.
+pub fn clock_origin_micros(root: &Path) -> Result<Option<i64>> {
+    use std::io::{ErrorKind, Read};
+    let file = match std::fs::File::open(root.join(crate::dependency_columns::FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut header = String::new();
+    BufReader::new(file.take(128)).read_line(&mut header)?;
+    let (anchor, _) = header
+        .split_once('\t')
+        .context("missing recording clock origin")?;
+    Ok(Some(
+        chrono::DateTime::parse_from_rfc3339(anchor)?.timestamp_micros(),
+    ))
+}
+
 /// Index timer keys before Target starts registering waits. Other rows are
 /// scanned by their prefix without decoding dependency or HTTP payloads.
 pub fn timers_for_replay(root: &Path) -> Result<Vec<RecordedEvent<SourceTimerEvent>>> {

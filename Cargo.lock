@@ -3397,6 +3397,7 @@ dependencies = [
  "traffic-extensions",
  "traffic-jwt",
  "traffic-model",
+ "traffic-policy",
  "traffic-policy-compiler",
  "traffic-policy-content",
  "traffic-policy-execution",

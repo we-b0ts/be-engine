@@ -273,6 +273,16 @@ impl SequenceRuntime {
             .expected()
     }
 
+    /// Time already delivered, never the offset of an unfulfilled future event.
+    pub fn elapsed_source_micros(&self) -> u64 {
+        self.state
+            .lock()
+            .expect("sequence runtime poisoned")
+            .scheduler
+            .previous()
+            .map_or(0, |event| event.offset_micros)
+    }
+
     pub fn progress(&self) -> SequenceProgress {
         let state = self.state.lock().expect("sequence runtime poisoned");
         SequenceProgress {

@@ -12,6 +12,7 @@ pub(super) struct Cache(Mutex<Entries>);
 #[derive(Default)]
 struct Entries {
     generation: u64,
+    projections: HashMap<Key, Option<Arc<[crate::model::MysqlColumn]>>>,
     results: HashMap<Key, Option<Arc<Response>>>,
 }
 
@@ -101,9 +102,90 @@ impl Settings {
             }
             let mut entries = cache.0.lock().expect("schema results");
             entries.results.clear();
+            entries.projections.clear();
             entries.generation += 1;
         }
         None
+    }
+}
+
+// Only column definitions are retained. Neither rows nor query predicates
+// can be replayed from this cache. Older captures discarded column metadata
+// when an error packet followed the metadata EOF.
+pub(super) struct Projection<'a> {
+    cache: &'a Cache,
+    key: Key,
+    generation: u64,
+}
+
+impl Settings {
+    pub fn projection<'a>(
+        &self,
+        cache: &'a Cache,
+        identity: &HandshakeResponse,
+        sql: &str,
+    ) -> Option<Projection<'a>> {
+        if self.disabled || !sql.get(..7)?.eq_ignore_ascii_case("SELECT ") {
+            return None;
+        }
+        let prefix = sql.get(..sql.find("WHERE ").or_else(|| sql.find("where "))?)?;
+        if prefix.len() > 8192
+            || !prefix.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b"._,`".contains(&b)
+            })
+        {
+            return None;
+        }
+        let mut tail = prefix.split_ascii_whitespace().rev();
+        let table = tail.next()?;
+        if !tail.next()?.eq_ignore_ascii_case("from")
+            || table.contains(',')
+            || prefix.bytes().filter(|b| *b == b'`').count() % 2 != 0
+        {
+            return None;
+        }
+        let key = Key {
+            user: identity.username.clone()?,
+            database: identity.database.clone()?,
+            settings: self.clone(),
+            sql: prefix.into(),
+        };
+        let generation = cache.0.lock().expect("schema results").generation;
+        Some(Projection {
+            cache,
+            key,
+            generation,
+        })
+    }
+}
+impl Projection<'_> {
+    pub fn columns(&self) -> Option<Arc<[crate::model::MysqlColumn]>> {
+        let entries = self.cache.0.lock().expect("schema results");
+        if self.generation != entries.generation {
+            return None;
+        }
+        entries.projections.get(&self.key)?.clone()
+    }
+    pub fn delivered(self, response: &Response) {
+        if response.columns.is_empty() || response.columns.len() > 128 {
+            return;
+        }
+        let mut entries = self.cache.0.lock().expect("schema results");
+        if self.generation != entries.generation {
+            return;
+        }
+        if entries.projections.len() >= 4096 && !entries.projections.contains_key(&self.key) {
+            return;
+        }
+        entries
+            .projections
+            .entry(self.key)
+            .and_modify(|value| {
+                if value.as_deref() != Some(response.columns.as_slice()) {
+                    *value = None;
+                }
+            })
+            .or_insert_with(|| Some(response.columns.as_slice().into()));
     }
 }
 
@@ -189,6 +271,33 @@ mod tests {
             "columns":[{"name":"Table","family":"string","sql_type":"VARCHAR"},{"name":"Create Table","family":"string","sql_type":"VARCHAR"}],
             "rows":[[{"kind":"string","value":"example"},{"kind":"string","value":ddl}]]
         })).unwrap()
+    }
+
+    #[test]
+    fn projected_metadata_requires_prior_delivery_and_identical_scope() {
+        let cache = Cache::default();
+        let mut settings = Settings::default();
+        let login = login();
+        let sql = "SELECT t.id FROM t WHERE id=1";
+        let lookup =
+            |settings: &Settings, sql: &str| settings.projection(&cache, &login, sql).unwrap();
+        assert!(lookup(&settings, sql).columns().is_none());
+        let result = response("definition");
+        lookup(&settings, sql).delivered(&result);
+        assert_eq!(
+            lookup(&settings, "SELECT t.id FROM t WHERE id=2")
+                .columns()
+                .unwrap()
+                .as_ref(),
+            result.columns
+        );
+        assert!(
+            lookup(&settings, "SELECT t.name FROM t WHERE id=1")
+                .columns()
+                .is_none()
+        );
+        settings.observe(&cache, &login, "ALTER TABLE t ADD name TEXT");
+        assert!(lookup(&settings, sql).columns().is_none());
     }
 
     #[test]

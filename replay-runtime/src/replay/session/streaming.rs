@@ -636,7 +636,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     });
     let runtime = SequenceRuntime::streaming_session_with_timers(cap, gates, recorded);
     let providers = state.providers.clone();
-    let (source, first, task_paths) = tokio::task::spawn_blocking(move || {
+    let (source, first, task_paths, inherited) = tokio::task::spawn_blocking(move || {
         let ownership = ownership::load(&root, &report)?;
         let retained_requests = anchors
             .values()
@@ -648,16 +648,16 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
             .collect();
         let supplemental = schedule_continuation::collect(&root, &providers, retained_requests)?;
         let (mut source, first) = Source::open(&root, summary, mandatory_count, anchors, reader)?;
-        let task_paths = if let Some(ownership) = ownership {
+        let (task_paths, inherited) = if let Some(ownership) = ownership {
             source.ownership = ownership.dependencies;
             source.task_ownership = ownership.task_ownership;
-            ownership.task_paths
+            (ownership.task_paths, ownership.inherited_tasks)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         source.supplemental_preludes = supplemental;
         source.reproved_transactions = transaction_reproof::collect(&root, &providers)?;
-        Ok::<_, anyhow::Error>((source, first, task_paths))
+        Ok::<_, anyhow::Error>((source, first, task_paths, inherited))
     })
     .await
     .context("Session source opening task failed")??;
@@ -671,6 +671,12 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     session.task_paths = super::task_paths::TaskPaths::new(&task_paths);
     for task in task_paths {
         state.native.core.protect_task(task.scope, task.task_id);
+    }
+    for task in inherited {
+        state
+            .native
+            .core
+            .inherit_task(task.scope, task.task_id, task.owner)?;
     }
     session.prefetch = Some(super::prefetch::Responses::rolling());
     state.session_events = Some(session);

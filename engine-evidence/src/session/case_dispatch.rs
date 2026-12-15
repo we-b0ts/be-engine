@@ -223,6 +223,11 @@ fn task_owner(
     if let Some(case) = plan.task_ownership.get(&task_id) {
         return DispatchOwner::Case(case.case_request_seq);
     }
+    let task_id = plan
+        .inherited_tasks
+        .iter()
+        .find(|t| t.scope == scope && t.task_id == task_id)
+        .map_or(task_id, |t| t.owner);
     let task = plan
         .task_paths
         .iter()

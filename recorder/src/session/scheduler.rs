@@ -91,7 +91,21 @@ impl Jobs {
                     "job finish without matching start"
                 );
             }
-            Action::Revoke { id, attempt } => {
+            Action::Revoke {
+                id,
+                attempt,
+                backlog,
+            } => {
+                if *backlog {
+                    let key = (id.clone(), *attempt);
+                    ensure!(
+                        scope == RequestScope::Process
+                            && !self.queued.contains_key(&key)
+                            && !self.active.contains_key(&key),
+                        "invalid backlog revocation"
+                    );
+                    return Ok(());
+                }
                 let queued = self
                     .queued
                     .remove(&(id.clone(), *attempt))
@@ -151,6 +165,42 @@ mod tests {
         jobs.observe(&job)?;
         assert!(jobs.idle());
         assert!(jobs.observe(&job).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_preexisting_process_jobs_can_expire_without_submission() -> Result<()> {
+        let mut jobs = Jobs::default();
+        let revoke = |backlog| Action::Revoke {
+            id: "old".into(),
+            attempt: 1,
+            backlog,
+        };
+        let mut job = SchedulerEvent {
+            name: "example".into(),
+            context: RequestObservation {
+                scope: RequestScope::Process,
+                operation_id: Uuid::new_v4(),
+                task_id: Uuid::new_v4(),
+            },
+            action: revoke(false),
+        };
+        assert!(jobs.observe(&job).is_err());
+        job.action = revoke(true);
+        jobs.observe(&job)?;
+        job.context.scope = RequestScope::Case {
+            case_id: Uuid::new_v4(),
+        };
+        assert!(jobs.observe(&job).is_err());
+        job.context.scope = RequestScope::Process;
+        jobs.queued.insert(
+            ("old".into(), 1),
+            (job.name.clone(), job.context.scope, json!(null)),
+        );
+        assert!(jobs.observe(&job).is_err());
+        job.action = revoke(false);
+        jobs.observe(&job)?;
+        assert!(jobs.queued.is_empty());
         Ok(())
     }
 }

@@ -279,6 +279,8 @@ impl ServerSession for Server {
                     };
                 let sql = prepared_sql.as_deref().unwrap_or(sql);
                 let mut framer = Framer {
+                    projection: schema.and_then(|cache| settings.projection(cache, &identity, sql)),
+                    streamed: false,
                     status,
                     sql: sql.to_owned(),
                     successful: false,
@@ -427,6 +429,11 @@ impl ServerSession for Server {
                     None
                 };
                 delivery.write(&mut io, &mut framer).await?;
+                if let (Some(projection), Some(response)) =
+                    (framer.projection.take(), framer.schema_response.as_ref())
+                {
+                    projection.delivered(response);
+                }
                 if let (Some(lookup), Some(response)) = (lookup, framer.schema_response.take()) {
                     lookup.delivered(response);
                 }
@@ -553,7 +560,9 @@ fn session_response(
     }
 }
 
-struct Framer {
+struct Framer<'a> {
+    projection: Option<schema::Projection<'a>>,
+    streamed: bool,
     status: u16,
     sql: String,
     successful: bool,
@@ -562,12 +571,30 @@ struct Framer {
     prepared_columns: Option<Arc<[MysqlColumn]>>,
     schema_response: Option<Arc<crate::recorded::RecordedMysqlResponse>>,
 }
-impl ResponseFramer for Framer {
+impl ResponseFramer for Framer<'_> {
+    fn prepare_streamed_output(
+        &mut self,
+        output: Box<dyn OutputStream>,
+    ) -> Result<Box<dyn OutputStream>> {
+        self.streamed = true;
+        self.prepare_output(output)
+    }
     fn prepare_output(
         &mut self,
         mut output: Box<dyn OutputStream>,
     ) -> Result<Box<dyn OutputStream>> {
-        let envelope = ResponseMessage::read_output(output.as_mut())?;
+        let mut envelope = ResponseMessage::read_output(output.as_mut())?;
+        if self.streamed
+            && envelope.response.status == "error"
+            && envelope.response.columns.is_empty()
+        {
+            let columns = self
+                .projection
+                .as_ref()
+                .and_then(|p| p.columns())
+                .context("MySQL streamed error lacks verified projection metadata")?;
+            Arc::make_mut(&mut envelope.response).columns = columns.to_vec();
+        }
         let encoding = if let Some(columns) = &self.prepared_columns {
             ensure!(
                 envelope.response.status == "error"
@@ -611,11 +638,12 @@ impl ResponseFramer for Framer {
         if self.requires_active && self.successful {
             self.status |= IN_TRANSACTION;
         }
-        if self
-            .sql
-            .trim_start()
-            .get(..4)
-            .is_some_and(|s| s.eq_ignore_ascii_case("show"))
+        if self.projection.is_some() && envelope.response.status == "resultset"
+            || self
+                .sql
+                .trim_start()
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("show"))
         {
             self.schema_response = Some(envelope.response.clone());
         }
@@ -920,6 +948,8 @@ mod tests {
             .map(|(path, value)| (path, value.bytes))
             .collect();
         let mut framer = Framer {
+            projection: None,
+            streamed: false,
             status: SERVER_STATUS_AUTOCOMMIT,
             sql: "SELECT 7 AS fixture".into(),
             successful: false,

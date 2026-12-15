@@ -182,7 +182,7 @@ impl PolicyFinding {
             reviewed_requests::RequestPolicy::MysqlQuery { .. } => self.is_mysql_request_location(),
             reviewed_requests::RequestPolicy::HttpQuery(query) => self
                 .http_query_parameter()
-                .is_some_and(|name| query.exact_query.contains(&name)),
+                .is_some_and(|name| query.names().any(|field| field == &name)),
             reviewed_requests::RequestPolicy::RedisHashField { .. }
             | reviewed_requests::RequestPolicy::RedisPublish { .. }
             | reviewed_requests::RequestPolicy::RedisSigv4Expiry { .. } => false,

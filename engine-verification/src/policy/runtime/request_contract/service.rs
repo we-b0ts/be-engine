@@ -139,7 +139,24 @@ impl ValueRuleHost for RequestContracts {
     ) -> Option<Arc<dyn traffic_policy_value::DocumentPolicy>> {
         self.global_json().map(|_| {
             let policy = document_policy::GlobalDocumentPolicy::new(self.clone(), clocks);
-            let policy = policy.with_time_precision_tolerance(protocol == "mysql");
+            let policy = if protocol == "mysql" {
+                policy.for_mysql(
+                    request
+                        .and_then(|r| r.request_observation())
+                        .filter(|o| {
+                            matches!(o.scope, traffic_model::observation::RequestScope::Process)
+                        })
+                        .map(|o| o.task_id),
+                    request
+                        .and_then(|r| r.as_any())
+                        .and_then(|r| {
+                            r.downcast_ref::<traffic_protocol_mysql::message::RequestMessage>()
+                        })
+                        .and_then(|r| r.sql.as_deref()),
+                )
+            } else {
+                policy
+            };
             let policy = if protocol == "redis" {
                 policy.with_sigv4_expiries(reviewed_requests::sigv4_expiries(
                     &self.reviewed_requests,
@@ -326,9 +343,14 @@ impl ValueRuleHost for RequestContracts {
             comparison.passed(),
             "failed value comparison cannot commit identities"
         );
+        let proofs = Self::sql_time_proofs(&comparison);
         let mut decision = Decision::from_value_comparison(comparison);
         decision.identity = Some(identity);
-        Self::commit(self, decision)
+        Self::commit(self, decision)?;
+        if let Some(proofs) = proofs {
+            self.remember_sql_times(proofs);
+        }
+        Ok(())
     }
 
     fn contract_clocks(

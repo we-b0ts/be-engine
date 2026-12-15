@@ -133,6 +133,7 @@ impl SessionScopeFacts for ScopeFacts {
                     anchors: &anchors,
                     covered: BTreeSet::new(),
                     independent_reads: BTreeSet::new(),
+                    sealed_ends: BTreeSet::new(),
                 };
                 let plan = super::prepare_session_facts(&self.records, Some(&mut reproof))?;
                 // Complete Source evidence can make a read independent of the

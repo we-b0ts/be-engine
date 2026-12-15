@@ -123,3 +123,45 @@ async fn ordinary_native_statuses_retain_one_complete_output_and_original_error_
         assert!(output.next().unwrap().is_none());
     }
 }
+
+#[tokio::test]
+async fn metadata_then_error_roundtrips_without_a_row_or_success_terminator() {
+    let mut response = recorded("error");
+    response.rows.clear();
+    let mut output = response_output(&response, ResultRowEncoding::Text);
+    let mut packets = Vec::new();
+    let mut boundaries = Vec::new();
+    while let Some(chunk) = output.next().unwrap() {
+        if chunk.complete {
+            boundaries.push(chunk.boundary);
+        }
+        packets.push(
+            crate::read_packet(&mut chunk.bytes.as_ref())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert_eq!(boundaries, [OutputBoundary::Headers, OutputBoundary::End]);
+    assert_eq!(packets.len(), 4);
+    assert_eq!(packets[3].sequence_id, 4);
+    assert_eq!(packets[3].payload, err_payload(1205, "fixture failure"));
+    let mut request = crate::semantic::SemanticRequest {
+        command: "COM_QUERY".into(),
+        sql: Some("SELECT id FROM t".into()),
+        statement_id: None,
+        params: None,
+        packets,
+        parse_warnings: vec![],
+    };
+    let parsed = crate::semantic::SemanticSession::new(4096).parse_response(
+        &mut request,
+        "error",
+        Some(1205),
+        Some("fixture failure".into()),
+    );
+    assert!(request.parse_warnings.is_empty());
+    assert_eq!(parsed.columns[0].name, "id");
+    assert_eq!(parsed.error_code, Some(1205));
+    assert!(parsed.server_status.is_none());
+}

@@ -24,6 +24,7 @@ use super::{
 
 #[derive(Default, Debug)]
 pub(super) struct Recorded {
+    origin_micros: Option<i64>,
     streams: HashMap<(String, String, String), HashMap<u64, Wait>>,
     claimed: HashSet<u64>,
 }
@@ -36,8 +37,18 @@ pub(super) struct Wait {
 }
 
 impl Recorded {
+    pub(super) fn wall_time(&self, elapsed: u64) -> Result<i64> {
+        self.origin_micros
+            .context("missing recording clock origin")?
+            .checked_add_unsigned(elapsed)
+            .context("Source time out of range")
+    }
+
     pub(super) fn load(root: &Path) -> Result<Self> {
-        let mut index = Self::default();
+        let mut index = Self {
+            origin_micros: traffic_recording_store::session_timeline::clock_origin_micros(root)?,
+            ..Self::default()
+        };
         let mut pending = HashMap::<_, (u64, SourceTimerEvent)>::new();
         for row in timers_for_replay(root)? {
             let id = row.event.context.operation_id;
@@ -106,7 +117,11 @@ impl Recorded {
         })
     }
 
-    pub(super) fn claim(&mut self, request: &Registration) -> Result<Option<Wait>> {
+    pub(super) fn claim(
+        &mut self,
+        request: &Registration,
+        runtime: &SequenceRuntime,
+    ) -> Result<Option<Wait>> {
         let key = (
             request.case_id.clone(),
             request.site.clone(),
@@ -115,7 +130,20 @@ impl Recorded {
         let Some(waits) = self.streams.get(&key) else {
             return Ok(None);
         };
-        let wait = *waits.get(&request.occurrence).with_context(|| {
+        // A final recorded wake can race Target shutdown. Only a new process
+        // sleep beyond that stream may use the normal shutdown clock.
+        let wait = waits.get(&request.occurrence);
+        if wait.is_none()
+            && request.case_id == super::super::session::TIMER_SCOPE
+            && runtime.session_stopped()
+            && let Some((&last, wait)) = waits.iter().max_by_key(|(occurrence, _)| *occurrence)
+            && request.occurrence > last
+            && wait.terminal == TimerTransition::Wake
+            && self.claimed.contains(&wait.register)
+        {
+            return Ok(None);
+        }
+        let wait = *wait.with_context(|| {
             format!(
                 "unexpected Target timer occurrence {} at {} ({})",
                 request.occurrence, request.site, request.stream,
@@ -218,6 +246,102 @@ mod tests {
             },
             receipt_start: None,
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_only_relaxes_process_sleeps_beyond_the_last_wake() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session_with_timers(Some(Duration::ZERO), [], []);
+        runtime.push_stream(
+            vec![
+                event(1, EventKind::SessionSourceStart),
+                event(2, EventKind::SessionReady),
+                event(3, EventKind::SessionStop),
+                event(4, EventKind::SessionSourceExit),
+            ],
+            true,
+        )?;
+        let mut timers = Recorded::default();
+        let mut request = Registration {
+            version: 1,
+            case_id: "session".into(),
+            site: "poll".into(),
+            stream: "worker".into(),
+            occurrence: 2,
+            consumed_through: 0,
+            delay_micros: Some(100),
+        };
+        for (scope, stream, terminal, register) in [
+            ("session", "worker", TimerTransition::Wake, 1),
+            ("case", "worker", TimerTransition::Wake, 2),
+            ("session", "other", TimerTransition::Cancel, 3),
+        ] {
+            let key = (scope.into(), request.site.clone(), stream.into());
+            timers.streams.insert(
+                key,
+                HashMap::from([(
+                    1,
+                    Wait {
+                        register,
+                        finish: register + 1,
+                        terminal,
+                    },
+                )]),
+            );
+        }
+        runtime.commit_driver(1)?;
+        runtime.commit_driver(2)?;
+        assert!(timers.claim(&request, &runtime).is_err());
+        runtime.commit_driver(3)?;
+        for (scope, stream, allowed) in [
+            ("session", "worker", true),
+            ("case", "worker", false),
+            ("session", "other", false),
+        ] {
+            request.case_id = scope.into();
+            request.stream = stream.into();
+            request.occurrence = 2;
+            assert!(timers.claim(&request, &runtime).is_err());
+            request.occurrence = 1;
+            assert!(timers.claim(&request, &runtime)?.is_some());
+            assert!(timers.claim(&request, &runtime).is_err());
+            request.occurrence = 2;
+            assert_eq!(
+                matches!(timers.claim(&request, &runtime), Ok(None)),
+                allowed
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn process_clock_samples_delivered_events_without_advancing() -> Result<()> {
+        let runtime = SequenceRuntime::streaming_session_with_timers(Some(Duration::ZERO), [], []);
+        runtime.push_stream(
+            vec![
+                event(1, EventKind::SessionSourceStart),
+                event(2, EventKind::SessionReady),
+                event(3, EventKind::SessionStop),
+                event(4, EventKind::SessionSourceExit),
+            ],
+            true,
+        )?;
+        let clock = Recorded {
+            origin_micros: Some(86_399_999_999),
+            ..Default::default()
+        };
+        assert_eq!(
+            clock.wall_time(runtime.elapsed_source_micros())?,
+            86_399_999_999
+        );
+        runtime.commit_driver(1)?;
+        assert_eq!(
+            clock.wall_time(runtime.elapsed_source_micros())?,
+            86_400_000_000
+        );
+        assert_eq!(runtime.progress().last_sequence, Some(1));
+        assert!(Recorded::default().wall_time(1).is_err());
+        assert!(clock.wall_time(u64::MAX).is_err());
+        Ok(())
     }
 
     #[tokio::test]

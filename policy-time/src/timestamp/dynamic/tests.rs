@@ -125,3 +125,16 @@ fn ordinary_timestamp_diagnosis_reports_the_difference_for_manual_policy_review(
     assert!(findings[0].hint.contains("dynamic_timestamp"));
     assert!(findings[0].proposal.is_none());
 }
+
+#[test]
+fn session_milliseconds_are_bounded_without_identity_or_wall_clock_shifts() {
+    let options =
+        json!({"format":"unix_milliseconds", "max_difference_ms":100, "session_clock_text":true});
+    let matches = |v| evaluate(options.clone(), json!("1700000000000"), v, &mut ()).passed();
+    assert!(matches(json!("1700000000100")));
+    assert!(matches(json!("1699999999900")));
+    assert!(!matches(json!("1700000000101")));
+    assert!(!matches(json!(1700000000000u64)));
+    assert!(!matches(json!("170000000000x")));
+    assert!(!matches(json!("1700000000")));
+}

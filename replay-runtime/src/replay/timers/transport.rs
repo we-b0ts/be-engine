@@ -42,6 +42,25 @@ pub(super) struct Registration {
 enum Request {
     Task(task::Registration),
     Timer(Registration),
+    Clock(ClockRequest),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockRequest {
+    version: u16,
+    clock: Clock,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Clock {
+    Session,
+}
+
+#[derive(Serialize)]
+struct ClockReading {
+    unix_micros: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +163,28 @@ async fn serve_wait<P: ReplayProtocolSet>(
 ) -> Result<()> {
     let request = match timeout(FRAME_TIMEOUT, read_frame(read)).await?? {
         Request::Timer(request) => request,
+        Request::Clock(ClockRequest {
+            version,
+            clock: Clock::Session,
+        }) => {
+            ensure!(version == 1, "unsupported Replay clock protocol version");
+            let unix_micros = {
+                let locked = state.lock().await;
+                let session = locked
+                    .session_events
+                    .as_ref()
+                    .context("no active Source session")?;
+                locked
+                    .timers
+                    .recorded
+                    .wall_time(session.runtime.elapsed_source_micros())?
+            };
+            return timeout(
+                FRAME_TIMEOUT,
+                write_frame(write, &ClockReading { unix_micros }),
+            )
+            .await?;
+        }
         Request::Task(request) => {
             ensure!(
                 request.version == 1,
@@ -176,7 +217,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
             .as_ref()
             .map(|session| session.runtime.clone())
         {
-            match locked.timers.recorded.claim(&request) {
+            match locked.timers.recorded.claim(&request, &sequence) {
                 Ok(wait) => wait.map(|wait| (wait, sequence)),
                 Err(error) => {
                     if let Some(session) = &mut locked.session_events {

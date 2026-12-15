@@ -1,5 +1,5 @@
 //! Attest an idle pool rollback immediately after a proven transaction end.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::{DriverPrelude, ReplaySessionStep};
@@ -12,11 +12,14 @@ use crate::{
 };
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
+const SERVER_QUERY_WAS_SLOW: u16 = 1 << 11;
+const QUERY_DIAGNOSTICS: u16 = SERVER_QUERY_INDEX_FLAGS | SERVER_QUERY_WAS_SLOW;
 
 pub(super) fn prove(
     records: &BTreeMap<usize, &ScopeRecord>,
     steps: &BTreeMap<usize, ReplaySessionStep>,
     exclusions: &BTreeMap<usize, DriverPrelude>,
+    sealed_ends: Option<&BTreeSet<usize>>,
 ) -> BTreeMap<usize, DriverPrelude> {
     let mut wire_order = BTreeMap::<(Uuid, u64), Option<(usize, &ScopeRecord)>>::new();
     for (&position, &record) in records {
@@ -55,31 +58,42 @@ pub(super) fn prove(
         else {
             continue;
         };
-        let proved_end = matches!(
-            steps.get(&end_position),
-            Some(
-                ReplaySessionStep::Continue { end: true, .. }
-                    | ReplaySessionStep::ReadOnlyEnd { .. }
-                    | ReplaySessionStep::AutocommitCommit { .. }
+        let proved_end = sealed_ends.is_some_and(|ends| ends.contains(&end_position))
+            || matches!(
+                steps.get(&end_position),
+                Some(
+                    ReplaySessionStep::Continue { end: true, .. }
+                        | ReplaySessionStep::ReadOnlyEnd { .. }
+                        | ReplaySessionStep::AutocommitCommit { .. }
+                )
             )
-        ) || exclusions.get(&end_position)
-            == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
+            || exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
         if !proved_end || !end.complete || !cleanup.complete {
             continue;
         }
-        if idle_rollback_after(&end.exchange, &cleanup.exchange) {
+        // ERR has no status flags. The read-only proof already verified the
+        // uninterrupted transaction through its successful rollback.
+        let after_error = end.exchange.server_status_before.is_none()
+            && exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
+        if idle_rollback_after(&end.exchange, &cleanup.exchange, after_error) {
             excluded.insert(position, DriverPrelude::MysqlPostTransactionIdleRollback);
         }
     }
     excluded
 }
 
-fn idle_rollback_after(end: &RecordedMysqlExchange, cleanup: &RecordedMysqlExchange) -> bool {
+fn idle_rollback_after(
+    end: &RecordedMysqlExchange,
+    cleanup: &RecordedMysqlExchange,
+    after_error: bool,
+) -> bool {
     let identity = session_identity::identity_from_exchange(end);
-    // The prior query's index diagnostics can still be set on entry to
+    // The prior query's index and latency diagnostics can still be set on entry to
     // COMMIT or ROLLBACK. They do not change the transaction state.
-    end.server_status_before
-        .is_some_and(|flags| flags & !SERVER_QUERY_INDEX_FLAGS == SERVER_STATUS_IN_TRANS)
+    (after_error
+        || end
+            .server_status_before
+            .is_some_and(|flags| flags & !QUERY_DIAGNOSTICS == SERVER_STATUS_IN_TRANS))
         && end.response.server_status == Some(0)
         && cleanup.server_status_before == Some(0)
         && cleanup.response.server_status == Some(0)

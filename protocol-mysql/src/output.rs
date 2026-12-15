@@ -133,7 +133,7 @@ pub fn response<E>(
         },
         Some(status_flags),
     );
-    if response.status == "resultset" && !response.columns.is_empty() {
+    if matches!(response.status.as_str(), "resultset" | "error") && !response.columns.is_empty() {
         let columns = &response.columns;
         let header = std::iter::once(Ok(Message {
             payload: lenenc_int(columns.len() as u64),
@@ -152,6 +152,24 @@ pub fn response<E>(
             boundary: OutputBoundary::Headers,
             complete: true,
         })));
+        if response.status == "error" {
+            let error = Message {
+                payload: err_payload(
+                    response.error_code.unwrap_or(1105),
+                    response
+                        .error_message
+                        .as_deref()
+                        .unwrap_or("recorded MySQL dependency error"),
+                ),
+                boundary: OutputBoundary::End,
+                complete: true,
+            };
+            return ResponseOutput::new(
+                header.chain(std::iter::once(Ok(error))),
+                0,
+                "failed to flush MySQL result error",
+            );
+        }
         let rows = response.rows.iter().map(move |row| {
             let payload = match row_encoding {
                 ResultRowEncoding::Text => text_row_payload(row),

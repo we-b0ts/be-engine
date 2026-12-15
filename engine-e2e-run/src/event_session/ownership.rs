@@ -1,7 +1,7 @@
 //! Resolve recording-local ownership corrections before starting Replay.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::Read,
     path::Path,
@@ -15,7 +15,7 @@ use traffic_model::{
 };
 use traffic_recording_store::session::{
     self, ReplayEvents,
-    ownership::{CaseOwner, FROZEN_FILE, OwnershipOverrides},
+    ownership::{CaseOwner, FROZEN_FILE, InheritedTask, OwnershipOverrides},
 };
 use uuid::Uuid;
 
@@ -198,6 +198,7 @@ pub(super) fn freeze(
                 )
             })
             .collect(),
+        inherited_tasks: inherit_tasks(&named_tasks, &observations.parents, &task_ownership)?,
         task_paths: named_tasks,
         task_ownership,
     };
@@ -231,6 +232,49 @@ fn case_ids(recording: &Path, mut cases: BTreeSet<u64>) -> Result<BTreeMap<u64, 
         "ownership correction references missing primary requests {cases:?}"
     );
     Ok(ids)
+}
+
+// Resolve edges once, independent of observation order. A child with its own
+// path (including a reviewed correction) starts a separate binding.
+fn inherit_tasks(
+    named: &[NamedTask],
+    parents: &HashMap<(RequestScope, Uuid), Uuid>,
+    corrected: &BTreeMap<Uuid, CaseOwner>,
+) -> Result<Vec<InheritedTask>> {
+    let mut resolved: HashMap<_, _> = named
+        .iter()
+        .map(|t| ((t.scope, t.task_id), Some(t.task_id)))
+        .collect();
+    let mut result = Vec::new();
+    let mut chain = HashSet::new();
+    for &(scope, child) in parents.keys() {
+        let mut current = child;
+        let owner = loop {
+            if let Some(owner) = resolved.get(&(scope, current)) {
+                break *owner;
+            }
+            if corrected.contains_key(&current) {
+                break None;
+            }
+            let Some(parent) = parents.get(&(scope, current)) else {
+                break None;
+            };
+            ensure!(chain.insert(current), "cycle in Source task ancestry");
+            current = *parent;
+        };
+        for task_id in chain.drain() {
+            resolved.insert((scope, task_id), owner);
+            if let Some(owner) = owner {
+                result.push(InheritedTask {
+                    scope,
+                    task_id,
+                    owner,
+                });
+            }
+        }
+    }
+    result.sort_by_key(|t| (t.task_id, t.owner));
+    Ok(result)
 }
 
 fn validate_paths(tasks: &[NamedTask]) -> Result<()> {
@@ -298,6 +342,45 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_tasks_stop_at_the_nearest_named_task_and_scope() -> Result<()> {
+        let scope = RequestScope::Process;
+        let case = RequestScope::Case {
+            case_id: Uuid::from_u128(88),
+        };
+        let [root, child, leaf, other, worker, job] = [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        let tasks = [
+            NamedTask {
+                scope,
+                task_id: root,
+                path: "service".into(),
+            },
+            NamedTask {
+                scope,
+                task_id: worker,
+                path: "service/worker".into(),
+            },
+        ];
+        let mut parents = HashMap::from([
+            ((scope, child), root),
+            ((scope, leaf), child),
+            ((case, other), root),
+            ((scope, worker), root),
+            ((scope, job), worker),
+        ]);
+        let resolved = inherit_tasks(&tasks, &parents, &BTreeMap::new())?;
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|t| (t.task_id, t.owner))
+                .collect::<Vec<_>>(),
+            vec![(child, root), (leaf, root), (job, worker)]
+        );
+        parents.insert((scope, child), leaf);
+        assert!(inherit_tasks(&tasks, &parents, &BTreeMap::new()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn corrections_are_scoped_to_one_recording() -> Result<()> {

@@ -391,12 +391,34 @@ fn event_session_attests_clean_adjacent_idle_cleanup_but_keeps_the_real_terminal
 }
 
 #[test]
-fn idle_rollback_proof_ignores_only_index_diagnostics_before_the_real_terminal() {
+fn slow_locked_read_keeps_commit_and_only_absorbs_the_idle_pool_rollback() {
+    use traffic_protocol::connection::ReplaySessionStep;
+    let mut rows = transaction_then_idle_rollback(
+        "COMMIT",
+        "SELECT id FROM system_configs WHERE id=7 FOR UPDATE",
+    );
+    rows[0]["response"]["server_status"] = json!(0x801);
+    rows[1]["server_status_before"] = json!(0x801);
+    let plan = Native
+        .prepare_event_session(&rows.iter().enumerate().collect::<Vec<_>>())
+        .unwrap();
+    assert!(matches!(
+        plan.steps[&1],
+        ReplaySessionStep::Continue { end: true, .. }
+    ));
+    assert_eq!(
+        plan.driver_prelude,
+        [(2, DriverPrelude::MysqlPostTransactionIdleRollback)].into()
+    );
+}
+
+#[test]
+fn idle_rollback_proof_ignores_only_query_diagnostics_before_the_real_terminal() {
     let rows = transaction_then_idle_rollback(
         "ROLLBACK",
         "SELECT id FROM system_configs ORDER BY version",
     );
-    for previous in [0x11, 0x21, 0x31] {
+    for previous in [0x11, 0x21, 0x31, 0x801, 0x831] {
         let mut captured = rows.clone();
         captured[0]["response"]["server_status"] = json!(previous);
         captured[1]["server_status_before"] = json!(previous);
@@ -413,7 +435,9 @@ fn idle_rollback_proof_ignores_only_index_diagnostics_before_the_real_terminal()
         );
         assert!(!plan.steps.contains_key(&1));
     }
-    for invalid in [0x20, 0x23, 0x29, 0x61, 0x2021] {
+    for invalid in [
+        0x20, 0x23, 0x29, 0x61, 0x2021, 0x800, 0x803, 0x809, 0x841, 0x2801,
+    ] {
         let mut captured = rows.clone();
         captured[0]["response"]["server_status"] = json!(invalid);
         captured[1]["server_status_before"] = json!(invalid);
@@ -469,4 +493,32 @@ fn idle_rollback_exclusion_requires_an_unchanged_complete_adjacent_wire_control(
     delayed["capture"]["protocol_ref"] = json!(ProtocolRef::connection("mysql", Uuid::nil(), 31));
     delayed["capture"]["sequence"] = json!(124);
     assert!(proven(&[rows[0].clone(), rows[1].clone(), interposed, delayed]).is_empty());
+}
+
+#[test]
+fn timezone_init_commit_requires_a_complete_idle_driver_prefix() {
+    let mut rows = startup();
+    for row in &mut rows {
+        row["capture_complete"] = json!(true);
+    }
+    rows[0]["sql"] = json!("SET time_zone = '+08:00'");
+    rows[1]["sql"] = json!("COMMIT");
+    rows[1]["capture"]["semantic_required"] = json!(true);
+    let expected = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11]
+        .map(|i| (i, DriverPrelude::MysqlSqlalchemyPymysql))
+        .into();
+    assert_eq!(proven(&rows), expected);
+    assert!(proven(&rows[..6]).is_empty());
+    for (pos, field, value) in [
+        (0, "sql", json!("SET NAMES utf8mb4")),
+        (1, "server_status_before", json!(3)),
+        (1, "sql", json!("COMMIT AND CHAIN")),
+        (2, "sql", json!("SELECT 1")),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[pos][field] = value;
+        assert!(!proven(&invalid).contains_key(&1));
+    }
+    rows[1]["response"]["server_status"] = json!(0);
+    assert!(!proven(&rows).contains_key(&1));
 }

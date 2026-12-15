@@ -22,6 +22,7 @@ traffic-jwt = { workspace = true }
 traffic-policy-schema = { workspace = true, features = ["cli"] }
 traffic-contract = { workspace = true }
 traffic-policy-value = { workspace = true }
+traffic-policy = { workspace = true }
 traffic-value = { workspace = true }
 traffic-codec-protobuf = { workspace = true }
 traffic-extensions = { workspace = true, default-features = true }

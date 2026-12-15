@@ -267,3 +267,91 @@ fn only_a_proven_ordinary_prefix_can_move_before_a_locking_write_tail() {
     );
     assert_eq!(plan(&snapshot).steps[&1], ReplaySessionStep::Start);
 }
+
+#[test]
+fn timed_out_read_requires_a_contiguous_ordinary_span_and_rollback() {
+    let mut rows = [
+        record(1, 40, READ, 0, 1),
+        record(2, 41, READ, 1, 1),
+        record(3, 42, READ, 1, 1),
+        record(4, 43, "ROLLBACK", 1, 0),
+        record(5, 44, "ROLLBACK", 0, 0),
+    ];
+    rows[2]["response"] = json!({"status":"error","error_code":3024,"error_message":"timeout"});
+    rows[3]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(prepared.steps.is_empty(), "{:?}", prepared.steps);
+    assert_eq!(
+        prepared.driver_prelude,
+        [
+            (3, DriverPrelude::MysqlReadOnlyTransactionEnd),
+            (4, DriverPrelude::MysqlPostTransactionIdleRollback)
+        ]
+        .into()
+    );
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                unverified: [3, 4].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let decisions = facts.finish().unwrap();
+    assert_eq!(decisions.len(), 5);
+    assert!(decisions.iter().any(|d| d.sequence == 5
+        && d.driver_prelude == Some(DriverPrelude::MysqlPostTransactionIdleRollback)));
+    assert!(decisions.iter().all(|d| d.step.is_none()));
+    for (i, key, value) in [
+        (2, "sql", json!("SELECT id FROM items FOR UPDATE")),
+        (1, "sql", json!(WRITE)),
+        (3, "sql", json!("COMMIT")),
+        (3, "query_sequence", json!(44)),
+        (1, "capture_complete", json!(false)),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[i][key] = value;
+        assert!(plan(&invalid).driver_prelude.is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn reproof_keeps_an_already_sealed_transaction_and_excludes_its_idle_cleanup() {
+    let rows = [
+        record(1, 40, "SELECT id FROM items WHERE id=7 FOR UPDATE", 0, 1),
+        record(2, 41, READ, 1, 0x801),
+        record(3, 42, "COMMIT", 0x801, 0),
+        record(4, 43, "ROLLBACK", 0, 0),
+    ];
+    let decisions = |records: &[Value], start| {
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+                TransactionReproofAnchors {
+                    transaction_starts: [start].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for row in records {
+            facts.observe(row).unwrap();
+        }
+        facts.finish().unwrap()
+    };
+    let proved = decisions(&rows, 1);
+    assert_eq!(proved.len(), 1);
+    assert_eq!(proved[0].sequence, 4);
+    assert_eq!(
+        proved[0].driver_prelude,
+        Some(DriverPrelude::MysqlPostTransactionIdleRollback)
+    );
+    assert!(decisions(&rows, 2).is_empty());
+    let mut incomplete = rows.clone();
+    incomplete[1]["capture_complete"] = json!(false);
+    assert!(decisions(&incomplete, 1).is_empty());
+    let mut gap = rows;
+    gap[3]["query_sequence"] = json!(44);
+    assert!(decisions(&gap, 1).is_empty());
+}

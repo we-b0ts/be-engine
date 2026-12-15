@@ -252,11 +252,27 @@ fn valid(prefix: &[WireEntry<'_>], command_count: usize) -> bool {
     {
         return false;
     }
+    // Drivers with a configured init_command can set the timezone and issue
+    // an idle commit instead of setting the charset before that command.
+    let init_commit = prefix[1]
+        .2
+        .exchange
+        .sql
+        .as_deref()
+        .is_some_and(|sql| sql.trim().eq_ignore_ascii_case("commit"));
     for (index, ((_, _, event), expected)) in prefix[..command_count]
         .iter()
         .zip(STARTUP_COMMANDS)
         .enumerate()
     {
+        let expected = match (init_commit, index) {
+            (true, 0) => "set time_zone",
+            (true, 1) => "commit",
+            _ => expected,
+        };
+        if init_commit && !event.complete {
+            return false;
+        }
         let record = &event.exchange;
         let expected_before = match index {
             0 if record.server_status_before.is_none() => None,
@@ -291,7 +307,7 @@ fn matches_command(
         return false;
     };
     let expected_tokens = crate::sql::tokens(expected).expect("known driver statement tokenizes");
-    let setup = matches!(index, 0 | 1 | 3);
+    let setup = matches!(index, 0 | 3) || (index == 1 && expected == "set time_zone");
     let syntax_matches = tokens.get(..expected_tokens.len()).is_some_and(|prefix| {
         prefix
             .iter()
