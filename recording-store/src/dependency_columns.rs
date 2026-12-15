@@ -20,6 +20,9 @@ pub(crate) const FILE: &str = "dependency-terms.tsv";
 const MAX_TERMS: usize = 4096;
 const MAX_TERM_BYTES: usize = 1024;
 const MAX_TABLE_BYTES: usize = 256 * 1024;
+// Optional deduplication may fall back to inline values. Mandatory schemas
+// for protocols first observed late in the recording cannot.
+const OPTIONAL_LIMIT: usize = MAX_TABLE_BYTES - 32 * 1024;
 const LAYOUT: &[u8] = b"layout\t";
 const RESPONSE_LITERAL: &[u8] = b"literal\t";
 
@@ -135,7 +138,7 @@ impl WriteTerms {
         }
         if self.values.len() + self.response_literals.len() >= MAX_TERMS
             || value.len() > MAX_TERM_BYTES
-            || self.bytes + value.len() >= MAX_TABLE_BYTES
+            || self.bytes + value.len() >= OPTIONAL_LIMIT
         {
             return None;
         }
@@ -172,7 +175,7 @@ impl WriteTerms {
         let row_len = RESPONSE_LITERAL.len() + name.len() + bytes.len() + 2;
         if self.values.len() + self.response_literals.len() >= MAX_TERMS
             || bytes.len() > MAX_TERM_BYTES
-            || self.bytes + row_len > MAX_TABLE_BYTES
+            || self.bytes + row_len > OPTIONAL_LIMIT
         {
             return Ok(false);
         }
@@ -415,6 +418,36 @@ fn timestamp(time: DateTime<Utc>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn late_layout_survives_optional_dictionary_saturation() -> Result<()> {
+        let mut write = WriteTerms::new(Utc::now(), Uuid::nil(), Uuid::nil());
+        for n in 0..MAX_TERMS {
+            let value = serde_json::to_vec(&json!([n, "x".repeat(500)]))?;
+            if write.intern(&value).is_none() {
+                break;
+            }
+        }
+        while write
+            .intern(&serde_json::to_vec(&json!([write.values.len()]))?)
+            .is_some()
+        {}
+        assert!(write.values.len() < MAX_TERMS);
+        let fields = Map::from_iter([("response".into(), json!(true))]);
+        assert!(!write.declare_response_literal("mysql.ok0", "mysql_exchange", &fields)?);
+        write.declare(RecordingLayout {
+            protocol: "http",
+            variant: "",
+            event_type: "http_exchange",
+            use_dependency_id: true,
+            fields: &[],
+            request_fields: &[],
+            response_fields: &[],
+        })?;
+        let read = ReadTerms::decode(&write.take_pending())?;
+        assert_eq!(read.layouts["http"][""].event_type, "http_exchange");
+        Ok(())
+    }
 
     #[test]
     fn named_response_terms_preserve_numbered_terms_and_event_type() -> Result<()> {
