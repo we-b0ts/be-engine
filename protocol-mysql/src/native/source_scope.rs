@@ -32,7 +32,7 @@ pub(super) fn prepare_event_session(
 
 fn prepare_session_facts(
     records: &BTreeMap<usize, ScopeRecord>,
-    reproof: Option<&mut TransactionReproof<'_>>,
+    mut reproof: Option<&mut TransactionReproof<'_>>,
 ) -> Result<EventSessionPreparation> {
     let mut driver_prelude = driver_prelude::prove(records);
     let mandatory: BTreeMap<_, _> = records
@@ -50,13 +50,18 @@ fn prepare_session_facts(
             .collect(),
         true,
         Some(&semantic),
-        reproof,
+        reproof.as_deref_mut(),
     )?;
     if !complete_session {
         // Keep the sealed classifications for independent driver setup.
         driver_prelude.clear();
     }
-    let cleanup = idle_cleanup::prove(&mandatory, &plan.steps, &plan.driver_prelude);
+    let cleanup = idle_cleanup::prove(
+        &mandatory,
+        &plan.steps,
+        &plan.driver_prelude,
+        reproof.as_ref().map(|proof| &proof.sealed_ends),
+    );
     plan.steps
         .retain(|position, _| !cleanup.contains_key(position));
     driver_prelude.extend(cleanup);
@@ -99,6 +104,7 @@ struct TransactionReproof<'a> {
     anchors: &'a TransactionReproofAnchors,
     covered: BTreeSet<usize>,
     independent_reads: BTreeSet<usize>,
+    sealed_ends: BTreeSet<usize>,
 }
 
 impl TransactionReproof<'_> {
@@ -210,6 +216,16 @@ fn prepare_exchanges(
             }
         }
         for segment in plan.transactions {
+            // A sealed transaction may already have correct steps. Preserve
+            // those steps and retain its proven terminal solely for checking
+            // the next wire command for redundant pool cleanup.
+            if let Some(proof) = reproof.as_mut()
+                && proof.starts_at_sealed_boundary(&segment)
+            {
+                proof
+                    .sealed_ends
+                    .insert(*segment.members.last().expect("proved terminal"));
+            }
             let has_savepoint = segment.members.iter().any(|index| {
                 exchanges[index]
                     .sql

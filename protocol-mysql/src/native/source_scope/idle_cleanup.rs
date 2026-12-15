@@ -1,5 +1,5 @@
 //! Attest an idle pool rollback immediately after a proven transaction end.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::{DriverPrelude, ReplaySessionStep};
@@ -19,6 +19,7 @@ pub(super) fn prove(
     records: &BTreeMap<usize, &ScopeRecord>,
     steps: &BTreeMap<usize, ReplaySessionStep>,
     exclusions: &BTreeMap<usize, DriverPrelude>,
+    sealed_ends: Option<&BTreeSet<usize>>,
 ) -> BTreeMap<usize, DriverPrelude> {
     let mut wire_order = BTreeMap::<(Uuid, u64), Option<(usize, &ScopeRecord)>>::new();
     for (&position, &record) in records {
@@ -57,15 +58,16 @@ pub(super) fn prove(
         else {
             continue;
         };
-        let proved_end = matches!(
-            steps.get(&end_position),
-            Some(
-                ReplaySessionStep::Continue { end: true, .. }
-                    | ReplaySessionStep::ReadOnlyEnd { .. }
-                    | ReplaySessionStep::AutocommitCommit { .. }
+        let proved_end = sealed_ends.is_some_and(|ends| ends.contains(&end_position))
+            || matches!(
+                steps.get(&end_position),
+                Some(
+                    ReplaySessionStep::Continue { end: true, .. }
+                        | ReplaySessionStep::ReadOnlyEnd { .. }
+                        | ReplaySessionStep::AutocommitCommit { .. }
+                )
             )
-        ) || exclusions.get(&end_position)
-            == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
+            || exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
         if !proved_end || !end.complete || !cleanup.complete {
             continue;
         }
