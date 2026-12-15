@@ -175,9 +175,8 @@ fn subscription_identity(event: &Value) -> Result<(Uuid, u64)> {
 }
 
 pub(super) struct NotificationMessage {
-    original: Bytes,
+    pub(super) original: Bytes,
     push: frame::Push,
-    pub(super) callback: Option<crate::socketio_rpc::Identity>,
 }
 
 pub(super) fn kind_name(kind: RedisSubscriptionKind) -> &'static str {
@@ -191,20 +190,14 @@ pub(super) fn kind_name(kind: RedisSubscriptionKind) -> &'static str {
 impl NotificationMessage {
     pub(super) fn decode(original: Bytes) -> Result<Self> {
         let push = frame::decode(&original)?.context("Redis notification has no push frame")?;
-        let callback = if push.kind == RedisSubscriptionKind::ShardChannel {
-            None
-        } else {
-            crate::socketio_rpc::callback_identity(&push.payload)
-        };
-        Ok(Self {
-            original,
-            push,
-            callback,
-        })
+        Ok(Self { original, push })
     }
 
-    pub(super) fn publication_payload(&self) -> Option<&Bytes> {
-        (self.push.kind != RedisSubscriptionKind::ShardChannel).then_some(&self.push.payload)
+    pub(super) fn callback(&self) -> Option<crate::socketio_rpc::Identity> {
+        if self.push.kind == RedisSubscriptionKind::ShardChannel {
+            return None;
+        }
+        crate::socketio_rpc::callback_identity(&self.push.payload)
     }
 
     pub(super) fn channel(&self) -> &Bytes {
@@ -244,7 +237,7 @@ impl ProtocolMessage for NotificationMessage {
     }
 
     fn protocol_identity_paths(&self, location: &str) -> &'static [&'static str] {
-        if self.callback.is_some() && location == "/payload" {
+        if location == "/payload" && self.callback().is_some() {
             // The RPC adapter resolves this whole address from the admitted
             // publication. A counter on its own can belong to many devices.
             &["/host_id", "/sid", "/namespace", "/id", "/method"]
@@ -281,14 +274,11 @@ impl ProtocolMessage for NotificationMessage {
 
 impl MessageEncoder for NotificationMessage {
     fn prefetch_retained_bytes(&self) -> Option<usize> {
-        let callback_bytes = self.callback.as_ref().map_or(0, |identity| {
-            identity.host.capacity() + identity.sid.capacity() + identity.namespace.capacity()
-        });
-        Some(std::mem::size_of::<Self>() + self.original.len() + callback_bytes)
+        Some(std::mem::size_of::<Self>() + self.original.len())
     }
 
     fn prefetch_packet(&self, values: &BTreeMap<String, Bytes>) -> Result<Option<(Bytes, usize)>> {
-        if self.callback.is_some() {
+        if self.callback().is_some() {
             return Ok(None);
         }
         self.encode_packet(values).map(Some)

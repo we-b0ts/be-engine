@@ -231,8 +231,7 @@ pub(super) fn prepare_response(
 ) -> Result<PreparedMessage> {
     let rules = providers.bindings().for_protocol(protocol);
     if event_session && rules.response.is_empty() && contracts.can_skip_response_rules(protocol) {
-        // Keep the native slots for storage readback, publication echoes and
-        // callbacks. No rule can select a path inside their payloads.
+        // Retain native slots for protocol framing and dependency ordering.
         return PreparedMessage::compile_response(
             response,
             &[],

@@ -85,20 +85,6 @@ pub(super) fn parallel(encoder: &dyn MessageEncoder) -> bool {
 }
 
 impl Inventory {
-    pub(super) fn can_forward_mysql(&self, index: usize) -> bool {
-        let exchange = &self.core.exchanges[index];
-        self.event_session
-            && exchange.protocol.as_str() == "mysql"
-            && exchange.delivery.is_empty()
-            && self.contracts.can_skip_response_rules("mysql")
-            && self
-                .providers
-                .bindings()
-                .for_protocol("mysql")
-                .response
-                .is_empty()
-    }
-
     /// The caller keeps the session state locked through preparation, exactly
     /// as for serial delivery. Workers never acquire it or commit state.
     pub async fn render_ready_response(
@@ -116,11 +102,8 @@ impl Inventory {
                 Some(stored::LoadedResponseKind::Stable(_)) => None,
                 None => Some(loaded.unwrap_or(exchange.native.response.as_ref())),
             };
-            // Readback is live transaction state. Even a prefetched result
-            // must check it immediately before choosing unchanged delivery.
             if let Some(encoder) = encoder
-                && self.can_forward_mysql(index)
-                && self.mysql_readback(index, encoder).is_empty()
+                && self.can_forward_recorded(index)
                 && let Some(output) = traffic_protocol_mysql::native::unchanged_output(encoder)
             {
                 let identity = self.contracts.preview_identity_pairs(

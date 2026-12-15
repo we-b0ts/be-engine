@@ -4,6 +4,14 @@ Reproduce each independent input once. Let Target compute and verify every
 consequence. Start with the first effect that can differ across two executions
 of the same Source request with the same dependency replies.
 
+Replay checks what Target **sends** and delivers what Source **received**.
+For example, a Redis `PUBLISH` must match the channel and message. JSON
+object order and whitespace may differ. The publisher receives the recorded
+subscriber count. A subscriber receives the recorded push bytes, even for
+a local publication. A later `GET` likewise returns the recorded value.
+If a consumer sees a different ID, check the original generation site and
+owner before changing the consumer. Keep API output assertions in place.
+
 ## Find the boundary before recording
 
 1. For each route, startup hook and job, walk **back** from branch conditions,

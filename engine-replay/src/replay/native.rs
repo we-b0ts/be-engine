@@ -43,7 +43,6 @@ pub struct Inventory {
     redis_storage: redis_storage::Storage,
     mysql_storage: BTreeMap<Endpoint, traffic_protocol_mysql::native::readback::Storage>,
     redis_rpc_bindings: traffic_protocol_redis::native::RpcBindings,
-    redis_publications: traffic_protocol_redis::native::PublicationEchoes,
     prepare_redis_storage: bool,
     pub(crate) event_session: bool,
     streaming_session: bool,
@@ -78,7 +77,6 @@ impl Inventory {
             redis_storage: Default::default(),
             mysql_storage: Default::default(),
             redis_rpc_bindings: Default::default(),
-            redis_publications: Default::default(),
             prepare_redis_storage: true,
             event_session: false,
             streaming_session: false,
@@ -95,23 +93,15 @@ impl Inventory {
         &mut self,
         index: usize,
         target: &dyn traffic_protocol::message::ProtocolMessage,
-        at_head: bool,
     ) -> Result<()> {
         let exchange = &self.core.exchanges[index];
-        let capture = exchange.source.capture.as_ref();
-        if at_head && let Some(capture) = capture {
-            self.redis_publications.advance(capture.started_at);
-        }
         if self.event_session
             && exchange.protocol.as_str() == "redis"
+            && !self.can_forward_recorded(index)
             && let Some(source) = exchange.native.request()
         {
             self.redis_rpc_bindings
                 .observe_publish(&exchange.native.endpoint, source, target)?;
-            if let Some(capture) = capture {
-                self.redis_publications
-                    .observe(&exchange.native, capture, source, target);
-            }
         }
         Ok(())
     }

@@ -92,15 +92,15 @@ impl RpcBindings {
         else {
             return Ok(());
         };
-        let Some(source) = &message.callback else {
+        let Some(source) = message.callback() else {
             return Ok(());
         };
         let Some(target) = self
             .endpoints
             .get(endpoint)
             .and_then(|channels| channels.get(message.channel()))
-            .and_then(|binding| binding.targets.get(source))
-            .filter(|target| *target != source)
+            .and_then(|binding| binding.targets.get(&source))
+            .filter(|target| **target != source)
         else {
             return Ok(());
         };
@@ -110,7 +110,7 @@ impl RpcBindings {
         let (identity, callback) =
             rpc::callback(payload)?.context("Redis RPC callback changed its validated envelope")?;
         ensure!(
-            &identity == source || &identity == target,
+            identity == source || &identity == target,
             "Redis RPC callback changed its validated identity"
         );
         if &identity != target {

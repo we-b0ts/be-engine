@@ -62,7 +62,7 @@ impl StoredMessage for TestResponse {
 }
 
 #[test]
-fn stored_request_response_prepares_rules_before_live_delivery() {
+fn stored_mysql_without_rules_loads_only_the_encoder_before_live_delivery() {
     let mut inventory = Inventory::new(Arc::default());
     inventory.prepare_event_session();
     inventory.configure_session_identities(2).unwrap();
@@ -100,7 +100,7 @@ fn stored_request_response_prepares_rules_before_live_delivery() {
         .load(4096)
         .unwrap()
         .unwrap();
-    assert!(loaded.has_source_preparation());
+    assert!(!loaded.has_source_preparation());
     let (mut plan, packet) = inventory
         .render_prefetched_response(index, Utc::now(), &mut loaded, &Default::default())
         .unwrap();

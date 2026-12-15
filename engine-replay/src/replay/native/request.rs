@@ -211,7 +211,6 @@ impl Inventory {
                 if let Some(source) = source {
                     self.observe_prepared_rules(std::mem::take(&mut source.observed_rules));
                     if let Some(packet) = source.packet.take()
-                        && !self.may_deliver_redis_echo(index)
                         && self.event_session
                         && storage.is_empty()
                         && packet
@@ -272,6 +271,23 @@ impl Inventory {
         let clocks = self.clocks(index, observed, true);
         let storage_values = self.storage_values(index, storage, response, encoder)?;
         let storage_receipt = storage.receipt(encoder);
+        // Keep Redis write barriers and current-writer checks above. Only the
+        // original response or notification can supply the delivered payload.
+        if exchange.protocol.as_str() == "redis"
+            && self.can_forward_recorded(index)
+            && let Some(bytes) = traffic_protocol_redis::native::original_frame(encoder)
+        {
+            return Ok(ResponsePlan {
+                output: Box::new(traffic_protocol::output::SingleOutput::new(bytes)),
+                comparison: Comparison::default(),
+                identity: self.contracts.preview_identity_pairs(
+                    &scope,
+                    &[],
+                    exchange.source.source == ReplaySource::Case,
+                )?,
+                storage_receipt,
+            });
+        }
         let mut rendered = response.render_native_delivery(
             clocks,
             self.contracts.as_ref(),
@@ -292,23 +308,11 @@ impl Inventory {
             && exchange.protocol.as_str() == "redis"
             && exchange.native.request().is_none()
         {
-            let echo = exchange.source.capture.as_ref().and_then(|capture| {
-                self.redis_publications.delivery(
-                    &exchange.native.endpoint,
-                    capture,
-                    encoder,
-                    exchange.previous_stream_input,
-                )
-            });
-            if let Some(payload) = echo {
-                rendered.values.insert("/payload".into(), payload);
-            } else {
-                self.redis_rpc_bindings.translate_callback(
-                    &exchange.native.endpoint,
-                    encoder,
-                    &mut rendered.values,
-                )?;
-            }
+            self.redis_rpc_bindings.translate_callback(
+                &exchange.native.endpoint,
+                encoder,
+                &mut rendered.values,
+            )?;
         }
         let response = encoder.output_projected(response.projection(), &rendered.values)?;
         Ok(ResponsePlan {

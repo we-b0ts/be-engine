@@ -98,7 +98,7 @@ impl Inventory {
         let mut preparation = ResponsePreparation::decode_only(response.clone());
         if exchange.source.case_id.is_none()
             && self.contracts.prefetch_source_response()
-            && !self.can_forward_mysql(index)
+            && !(exchange.protocol.as_str() == "mysql" && self.can_forward_recorded(index))
         {
             let (clocks, delivered) = recorded_clocks(
                 self.contracts.as_ref(),
@@ -270,7 +270,16 @@ impl FrozenSource {
         if self.contracts.prefetch_delivery_revision(scope) != Some(revision) {
             return Ok(None);
         }
-        let Some((bytes, wire_bytes)) = encoder.prefetch_packet(&rendered.values)? else {
+        let original = (self.protocol.as_str() == "redis"
+            && self.contracts.can_skip_response_rules("redis")
+            && !message.has_bound_values())
+        .then(|| traffic_protocol_redis::native::original_frame(encoder))
+        .flatten();
+        let (bytes, wire_bytes) = if let Some(bytes) = original {
+            (bytes, 0)
+        } else if let Some(packet) = encoder.prefetch_packet(&rendered.values)? {
+            packet
+        } else {
             return Ok(None);
         };
         let stable = self.contracts.prefetched_identity_is_committed(&identity)
@@ -345,23 +354,9 @@ impl LoadedResponse {
 }
 
 impl Inventory {
-    pub(super) fn may_deliver_redis_echo(&self, index: usize) -> bool {
-        let exchange = &self.core.exchanges[index];
-        exchange.native.request().is_none()
-            && exchange.protocol.as_str() == "redis"
-            && exchange.source.capture.as_ref().is_some_and(|capture| {
-                self.redis_publications.covers(
-                    &exchange.native.endpoint,
-                    capture,
-                    exchange.previous_stream_input,
-                )
-            })
-    }
-
     pub(super) fn owns_stable_source(&self, index: usize, source: &StableSource) -> bool {
         self.event_session
             && index == source.index
-            && !self.may_deliver_redis_echo(index)
             && Arc::ptr_eq(&self.contracts, &source.contracts)
             && Arc::ptr_eq(
                 &self.core.exchanges[index].native.response,

@@ -277,6 +277,15 @@ impl ValueRuleHost for RequestContracts {
             .is_some_and(|policy| !policy.fields.is_empty())
     }
     fn can_skip_response_rules(&self, protocol: &str) -> bool {
+        if protocol == "redis" && self.reviewed_requests.values().any(|rule| {
+            matches!(
+                rule,
+                traffic_engine_config::config::reviewed_requests::RequestPolicy::RedisPublish { .. }
+            )
+        }) {
+            // Explicit RPC mappings can require a correlated callback.
+            return false;
+        }
         self.global_json().is_none_or(|plan| {
             plan.fields.is_empty()
                 && !plan.infers_positional_identities()

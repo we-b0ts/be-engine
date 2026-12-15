@@ -291,6 +291,10 @@ impl ValueRuleHost for ValueState {
         }
     }
 
+    fn can_skip_response_rules(&self, _protocol: &str) -> bool {
+        true
+    }
+
     fn prefetch_source_response(&self) -> bool {
         true
     }
