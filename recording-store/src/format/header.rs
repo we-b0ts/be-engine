@@ -151,6 +151,12 @@ impl RecordProjection {
         if session {
             project_clocks(&mut self.capture, &mut self.native, out, terms)?;
         }
+        if session
+            && let Some(value) = self.native.get("observation")
+            && atoms::write_owner(out, value, terms)?
+        {
+            self.native.remove("observation");
+        }
         atoms::named(out, "c.", &self.capture, terms)?;
         atoms::named(out, "n.", &self.native, terms)?;
         Ok((prefix, extension))
@@ -239,6 +245,20 @@ impl RecordProjection {
                     "duplicate dependency defaults"
                 ),
                 "t" => restore_clocks(&mut capture, &mut native, value, terms)?,
+                "case" | "task" | "schedule" => insert(
+                    &mut native,
+                    "observation".into(),
+                    atoms::observation(
+                        terms.bindings.resolve(epoch, key, &atoms::untext(value)?)?,
+                        epoch,
+                        sequence,
+                    )?,
+                )?,
+                "owner" => insert(
+                    &mut native,
+                    "observation".into(),
+                    atoms::read_owner(value, epoch, sequence)?,
+                )?,
                 "outcome" => outcome = atoms::read_named(value, terms)?,
                 _ => {
                     let (scope, field) =

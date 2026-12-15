@@ -122,6 +122,14 @@ impl CaptureHost for Host {
         &self,
         event: &CaptureSnapshot,
     ) -> NativeFuture<'_, Option<Box<dyn CaptureExchange>>> {
+        // Stop admitting unsolicited input when the managed Source drains.
+        // Keep request admission open for its unsubscribe and cleanup I/O.
+        if self.state.session_events()
+            && self.protocol == DependencyProtocol::Redis
+            && self.state.inner.active_cases.is_quiescing()
+        {
+            return Box::pin(async { Ok(None) });
+        }
         let ownership = self.validate(event).map(|()| {
             self.state
                 .config()

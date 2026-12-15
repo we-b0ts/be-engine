@@ -725,9 +725,36 @@ connection IDs use independent counters. Case directories use
 `apis/<api>/case-<seq>/`. A Case ID shared by observation, admission and
 ownership is written once. The protocol declares its positional extension
 fields and the fields belonging to the request and response. The term table
-stores the declarations once. It also stores shared metadata and a UTC anchor
-for relative nanosecond clocks used by evidence. Portable readers can reconstruct
-the existing semantic evidence model from these fields.
+stores the declarations, named response literals and the recording header
+with its UTC clock anchor. Dynamic metadata stays in the event.
+
+Session dependencies carry the owner inline. The number in a Case is the
+primary request sequence. The number in a schedule is the global sequence
+of the scheduler Start event for that delivery.
+
+| Example | Owner |
+| --- | --- |
+| `case=12345` | HTTP request, including work after the response |
+| `case=12345/upload:1` | Separately named worker inside that Case |
+| `task=executor.stalled_sweep` | Long-running process worker |
+| `task=stream/channel:123` | One configured worker instance |
+| `schedule=celery.scan_robot_queue/23456` | One job delivery, including its anonymous children |
+
+Task paths are scoped to a process or Case. An unnamed child inherits its
+nearest named ancestor within that scope. Scheduler Start takes precedence
+over the lifecycle registration of the same delivery. A Case submitted job
+retains its Case scope. An external Case UUID without a local sequence stays
+explicit. A process dependency arriving before its declaration keeps the
+lossless `owner=<base64url-task-id>` form so later parent observations and
+recording-local corrections can still resolve it.
+
+The inline labels need no term lookup. A sealed `session-task-bindings.json`
+joins each used named label to the Source scope and local task ID for lifecycle,
+timer and generated input correlation. Plain Cases use the Case ID as their
+root. The bridge is covered by the recording manifest and consumes no term
+capacity. Target registers by full path. Its own task UUID can differ.
+Readers derive the operation ID from the dependency admission sequence.
+Timer and scheduler lifecycle events retain their original operation IDs.
 
 Request and response cells can contain encoded text, Base64, JSON, or a
 segment reference. Complete body values carry their encoding and data. A

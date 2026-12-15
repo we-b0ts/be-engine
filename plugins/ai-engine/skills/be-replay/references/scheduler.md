@@ -67,9 +67,8 @@ injects the runtime sockets. Keep socket handling inside the SDK.
    ```
 
 In Wegent, inspect `backend-rs/job-runtime/src/{runtime,registry}.rs` before
-adding hooks. Add handlers in the business registry. Check the comma-separated
-`WEGENT_RS_JOB_ALLOWLIST` for exact Celery task names. An empty list starts
-no jobs. Check `SCHEDULED_TASKS_ENABLED` for registration and
+adding hooks. Add handlers in the business registry. Check registered job
+names, `SCHEDULED_TASKS_ENABLED` for registration and
 `EMBEDDED_CELERY_ENABLED` for worker startup. Keep these changes scoped to
 the verification deployment. A production handover is per job.
 
@@ -99,7 +98,10 @@ For Celery, follow Wegent's `backend/app/core/replay_scheduler.py` and
   capture on final publish failure.
 - Enter a fresh task scope before recording start. Preserve the caller's Case
   and parent, or use process scope for periodic work. Record the path
-  `scheduler/<delivery-task-uuid>`. Record finish before restoring context.
+  `scheduler/<delivery-task-uuid>`. The provider receives that token from
+  Replay and binds the same path. The ledger displays `schedule=<name>/<seq>`
+  using the global Start sequence. Never synthesize the token or count local
+  invocations. Record finish before restoring context.
   Observe retries and queued revocations. Reserve backlog for proven older
   work. Missing current-run ownership is a capture defect.
 - Send acknowledged `scheduler <JSON>\n` frames on the Source timer socket

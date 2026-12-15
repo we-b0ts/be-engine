@@ -93,6 +93,9 @@ bounds the cumulative time spent waiting for its recorded response events.
 The exchange can remain open while the engine delivers other sequences.
 Readiness probes and recorded HTTP timeout cancellations measure their deadline
 from request dispatch.
+After Session ingress drains, Recorder stops admitting new Redis Pub/Sub pushes.
+It consumes each declined frame without forwarding it. Previously admitted
+pushes and command replies, including cleanup traffic, still require receipts.
 A server notification stays available as capture evidence if its peer connection
 closes before any bytes are written. Replay schedules only delivered
 notifications. A partial notification write leaves the capture incomplete.

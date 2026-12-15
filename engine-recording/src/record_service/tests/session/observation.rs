@@ -4,8 +4,12 @@ use traffic_protocol::connection::{ConnectionInfo, Endpoint};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn session_preserves_redis_observation_in_sealed_capture() -> anyhow::Result<()> {
-    tokio::time::timeout(Duration::from_secs(10), exercise_redis_observation(None)).await?
+async fn session_preserves_redis_owner_in_sealed_capture() -> anyhow::Result<()> {
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        exercise_redis_observation(None, false),
+    )
+    .await?
 }
 
 #[tokio::test]
@@ -13,7 +17,7 @@ async fn session_stops_admitting_before_exiting_on_bad_redis_observation() -> an
     for failure in [Failure::Missing, Failure::UnknownCase] {
         tokio::time::timeout(
             Duration::from_secs(10),
-            exercise_redis_observation(Some(failure)),
+            exercise_redis_observation(Some(failure), false),
         )
         .await??;
     }
@@ -25,7 +29,16 @@ enum Failure {
     UnknownCase,
 }
 
-async fn exercise_redis_observation(failure: Option<Failure>) -> anyhow::Result<()> {
+#[tokio::test]
+async fn sealed_case_worker_retains_its_binding() -> anyhow::Result<()> {
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        exercise_redis_observation(None, true),
+    )
+    .await?
+}
+
+async fn exercise_redis_observation(failure: Option<Failure>, named: bool) -> anyhow::Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let temp = tempfile::tempdir()?;
     let source = TcpListener::bind("127.0.0.1:0").await?;
@@ -92,6 +105,12 @@ async fn exercise_redis_observation(failure: Option<Failure>) -> anyhow::Result<
         operation_id: Uuid::new_v4(),
     };
 
+    if named {
+        state
+            .recorder()
+            .capture
+            .task_start(observation, Some("upload:1".into()), None)?;
+    }
     let (mut source_redis, capture_client) = pair().await?;
     let (capture_upstream, mut redis) = pair().await?;
     let capture = tokio::spawn(crate::recorder::native::handle_connected(
@@ -196,7 +215,37 @@ async fn exercise_redis_observation(failure: Option<Failure>) -> anyhow::Result<
     let (_, payload) = records.next()?.expect("recorded Redis exchange");
     let record: serde_json::Value = serde_json::from_slice(payload)?;
     assert_eq!(record["sequence"], 1);
-    assert_eq!(record["observation"], serde_json::to_value(observation)?);
+    let (_, manifest) = traffic_recording_store::source::recording::manifest(dir)?;
+    let stored: RequestObservation = serde_json::from_value(record["observation"].clone())?;
+    assert_eq!(stored.scope, observation.scope);
+    assert_eq!(
+        stored.task_id,
+        if named { observation.task_id } else { case_id }
+    );
+    assert_eq!(
+        stored.operation_id,
+        traffic_model::recording::identity::IdentityKind::Dependency.bridge(
+            manifest.run_epoch,
+            record["capture"]["sequence"].as_u64().unwrap()
+        )
+    );
+    let terms = std::fs::read_to_string(dir.join("dependency-terms.tsv"))?;
+    assert!(
+        terms
+            .lines()
+            .skip(1)
+            .all(|line| line.starts_with("layout\t") || line.starts_with("literal\t"))
+    );
+    let events = std::fs::read_to_string(dir.join("events.tsv"))?;
+    let case_seq = traffic_model::recording::identity::IdentityKind::Case
+        .sequence(manifest.run_epoch, case_id)
+        .unwrap();
+    assert!(
+        events.split_ascii_whitespace().any(
+            |token| token == format!("case={case_seq}{}", if named { "/upload:1" } else { "" })
+        )
+    );
+    assert!(!events.contains(&observation.operation_id.to_string()));
     assert!(records.next()?.is_none());
     Ok(())
 }

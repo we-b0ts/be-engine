@@ -320,10 +320,11 @@ impl Capture {
             },
         };
         let event = CaptureSnapshot::capture(&push)?.with_source_predecessor(after_id);
-        let permit = host
-            .begin_message(&event)
-            .await?
-            .context("Redis notification capture admission is closed")?;
+        let Some(permit) = host.begin_message(&event).await? else {
+            // A complete push frame declined during shutdown has no receipt.
+            // Continue reading so pending command replies can still drain.
+            return Ok(());
+        };
         let staged = permit.supports_staged_output();
         let (receipt, late_capture) = if staged {
             (permit.stage_output(event, OutputKind::End).await?, None)

@@ -2,9 +2,13 @@
 use std::io::Write;
 
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::Deserialize;
 use serde_json::{Map, Value};
+use traffic_model::observation::{RequestObservation, RequestScope};
 use traffic_model::recording::identity::IdentityKind;
 use traffic_protocol::capture::RecordingScalar;
+use uuid::Uuid;
 
 use crate::dependency_columns::{ReadTerms, WriteTerms};
 
@@ -96,7 +100,7 @@ pub(super) fn named(
     out: &mut Vec<u8>,
     prefix: &str,
     map: &Map<String, Value>,
-    terms: &mut WriteTerms,
+    terms: &WriteTerms,
 ) -> Result<()> {
     for (key, value) in map {
         out.push(b' ');
@@ -124,13 +128,8 @@ pub(super) fn named(
             }
             Value::Number(value) => write!(out, "n{value}")?,
             _ => {
-                let bytes = serde_json::to_vec(value)?;
-                if let Some(id) = terms.intern(&bytes) {
-                    write!(out, "@{id}")?;
-                } else {
-                    out.push(b'j');
-                    text(out, std::str::from_utf8(&bytes)?);
-                }
+                out.push(b'j');
+                text(out, &serde_json::to_string(value)?);
             }
         }
     }
@@ -154,4 +153,136 @@ pub(super) fn read_named(value: &str, terms: &ReadTerms) -> Result<Value> {
             }
         }
     })
+}
+
+// Preserve the original ID when a process task has no declaration yet.
+pub(super) fn write_owner(
+    out: &mut Vec<u8>,
+    value: &Value,
+    terms: &mut WriteTerms,
+) -> Result<bool> {
+    let epoch = terms.recording_id();
+    let Ok(owner) = RequestObservation::deserialize(value) else {
+        return Ok(false);
+    };
+    if let Some(name) = terms.owners.token(epoch, owner)? {
+        let (kind, data) = name.split_once('=').context("missing owner kind")?;
+        write!(out, " {kind}=")?;
+        text(out, data);
+        return Ok(true);
+    }
+    out.extend_from_slice(b" owner=");
+    let mut encoded = [0; 22];
+    URL_SAFE_NO_PAD.encode_slice(owner.task_id.as_bytes(), &mut encoded)?;
+    out.extend_from_slice(&encoded);
+    Ok(true)
+}
+
+pub(super) fn read_owner(data: &str, epoch: Uuid, sequence: u64) -> Result<Value> {
+    let (task, scope) = match data.split_once(':') {
+        None => (data, RequestScope::Process),
+        Some((task, id)) => {
+            let case_id = if id.len() == 36 {
+                Uuid::parse_str(id)?
+            } else {
+                let seq = id.parse::<std::num::NonZeroU64>()?;
+                IdentityKind::Case.bridge(epoch, seq.get())
+            };
+            (task, RequestScope::Case { case_id })
+        }
+    };
+    let mut bytes = [0; 16];
+    let size = URL_SAFE_NO_PAD.decode_slice(task, &mut bytes)?;
+    ensure!(size == bytes.len(), "invalid task reference");
+    observation((scope, Uuid::from_bytes(bytes)), epoch, sequence)
+}
+pub(super) fn observation(
+    (scope, task_id): (RequestScope, Uuid),
+    epoch: Uuid,
+    sequence: u64,
+) -> Result<Value> {
+    Ok(serde_json::to_value(RequestObservation {
+        scope,
+        task_id,
+        // Ordinary dependency operations have a unique ledger identity.
+        // Timer and scheduler lifecycle IDs use separate, lossless records.
+        operation_id: IdentityKind::Dependency.bridge(epoch, sequence),
+    })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use traffic_protocol::capture::RecordingLayout;
+
+    #[test]
+    fn unique_operations_leave_room_for_late_layouts() -> Result<()> {
+        let epoch = Uuid::from_u128(123);
+        let mut terms = WriteTerms::new(Utc::now(), epoch, Uuid::nil());
+        let header = terms.take_pending();
+        let read = ReadTerms::decode(&header)?;
+        let mut out = Vec::new();
+        for n in 1..=4096 {
+            let scope = if n == 1 {
+                RequestScope::Case {
+                    case_id: IdentityKind::Case.bridge(epoch, 745),
+                }
+            } else if n % 2 == 0 {
+                RequestScope::Process
+            } else {
+                RequestScope::Case {
+                    case_id: Uuid::from_u128(73),
+                }
+            };
+            let mut observation = RequestObservation {
+                task_id: Uuid::from_u128(n + 19),
+                operation_id: Uuid::from_u128(n),
+                scope,
+            };
+            out.clear();
+            write_owner(&mut out, &serde_json::to_value(observation)?, &mut terms)?;
+            let raw = std::str::from_utf8(&out)?;
+            if let RequestScope::Case { case_id } = scope {
+                if n == 1 {
+                    assert_eq!(raw, " case=745");
+                }
+                let token = raw.strip_prefix(" case=").unwrap();
+                assert_eq!(
+                    read.bindings.resolve(epoch, "case", token)?,
+                    (scope, case_id)
+                );
+                continue;
+            }
+            let token = raw.strip_prefix(" owner=").unwrap();
+            assert_eq!(token.len(), 22);
+            observation.operation_id = IdentityKind::Dependency.bridge(epoch, n as u64);
+            assert_eq!(
+                read_owner(token, epoch, n as u64)?,
+                serde_json::to_value(observation)?
+            );
+        }
+        let map = Map::from_iter([("extra".into(), serde_json::json!({"x":["a b", "%"]}))]);
+        out.clear();
+        named(&mut out, "n.", &map, &terms)?;
+        let token = std::str::from_utf8(&out)?
+            .strip_prefix(" n.extra=")
+            .unwrap();
+        assert_eq!(read_named(token, &read)?, map["extra"]);
+        assert!(read_owner("AQ", epoch, 1).is_err());
+        assert!(read_owner("AAAAAAAAAAAAAAAAAAAAAA:0", epoch, 1).is_err());
+        assert!(terms.take_pending().is_empty());
+        terms.declare(RecordingLayout {
+            protocol: "http",
+            variant: "",
+            event_type: "http_exchange",
+            use_dependency_id: true,
+            fields: &[],
+            request_fields: &[],
+            response_fields: &[],
+        })?;
+        let read = ReadTerms::decode(&[header, terms.take_pending()].concat())?;
+        read.layout("http", "")?;
+        Ok(())
+    }
 }

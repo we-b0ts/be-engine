@@ -62,10 +62,10 @@ impl From<RecordingLayout> for Layout {
 }
 
 pub(crate) struct WriteTerms {
+    pub(crate) owners: crate::task_owners::Owners,
     anchor: DateTime<Utc>,
     recording_id: Uuid,
     process_epoch: String,
-    values: HashMap<Vec<u8>, usize>,
     layouts: BTreeMap<String, BTreeMap<String, Layout>>,
     response_literals: HashMap<&'static str, ResponseLiteral>,
     bytes: usize,
@@ -78,9 +78,9 @@ impl WriteTerms {
         let pending = format!("{}\t{process_epoch}\n", timestamp(anchor)).into_bytes();
         Self {
             anchor,
+            owners: Default::default(),
             recording_id,
             process_epoch,
-            values: HashMap::new(),
             layouts: BTreeMap::new(),
             response_literals: HashMap::new(),
             bytes: pending.len(),
@@ -129,24 +129,6 @@ impl WriteTerms {
         Ok(())
     }
 
-    pub(crate) fn intern(&mut self, value: &[u8]) -> Option<usize> {
-        if let Some(&id) = self.values.get(value) {
-            return Some(id);
-        }
-        if self.values.len() + self.response_literals.len() >= MAX_TERMS
-            || value.len() > MAX_TERM_BYTES
-            || self.bytes + value.len() >= MAX_TABLE_BYTES
-        {
-            return None;
-        }
-        let id = self.values.len() + 1;
-        self.pending.extend_from_slice(value);
-        self.pending.push(b'\n');
-        self.bytes += value.len() + 1;
-        self.values.insert(value.to_vec(), id);
-        Some(id)
-    }
-
     pub(crate) fn declare_response_literal(
         &mut self,
         name: &'static str,
@@ -170,7 +152,7 @@ impl WriteTerms {
         };
         let bytes = serde_json::to_vec(&literal)?;
         let row_len = RESPONSE_LITERAL.len() + name.len() + bytes.len() + 2;
-        if self.values.len() + self.response_literals.len() >= MAX_TERMS
+        if self.response_literals.len() >= MAX_TERMS
             || bytes.len() > MAX_TERM_BYTES
             || self.bytes + row_len > MAX_TABLE_BYTES
         {
@@ -201,8 +183,10 @@ impl WriteTerms {
 
 #[derive(Debug)]
 pub(crate) struct ReadTerms {
+    pub(crate) bindings: crate::task_owners::Bindings,
     anchor: DateTime<Utc>,
     process_epoch: String,
+    // Read-only support for numbered metadata in sealed recordings.
     values: Vec<Value>,
     layouts: BTreeMap<String, BTreeMap<String, Layout>>,
     response_literals: HashMap<String, ResponseLiteral>,
@@ -253,8 +237,10 @@ impl ReadTerms {
         let sha256 = crate::source::digest(&bytes);
         let manifest = root.join(MANIFEST_FILE);
         let sealed = manifest.is_file();
+        let mut terms = Self::decode(&bytes)?;
         if sealed {
             let manifest: RecordingManifest = serde_json::from_slice(&fs::read(manifest)?)?;
+            terms.bindings = crate::task_owners::Bindings::open(root, &manifest)?;
             let identity = manifest
                 .files
                 .iter()
@@ -271,7 +257,7 @@ impl ReadTerms {
             sealed,
         };
         stamp.validate(&path)?;
-        Ok((Self::decode(&bytes)?, stamp))
+        Ok((terms, stamp))
     }
 
     pub(crate) fn open_for_replay(root: &Path) -> Result<Self> {
@@ -283,7 +269,12 @@ impl ReadTerms {
             bytes.len() <= MAX_TABLE_BYTES,
             "dependency term table is too large"
         );
-        Self::decode(&bytes)
+        let mut terms = Self::decode(&bytes)?;
+        if root.join(MANIFEST_FILE).is_file() {
+            let (_, manifest) = crate::source::recording::manifest(root)?;
+            terms.bindings = crate::task_owners::Bindings::open(root, &manifest)?;
+        }
+        Ok(terms)
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
@@ -346,6 +337,7 @@ impl ReadTerms {
             }
         }
         Ok(Self {
+            bindings: Default::default(),
             anchor: anchor.parse()?,
             process_epoch: process_epoch.parse::<Uuid>()?.to_string(),
             values,
@@ -420,7 +412,8 @@ mod tests {
     fn named_response_terms_preserve_numbered_terms_and_event_type() -> Result<()> {
         let mut write = WriteTerms::new(Utc::now(), Uuid::nil(), Uuid::nil());
         let fields = Map::from_iter([("response".into(), json!({"status":"ok"}))]);
-        assert_eq!(write.intern(br#"["before"]"#), Some(1));
+        let mut bytes = write.take_pending();
+        bytes.extend_from_slice(b"[1]\n");
         assert!(write.declare_response_literal("mysql.ok0", "mysql_exchange", &fields)?);
         assert!(write.declare_response_literal("mysql.ok0", "mysql_exchange", &fields)?);
         assert!(!write.declare_response_literal("mysql.ok0", "different_event", &fields)?);
@@ -428,11 +421,10 @@ mod tests {
         assert!(!write.declare_response_literal("mysql.ok0", "mysql_exchange", &other)?);
         let too_long = Map::from_iter([("response".into(), json!("x".repeat(MAX_TERM_BYTES)))]);
         assert!(!write.declare_response_literal("mysql.large", "mysql_exchange", &too_long)?);
-        assert_eq!(write.intern(br#"["after"]"#), Some(2));
-
-        let bytes = write.take_pending();
+        bytes.extend(write.take_pending());
+        bytes.extend_from_slice(b"[2]\n");
         let read = ReadTerms::decode(&bytes)?;
-        assert_eq!(read.term(2)?, json!(["after"]));
+        assert_eq!(read.term(2)?, json!([2]));
         assert_eq!(
             read.response_literal("mysql.ok0", "mysql_exchange")?,
             fields

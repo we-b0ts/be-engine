@@ -193,6 +193,15 @@ async fn receive(
             !event.context.task_id.is_nil() && !event.context.operation_id.is_nil(),
             "empty Source observation identity"
         );
+        if matches!((&event.kind, &event.phase), (Kind::Task, Phase::Start))
+            && (event.task_path.is_some() || event.parent_task_id.is_some())
+        {
+            state.recorder().capture.task_start(
+                event.context,
+                event.task_path.clone(),
+                event.parent_task_id,
+            )?;
+        }
         sequence += 1;
         let mut row = serde_json::to_vec(&Row {
             sequence,

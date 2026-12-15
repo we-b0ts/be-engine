@@ -119,9 +119,10 @@ impl PendingDependency {
             .remove("capture_complete")
             .and_then(|value| value.as_bool())
             .context("missing capture completeness")?;
-        let (mut request, mut response) = payload::take_fields(&mut event, layout.declaration);
-        let mut payloads = Vec::new();
         let session = session_terms.is_some();
+        let (mut request, mut response) =
+            payload::take_fields(&mut event, layout.declaration, session);
+        let mut payloads = Vec::new();
         let inline_body_bytes = if session { 0 } else { INLINE_BYTES };
         payload::shrink_fields(&mut event, &mut payloads, false, inline_body_bytes)?;
         let request = prepare_cell("request", &mut request, &mut payloads, session)?;
@@ -315,6 +316,58 @@ pub(crate) fn response_payload_ref(cell: &[u8]) -> Result<Option<PayloadRef>> {
 mod tests {
     use super::*;
     use traffic_model::{capture::capture_body, recording::identity::IdentityKind};
+
+    #[test]
+    fn session_http_owner_is_available_without_reading_request_payload() -> Result<()> {
+        let epoch = Uuid::new_v4();
+        let case_id = IdentityKind::Case.bridge(epoch, 5);
+        let mut terms = WriteTerms::new(chrono::Utc::now(), epoch, epoch);
+        let layout = RowLayout {
+            declaration: Some(traffic_protocol::capture::RecordingLayout {
+                protocol: "http",
+                variant: "",
+                event_type: "http_exchange",
+                use_dependency_id: true,
+                fields: &[],
+                request_fields: &["method", "observation"],
+                response_fields: &[],
+            }),
+            ..Default::default()
+        };
+        let event = serde_json::json!({
+            "recording_id":epoch, "capture":{"sequence":9,"process_epoch":epoch},
+            "outcome":"response", "capture_complete":true, "event_type":"http_exchange",
+            "method":"GET", "observation":{"scope":{"kind":"case","case_id":case_id},
+                "operation_id":Uuid::new_v4(),"task_id":Uuid::new_v4()}
+        });
+        let (mut row, fields) = PendingDependency::split_with_payload_refs(
+            event.as_object().unwrap().clone(),
+            epoch,
+            &layout,
+            &mut terms,
+        )?;
+        for field in fields {
+            let (index, bytes) = row.resolve_payload(field)?;
+            assert!(!std::str::from_utf8(&bytes)?.contains("observation"));
+            row.link(
+                index,
+                PayloadRef {
+                    segment: 0,
+                    offset: 0,
+                    length: bytes.len() as u64,
+                },
+            );
+        }
+        let encoded = row.encode(&mut terms, &layout)?;
+        assert!(std::str::from_utf8(&encoded)?.contains(" case=5"));
+        let read = ReadTerms::decode(&terms.take_pending())?;
+        let (header, _) = PendingDependency::materialize_header(&encoded, epoch, &read)?;
+        assert_eq!(
+            header["observation"]["scope"]["case_id"],
+            case_id.to_string()
+        );
+        Ok(())
+    }
 
     #[test]
     fn declared_dependency_uses_one_case_and_direct_body_location() {
