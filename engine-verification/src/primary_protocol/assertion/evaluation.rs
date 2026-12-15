@@ -47,6 +47,12 @@ pub(super) fn evaluate_response(
         .as_ref()
         .map(|body| decode_body(body, "immutable Source request"))
         .transpose()?
+        .filter(|_| {
+            loaded
+                .compiled
+                .as_ref()
+                .is_some_and(|policy| policy.native.iter().any(|rule| rule.rule.when.is_some()))
+        })
         .and_then(|body| crate::json_value::parse(&body));
     let native_selected = loaded
         .compiled
@@ -285,13 +291,14 @@ pub(super) fn evaluate_response(
         report.finish(&[], &[]);
         return Ok(report);
     }
-    if opaque_response_values
+    let plain_http_body = opaque_response_values
         && gateway_protocol == ResponseGatewayProtocol::Http
         && body_rules.is_empty()
         && response_fields.is_empty()
         && !native_selected
             .iter()
-            .any(|rule| rule.rule.effect.is_response_body())
+            .any(|rule| rule.rule.effect.is_response_body());
+    if plain_http_body
         && let Some((passes, diagnosis, inferences)) = traffic_policy_content::docx::infer_docx(
             expected_body.body(),
             actual_body.body(),
@@ -317,14 +324,31 @@ pub(super) fn evaluate_response(
         report.finish(&[], &[]);
         return Ok(report);
     }
-    let mut decoded = if gateway_protocol == ResponseGatewayProtocol::Http
+    let use_json = gateway_protocol == ResponseGatewayProtocol::Http
         && body_rules.is_empty()
         && native_context
             .as_ref()
             .is_none_or(|context| context.is_empty())
         && global_json.is_some_and(|plan| {
             opaque_response_values || !plan.fields.is_empty() || plan.infers_positional_identities()
-        }) {
+        });
+    if use_json
+        && plain_http_body
+        && expected_body.type_difference(&actual_body).is_none()
+        && expected_body.gateway_metadata_matches(&actual_body)
+        && global_json.is_some_and(|plan| {
+            crate::value_contract::global::plain_session_json_equal(
+                expected_body.body(),
+                actual_body.body(),
+                plan,
+            )
+        })
+    {
+        report.body_codec = ResponseBodyCodec::Json;
+        report.finish(&[], &[]);
+        return Ok(report);
+    }
+    let mut decoded = if use_json {
         unified::JsonBodies::decode(expected_body.body(), actual_body.body())
     } else {
         None
@@ -538,11 +562,20 @@ pub(super) fn evaluate_response(
         return Ok(report);
     }
 
+    // A rejected Session document must not regain JSON equivalence through
+    // serde_json's last-key-wins fallback (or a rounded decimal).
+    let parse_body = |bytes: &[u8]| {
+        if opaque_response_values {
+            crate::json_value::parse(bytes)
+        } else {
+            serde_json::from_slice(bytes).ok()
+        }
+    };
     match (
-        serde_json::from_slice::<serde_json::Value>(expected_body.body()),
-        serde_json::from_slice::<serde_json::Value>(actual_body.body()),
+        parse_body(expected_body.body()),
+        parse_body(actual_body.body()),
     ) {
-        (Ok(expected), Ok(actual)) => {
+        (Some(expected), Some(actual)) => {
             report.body_codec = ResponseBodyCodec::Json;
             let applicable_fields =
                 compare_json(&expected, &actual, &response_fields, &mut report, clocks);

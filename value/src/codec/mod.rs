@@ -90,6 +90,12 @@ pub trait ValueCodec: Send + Sync {
 /// Codecs keep native wire details behind this interface. An execution caller
 /// observes logical fields and delegates derived encoding to the same owner.
 pub trait ValueDocument: Send + Sync {
+    /// A positive proof permits reuse of this document's logical view. The
+    /// caller still owns wire integrity, protocol checks and observations.
+    fn proves_same_value(&self, _target: &[u8], _max_nodes: usize) -> bool {
+        false
+    }
+
     fn value(&self) -> &Value;
     fn original_bytes(&self) -> &[u8];
     fn comparison_view<'a>(&'a self, selected: &[String]) -> Cow<'a, Value>;

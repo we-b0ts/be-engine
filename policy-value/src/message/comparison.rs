@@ -238,7 +238,19 @@ impl PreparedMessage {
         } = mode;
         let unchanged = source_bytes == &target.bytes;
         let decoded_target;
-        let target = if unchanged {
+        // Keep wire equality separate from logical equality. Protocol and
+        // session reference checks below still run against the shared view.
+        let target = if unchanged
+            || (!stored
+                && !exact_value
+                && bound.document_slot
+                && bound.fields.is_empty()
+                && bound.pointers.is_empty()
+                && bound.protocol_identities.is_empty()
+                && bound
+                    .source
+                    .proves_same_value(&target.bytes, traffic_contract::compare::MAX_VALUE_NODES))
+        {
             &bound.source
         } else {
             let decoded = decode(&bound.plan, &bound.codec, target).or_else(|error| {

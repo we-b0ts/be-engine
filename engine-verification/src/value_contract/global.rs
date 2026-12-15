@@ -13,6 +13,26 @@ use serde_json::Value;
 use traffic_contract::compare::LogicalProjection;
 use traffic_policy_execution::global as execution;
 
+/// Generated values already have their recorded contents at the point of use.
+/// An inconclusive comparison still needs the full codec for diagnostics.
+pub(crate) fn plain_session_json_equal(
+    source: &[u8],
+    target: &[u8],
+    plan: &CompiledJsonPolicy,
+) -> bool {
+    plan.opaque_response_values()
+        && plan.fields.is_empty()
+        && !plan.infers_positional_identities()
+        && traffic_extensions::codecs()
+            .descriptors()
+            .any(|codec| codec.id == "json")
+        && crate::json_value::proves_equal(
+            source,
+            target,
+            traffic_contract::compare::MAX_VALUE_NODES,
+        )
+}
+
 pub fn compare(
     source: &[u8],
     target: &[u8],
@@ -20,6 +40,9 @@ pub fn compare(
     rules: &[&CompiledRule],
     clocks: AnchorClocks,
 ) -> Result<Comparison> {
+    if rules.is_empty() && plain_session_json_equal(source, target, plan) {
+        return Ok(Comparison::default());
+    }
     if rules.is_empty()
         && let Ok(source) = crate::value_codec::sse::Document::decode(source)
     {

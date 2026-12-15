@@ -128,3 +128,55 @@ fn shared_json_requires_complete_documents_and_preserves_typed_values() {
         assert!(JsonBodies::decode(source, invalid).is_none());
     }
 }
+
+#[test]
+fn session_plain_json_keeps_status_optional_evidence_and_failure_pointers() {
+    let temp = tempfile::tempdir().unwrap();
+    let policy = temp.path().join("policy.yaml");
+    std::fs::write(&policy, "format: traffic-policy/v3\n").unwrap();
+    let runtime = ResponseAssertionRuntime::load_for_session(&policy).unwrap();
+    let capture = |data: &str| json!({"encoding":"utf8","data":data,"truncated":false});
+    let source = r#"{"items":[{"id":"abc","count":2}],"note":null}"#;
+    let check = |body: &str, status: u16| {
+        runtime.assert_recorded_response(
+            ResponseAssertionOptions {
+                case_id: "session".into(),
+                request: temp.path().join("request.json"),
+                expected_response: temp.path().join("expected.json"),
+                actual_response: temp.path().join("actual.json"),
+                policy: policy.clone(),
+            },
+            br#"{"method":"GET","uri":"/items","timestamp":"2020-01-01T00:00:00Z"}"#,
+            &serde_json::to_vec(&json!({"status":200,"body":capture(source)})).unwrap(),
+            &serde_json::to_vec(&json!({"version":1,"status":status,"request_sent_at":"2020-01-01T00:00:01Z","body":capture(body)})).unwrap(),
+            &Default::default(),
+        ).unwrap()
+    };
+    let reordered = r#"{"note": null,"items":[{"count":2,"id":"a\u0062c"}]}"#;
+    for body in [source, reordered] {
+        let report = check(body, 200);
+        assert!(report.passed, "{:?}", report.differences);
+        assert_eq!(report.body_codec, ResponseBodyCodec::Json);
+        assert!(report.deferred_optional_differences.is_empty());
+        assert!(!check(body, 500).passed);
+    }
+    let missing = check(r#"{"items":[{"id":"abc","count":2}]}"#, 200);
+    assert!(missing.passed);
+    assert_eq!(missing.deferred_optional_differences.len(), 1);
+    assert_eq!(missing.deferred_optional_differences[0].pointer, "/note");
+    let mismatch = check(&source.replace("abc", "xyz"), 200);
+    assert!(!mismatch.passed);
+    assert!(
+        mismatch
+            .differences
+            .iter()
+            .any(|d| d.pointer == "/items/0/id")
+    );
+    assert!(
+        !check(
+            &source.replace(r#""count":2"#, r#""count":2,"count":2"#),
+            200
+        )
+        .passed
+    );
+}

@@ -8,7 +8,7 @@ use traffic_value::{
 };
 
 mod parse;
-pub use parse::{parse, parse_with_limit};
+pub use parse::{parse, parse_with_limit, proves_equal};
 pub mod render;
 
 pub const MAX_VALUE_BYTES: usize = traffic_value::MAX_VALUE_BYTES;
@@ -145,6 +145,10 @@ struct JsonDocument {
 }
 
 impl ValueDocument for JsonDocument {
+    fn proves_same_value(&self, target: &[u8], max_nodes: usize) -> bool {
+        parse::matches_prepared(&self.value, target, max_nodes)
+    }
+
     fn value(&self) -> &Value {
         &self.value
     }

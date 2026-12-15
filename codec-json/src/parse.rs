@@ -1,4 +1,7 @@
 //! Strict JSON decoding: duplicate object members must not be silently discarded.
+mod equality;
+pub(super) use equality::matches_prepared;
+pub use equality::proves_equal;
 mod numbers;
 use serde::{
     Deserialize, Deserializer,
