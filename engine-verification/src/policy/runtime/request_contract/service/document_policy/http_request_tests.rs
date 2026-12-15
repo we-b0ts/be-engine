@@ -98,6 +98,13 @@ fn managed_http_body_requires_exact_time_and_ids_even_with_deferred_headers() {
     let prepared = prepared(&source, &owner, clocks);
     let comparison = prepared.compare(&target, clocks, owner.metadata()).unwrap();
     assert!(!comparison.passed());
+    assert_eq!(comparison.differences.len(), 1);
+    assert!(
+        comparison.differences[0].pointer.ends_with("/localIp"),
+        "{:?}",
+        comparison.differences
+    );
+    assert!(comparison.identity_pairs().is_empty());
     assert!(comparison.inferences.is_empty());
     target.body = source.body.clone();
     let exact = prepared.compare(&target, clocks, owner.metadata()).unwrap();

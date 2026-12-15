@@ -72,6 +72,10 @@ pub trait DocumentPolicy: Send + Sync {
     fn may_compare_unclaimed(&self) -> bool {
         false
     }
+    /// A structural mismatch is final only if this policy cannot reinterpret it.
+    fn strict_document_at(&self, _source: &traffic_value::Value, _pointer: &str) -> bool {
+        false
+    }
     fn infers_positional_identities(&self) -> bool {
         false
     }

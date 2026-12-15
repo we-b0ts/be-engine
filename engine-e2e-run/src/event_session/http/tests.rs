@@ -370,7 +370,8 @@ async fn live_json_reuses_checked_headers_and_keeps_difference_evidence() -> Res
         assert_eq!(
             assertions
                 .verify_session_json(source.as_bytes(), target.as_bytes())
-                .is_some(),
+                .expect("plain JSON is conclusive")
+                .is_ok(),
             index < 3
         );
         let length = target.len();

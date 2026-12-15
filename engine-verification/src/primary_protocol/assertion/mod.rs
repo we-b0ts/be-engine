@@ -53,13 +53,13 @@ pub struct ResponseAssertionRuntime {
 
 impl ResponseAssertionRuntime {
     /// Complete an already verified HTTP head without packaging the two live
-    /// bodies as recording artifacts. Return deferred findings on success or
-    /// None when the regular assertion must evaluate rules or diagnose a diff.
+    /// bodies as recording artifacts. A hard mismatch is final. Only return
+    /// None when the regular assertion must handle this payload or policy.
     pub fn verify_session_json(
         &self,
         source: &[u8],
         target: &[u8],
-    ) -> Option<Vec<OptionalDifference>> {
+    ) -> Option<Result<Vec<OptionalDifference>>> {
         let compiled = self.policy.compiled.as_ref()?;
         let plan = compiled.global_json.as_ref()?;
         if !plan.opaque_response_values()
@@ -77,17 +77,28 @@ impl ResponseAssertionRuntime {
             return None;
         }
         // Identical wire bodies require no parsing or codec classification.
-        if source == target
-            || crate::value_contract::global::plain_session_json_equal(source, target, plan)
-        {
-            return Some(Vec::new());
+        if source == target {
+            return Some(Ok(Vec::new()));
         }
-        // Only a genuine difference needs mutable data. Keep normalization
-        // in memory instead of rendering and decoding another full response.
+        if let Some(comparison) =
+            crate::value_contract::global::plain_session_json(source, target, plan, true)
+        {
+            if let Some(diff) = comparison.differences.into_iter().next() {
+                let diff = unified::contract_difference(diff);
+                let pointer: String = diff.pointer.chars().take(256).collect();
+                return Some(Err(anyhow::anyhow!(
+                    "Target primary HTTP response differs. First difference {:?} at {:?}.",
+                    diff.kind,
+                    pointer
+                )));
+            }
+            return Some(Ok(Vec::new()));
+        }
+        // Optional candidates still need exact evidence and array order checks.
         let source = crate::json_value::parse(source)?;
         let mut target = crate::json_value::parse(target)?;
         let findings = json_optional::normalize(&source, &mut target, |_| false);
-        (source == target).then_some(findings)
+        (source == target).then_some(Ok(findings))
     }
 
     pub fn needs_time_copies(&self) -> bool {

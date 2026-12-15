@@ -227,7 +227,7 @@ impl Response {
                     .assertions
                     .verify_session_json(&self.source_body, &self.actual_body)
             {
-                checked.deferred_optional_differences = findings;
+                checked.deferred_optional_differences = findings?;
                 references.observe(&self.source_body, &self.actual_body, &checked.identities);
                 return Ok(checked);
             }

@@ -164,6 +164,10 @@ fn session_plain_json_keeps_status_optional_evidence_and_failure_pointers() {
     assert!(missing.passed);
     assert_eq!(missing.deferred_optional_differences.len(), 1);
     assert_eq!(missing.deferred_optional_differences[0].pointer, "/note");
+    let first = check(r#"{"note":[],"items":[{"id":"other","count":8}]}"#, 200);
+    assert_eq!(first.differences.len(), 1);
+    assert_eq!(first.differences[0].pointer, "/items/0/id");
+    assert!(first.identity_pairs.is_empty());
     let mismatch = check(&source.replace("abc", "xyz"), 200);
     assert!(!mismatch.passed);
     assert!(

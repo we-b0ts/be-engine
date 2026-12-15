@@ -191,6 +191,9 @@ impl PreparedMessage {
             }
             self.scope_comparison(location, bound, &mut comparison);
             result.merge_and_validate(comparison);
+            if !result.passed() && bound.codec == Codec::Json {
+                return result;
+            }
         }
         if !unmatched.is_empty()
             && result.passed()
@@ -240,17 +243,32 @@ impl PreparedMessage {
         let decoded_target;
         // Keep wire equality separate from logical equality. Protocol and
         // session reference checks below still run against the shared view.
-        let target = if unchanged
-            || (!stored
-                && !exact_value
-                && bound.document_slot
-                && bound.fields.is_empty()
-                && bound.pointers.is_empty()
-                && bound.protocol_identities.is_empty()
-                && bound
-                    .source
-                    .proves_same_value(&target.bytes, traffic_contract::compare::MAX_VALUE_NODES))
+        use traffic_value::codec::WireComparison;
+        let wire = if !unchanged
+            && !stored
+            && !exact_value
+            && bound.document_slot
+            && bound.fields.is_empty()
+            && bound.pointers.is_empty()
+            && bound.protocol_identities.is_empty()
         {
+            bound
+                .source
+                .compare_wire(&target.bytes, traffic_contract::compare::MAX_VALUE_NODES)
+        } else {
+            WireComparison::Inconclusive
+        };
+        if let WireComparison::Different { pointer, reason } = &wire
+            && self
+                .policy
+                .as_ref()
+                .is_none_or(|policy| policy.strict_document_at(bound.source.value(), pointer))
+        {
+            let mut comparison = Comparison::default();
+            comparison.differences.push(difference(pointer, reason));
+            return Ok(comparison);
+        }
+        let target = if unchanged || wire == WireComparison::Equal {
             &bound.source
         } else {
             let decoded = decode(&bound.plan, &bound.codec, target).or_else(|error| {

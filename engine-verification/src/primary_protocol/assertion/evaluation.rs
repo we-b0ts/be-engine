@@ -336,15 +336,19 @@ pub(super) fn evaluate_response(
         && plain_http_body
         && expected_body.type_difference(&actual_body).is_none()
         && expected_body.gateway_metadata_matches(&actual_body)
-        && global_json.is_some_and(|plan| {
-            crate::value_contract::global::plain_session_json_equal(
+        && let Some(comparison) = global_json.and_then(|plan| {
+            crate::value_contract::global::plain_session_json(
                 expected_body.body(),
                 actual_body.body(),
                 plan,
+                true,
             )
         })
     {
         report.body_codec = ResponseBodyCodec::Json;
+        if let Some(diff) = comparison.differences.into_iter().next() {
+            report.differences.push(unified::contract_difference(diff));
+        }
         report.finish(&[], &[]);
         return Ok(report);
     }

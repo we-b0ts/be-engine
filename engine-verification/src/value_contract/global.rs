@@ -15,22 +15,39 @@ use traffic_policy_execution::global as execution;
 
 /// Generated values already have their recorded contents at the point of use.
 /// An inconclusive comparison still needs the full codec for diagnostics.
-pub(crate) fn plain_session_json_equal(
+pub(crate) fn plain_session_json(
     source: &[u8],
     target: &[u8],
     plan: &CompiledJsonPolicy,
-) -> bool {
-    plan.opaque_response_values()
-        && plan.fields.is_empty()
-        && !plan.infers_positional_identities()
-        && traffic_extensions::codecs()
+    defer_optional: bool,
+) -> Option<Comparison> {
+    use traffic_value::codec::WireComparison;
+    if !plan.opaque_response_values()
+        || !plan.fields.is_empty()
+        || plan.infers_positional_identities()
+        || !traffic_extensions::codecs()
             .descriptors()
             .any(|codec| codec.id == "json")
-        && crate::json_value::proves_equal(
-            source,
-            target,
-            traffic_contract::compare::MAX_VALUE_NODES,
-        )
+    {
+        return None;
+    }
+    let mut comparison = Comparison::default();
+    match crate::json_value::compare_containers(
+        source,
+        target,
+        traffic_contract::compare::MAX_VALUE_NODES,
+        defer_optional,
+    ) {
+        WireComparison::Equal => {}
+        WireComparison::Different { pointer, reason } => {
+            comparison.differences.push(json::Difference {
+                pointer,
+                reason: reason.into(),
+            });
+        }
+        WireComparison::Inconclusive => return None,
+    }
+    Some(comparison)
 }
 
 pub fn compare(
@@ -40,8 +57,10 @@ pub fn compare(
     rules: &[&CompiledRule],
     clocks: AnchorClocks,
 ) -> Result<Comparison> {
-    if rules.is_empty() && plain_session_json_equal(source, target, plan) {
-        return Ok(Comparison::default());
+    if rules.is_empty()
+        && let Some(comparison) = plain_session_json(source, target, plan, false)
+    {
+        return Ok(comparison);
     }
     if rules.is_empty()
         && let Ok(source) = crate::value_codec::sse::Document::decode(source)

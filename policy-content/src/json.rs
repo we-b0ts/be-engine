@@ -129,41 +129,43 @@ impl Comparator<'_> {
         }
         match (expected, actual) {
             (Value::Object(expected), Value::Object(actual)) => {
-                let keys = expected
-                    .keys()
-                    .chain(actual.keys())
-                    .collect::<BTreeSet<_>>();
-                for key in keys {
+                for (key, value) in actual {
                     let child = child_pointer(pointer, key);
-                    match (expected.get(key), actual.get(key)) {
-                        (Some(expected), Some(actual)) => {
-                            self.compare_value(&child, expected, actual, report)
-                        }
-                        (Some(expected), None) => report.differences.push(difference(
-                            &child,
-                            ResponseDifferenceKind::MissingActual,
-                            Some(expected),
-                            None,
-                        )),
-                        (None, Some(actual)) => report.differences.push(difference(
+                    let Some(source) = expected.get(key) else {
+                        report.differences.push(difference(
                             &child,
                             ResponseDifferenceKind::UnexpectedActual,
                             None,
-                            Some(actual),
-                        )),
-                        (None, None) => unreachable!(),
+                            Some(value),
+                        ));
+                        return;
+                    };
+                    self.compare_value(&child, source, value, report);
+                    if !report.differences.is_empty() {
+                        return;
                     }
                 }
-            }
-            (Value::Array(expected), Value::Array(actual)) => {
-                if expected.len() != actual.len() {
+                if expected.len() != actual.len()
+                    && let Some((key, value)) =
+                        expected.iter().find(|(key, _)| !actual.contains_key(*key))
+                {
                     report.differences.push(difference(
-                        pointer,
-                        ResponseDifferenceKind::ArrayLengthMismatch,
-                        Some(&Value::Array(expected.clone())),
-                        Some(&Value::Array(actual.clone())),
+                        &child_pointer(pointer, key),
+                        ResponseDifferenceKind::MissingActual,
+                        Some(value),
+                        None,
                     ));
                 }
+            }
+            (Value::Array(left), Value::Array(right)) if left.len() != right.len() => {
+                report.differences.push(difference(
+                    pointer,
+                    ResponseDifferenceKind::ArrayLengthMismatch,
+                    Some(expected),
+                    Some(actual),
+                ));
+            }
+            (Value::Array(expected), Value::Array(actual)) => {
                 for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
                     self.compare_value(
                         &child_pointer(pointer, &index.to_string()),
@@ -171,6 +173,9 @@ impl Comparator<'_> {
                         actual,
                         report,
                     );
+                    if !report.differences.is_empty() {
+                        return;
+                    }
                 }
             }
             _ if json_kind(expected) != json_kind(actual) => report.differences.push(difference(

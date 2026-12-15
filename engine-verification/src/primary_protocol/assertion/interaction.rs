@@ -143,8 +143,10 @@ impl verification::ValueComparator for ValueAdapter<'_> {
         clocks: crate::value_contract::json::AnchorClocks,
     ) -> Result<Comparison> {
         use crate::value_codec::CodecView;
-        if crate::value_contract::global::plain_session_json_equal(source, target, self.plan) {
-            return Ok(Comparison::default());
+        if let Some(comparison) =
+            crate::value_contract::global::plain_session_json(source, target, self.plan, false)
+        {
+            return Ok(comparison);
         }
         if crate::json_value::parse(source).is_none() {
             return self.compare(source, target, clocks);
