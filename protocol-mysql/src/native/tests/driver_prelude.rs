@@ -391,12 +391,34 @@ fn event_session_attests_clean_adjacent_idle_cleanup_but_keeps_the_real_terminal
 }
 
 #[test]
-fn idle_rollback_proof_ignores_only_index_diagnostics_before_the_real_terminal() {
+fn slow_locked_read_keeps_commit_and_only_absorbs_the_idle_pool_rollback() {
+    use traffic_protocol::connection::ReplaySessionStep;
+    let mut rows = transaction_then_idle_rollback(
+        "COMMIT",
+        "SELECT id FROM system_configs WHERE id=7 FOR UPDATE",
+    );
+    rows[0]["response"]["server_status"] = json!(0x801);
+    rows[1]["server_status_before"] = json!(0x801);
+    let plan = Native
+        .prepare_event_session(&rows.iter().enumerate().collect::<Vec<_>>())
+        .unwrap();
+    assert!(matches!(
+        plan.steps[&1],
+        ReplaySessionStep::Continue { end: true, .. }
+    ));
+    assert_eq!(
+        plan.driver_prelude,
+        [(2, DriverPrelude::MysqlPostTransactionIdleRollback)].into()
+    );
+}
+
+#[test]
+fn idle_rollback_proof_ignores_only_query_diagnostics_before_the_real_terminal() {
     let rows = transaction_then_idle_rollback(
         "ROLLBACK",
         "SELECT id FROM system_configs ORDER BY version",
     );
-    for previous in [0x11, 0x21, 0x31] {
+    for previous in [0x11, 0x21, 0x31, 0x801, 0x831] {
         let mut captured = rows.clone();
         captured[0]["response"]["server_status"] = json!(previous);
         captured[1]["server_status_before"] = json!(previous);
@@ -413,7 +435,9 @@ fn idle_rollback_proof_ignores_only_index_diagnostics_before_the_real_terminal()
         );
         assert!(!plan.steps.contains_key(&1));
     }
-    for invalid in [0x20, 0x23, 0x29, 0x61, 0x2021] {
+    for invalid in [
+        0x20, 0x23, 0x29, 0x61, 0x2021, 0x800, 0x803, 0x809, 0x841, 0x2801,
+    ] {
         let mut captured = rows.clone();
         captured[0]["response"]["server_status"] = json!(invalid);
         captured[1]["server_status_before"] = json!(invalid);

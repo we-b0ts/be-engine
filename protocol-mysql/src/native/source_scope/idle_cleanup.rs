@@ -12,6 +12,8 @@ use crate::{
 };
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
+const SERVER_QUERY_WAS_SLOW: u16 = 1 << 11;
+const QUERY_DIAGNOSTICS: u16 = SERVER_QUERY_INDEX_FLAGS | SERVER_QUERY_WAS_SLOW;
 
 pub(super) fn prove(
     records: &BTreeMap<usize, &ScopeRecord>,
@@ -84,12 +86,12 @@ fn idle_rollback_after(
     after_error: bool,
 ) -> bool {
     let identity = session_identity::identity_from_exchange(end);
-    // The prior query's index diagnostics can still be set on entry to
+    // The prior query's index and latency diagnostics can still be set on entry to
     // COMMIT or ROLLBACK. They do not change the transaction state.
     (after_error
         || end
             .server_status_before
-            .is_some_and(|flags| flags & !SERVER_QUERY_INDEX_FLAGS == SERVER_STATUS_IN_TRANS))
+            .is_some_and(|flags| flags & !QUERY_DIAGNOSTICS == SERVER_STATUS_IN_TRANS))
         && end.response.server_status == Some(0)
         && cleanup.server_status_before == Some(0)
         && cleanup.response.server_status == Some(0)
