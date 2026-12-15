@@ -128,22 +128,15 @@ pub(super) fn named(
             }
             Value::Number(value) => write!(out, "n{value}")?,
             _ => {
-                if prefix == "n."
-                    && key == "observation"
-                    && let Ok(observation) = RequestObservation::deserialize(value)
-                {
-                    write_observation(out, observation, terms.recording_id())?;
-                } else {
-                    out.push(b'j');
-                    text(out, &serde_json::to_string(value)?);
-                }
+                out.push(b'j');
+                text(out, &serde_json::to_string(value)?);
             }
         }
     }
     Ok(())
 }
 
-pub(super) fn read_named(value: &str, terms: &ReadTerms, epoch: Uuid) -> Result<Value> {
+pub(super) fn read_named(value: &str, terms: &ReadTerms) -> Result<Value> {
     Ok(match value {
         "~" => Value::Null,
         "+" => Value::Bool(true),
@@ -154,7 +147,6 @@ pub(super) fn read_named(value: &str, terms: &ReadTerms, epoch: Uuid) -> Result<
                 "s" => Value::String(untext(data)?),
                 "n" => Value::Number(data.parse()?),
                 "t" => terms.clock(data.parse()?)?,
-                "o" => read_observation(data, epoch)?,
                 "@" => terms.term(data.parse()?)?,
                 "j" => serde_json::from_str(&untext(data)?)?,
                 _ => anyhow::bail!("invalid dependency metadata type"),
@@ -163,56 +155,48 @@ pub(super) fn read_named(value: &str, terms: &ReadTerms, epoch: Uuid) -> Result<
     })
 }
 
-// Task and operation UUIDs, followed by an optional Case request sequence.
-// Only externally assigned Case IDs require a full UUID.
-// Unpadded Base64 keeps the binary IDs in one whitespace-safe TSV token.
-fn write_observation(
-    out: &mut Vec<u8>,
-    observation: RequestObservation,
-    epoch: Uuid,
-) -> Result<()> {
-    let mut ids = [0; 48];
-    ids[..16].copy_from_slice(observation.task_id.as_bytes());
-    ids[16..32].copy_from_slice(observation.operation_id.as_bytes());
-    let len = match observation.scope {
-        RequestScope::Process => 32,
-        RequestScope::Case { case_id } => {
-            if let Some(seq) = IdentityKind::Case.sequence(epoch, case_id) {
-                ids[32..40].copy_from_slice(&seq.to_le_bytes());
-                40
-            } else {
-                ids[32..].copy_from_slice(case_id.as_bytes());
-                48
-            }
-        }
+// Task paths are declared once by Source task-start observations. The task
+// reference also identifies unnamed children whose parent owns the path.
+// A Case carries its own entry sequence, never a dictionary index.
+pub(super) fn write_owner(out: &mut Vec<u8>, value: &Value, epoch: Uuid) -> Result<bool> {
+    let Ok(owner) = RequestObservation::deserialize(value) else {
+        return Ok(false);
     };
-    let mut encoded = [0; 64];
-    let n = URL_SAFE_NO_PAD.encode_slice(&ids[..len], &mut encoded)?;
-    out.push(b'o');
-    out.extend_from_slice(&encoded[..n]);
-    Ok(())
+    out.extend_from_slice(b" owner=");
+    let mut encoded = [0; 22];
+    URL_SAFE_NO_PAD.encode_slice(owner.task_id.as_bytes(), &mut encoded)?;
+    out.extend_from_slice(&encoded);
+    if let RequestScope::Case { case_id } = owner.scope {
+        match IdentityKind::Case.sequence(epoch, case_id) {
+            Some(seq) => write!(out, ":{seq}")?,
+            None => write!(out, ":{case_id}")?,
+        }
+    }
+    Ok(true)
 }
 
-fn read_observation(data: &str, epoch: Uuid) -> Result<Value> {
-    let mut ids = [0; 48];
-    let scope = match URL_SAFE_NO_PAD.decode_slice(data, &mut ids)? {
-        32 => RequestScope::Process,
-        40 => {
-            let seq = u64::from_le_bytes(ids[32..40].try_into()?);
-            ensure!(seq != 0, "invalid Case request sequence");
-            RequestScope::Case {
-                case_id: IdentityKind::Case.bridge(epoch, seq),
-            }
+pub(super) fn read_owner(data: &str, epoch: Uuid, sequence: u64) -> Result<Value> {
+    let (task, scope) = match data.split_once(':') {
+        None => (data, RequestScope::Process),
+        Some((task, id)) => {
+            let case_id = if id.len() == 36 {
+                Uuid::parse_str(id)?
+            } else {
+                let seq = id.parse::<std::num::NonZeroU64>()?;
+                IdentityKind::Case.bridge(epoch, seq.get())
+            };
+            (task, RequestScope::Case { case_id })
         }
-        48 => RequestScope::Case {
-            case_id: Uuid::from_slice(&ids[32..])?,
-        },
-        _ => anyhow::bail!("invalid dependency observation length"),
     };
+    let mut bytes = [0; 16];
+    let size = URL_SAFE_NO_PAD.decode_slice(task, &mut bytes)?;
+    ensure!(size == bytes.len(), "invalid task reference");
     Ok(serde_json::to_value(RequestObservation {
         scope,
-        task_id: Uuid::from_slice(&ids[..16])?,
-        operation_id: Uuid::from_slice(&ids[16..32])?,
+        task_id: Uuid::from_bytes(bytes),
+        // Ordinary dependency operations have a unique ledger identity.
+        // Timer and scheduler lifecycle IDs use separate, lossless records.
+        operation_id: IdentityKind::Dependency.bridge(epoch, sequence),
     })?)
 }
 
@@ -241,28 +225,25 @@ mod tests {
                     case_id: Uuid::from_u128(73),
                 }
             };
-            let observation = serde_json::to_value(RequestObservation {
-                task_id: Uuid::from_u128(19),
+            let mut observation = RequestObservation {
+                task_id: Uuid::from_u128(n + 19),
                 operation_id: Uuid::from_u128(n),
                 scope,
-            })?;
-            let map = Map::from_iter([("observation".into(), observation)]);
+            };
             out.clear();
-            named(&mut out, "n.", &map, &terms)?;
-            let token = std::str::from_utf8(&out)?
-                .strip_prefix(" n.observation=")
-                .unwrap();
+            write_owner(&mut out, &serde_json::to_value(observation)?, epoch)?;
+            let token = std::str::from_utf8(&out)?.strip_prefix(" owner=").unwrap();
+            if n == 1 {
+                assert!(token.ends_with(":745"));
+            }
+            if n % 2 == 0 {
+                assert_eq!(token.len(), 22);
+            }
+            observation.operation_id = IdentityKind::Dependency.bridge(epoch, n as u64);
             assert_eq!(
-                token.len(),
-                if n == 1 {
-                    55
-                } else if n % 2 == 0 {
-                    44
-                } else {
-                    65
-                }
+                read_owner(token, epoch, n as u64)?,
+                serde_json::to_value(observation)?
             );
-            assert_eq!(read_named(token, &read, epoch)?, map["observation"]);
         }
         let map = Map::from_iter([("extra".into(), serde_json::json!({"x":["a b", "%"]}))]);
         out.clear();
@@ -270,9 +251,9 @@ mod tests {
         let token = std::str::from_utf8(&out)?
             .strip_prefix(" n.extra=")
             .unwrap();
-        assert_eq!(read_named(token, &read, epoch)?, map["extra"]);
-        assert!(read_named("oAQ", &read, epoch).is_err());
-        assert!(read_named("o!", &read, epoch).is_err());
+        assert_eq!(read_named(token, &read)?, map["extra"]);
+        assert!(read_owner("AQ", epoch, 1).is_err());
+        assert!(read_owner("AAAAAAAAAAAAAAAAAAAAAA:0", epoch, 1).is_err());
         assert!(terms.take_pending().is_empty());
         terms.declare(RecordingLayout {
             protocol: "http",

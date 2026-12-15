@@ -725,9 +725,17 @@ connection IDs use independent counters. Case directories use
 `apis/<api>/case-<seq>/`. A Case ID shared by observation, admission and
 ownership is written once. The protocol declares its positional extension
 fields and the fields belonging to the request and response. The term table
-stores the declarations once. It also stores shared metadata and a UTC anchor
-for relative nanosecond clocks used by evidence. Portable readers can reconstruct
-the existing semantic evidence model from these fields.
+stores the declarations, named response literals and the recording header
+with its UTC clock anchor. Dynamic metadata stays in the event.
+
+In Session dependencies, `owner=<task>` identifies process work and
+`owner=<task>:<request-seq>` identifies Case work. The task reference is
+the Source task UUID in unpadded URL-safe Base64. Task starts in
+`source-observations.jsonl` supply the full path or parent for Replay.
+An externally assigned Case UUID without a local sequence stays explicit.
+Readers use the dependency admission ID as the operation ID for these rows.
+The original per-call UUID is not retained. Timer and scheduler lifecycle
+events keep their original operation IDs.
 
 Request and response cells can contain encoded text, Base64, JSON, or a
 segment reference. Complete body values carry their encoding and data. A

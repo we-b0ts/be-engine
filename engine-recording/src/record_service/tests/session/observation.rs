@@ -4,7 +4,7 @@ use traffic_protocol::connection::{ConnectionInfo, Endpoint};
 use uuid::Uuid;
 
 #[tokio::test]
-async fn session_preserves_redis_observation_in_sealed_capture() -> anyhow::Result<()> {
+async fn session_preserves_redis_owner_in_sealed_capture() -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(10), exercise_redis_observation(None)).await?
 }
 
@@ -196,7 +196,34 @@ async fn exercise_redis_observation(failure: Option<Failure>) -> anyhow::Result<
     let (_, payload) = records.next()?.expect("recorded Redis exchange");
     let record: serde_json::Value = serde_json::from_slice(payload)?;
     assert_eq!(record["sequence"], 1);
-    assert_eq!(record["observation"], serde_json::to_value(observation)?);
+    let (_, manifest) = traffic_recording_store::source::recording::manifest(dir)?;
+    let stored: RequestObservation = serde_json::from_value(record["observation"].clone())?;
+    assert_eq!(stored.scope, observation.scope);
+    assert_eq!(stored.task_id, observation.task_id);
+    assert_eq!(
+        stored.operation_id,
+        traffic_model::recording::identity::IdentityKind::Dependency.bridge(
+            manifest.run_epoch,
+            record["capture"]["sequence"].as_u64().unwrap()
+        )
+    );
+    let terms = std::fs::read_to_string(dir.join("dependency-terms.tsv"))?;
+    assert!(
+        terms
+            .lines()
+            .skip(1)
+            .all(|line| line.starts_with("layout\t") || line.starts_with("literal\t"))
+    );
+    let events = std::fs::read_to_string(dir.join("events.tsv"))?;
+    let case_seq = traffic_model::recording::identity::IdentityKind::Case
+        .sequence(manifest.run_epoch, case_id)
+        .unwrap();
+    assert!(
+        events
+            .split_ascii_whitespace()
+            .any(|token| token.starts_with("owner=") && token.ends_with(&format!(":{case_seq}")))
+    );
+    assert!(!events.contains(&observation.operation_id.to_string()));
     assert!(records.next()?.is_none());
     Ok(())
 }
