@@ -16,8 +16,8 @@ of the same Source request with the same dependency replies.
    an observation. Search for candidates, then follow their uses.
    `rg 'uuid[47]|uuid1|token_hex|randint|time\.time|datetime\.now|utcnow|default_factory|do_acquire'`
    and `rg 'new_v[47]|random|Utc::now|SystemTime::now|from_entropy'` are starting points.
-3. Choose a shared helper when it has one meaning. Instrument only the
-   relevant calls. Leave logging, metrics, tracing and the global clock alone.
+3. Instrument only the relevant calls at the point of use. Keep shared
+   formatting helpers, logging, metrics, tracing and the global clock untouched.
    Use [timers](target-timers.md) for wake/cancel order, [cache](api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state)
    for hit/miss and [scheduler](scheduler.md) for job delivery.
 4. Record under the original Case or a named process task. Register full
@@ -51,7 +51,7 @@ contract requires a new recording. Use the same site string on both sides.
 
 | What Source actually reads | Python adapter arguments | Target SDK function |
 | --- | --- | --- |
-| UTC instant used as a datetime | `observed_time(site, dt)` (naive UTC needs `utc=True`) | `now(site)` returns a UTC datetime at microsecond precision |
+| Instant used as a datetime | `observed_time(site, dt)` (naive UTC needs `utc=True`) | `brz_replay::now!(site, Utc::now())` or `Local::now()` inside the macro |
 | Integer Unix time | `format="unix_seconds"`, `"unix_millis"` or `"unix_micros"` | same name, returns i64 |
 | Fractional Unix seconds, e.g. `time.time()` | `format="unix_seconds_f64"` | `unix_seconds_f64`, returns f64 |
 | Clock supplying RFC 3339 text with offset | `format="rfc3339"` | `rfc3339`, preserves original spelling |
@@ -61,7 +61,8 @@ contract requires a new recording. Use the same site string on both sides.
 | Random signed 64-bit number | `format="integer"` | `integer` |
 | Other non-secret string | `format="regex", pattern=r"job-[A-Z]{6}"` | `text` |
 
-All functions except `now` take the site and a native generator closure.
+The macro wraps a native expression. The typed functions in
+`brz_replay::generated` below take the site and a native generator closure.
 Clocks skip the closure during Replay. Never infer units from digit count or
 sample a formatted result when the program formats a clock read itself.
 For IDs the SDK calls a side-effect-free generator once. The engine validates
@@ -77,7 +78,7 @@ full string Rust regex, 1–512 pattern bytes. Never use a catch-all.
 
 ## Bind both ends
 
-Example using Wegent's Python recording adapter and brz-replay 0.1.26.
+Example using Wegent's Python recording adapter and brz-replay 0.1.27.
 Capture the actual draw once, return the original value unchanged, and
 reuse it wherever Source did. Preserve naive versus aware time semantics.
 
@@ -89,7 +90,7 @@ seconds = generated("pipeline.due.seconds", time.time(), format="unix_seconds_f6
 ```
 
 ```rust
-let now = brz_replay::generated::now("jobs.due.now").await?;
+let now = brz_replay::now!("jobs.due.now", chrono::Utc::now()).await?;
 let owner = brz_replay::generated::text("jobs.lock_owner", make_owner).await?;
 let host = brz_replay::generated::uuid_v4("socketio.host", uuid4_hex).await?;
 let seconds = brz_replay::generated::unix_seconds_f64("pipeline.due.seconds", read_seconds).await?;
@@ -98,6 +99,26 @@ let seconds = brz_replay::generated::unix_seconds_f64("pipeline.due.seconds", re
 Use the current BrzCtx. SDK generators run normally outside Replay. Propagate
 SDK failures. Avoid process-global hooks, direct socket access, fallback to
 a fresh draw, recording IDs and hardcoded seq numbers in Target.
+
+### Check that the wrapper can be removed
+
+If a helper reads and formats time, lift the read to its caller. Keep the
+formatter synchronous and pass it the instant. Wrap only the original read
+with one SDK call, preferably on one line.
+
+```rust
+let clock = brz_replay::now!("subtask.completed", chrono::Local::now()).await?;
+let completed_at = local_datetime(clock);
+```
+
+For release replace the first line with `let clock = chrono::Local::now();`.
+The formatter and every consumer stay unchanged. Keep the SQL or JSON format
+in the formatter. Do not pass a site to it, embed SDK calls in it, or read
+the clock again inside it. Native execution evaluates the expression once.
+Replay consumes one recorded instant and skips the live read. Apply the
+same removal check to IDs and waits. For example, replace only the sleep
+with `brz_replay::process_sleep!(timer, tokio::time::sleep(interval)).await`
+and leave the polling loop intact.
 
 The Source adapter sends the following event through its normal observation
 transport, using a fresh operation ID and the actual monotonic timestamp.

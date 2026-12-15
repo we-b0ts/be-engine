@@ -13,7 +13,10 @@ Before recording, trace observable values and branch decisions back to their
 inputs. Use [generated inputs](references/generated-inputs.md) for local IDs,
 randomness and business clock reads. Declare ID format and timestamp unit at
 Source. Target validates a local ID candidate through the SDK and uses the
-recorded input for all derived values. Check the same guide at a failed seq.
+recorded input for all derived values. Wrap the native expression once at
+its call site, e.g. `brz_replay::now!("jobs.due.now", Utc::now()).await?`.
+Keep formatting and business helpers free of Replay. Removing the wrapper
+must leave the native operation intact. Check the same guide at a failed seq.
 
 When an in-process cache can change which dependencies a request reaches or
 what it returns, evaluate Source instrumentation before recording and plan the
