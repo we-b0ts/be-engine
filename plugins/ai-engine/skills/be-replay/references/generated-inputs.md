@@ -32,6 +32,12 @@ of the same Source request with the same dependency replies.
 | Locally generated ID | UUID or integer before formatting | Redis key, row references, URL encoding and response |
 | Signed request | Authorized non-secret nonce and clock inputs | Claims, serialization and signing using configured key references |
 
+Two fields named `completed_at` can come from different reads. In a worker
+transition, inspect the subtask update, ORM update stamp, parent JSON,
+parent row and notification separately. Reuse one sample only when Source
+actually reused the value. Lock renewal also has two independent concerns.
+Sample the owner once and replay the watchdog wait through the timer SDK.
+
 Never record keys, credentials, bearer tokens, final signatures or a computed
 business decision as generated inputs. Keep protected observations local.
 When an auth library uses its own clock, inject the sampled instant at its
