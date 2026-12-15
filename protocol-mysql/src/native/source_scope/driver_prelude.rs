@@ -28,7 +28,10 @@ const STARTUP_COMMANDS: [&str; 12] = [
 
 type WireEntry<'a> = (u64, usize, &'a ScopeRecord);
 
-pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, DriverPrelude> {
+pub(super) fn prove(
+    records: &BTreeMap<usize, ScopeRecord>,
+    independent_tail: &mut BTreeSet<usize>,
+) -> BTreeMap<usize, DriverPrelude> {
     let mut connections = BTreeMap::<Uuid, Vec<WireEntry<'_>>>::new();
     for (&position, record) in records {
         let event = &record.exchange;
@@ -46,6 +49,9 @@ pub(super) fn prove(records: &BTreeMap<usize, ScopeRecord>) -> BTreeMap<usize, D
         let command_count = if valid(&wire, STARTUP_COMMANDS.len()) {
             STARTUP_COMMANDS.len()
         } else if let Some(pooled) = pooled_command_count(&wire) {
+            if ordinary_read_tail(&wire[pooled..]) {
+                independent_tail.extend(wire[pooled + 1..].iter().map(|entry| entry.1));
+            }
             pooled
         } else {
             continue;
@@ -146,6 +152,41 @@ fn pooled_command_count(wire: &[WireEntry<'_>]) -> Option<usize> {
             session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
         }))
     .then_some(count)
+}
+
+/// A capture can stop mid-scan. The proven pool setup selected READ
+/// COMMITTED, so each non-locking SELECT sees its own snapshot. Require
+/// the entire business suffix on this wire, from the implicit first read.
+fn ordinary_read_tail(wire: &[WireEntry<'_>]) -> bool {
+    let [(first_sequence, _, first), _, ..] = wire else {
+        return false;
+    };
+    let Some(owner) = first.exchange.observation else {
+        return false;
+    };
+    let identity = session_identity::identity_from_exchange(&first.exchange);
+    let epoch = first.exchange.capture.as_ref().map(|c| c.process_epoch);
+    wire.iter().enumerate().all(|(offset, (sequence, _, row))| {
+        let read = &row.exchange;
+        first_sequence.checked_add(offset as u64) == Some(*sequence)
+            && row.complete
+            && !read.lifecycle_cleanup
+            && read.command == "COM_QUERY"
+            && read
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.semantic_required && Some(c.process_epoch) == epoch)
+            && read
+                .observation
+                .is_some_and(|obs| obs.scope == owner.scope && obs.task_id == owner.task_id)
+            && read.server_status_before.map(transaction_flags) == Some(u16::from(offset != 0))
+            && read.response.server_status.map(transaction_flags) == Some(1)
+            && session_identity::identity_from_exchange(read) == identity
+            && session_control::complete_read(read)
+            && read.sql.as_deref().is_some_and(|sql| {
+                session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+            })
+    })
 }
 
 fn idle_checkout(

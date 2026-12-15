@@ -522,3 +522,61 @@ fn timezone_init_commit_requires_a_complete_idle_driver_prefix() {
     rows[1]["response"]["server_status"] = json!(0);
     assert!(!proven(&rows).contains_key(&1));
 }
+
+#[test]
+fn interrupted_read_committed_scan_needs_a_complete_ordinary_wire() {
+    use crate::native::source_scope::ScopeFacts;
+    use traffic_protocol::evidence::SessionScopeFacts;
+    let mut rows = pooled_connection();
+    rows[6]["observation"] =
+        json!({"scope":{"kind":"process"},"task_id":Uuid::new_v4(),"operation_id":Uuid::new_v4()});
+    for wire in [8, 9] {
+        let mut next = rows[6].clone();
+        next["query_sequence"] = json!(wire);
+        next["observation"]["operation_id"] = json!(Uuid::new_v4());
+        next["capture"]["sequence"] = json!(5000 + wire * 2);
+        next["capture"]["protocol_ref"] =
+            json!(ProtocolRef::connection("mysql", Uuid::nil(), wire));
+        next["server_status_before"] = json!(1);
+        rows.push(next);
+    }
+    let cleared = |rows: &[Value]| {
+        let mut proof = Box::new(ScopeFacts::reprove_transactions(Default::default()));
+        for row in rows {
+            proof.observe(row).unwrap();
+        }
+        proof
+            .finish()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.step.is_none() && d.driver_prelude.is_none())
+            .map(|d| d.sequence)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cleared(&rows), [5016, 5018]);
+    assert!(
+        Native
+            .prepare_event_session(&rows.iter().enumerate().collect::<Vec<_>>())
+            .unwrap()
+            .steps
+            .is_empty()
+    );
+    for (index, field, invalid) in [
+        (8, "/sql", json!("SELECT id FROM users FOR UPDATE")),
+        (7, "/sql", json!("UPDATE users SET active=1")),
+        (
+            4,
+            "/sql",
+            json!("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"),
+        ),
+        (7, "/observation/task_id", json!(Uuid::new_v4())),
+        (8, "/query_sequence", json!(10)),
+        (8, "/capture_complete", json!(false)),
+        (6, "/server_status_before", json!(1)),
+        (8, "/response/server_status", json!(0)),
+    ] {
+        let mut changed = rows.clone();
+        *changed[index].pointer_mut(field).unwrap() = invalid;
+        assert!(cleared(&changed).is_empty(), "{field}");
+    }
+}

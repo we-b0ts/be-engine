@@ -9,9 +9,15 @@ pub(super) fn collect(
     providers: &DependencyProviders,
 ) -> Result<BTreeMap<u64, SessionDecision>> {
     let mut anchors = TransactionReproofAnchors::default();
+    let mut admissions = BTreeSet::new();
     for decision in session_schedule::read_for_replay(root)? {
         let decision = decision?;
         match decision.step {
+            // Load the full wire even when the recording ended before a
+            // transaction terminal. This does not authorize a write reproof.
+            Some(ReplaySessionStep::InTransaction) => {
+                admissions.insert(decision.sequence);
+            }
             Some(ReplaySessionStep::Unverified) => {
                 anchors.unverified.insert(decision.sequence);
             }
@@ -21,14 +27,15 @@ pub(super) fn collect(
             _ => {}
         }
     }
-    if anchors.unverified.is_empty() && anchors.transaction_starts.is_empty() {
+    admissions.extend(
+        anchors
+            .unverified
+            .union(&anchors.transaction_starts)
+            .copied(),
+    );
+    if admissions.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let admissions = anchors
-        .unverified
-        .union(&anchors.transaction_starts)
-        .copied()
-        .collect();
     let evidence = providers.evidence();
     let mut facts = evidence.session_transaction_reproof(&Arc::new(anchors));
     if facts.is_empty() {
