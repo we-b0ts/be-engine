@@ -217,7 +217,7 @@ async fn serve_wait<P: ReplayProtocolSet>(
             .as_ref()
             .map(|session| session.runtime.clone())
         {
-            match locked.timers.recorded.claim(&request) {
+            match locked.timers.recorded.claim(&request, &sequence) {
                 Ok(wait) => wait.map(|wait| (wait, sequence)),
                 Err(error) => {
                     if let Some(session) = &mut locked.session_events {
