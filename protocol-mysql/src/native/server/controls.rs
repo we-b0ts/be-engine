@@ -62,6 +62,10 @@ fn native_savepoint_names_follow_the_selected_pair_only() {
     let b = "SAVEPOINT _sqlx_savepoint_1";
     let release = request("RELEASE SAVEPOINT sa_savepoint_1");
     let actual = request("RELEASE SAVEPOINT _sqlx_savepoint_1");
+    let left = request(a).project().unwrap();
+    let right = request(b).project().unwrap();
+    assert_eq!(left.structure, right.structure);
+    assert!(!left.exactly_matches(&right));
     assert!(names.accepts(&request(a), &request(b)));
     assert!(!names.accepts(&release, &actual));
     names.commit_pair(parse(a).unwrap(), parse(b).unwrap());
