@@ -88,50 +88,6 @@ pub(super) fn prove(
     excluded
 }
 
-// Older semantic streams omit the two initial settings and SET NAMES at #4.
-// Only recover the idle control prefix before a sealed implicit read.
-fn compact_checkout(wire: &[WireEntry<'_>], anchors: &super::TransactionReproofAnchors) -> bool {
-    let [
-        auto @ (3, _, _),
-        mode @ (5, _, _),
-        commit @ (6, _, _),
-        first @ (7, _, _),
-        ..,
-    ] = wire
-    else {
-        return false;
-    };
-    let event = &auto.2.exchange;
-    let read = &first.2.exchange;
-    let (Some(identity), Some(capture)) = (
-        session_identity::identity_from_exchange(event),
-        event.capture.as_ref(),
-    ) else {
-        return false;
-    };
-    wire[..4].windows(2).all(|w| w[0].1 < w[1].1)
-        && wire[..3]
-            .iter()
-            .all(|entry| !anchors.sealed.contains(&(entry.1 as u64)))
-        && anchors.transaction_starts.contains(&(first.1 as u64))
-        && auto.2.complete
-        && matches_command(event, 2, STARTUP_COMMANDS[2], Some(2))
-        && idle_checkout(mode, commit, &identity, capture.process_epoch)
-        && first.2.complete
-        && session_identity::identity_from_exchange(read).as_ref() == Some(&identity)
-        && read
-            .capture
-            .as_ref()
-            .is_some_and(|c| c.semantic_required && c.process_epoch == capture.process_epoch)
-        && opens_implicit_read_transaction(read)
-        && read.sql.as_deref().is_some_and(|s| {
-            // Only the preceding control commands are excluded. Even a locking
-            // SELECT retains its sealed start, SQL and matching terminal.
-            crate::sql::bounds::statement_shared(s)
-                .is_some_and(|tokens| tokens.first().is_some_and(|token| token.is("select")))
-        })
-}
-
 /// Replay evidence can omit nonsemantic charset setup. Start from an
 /// already sealed idle isolation/commit pair, never infer a pool from SQL alone.
 pub(super) fn resume_sealed_checkouts(
@@ -156,11 +112,30 @@ pub(super) fn resume_sealed_checkouts(
         if wire.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             continue;
         }
-        if compact_checkout(&wire, anchors) {
-            for &(_, position, _) in &wire[..3] {
-                excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
+        // Old schedules can retain a locking transaction start while failing
+        // to classify the preceding driver controls. Reprove only those controls.
+        if let Some(count) = pooled_command_count(&wire)
+            && anchors.transaction_starts.contains(&(wire[count].1 as u64))
+            && wire[..count]
+                .iter()
+                .all(|entry| !anchors.sealed.contains(&(entry.1 as u64)))
+        {
+            for &(_, position, record) in &wire[..count] {
+                if record
+                    .exchange
+                    .capture
+                    .as_ref()
+                    .is_some_and(|c| c.semantic_required)
+                {
+                    excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
+                }
             }
-            prove_checkouts(&wire[3..], &wire[2].2.exchange, &anchors.sealed, excluded);
+            prove_checkouts(
+                &wire[count..],
+                &wire[count - 1].2.exchange,
+                &anchors.sealed,
+                excluded,
+            );
             continue;
         }
         for (index, pair) in wire.windows(2).enumerate() {
@@ -250,6 +225,12 @@ fn pooled_command_count(wire: &[WireEntry<'_>]) -> Option<usize> {
         && opens_implicit_read_transaction(first_app)
         && first_app.sql.as_deref().is_some_and(|sql| {
             session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+                || crate::sql::bounds::statement_shared(sql).is_some_and(|tokens| {
+                    tokens.first().is_some_and(|t| t.is("select"))
+                        && tokens
+                            .windows(2)
+                            .any(|pair| pair[0].is("for") && pair[1].is("update"))
+                })
         }))
     .then_some(count)
 }

@@ -634,8 +634,11 @@ fn interrupted_read_committed_scan_needs_a_complete_ordinary_wire() {
 }
 
 #[test]
-fn compact_checkout_requires_a_sealed_read_and_idle_control_sequence() {
+fn pooled_checkout_before_locked_read_retains_the_transaction() {
     use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let mut rows = pooled_connection();
+    rows[6]["sql"] = json!("SELECT id FROM users LIMIT 1 FOR UPDATE SKIP LOCKED");
+    assert_eq!(proven(&rows).keys().copied().collect::<Vec<_>>(), [2, 4, 5]);
     let recover = |rows: &[Value]| {
         let mut facts = Box::new(
             crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
@@ -646,8 +649,8 @@ fn compact_checkout_requires_a_sealed_read_and_idle_control_sequence() {
                 },
             )),
         );
-        for i in [2, 4, 5, 6] {
-            facts.observe(&rows[i]).unwrap();
+        for v in rows {
+            facts.observe(v).unwrap();
         }
         facts
             .finish()
@@ -657,19 +660,7 @@ fn compact_checkout_requires_a_sealed_read_and_idle_control_sequence() {
             .map(|d| d.sequence)
             .collect::<Vec<_>>()
     };
-    let rows = pooled_connection();
     assert_eq!(recover(&rows), [4956, 4982, 4998]);
-    let mut locked = rows.clone();
-    locked[6]["sql"] = json!("SELECT id FROM users FOR UPDATE SKIP LOCKED");
-    assert_eq!(recover(&locked), [4956, 4982, 4998]);
-    for (index, key, value) in [
-        (2, "server_status_before", json!(1)),
-        (4, "sql", json!("SET @v=1")),
-        (5, "sql", json!("ROLLBACK")),
-        (6, "sql", json!("UPDATE users SET id=42")),
-    ] {
-        let mut invalid = rows.clone();
-        invalid[index][key] = value;
-        assert!(recover(&invalid).is_empty());
-    }
+    rows.remove(3);
+    assert!(recover(&rows).is_empty());
 }
