@@ -80,6 +80,9 @@ pub(crate) fn parse_sql(sql: &[u8]) -> Result<Option<(RequestObservation, &[u8])
 
 /// Connection controls are already owned by the native session proof.
 pub(crate) fn is_application_sql(sql: &str) -> bool {
+    if crate::savepoint::parse(sql).is_some() {
+        return false;
+    }
     use crate::sql::{Token, tokens_shared};
     let Some(tokens) = tokens_shared(sql) else {
         return true;
