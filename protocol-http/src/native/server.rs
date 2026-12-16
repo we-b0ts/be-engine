@@ -99,7 +99,9 @@ impl ServerSession for Server {
                 };
                 delivery.write(&mut write, &mut framer).await?;
                 if !framer.close_without_shutdown {
-                    write.shutdown().await?;
+                    // All response bytes and the final receipt succeeded. The peer
+                    // can close before the TLS close_notify is written.
+                    finish_delivered(write.shutdown().await)?;
                 }
                 return Ok(());
             }
@@ -108,9 +110,40 @@ impl ServerSession for Server {
         })
     }
 }
+fn finish_delivered(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+            ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_peer_close_is_benign_after_completed_delivery() {
+        for kind in [
+            ErrorKind::BrokenPipe,
+            ErrorKind::ConnectionReset,
+            ErrorKind::NotConnected,
+        ] {
+            assert!(finish_delivered(Err(kind.into())).is_ok());
+        }
+        assert_eq!(
+            finish_delivered(Err(ErrorKind::TimedOut.into()))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::TimedOut
+        );
+    }
 
     #[test]
     fn http10_rejects_chunked_framing_only_in_the_response_head() {
