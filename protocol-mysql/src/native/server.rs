@@ -307,7 +307,7 @@ impl ServerSession for Server {
                     && crate::message::next_read_committed(sql);
                 let control = (command.command_name == "COM_QUERY")
                     .then(|| {
-                        safe_control(
+                        controls::safe_control(
                             sql,
                             status,
                             read_only && !snapshot_sensitive,
@@ -484,10 +484,7 @@ impl ServerSession for Server {
                 read_only = status & TRANSACTION_STATUS == 0
                     || (predecessor.is_none()
                         && read_only
-                        && framer.successful
-                        && (is_plain(sql, &["begin", "start transaction"])
-                            || crate::session_control::read::classify(sql)
-                                == crate::session_control::read::Effect::ReadOnly));
+                        && controls::preserves_read_only(sql, framer.successful));
                 if command.command_name == "COM_INIT_DB" && framer.successful {
                     identity.database = command.query;
                 }
@@ -536,29 +533,6 @@ fn starts_transaction(sql: &str) -> bool {
         [begin, ..] => begin.is("begin"),
         _ => false,
     })
-}
-
-fn safe_control(sql: &str, status: u16, read_only: bool, has_predecessor: bool) -> Option<u16> {
-    if has_predecessor {
-        return None;
-    }
-    let inactive = status & TRANSACTION_STATUS == 0;
-    if (inactive || read_only) && is_plain(sql, &["commit", "rollback"]) {
-        return Some(status & !TRANSACTION_STATUS);
-    }
-    if inactive {
-        if let Some(enabled) = crate::autocommit::assignment(sql) {
-            return Some(if enabled {
-                status | SERVER_STATUS_AUTOCOMMIT
-            } else {
-                status & !SERVER_STATUS_AUTOCOMMIT
-            });
-        }
-        if is_plain(sql, &["begin", "start transaction"]) {
-            return Some(status | IN_TRANSACTION);
-        }
-    }
-    None
 }
 
 fn session_response(

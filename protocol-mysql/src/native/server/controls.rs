@@ -1,10 +1,46 @@
-//! Validate generated savepoint names against the selected transaction only.
+//! Native transaction control eligibility and savepoint binding.
 use super::*;
 use crate::{
     savepoint::{Command, parse},
     savepoint_binding::Bindings,
 };
 use traffic_protocol::connection::{ControlPreview, ResponseDelivery};
+
+/// A timeout on a plain SELECT does not introduce a write. The connection
+/// must still be able to roll back its read-only transaction after an ERR.
+pub(super) fn preserves_read_only(sql: &str, successful: bool) -> bool {
+    (successful && is_plain(sql, &["begin", "start transaction"]))
+        || crate::session_control::read::classify(sql)
+            == crate::session_control::read::Effect::ReadOnly
+}
+
+pub(super) fn safe_control(
+    sql: &str,
+    status: u16,
+    read_only: bool,
+    has_predecessor: bool,
+) -> Option<u16> {
+    if has_predecessor {
+        return None;
+    }
+    let inactive = status & TRANSACTION_STATUS == 0;
+    if (inactive || read_only) && is_plain(sql, &["commit", "rollback"]) {
+        return Some(status & !TRANSACTION_STATUS);
+    }
+    if inactive {
+        if let Some(enabled) = crate::autocommit::assignment(sql) {
+            return Some(if enabled {
+                status | SERVER_STATUS_AUTOCOMMIT
+            } else {
+                status & !SERVER_STATUS_AUTOCOMMIT
+            });
+        }
+        if is_plain(sql, &["begin", "start transaction"]) {
+            return Some(status | IN_TRANSACTION);
+        }
+    }
+    None
+}
 
 fn request(msg: &dyn ProtocolMessage) -> Option<&RequestMessage> {
     msg.as_any()?
@@ -73,4 +109,22 @@ fn native_savepoint_names_follow_the_selected_pair_only() {
     assert!(!names.accepts(&release, &request("ROLLBACK TO _sqlx_savepoint_1")));
     assert!(!names.accepts(&release, &request("RELEASE SAVEPOINT other")));
     assert!(!names.accepts(&request("SELECT 1"), &request("SELECT 2")));
+}
+
+#[test]
+fn failed_read_allows_cleanup_only_without_a_transaction_anchor() {
+    let clean = preserves_read_only("SELECT id FROM notes WHERE id = 7", false);
+    assert!(clean);
+    assert_eq!(
+        safe_control("ROLLBACK", IN_TRANSACTION, clean, false),
+        Some(0)
+    );
+    assert_eq!(safe_control("ROLLBACK", IN_TRANSACTION, clean, true), None);
+    for sql in [
+        "UPDATE notes SET title = 'test'",
+        "BEGIN",
+        "SELECT id FROM notes FOR UPDATE",
+    ] {
+        assert!(!preserves_read_only(sql, false), "{sql}");
+    }
 }
