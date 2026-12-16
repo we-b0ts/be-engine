@@ -242,6 +242,13 @@ recordings:
           input: {format: unix_seconds, value: 1767225600}
 ```
 
+For a named process task, replace `case_request_seq` with the
+`source_task_id` from the dependency's observation. Use exactly one owner.
+The dependency at `evidence_seq` must belong to that process task. A scheduler
+delivery has its own ID, even when multiple deliveries share a job name.
+Use the recorded ID only in local corrections. Keep application code independent
+of the recording. Response parts require a Case.
+
 For a small number of identical clock runs in one Case, set `repeat` next to
 `site` to the exact number of consecutive draws (1–255, including the first).
 Verify each draw from evidence in generation order, which may differ from

@@ -141,7 +141,7 @@ pub(super) fn freeze(
             .copied()
             .chain(task_paths.iter().filter_map(|task| task.case_request_seq))
             .chain(task_ownership.values().copied())
-            .chain(generated_inputs.iter().map(|r| r.case_request_seq))
+            .chain(generated_inputs.iter().filter_map(|r| r.case_request_seq))
             .collect(),
     )?;
     let task_ownership = task_ownership
@@ -192,7 +192,7 @@ pub(super) fn freeze(
     if !generated_inputs.is_empty() {
         let requests = generated_inputs
             .iter()
-            .map(|r| r.case_request_seq)
+            .filter_map(|r| r.case_request_seq)
             .collect();
         let assigned = session::assigned_case_sequences(
             recording,
@@ -207,25 +207,58 @@ pub(super) fn freeze(
         for r in &generated_inputs {
             traffic_model::observation::generated::validate_site(&r.site)?;
             ensure!(
-                sites.insert((r.case_request_seq, &r.site, r.evidence_seq)),
+                sites.insert((
+                    r.case_request_seq,
+                    r.source_task_id,
+                    &r.site,
+                    r.evidence_seq
+                )),
                 "duplicate generated input correction for {}",
                 r.site
             );
-            ensure!(
-                assigned
-                    .get(&r.case_request_seq)
-                    .is_some_and(|s| s.contains(&r.evidence_seq)),
-                "generated input {} evidence {} outside Case {}",
-                r.site,
-                r.evidence_seq,
-                r.case_request_seq
-            );
+            match (r.case_request_seq, r.source_task_id) {
+                (Some(case), None) => ensure!(
+                    assigned
+                        .get(&case)
+                        .is_some_and(|s| s.contains(&r.evidence_seq)),
+                    "generated input {} evidence {} outside Case {}",
+                    r.site,
+                    r.evidence_seq,
+                    case
+                ),
+                (None, Some(task)) => {
+                    let mut dependency =
+                        traffic_recording_store::session_records::query_dependency(
+                            recording,
+                            r.evidence_seq,
+                        )?;
+                    let meta: traffic_model::observation::RequestObservation =
+                        serde_json::from_value(dependency["observation"].take())
+                            .context("task evidence needs dependency metadata")?;
+                    ensure!(
+                        meta.scope == RequestScope::Process
+                            && meta.task_id == task
+                            && !task_ownership.contains_key(&task)
+                            && !dependencies.contains_key(&r.evidence_seq)
+                            && named_tasks
+                                .iter()
+                                .any(|t| t.scope == RequestScope::Process && t.task_id == task),
+                        "generated input {} evidence {} outside named task {}",
+                        r.site,
+                        r.evidence_seq,
+                        task
+                    );
+                }
+                _ => anyhow::bail!(
+                    "generated input requires exactly one case_request_seq or source_task_id"
+                ),
+            }
         }
     }
     let overrides = OwnershipOverrides {
         generated_cases: generated_inputs
             .iter()
-            .map(|r| (r.case_request_seq, ids[&r.case_request_seq]))
+            .filter_map(|r| r.case_request_seq.map(|seq| (seq, ids[&seq])))
             .collect(),
         generated_inputs,
         recording_id: tape.run_id().to_owned(),

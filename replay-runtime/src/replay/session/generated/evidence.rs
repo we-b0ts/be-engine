@@ -18,11 +18,7 @@ fn event(root: &Path, seq: u64) -> Result<SessionEvent> {
     Ok(row.event)
 }
 
-pub(super) fn recover(
-    root: &Path,
-    r: &GeneratedEvidence,
-    exchange: Uuid,
-) -> Result<(RequestScope, Sample)> {
+pub(super) fn recover(root: &Path, r: &GeneratedEvidence, scope: RequestScope) -> Result<Sample> {
     let (input, constraint) = match &r.source {
         EvidenceSource::Literal { input, constraint } => (input.clone(), constraint.clone()),
         EvidenceSource::ResponsePart {
@@ -38,7 +34,10 @@ pub(super) fn recover(
             else {
                 anyhow::bail!("expected response part")
             };
-            ensure!(owner == exchange, "response belongs to another Case");
+            ensure!(
+                scope == RequestScope::Case { case_id: owner },
+                "response belongs to another Case"
+            );
             protected(&data_base64, pointer, pattern, extract.as_deref())?
         }
         EvidenceSource::RedisArgument {
@@ -60,14 +59,11 @@ pub(super) fn recover(
             )?
         }
     };
-    Ok((
-        RequestScope::Case { case_id: exchange },
-        Sample {
-            site: r.site.clone(),
-            input,
-            constraint,
-        },
-    ))
+    Ok(Sample {
+        site: r.site.clone(),
+        input,
+        constraint,
+    })
 }
 
 #[derive(Deserialize)]

@@ -146,36 +146,43 @@ impl Inputs {
             .into_iter()
             .flat_map(|p| p.generated_inputs.iter().map(move |r| (p, r)))
         {
-            let exchange = *plan
-                .generated_cases
-                .get(&reference.case_request_seq)
-                .context("missing frozen Case identity")?;
-            let (scope, sample) =
-                evidence::recover(root, reference, exchange).with_context(|| {
-                    format!(
-                        "generated input {} from evidence {}",
-                        reference.site, reference.evidence_seq
-                    )
-                })?;
+            let owner = match (reference.case_request_seq, reference.source_task_id) {
+                (Some(seq), None) => (
+                    RequestScope::Case {
+                        case_id: *plan
+                            .generated_cases
+                            .get(&seq)
+                            .context("missing frozen Case identity")?,
+                    },
+                    None,
+                ),
+                (None, Some(task)) => (RequestScope::Process, Some(task)),
+                _ => anyhow::bail!("invalid frozen input owner"),
+            };
+            let sample = evidence::recover(root, reference, owner.0).with_context(|| {
+                format!(
+                    "generated input {} from evidence {}",
+                    reference.site, reference.evidence_seq
+                )
+            })?;
             ensure!(
-                !inputs
-                    .streams
-                    .keys()
-                    .any(|((s, _), site)| *s == scope && site == &sample.site),
+                !inputs.streams.keys().any(|((s, task), site)| *s == owner.0
+                    && (owner.1.is_none() || *task == owner.1)
+                    && site == &sample.site),
                 "cannot override recorded input {}",
                 sample.site
             );
-            supplements.push((scope, reference.evidence_seq, sample, reference.repeat));
+            supplements.push((owner, reference.evidence_seq, sample, reference.repeat));
         }
-        for (scope, seq, sample, repeat) in supplements {
-            inputs.supplement(scope, seq, sample, repeat)?;
+        for (owner, seq, sample, repeat) in supplements {
+            inputs.supplement(owner, seq, sample, repeat)?;
         }
         Ok(inputs)
     }
 
     fn supplement(
         &mut self,
-        scope: RequestScope,
+        owner: Owner,
         seq: u64,
         sample: Sample,
         repeat: Option<std::num::NonZeroU8>,
@@ -194,9 +201,9 @@ impl Inputs {
             "only clock evidence can be repeated"
         );
         for _ in 1..count {
-            self.push((scope, None), seq, sample.clone(), None)?;
+            self.push(owner, seq, sample.clone(), None)?;
         }
-        self.push((scope, None), seq, sample, None)
+        self.push(owner, seq, sample, None)
     }
 
     pub(in crate::replay) fn push(
@@ -339,6 +346,36 @@ mod tests {
         }
     }
     #[test]
+    fn supplement_stays_with_its_scheduler_delivery() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let scope = RequestScope::Process;
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        inputs.bind(scope, target, source);
+        inputs.bind(scope, other, Uuid::new_v4());
+        inputs.supplement(
+            (scope, Some(source)),
+            7,
+            Sample {
+                site: "jobs.sample".into(),
+                input: Input::UnixMicros(42),
+                constraint: None,
+            },
+            None,
+        )?;
+        assert!(
+            inputs
+                .take(request(scope, other, Format::UnixMicros))
+                .is_err()
+        );
+        assert!(matches!(
+            inputs.take(request(scope, target, Format::UnixMicros))?,
+            Input::UnixMicros(42)
+        ));
+        inputs.verify()
+    }
+    #[test]
     fn repeated_clock_evidence_has_an_exact_budget() -> Result<()> {
         let mut inputs = Inputs::default();
         let scope = RequestScope::Case {
@@ -353,10 +390,10 @@ mod tests {
         let twice = std::num::NonZeroU8::new(2);
         assert!(
             inputs
-                .supplement(scope, 1, sample(Input::Integer(1)), twice)
+                .supplement((scope, None), 1, sample(Input::Integer(1)), twice)
                 .is_err()
         );
-        inputs.supplement(scope, 1, sample(Input::UnixSeconds(123)), twice)?;
+        inputs.supplement((scope, None), 1, sample(Input::UnixSeconds(123)), twice)?;
         let read = || request(scope, task, Format::UnixSeconds);
         assert!(matches!(inputs.take(read())?, Input::UnixSeconds(123)));
         assert!(inputs.verify().is_err());

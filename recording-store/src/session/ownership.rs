@@ -46,7 +46,10 @@ pub struct InheritedTask {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeneratedEvidence {
-    pub case_request_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_request_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task_id: Option<Uuid>,
     pub evidence_seq: u64,
     pub site: String,
     /// Total consecutive reads represented by one timestamp, including the first.
