@@ -198,6 +198,34 @@ fn pooled_connection_proves_repeated_idle_checkout_pairs() {
 }
 
 #[test]
+fn failed_read_and_rollback_restore_checkout_proof_without_hiding_the_error() {
+    let mut rows = pooled_connection();
+    let mut failed = rows[6].clone();
+    failed["server_status_before"] = json!(1);
+    failed["response"] = json!({"status":"error","error_code":3024,"error_message":"timeout"});
+    let mut cleanup = rows[5].clone();
+    cleanup["sql"] = json!("ROLLBACK");
+    cleanup["server_status_before"] = Value::Null;
+    rows.extend([failed, cleanup, rows[4].clone(), rows[5].clone()]);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let sequence = index as u64 + 1;
+        row["query_sequence"] = json!(sequence);
+        row["capture"]["sequence"] = json!(sequence * 10);
+        row["capture"]["protocol_ref"] =
+            json!(ProtocolRef::connection("mysql", Uuid::nil(), sequence));
+    }
+    let proof = proven(&rows);
+    assert!(!proof.contains_key(&7));
+    assert_ne!(proof.get(&8), Some(&DriverPrelude::MysqlSqlalchemyPymysql));
+    assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    for (index, sql) in [(7, "UPDATE users SET id=9"), (8, "COMMIT")] {
+        let mut invalid = rows.clone();
+        invalid[index]["sql"] = json!(sql);
+        assert!(!proven(&invalid).contains_key(&9));
+    }
+}
+
+#[test]
 fn metadata_error_and_verified_rollback_allow_later_checkout_proof() -> Result<()> {
     use traffic_protocol::evidence::EvidenceAdapter;
     let mut rows = startup();

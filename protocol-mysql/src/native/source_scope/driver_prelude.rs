@@ -253,6 +253,36 @@ fn prove_checkouts(
             wire = after;
             continue;
         }
+        // ERR has no status flags. A successful adjacent rollback restores
+        // evidence of an idle connection. Retain both exchanges for replay.
+        if let [cleanup, after @ ..] = rest
+            && exchange.command == "COM_QUERY"
+            && exchange.response.status == "error"
+            && exchange.response.server_status.is_none()
+            && exchange
+                .server_status_before
+                .map(transaction_flags)
+                .is_some_and(|flags| flags <= 1)
+            && exchange.sql.as_deref().is_some_and(|sql| {
+                session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+            })
+            && sequence.checked_add(1) == Some(cleanup.0)
+            && first.1 < cleanup.1
+            && cleanup.2.complete
+            && session_identity::identity_from_exchange(&cleanup.2.exchange).as_ref()
+                == Some(&identity)
+            && cleanup
+                .2
+                .exchange
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.process_epoch == capture.process_epoch)
+            && matches_command(&cleanup.2.exchange, 11, "rollback", None)
+        {
+            previous = cleanup.0;
+            wire = after;
+            continue;
+        }
         if exchange.command != "COM_QUERY"
             || exchange
                 .sql
