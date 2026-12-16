@@ -395,13 +395,14 @@ fn implicit_reads_before_savepoint_keep_the_complete_write_tail() {
         record(12, 3, "SAVEPOINT s", 1, 1),
         record(13, 4, WRITE, 1, 1),
         record(14, 5, "RELEASE SAVEPOINT s", 1, 1),
-        record(15, 6, "COMMIT", 1, 0),
+        record(15, 6, "SELECT id FROM t FOR UPDATE", 1, 1),
+        record(16, 7, "COMMIT", 1, 0),
     ];
     let p = plan(&rows);
     assert!(!p.steps.contains_key(&0) && !p.steps.contains_key(&1));
     assert_eq!(p.steps[&2], ReplaySessionStep::Start);
-    for i in 3..=5 {
-        assert!(matches!(p.steps[&i], ReplaySessionStep::Continue{end,..} if end == (i==5)));
+    for i in 3..=6 {
+        assert!(matches!(p.steps[&i], ReplaySessionStep::Continue{end,..} if end == (i==6)));
     }
     rows[1]["sql"] = json!("SELECT id FROM t FOR UPDATE");
     assert!(plan(&rows).steps.contains_key(&0));

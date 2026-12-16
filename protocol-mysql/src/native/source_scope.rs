@@ -257,14 +257,22 @@ fn prepare_exchanges(
             // reads before its first SAVEPOINT may leave the transaction.
             let savepoint_boundary = savepoint.filter(|&at| {
                 !segment.explicit
-                    && !segment.strict
                     && at > 0
+                    && segment.members[at..].iter().all(|i| {
+                        exchanges[i]
+                            .sql
+                            .as_deref()
+                            .and_then(crate::savepoint::parse)
+                            .is_some()
+                            || !crate::transaction_source::requires_source_setup(exchanges[i])
+                    })
                     && segment.first_write.is_some_and(|write| at < write)
                     && segment.members[..at].iter().all(|i| {
-                        exchanges[i].sql.as_deref().is_some_and(|sql| {
-                            crate::session_control::read::classify(sql)
-                                == crate::session_control::read::Effect::ReadOnly
-                        })
+                        session_control::complete_read(exchanges[i])
+                            && exchanges[i].sql.as_deref().is_some_and(|sql| {
+                                crate::session_control::read::classify(sql)
+                                    == crate::session_control::read::Effect::ReadOnly
+                            })
                     })
             });
             let semantic = semantic.filter(|_| {
