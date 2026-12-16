@@ -24,7 +24,14 @@ pub(super) fn compare_request<R: RuleRuntime>(
     if session_trace
         && (!R::passed(&comparison) || R::inferred_identity_count(&comparison) > 0)
         && let Some(source) = exchange.native.request()
-        && actual.message.exact_request_reordering_of(source)
+        && (actual.message.exact_request_reordering_of(source)
+            || (matches!(
+                exchange.session_step,
+                Some(ReplaySessionStep::Start | ReplaySessionStep::Continue { end: false, .. })
+            ) && context
+                .request_session
+                .and_then(|s| s.control.as_ref())
+                .is_some_and(|c| c.accepts(source, actual.message))))
     {
         // The protocol proved that reordering the Target's unchanged values
         // reconstructs the Source view. Keep physical value-rule locations.
