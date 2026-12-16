@@ -60,6 +60,8 @@ pub trait SessionScopeFacts: Send + Sync {
 /// Sealed admissions selected for transaction reproof on their native connections.
 #[derive(Default)]
 pub struct TransactionReproofAnchors {
+    pub pool_setup: BTreeSet<u64>,
+    pub sealed: BTreeSet<u64>,
     pub unverified: BTreeSet<u64>,
     pub transaction_starts: BTreeSet<u64>,
 }

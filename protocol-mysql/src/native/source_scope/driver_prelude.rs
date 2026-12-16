@@ -88,6 +88,55 @@ pub(super) fn prove(
     excluded
 }
 
+/// Replay evidence can omit nonsemantic charset setup. Start from an
+/// already sealed idle isolation/commit pair, never infer a pool from SQL alone.
+pub(super) fn resume_sealed_checkouts(
+    records: &BTreeMap<usize, ScopeRecord>,
+    anchors: &super::TransactionReproofAnchors,
+    excluded: &mut BTreeMap<usize, DriverPrelude>,
+) {
+    let mut connections = BTreeMap::<Uuid, Vec<WireEntry<'_>>>::new();
+    for (&position, record) in records {
+        if let (Some(connection), Some(sequence)) = (
+            record.exchange.connection_id,
+            record.exchange.query_sequence,
+        ) {
+            connections
+                .entry(connection)
+                .or_default()
+                .push((sequence, position, record));
+        }
+    }
+    for mut wire in connections.into_values() {
+        wire.sort_unstable_by_key(|entry| entry.0);
+        if wire.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            continue;
+        }
+        for (index, pair) in wire.windows(2).enumerate() {
+            let [mode, commit] = pair else { continue };
+            if !pair
+                .iter()
+                .all(|entry| anchors.pool_setup.contains(&(entry.1 as u64)))
+            {
+                continue;
+            }
+            let event = &mode.2.exchange;
+            if let Some(identity) = session_identity::identity_from_exchange(event)
+                && let Some(capture) = event.capture.as_ref()
+                && idle_checkout(mode, commit, &identity, capture.process_epoch)
+            {
+                prove_checkouts(
+                    &wire[index + 2..],
+                    &commit.2.exchange,
+                    &anchors.sealed,
+                    excluded,
+                );
+                break;
+            }
+        }
+    }
+}
+
 pub(super) fn continue_after_metadata_rollback(
     records: &BTreeMap<usize, ScopeRecord>,
     anchor: usize,

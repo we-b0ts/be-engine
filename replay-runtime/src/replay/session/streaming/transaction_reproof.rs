@@ -12,6 +12,11 @@ pub(super) fn collect(
     let mut admissions = BTreeSet::new();
     for decision in session_schedule::read_for_replay(root)? {
         let decision = decision?;
+        anchors.sealed.insert(decision.sequence);
+        if decision.driver_prelude == Some(DriverPrelude::MysqlSqlalchemyPymysql) {
+            anchors.pool_setup.insert(decision.sequence);
+            admissions.insert(decision.sequence);
+        }
         match decision.step {
             // Load the full wire even when the recording ended before a
             // transaction terminal. This does not authorize a write reproof.

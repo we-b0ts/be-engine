@@ -65,6 +65,9 @@ fn prepare_session_facts(
     if !complete_session {
         // Keep the sealed classifications for independent driver setup.
         driver_prelude.clear();
+        if let Some(proof) = reproof.as_ref() {
+            driver_prelude::resume_sealed_checkouts(records, proof.anchors, &mut driver_prelude);
+        }
     }
     let cleanup = idle_cleanup::prove(
         &mandatory,

@@ -218,6 +218,30 @@ fn failed_read_and_rollback_restore_checkout_proof_without_hiding_the_error() {
     assert!(!proof.contains_key(&7));
     assert_ne!(proof.get(&8), Some(&DriverPrelude::MysqlSqlalchemyPymysql));
     assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let recovered = |setup| {
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+                TransactionReproofAnchors {
+                    pool_setup: setup,
+                    sealed: [50, 60, 90].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for row in &rows[4..] {
+            facts.observe(row).unwrap();
+        }
+        facts
+            .finish()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.driver_prelude == Some(DriverPrelude::MysqlSqlalchemyPymysql))
+            .map(|d| d.sequence)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recovered([50, 60].into()), [100, 110]);
+    assert!(recovered([50].into()).is_empty());
     for (index, sql) in [(7, "UPDATE users SET id=9"), (8, "COMMIT")] {
         let mut invalid = rows.clone();
         invalid[index]["sql"] = json!(sql);
