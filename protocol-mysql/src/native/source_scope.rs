@@ -257,10 +257,21 @@ fn prepare_exchanges(
                         .is_none_or(|sequence| sequence >= *constraint)
                 });
             // A proved savepoint lifetime must stay intact. Only ordinary
-            // reads before both the first write and SAVEPOINT may leave it.
+            // reads before the first lock, write or SAVEPOINT may leave it.
             let savepoint_boundary = savepoint
                 .zip(segment.first_write)
-                .map(|(at, write)| at.min(write))
+                .map(|(at, write)| {
+                    let limit = at.min(write);
+                    segment.members[..limit]
+                        .iter()
+                        .position(|i| {
+                            exchanges[i]
+                                .sql
+                                .as_deref()
+                                .is_some_and(transaction_source::locking_read::transaction_local)
+                        })
+                        .unwrap_or(limit)
+                })
                 .filter(|&at| {
                     !segment.explicit
                         && at > 0

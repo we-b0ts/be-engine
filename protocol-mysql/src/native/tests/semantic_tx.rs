@@ -405,7 +405,9 @@ fn implicit_reads_before_savepoint_keep_the_complete_write_tail() {
         assert!(matches!(p.steps[&i], ReplaySessionStep::Continue{end,..} if end == (i==6)));
     }
     rows[1]["sql"] = json!("SELECT id FROM t FOR UPDATE");
-    assert!(plan(&rows).steps.contains_key(&0));
+    let locked = plan(&rows);
+    assert!(!locked.steps.contains_key(&0));
+    assert_eq!(locked.steps[&1], ReplaySessionStep::Start);
     rows[1] = record(11, 2, WRITE, 1, 1);
     let p = plan(&rows);
     assert!(!p.steps.contains_key(&0));
@@ -463,4 +465,24 @@ fn schema_inspection_does_not_pin_preceding_reads_to_the_write_connection() {
     );
     rows[1]["sql"] = json!("SHOW CREATE VIEW items");
     assert!(plan(&rows).steps.contains_key(&0));
+}
+
+#[test]
+fn lock_before_write_and_savepoint_binds_the_entire_tail() {
+    let rows = [
+        record(10, 1, READ, 0, 1),
+        record(11, 2, "SELECT id FROM t LIMIT 1 FOR UPDATE", 1, 1),
+        record(12, 3, READ, 1, 1),
+        record(13, 4, WRITE, 1, 1),
+        record(14, 5, "SAVEPOINT s", 1, 1),
+        record(15, 6, WRITE, 1, 1),
+        record(16, 7, "RELEASE SAVEPOINT s", 1, 1),
+        record(17, 8, "COMMIT", 1, 0),
+    ];
+    let p = plan(&rows);
+    assert!(!p.steps.contains_key(&0));
+    assert_eq!(p.steps[&1], ReplaySessionStep::Start);
+    for i in 2..=7 {
+        assert!(matches!(p.steps[&i],ReplaySessionStep::Continue{end,..} if end==(i==7)));
+    }
 }
