@@ -171,6 +171,12 @@ fn assert_traffic_policy_fingerprints(policy_name: &str) {
     let code = code_fingerprint(root).unwrap();
     let review = review_fingerprint(root).unwrap();
     let verification = repository_fingerprint(root).unwrap();
+    let plan = root.join(crate::event_session::ownership::PATH);
+    fs::write(&plan, "version: 1\nrecordings: {}\n").unwrap();
+    assert_eq!(code_fingerprint(root).unwrap(), code);
+    assert!(matches_revision(root, revision).unwrap());
+    assert_ne!(repository_fingerprint(root).unwrap(), verification);
+    fs::remove_file(plan).unwrap();
     let policy = root.join(policy_name);
     fs::write(&policy, "version: 2\n").unwrap();
     let with_policy = repository_fingerprint(root).unwrap();

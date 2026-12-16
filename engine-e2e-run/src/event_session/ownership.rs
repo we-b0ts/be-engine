@@ -19,7 +19,7 @@ use traffic_recording_store::session::{
 };
 use uuid::Uuid;
 
-const PATH: &str = ".traffic-e2e/regression.yaml";
+pub(crate) const PATH: &str = ".traffic-e2e/regression.yaml";
 const LIMIT: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]

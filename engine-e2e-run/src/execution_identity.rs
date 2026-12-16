@@ -154,11 +154,12 @@ fn repository_files_hash(target_root: &Path, review: bool) -> Result<Fnv1a> {
     let managed = crate::resolve_managed_directories(target_root)?;
     let target = &managed[0].root;
     let reviewed = target.join(REVIEWED_POLICY_PATH);
+    let regression = target.join(crate::event_session::ownership::PATH);
     let policy = policy_file(target)?;
     let excluded: &[&Path] = if review {
-        &[&reviewed, &policy]
+        &[&reviewed, &policy, &regression]
     } else {
-        &[&reviewed]
+        &[&reviewed, &regression]
     };
     if managed.len() == 1 {
         let hash = directory_files_hash(target, excluded)?;
@@ -220,7 +221,7 @@ fn directory_files_hash(target_root: &Path, excluded: &[&Path]) -> Result<Fnv1a>
 
 /// Compare a purpose's committed baseline with the current tracked and untracked
 /// files. This code check ignores traffic policy, reviewed strategies, progress
-/// publication and private runtime.
+/// publication, the separately fingerprinted regression plan and private runtime.
 pub fn matches_revision(target_root: &Path, revision: &str) -> Result<bool> {
     if let Some(matches) = cache::revision_matches(target_root, revision) {
         return Ok(matches);
@@ -229,9 +230,14 @@ pub fn matches_revision(target_root: &Path, revision: &str) -> Result<bool> {
     let target = &managed[0].root;
     let policy = policy_file(target)?;
     let reviewed = target.join(REVIEWED_POLICY_PATH);
+    let regression = target.join(crate::event_session::ownership::PATH);
     let mut matches = true;
     for directory in managed {
-        if !directory_matches_revision(&directory.root, revision, &[&policy, &reviewed])? {
+        if !directory_matches_revision(
+            &directory.root,
+            revision,
+            &[&policy, &reviewed, &regression],
+        )? {
             matches = false;
             break;
         }
