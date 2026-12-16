@@ -236,13 +236,14 @@ fn prepare_exchanges(
                     .sealed_ends
                     .insert(*segment.members.last().expect("proved terminal"));
             }
-            let has_savepoint = segment.members.iter().any(|index| {
+            let savepoint = segment.members.iter().position(|index| {
                 exchanges[index]
                     .sql
                     .as_deref()
                     .and_then(crate::savepoint::parse)
                     .is_some()
             });
+            let has_savepoint = savepoint.is_some();
             let read_only = segment.write_count == 0 && !segment.strict && !has_savepoint;
             let snapshot_sensitive = exchanges[&segment.members[0]]
                 .connection_id
@@ -252,13 +253,38 @@ fn prepare_exchanges(
                         .query_sequence
                         .is_none_or(|sequence| sequence >= *constraint)
                 });
-            let semantic = semantic.filter(|_| !has_savepoint && !snapshot_sensitive);
-            let first_lock =
-                semantic.and_then(|scope| scope.first_lock_after_ordinary_reads(&segment));
+            // A proved savepoint lifetime must stay intact. Only ordinary
+            // reads before its first SAVEPOINT may leave the transaction.
+            let savepoint_boundary = savepoint.filter(|&at| {
+                !segment.explicit
+                    && at > 0
+                    && segment.members[at..].iter().all(|i| {
+                        exchanges[i]
+                            .sql
+                            .as_deref()
+                            .and_then(crate::savepoint::parse)
+                            .is_some()
+                            || !crate::transaction_source::requires_source_setup(exchanges[i])
+                    })
+                    && segment.first_write.is_some_and(|write| at < write)
+                    && segment.members[..at].iter().all(|i| {
+                        session_control::complete_read(exchanges[i])
+                            && exchanges[i].sql.as_deref().is_some_and(|sql| {
+                                crate::session_control::read::classify(sql)
+                                    == crate::session_control::read::Effect::ReadOnly
+                            })
+                    })
+            });
+            let semantic = semantic.filter(|_| {
+                (!has_savepoint || savepoint_boundary.is_some()) && !snapshot_sensitive
+            });
+            let boundary = semantic.and_then(|scope| {
+                savepoint_boundary.or_else(|| scope.first_lock_after_ordinary_reads(&segment))
+            });
             let reprove_read_only = reproof
                 .as_ref()
                 .is_some_and(|proof| proof.read_only_candidate(&segment));
-            let reprove_locked_tail = first_lock.is_some()
+            let reprove_locked_tail = boundary.is_some()
                 && reproof
                     .as_ref()
                     .is_some_and(|proof| proof.starts_at_sealed_boundary(&segment));
@@ -279,21 +305,19 @@ fn prepare_exchanges(
                 continue;
             }
             if let Some(semantic) = semantic
-                && (!segment.strict || first_lock.is_some())
+                && (!segment.strict || boundary.is_some())
                 && semantic.project(
                     &segment,
                     &controls,
                     &mut projection,
                     reprove_read_only,
-                    first_lock,
+                    boundary,
                 )
             {
                 if let Some(proof) = reproof.as_mut() {
-                    if let Some(first_lock) = first_lock {
+                    if let Some(at) = boundary {
                         proof.covered.extend(&segment.members);
-                        proof
-                            .independent_reads
-                            .extend(&segment.members[..first_lock]);
+                        proof.independent_reads.extend(&segment.members[..at]);
                     } else if reprove_read_only {
                         proof.independent_reads.extend(&segment.members);
                     }

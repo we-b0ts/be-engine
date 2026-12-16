@@ -394,6 +394,17 @@ impl ProtocolMessage for RequestMessage {
 }
 
 fn project_sql(sql: &str, values: &mut BTreeMap<String, ProjectedValue>) -> Result<Value> {
+    // Candidate lookup indexes structure before connection-local name validation.
+    // Keep the actual name exact unless the transaction proves its binding.
+    if let Some(command) = crate::savepoint::parse(sql) {
+        let kind = match command.kind {
+            crate::savepoint::Kind::Create => "create",
+            crate::savepoint::Kind::Release => "release",
+            crate::savepoint::Kind::Rollback => "rollback",
+        };
+        values.insert("savepoint_name".into(), ProjectedValue::bytes(command.name));
+        return Ok(json!({"savepoint":kind}));
+    }
     let Some(tokens) = crate::sql::tokens_shared(sql).or_else(|| {
         let statement = crate::sql::without_join_index_hint(sql)?;
         (crate::read_effect::classify(&statement) == crate::read_effect::Effect::ReadOnly)

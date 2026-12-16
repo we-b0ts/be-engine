@@ -37,7 +37,7 @@ pub(super) struct SiteEvidence {
 
 #[derive(Default)]
 struct Stream {
-    queue: VecDeque<(u64, Sample)>,
+    queue: VecDeque<(u64, Sample, Option<u64>)>,
     last: Option<u64>,
     consumed: usize,
 }
@@ -97,7 +97,12 @@ impl Inputs {
                     row.sequence
                 );
                 inputs.source_owners.insert((scope, task), (scope, owner));
-                inputs.push((scope, owner), row.sequence, sample)?;
+                inputs.push(
+                    (scope, owner),
+                    row.sequence,
+                    sample,
+                    row.received_offset_micros,
+                )?;
             }
             Ok(())
         })?;
@@ -109,13 +114,14 @@ impl Inputs {
         owner: Owner,
         sequence: u64,
         sample: Sample,
+        received_offset_micros: Option<u64>,
     ) -> Result<()> {
         sample.validate()?;
         self.streams
             .entry((owner, sample.site.clone()))
             .or_default()
             .queue
-            .push_back((sequence, sample));
+            .push_back((sequence, sample, received_offset_micros));
         self.pending += 1;
         Ok(())
     }
@@ -151,7 +157,7 @@ impl Inputs {
             )
         })?;
         let queue = &mut stream.queue;
-        let (seq, next) = queue.front().with_context(|| {
+        let (seq, next, _) = queue.front().with_context(|| {
             format!(
                 "extra generated input {} for {scope:?}, task {owner:?}",
                 key.1
@@ -200,12 +206,24 @@ impl Inputs {
         sites
     }
 
+    // Older collectors started their own clock after capture began, so their
+    // offsets are lower bounds. Only a strictly later receipt proves cleanup.
+    pub(super) fn stop(&mut self, offset_micros: u64) {
+        for stream in self.streams.values_mut() {
+            let before = stream.queue.len();
+            stream
+                .queue
+                .retain(|(_, _, received)| received.is_none_or(|at| at <= offset_micros));
+            self.pending -= before - stream.queue.len();
+        }
+    }
+
     pub(super) fn verify(&self) -> Result<()> {
         if self.pending > 0 {
             let ((owner, site), seq, format) = self
                 .streams
                 .iter()
-                .filter_map(|(key, q)| q.queue.front().map(|(s, v)| (key, s, v.input.format())))
+                .filter_map(|(key, q)| q.queue.front().map(|(s, v, _)| (key, s, v.input.format())))
                 .min_by_key(|(_, seq, _)| *seq)
                 .context("missing generated input queue")?;
             anyhow::bail!(
@@ -230,6 +248,40 @@ mod tests {
             candidate: (format == Format::Text).then(|| "candidate-value".into()),
         }
     }
+    #[test]
+    fn stop_only_excludes_pending_inputs_strictly_after_cutoff() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let scope = RequestScope::Process;
+        let task = Uuid::new_v4();
+        inputs.bind(scope, task, task);
+        for (i, at) in [Some(8), Some(9), Some(10), Some(11), None]
+            .into_iter()
+            .enumerate()
+        {
+            inputs.push(
+                (scope, Some(task)),
+                i as u64 + 1,
+                Sample {
+                    site: "jobs.sample".into(),
+                    input: Input::UnixMicros(100 + i as i64),
+                    constraint: None,
+                },
+                at,
+            )?;
+        }
+        let read = || request(scope, task, Format::UnixMicros);
+        inputs.take(read())?;
+        inputs.stop(10);
+        assert_eq!(inputs.pending, 3);
+        for value in [101, 102, 104] {
+            assert!(inputs.verify().is_err());
+            assert!(matches!(inputs.take(read())?, Input::UnixMicros(v) if v == value));
+        }
+        inputs.verify()?;
+        assert!(inputs.take(read()).is_err());
+        Ok(())
+    }
+
     #[test]
     fn exact_scope_task_format_order_and_exhaustion() -> Result<()> {
         let mut inputs = Inputs::default();
@@ -258,6 +310,7 @@ mod tests {
                     }),
                     input,
                 },
+                None,
             )?;
         }
         assert!(

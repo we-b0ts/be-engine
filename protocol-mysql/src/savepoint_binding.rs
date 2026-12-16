@@ -4,14 +4,14 @@ use crate::savepoint::{Command, Kind, parse};
 use crate::sql::normalize as normalize_sql;
 use uuid::Uuid;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Binding {
     source: String,
     target: String,
     rolled_back: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Bindings {
     connection: Option<Uuid>,
     sequence: Option<u64>,
@@ -21,6 +21,9 @@ pub struct Bindings {
 pub use crate::session_control::complete_savepoint as complete;
 
 impl Bindings {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
     pub fn preview_parsed<E>(
         &self,
         record: &RecordedMysqlExchange<E>,
@@ -47,29 +50,31 @@ impl Bindings {
                 {
                     return None;
                 }
-                let source_at = self.names.iter().position(|n| n.source == source.name);
-                let target_at = self.names.iter().position(|n| n.target == target.name);
-                match source.kind {
-                    Kind::Create
-                        if self.names.len() < 1024
-                            && (source_at == target_at
-                                || source_at.is_none()
-                                    && target_at.is_some_and(|i| self.names[i].rolled_back)) =>
-                    {
-                        Some(())
-                    }
-                    Kind::Release | Kind::Rollback
-                        if source_at.is_some() && source_at == target_at =>
-                    {
-                        Some(())
-                    }
-                    _ => None,
-                }
+                self.accepts_pair(source, target).then_some(())
             })()
             .is_some(),
         )
     }
 
+    pub(crate) fn accepts_pair(&self, source: &Command, target: &Command) -> bool {
+        if source.kind != target.kind {
+            return false;
+        }
+        let source_at = self.names.iter().position(|n| n.source == source.name);
+        let target_at = self.names.iter().position(|n| n.target == target.name);
+        match source.kind {
+            Kind::Create
+                if self.names.len() < 1024
+                    && (source_at == target_at
+                        || source_at.is_none()
+                            && target_at.is_some_and(|i| self.names[i].rolled_back)) =>
+            {
+                true
+            }
+            Kind::Release | Kind::Rollback if source_at.is_some() && source_at == target_at => true,
+            _ => false,
+        }
+    }
     #[cfg(test)]
     fn preview<E>(
         &self,
@@ -99,31 +104,7 @@ impl Bindings {
         {
             self.connection = record.connection_id;
             self.sequence = record.query_sequence;
-            let found = self.names.iter().position(|n| n.source == source.name);
-            match (source.kind, found) {
-                (Kind::Create, found) => {
-                    if let Some(index) = found.or_else(|| {
-                        self.names
-                            .iter()
-                            .position(|n| n.target == target.name && n.rolled_back)
-                    }) {
-                        self.names.remove(index);
-                    }
-                    self.names.push(Binding {
-                        source: source.name,
-                        target: target.name,
-                        rolled_back: false,
-                    });
-                }
-                (Kind::Release, Some(index)) => {
-                    self.names.remove(index);
-                }
-                (Kind::Rollback, Some(index)) => {
-                    self.names.truncate(index + 1);
-                    self.names[index].rolled_back = true;
-                }
-                _ => {}
-            }
+            self.commit_pair(source, target);
         } else if record
             .server_status_before
             .zip(record.response.server_status)
@@ -132,6 +113,33 @@ impl Bindings {
             })
         {
             *self = Self::default();
+        }
+    }
+    pub(crate) fn commit_pair(&mut self, source: Command, target: Command) {
+        let found = self.names.iter().position(|n| n.source == source.name);
+        match (source.kind, found) {
+            (Kind::Create, found) => {
+                if let Some(index) = found.or_else(|| {
+                    self.names
+                        .iter()
+                        .position(|n| n.target == target.name && n.rolled_back)
+                }) {
+                    self.names.remove(index);
+                }
+                self.names.push(Binding {
+                    source: source.name,
+                    target: target.name,
+                    rolled_back: false,
+                });
+            }
+            (Kind::Release, Some(index)) => {
+                self.names.remove(index);
+            }
+            (Kind::Rollback, Some(index)) => {
+                self.names.truncate(index + 1);
+                self.names[index].rolled_back = true;
+            }
+            _ => {}
         }
     }
 }

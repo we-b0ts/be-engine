@@ -1,4 +1,5 @@
 //! Classic greeting and CLIENT_SSL upgrade followed by finite native requests.
+mod controls;
 mod input;
 mod schema;
 
@@ -97,6 +98,7 @@ impl ServerSession for Server {
             let mut read_only = true;
             let mut snapshot_sensitive = false;
             let mut predecessor: Option<ProtocolRef> = None;
+            let mut names = Arc::new(crate::savepoint_binding::Bindings::default());
             let mut implicit_start_pending = false;
             let mut statements = Statements::default();
             // Keep the command read buffer at its default capacity.
@@ -142,7 +144,15 @@ impl ServerSession for Server {
                 let sql = command.query.as_deref().unwrap_or_default();
                 let autocommit = status & (TRANSACTION_STATUS | SERVER_STATUS_AUTOCOMMIT)
                     == SERVER_STATUS_AUTOCOMMIT;
+                let savepoint = (host.event_session()
+                    && command.command_name == "COM_QUERY"
+                    && status & IN_TRANSACTION != 0)
+                    .then(|| crate::savepoint::parse(sql))
+                    .flatten();
                 let mut target_session = RequestSession {
+                    control: savepoint.as_ref().map(|_| {
+                        names.clone() as Arc<dyn traffic_protocol::connection::ControlPreview>
+                    }),
                     can_start: if finite && starts_transaction(sql) {
                         status & TRANSACTION_STATUS == 0
                     } else {
@@ -394,6 +404,7 @@ impl ServerSession for Server {
                 } else {
                     host.execute_in_session(request, target_session).await?
                 };
+                let binding = controls::selected(&names, savepoint, delivery.as_ref())?;
                 let completes_in_autocommit = autocommit
                     && delivery.session_step() == Some(&ReplaySessionStep::AutocommitWrite);
                 framer.transaction = match delivery.session_step() {
@@ -429,6 +440,14 @@ impl ServerSession for Server {
                     None
                 };
                 delivery.write(&mut io, &mut framer).await?;
+                if framer.successful
+                    && let Some((source, target)) = binding
+                {
+                    Arc::make_mut(&mut names).commit_pair(source, target);
+                }
+                if framer.status & IN_TRANSACTION == 0 && !names.is_empty() {
+                    names = Arc::default();
+                }
                 if let (Some(projection), Some(response)) =
                     (framer.projection.take(), framer.schema_response.as_ref())
                 {

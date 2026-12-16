@@ -511,6 +511,9 @@ async fn control_result<P: ReplayProtocolSet>(
                     session.generated.verify()?;
                 }
                 stopping = event.kind == EventKind::SessionStop;
+                if stopping {
+                    session.generated.stop(event.offset_micros);
+                }
                 Ok(())
             })
         };

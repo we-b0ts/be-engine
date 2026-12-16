@@ -113,6 +113,9 @@ impl<P: ReplayProtocolSet> Host<P> {
                     )
             })
             .transpose()?;
+        let has_control = request_session
+            .as_ref()
+            .is_some_and(|s| s.control.is_some());
         let session_owner = self.session_owner(request_session.as_ref())?;
         let pending_bytes = projection.retained_bytes();
         let mut request = request::Request {
@@ -159,15 +162,22 @@ impl<P: ReplayProtocolSet> Host<P> {
             }
         };
         let guard = matched.ticket.guard();
-        let (reference, session_step) = {
+        let (reference, session_step, control) = {
             let state = self.state.lock().await;
             let exchange = &state.native.core.exchanges[matched.index];
             (
                 exchange.native.reference.clone(),
                 exchange.session_step.clone(),
+                match &exchange.native.input {
+                    traffic_protocol::connection::RecordedInput::Request(req) if has_control => {
+                        Some(req.clone())
+                    }
+                    _ => None,
+                },
             )
         };
         Ok(Some(Box::new(Delivery {
+            control,
             ready_to_write: false,
             retain_anchor: false,
             session_step,

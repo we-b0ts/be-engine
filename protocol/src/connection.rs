@@ -361,6 +361,10 @@ pub trait ResponseDelivery: Send {
     fn reference(&self) -> Option<ProtocolRef> {
         None
     }
+    /// The selected control, for committing connection-local names after delivery.
+    fn selected_control(&self) -> Option<&dyn ProtocolMessage> {
+        None
+    }
     /// Whether the selected Source exchange continues or closes a native lifetime.
     fn session_step(&self) -> Option<&ReplaySessionStep> {
         None
@@ -413,9 +417,15 @@ pub struct EventSessionPreparation {
     pub driver_prelude: std::collections::BTreeMap<usize, DriverPrelude>,
 }
 
+/// Preview a connection-local control without committing speculative matches.
+pub trait ControlPreview: Send + Sync {
+    fn accepts(&self, source: &dyn ProtocolMessage, target: &dyn ProtocolMessage) -> bool;
+}
+
 /// A Target request's admissible start and actual preceding delivery.
 #[derive(Clone, Default)]
 pub struct RequestSession {
+    pub control: Option<Arc<dyn ControlPreview>>,
     pub can_start: bool,
     pub after: Option<ProtocolRef>,
     pub autocommit: bool,

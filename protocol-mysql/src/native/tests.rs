@@ -34,6 +34,21 @@ fn recorded_sql_retains_case_ownership_but_driver_controls_use_session_proof() -
     let exchange = Native.recorded_exchange(&source)?.unwrap();
     assert_eq!(exchange.observation_scope(), Some(observation.scope));
 
+    for sql in [
+        "SAVEPOINT sa_savepoint_1",
+        "RELEASE SAVEPOINT sa_savepoint_1",
+        "ROLLBACK TO SAVEPOINT sa_savepoint_1",
+    ] {
+        source["sql"] = json!(sql);
+        assert_eq!(
+            Native
+                .recorded_exchange(&source)?
+                .unwrap()
+                .observation_scope(),
+            None,
+            "{sql}"
+        );
+    }
     source["sql"] = json!("ROLLBACK");
     let control = Native.recorded_exchange(&source)?.unwrap();
     assert_eq!(control.observation_scope(), None);

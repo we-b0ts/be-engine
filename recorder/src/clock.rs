@@ -40,6 +40,10 @@ impl Default for RecordingClock {
 }
 
 impl RecordingClock {
+    pub(crate) fn offset_micros(&self) -> Result<u64> {
+        Ok(self.0.started.elapsed().as_micros().try_into()?)
+    }
+
     pub fn recording_id(&self) -> Uuid {
         self.0.recording_id
     }
@@ -91,7 +95,7 @@ impl RecordingClock {
         let mut sequences = self.0.sequences.lock().expect("recording clock poisoned");
         submit(&mut SequenceBatch {
             sequence: &mut sequences.event,
-            offset_micros: self.0.started.elapsed().as_micros().try_into()?,
+            offset_micros: self.offset_micros()?,
         })
     }
 }

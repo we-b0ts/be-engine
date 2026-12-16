@@ -54,7 +54,11 @@ match in order.
 
 `Stop` marks the end of business verification. Replay sends the Target its
 stop request and excludes subsequent requests, writes, notifications and
-primary responses from matching. The 15-second Source SIGTERM grace period
+primary responses from matching. Pending generated inputs received strictly
+after Stop are cleanup observations. Replay validates their frames and seal
+but does not require their consumption. Inputs at or before Stop and inputs
+without a receipt timestamp remain mandatory.
+The 15-second Source SIGTERM grace period
 is a process cleanup budget.
 If Source outlasts the deadline, Recorder can finish cleanup with SIGKILL.
 It records the raw exit status and the verified Recorder-forced disposition.

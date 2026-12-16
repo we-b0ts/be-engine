@@ -187,3 +187,45 @@ fn mapped_scalar_members_keep_original_slot_rules() {
         .unwrap();
     assert!(ordered.exactly_matches(&make("'44','55','66'").project().unwrap()));
 }
+
+#[test]
+fn derived_join_permutation_only_changes_outer_literal_order() {
+    let sql = "SELECT x.id FROM x INNER JOIN (SELECT y.id, MAX(y.version) AS v FROM y WHERE y.kind IN ('a','b') GROUP BY y.id) AS latest ON latest.id = x.id WHERE (x.state NOT IN ('one','two','one')) AND latest.v IN (1,2) LIMIT 100";
+    let reordered = sql
+        .replace("'one','two','one'", "'two','one','one'")
+        .replace("(1,2)", "(2,1)");
+    let matches =
+        |left: &str, right: &str| crate::sql_match::exact_membership_reordering(left, right);
+    assert!(matches(sql, &reordered));
+    for (from, to) in [
+        ("'a','b'", "'b','a'"),
+        ("latest.id = x.id", "latest.id = x.parent"),
+        ("'two','one','one'", "'two','two','one'"),
+        ("NOT IN", "IN"),
+        ("(2,1)", "(2,'1')"),
+        ("100", "101"),
+        ("INNER JOIN", "LEFT JOIN"),
+    ] {
+        assert!(!matches(sql, &reordered.replace(from, to)), "{to}");
+    }
+    for (from, to) in [
+        ("100", "100 FOR UPDATE"),
+        ("x.id FROM", "RAND() FROM"),
+        ("y.id,", "SLEEP(1),"),
+        ("(1,2)", "(1,?)"),
+        ("100", "100; SELECT 1"),
+    ] {
+        assert!(
+            !matches(
+                &sql.replace(from, to),
+                &sql.replace(from, to)
+                    .replace("'one','two','one'", "'two','one','one'")
+            ),
+            "{to}"
+        );
+    }
+    assert!(
+        crate::sql_match::mapped_membership_order(sql, &reordered, &|_| Some("one".into()))
+            .is_none()
+    );
+}

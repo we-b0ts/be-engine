@@ -350,7 +350,7 @@ impl Operand {
 impl Predicate {
     fn normalize_in_literals(&self, tokens: &mut [Token]) -> Option<bool> {
         match self {
-            Self::In(Operand::Column(_) | Operand::Tuple(_), false, rows) if rows.len() >= 2 => {
+            Self::In(Operand::Column(_) | Operand::Tuple(_), _, rows) if rows.len() >= 2 => {
                 in_list::normalize_literal_rows(rows, tokens)?;
                 Some(true)
             }

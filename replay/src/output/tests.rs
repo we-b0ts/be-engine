@@ -403,3 +403,25 @@ async fn incomplete_reordered_or_extra_native_outputs_cannot_finish_a_response()
         assert!(deliver(&mut Vec::new(), &mut output, None).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn server_eof_before_headers_closes_writer_without_an_http_response() -> Result<()> {
+    let runtime = runtime(&[(1, EventKind::Request), (1, EventKind::ServerTermination)]);
+    let claim = runtime.admit(1)?;
+    claim
+        .wait_delivery(Instant::now() + Duration::from_secs(1))
+        .await?;
+    let mut output = Output {
+        parts: 0,
+        chunks: VecDeque::from([chunk("", OutputBoundary::ServerEof, true)]),
+    };
+    let (mut writer, mut peer) = tokio::io::duplex(32);
+    deliver(&mut writer, &mut output, Some(&claim)).await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), peer.read(&mut [0; 1])).await??,
+        0
+    );
+    claim.publish()?;
+    assert!(runtime.complete());
+    Ok(())
+}

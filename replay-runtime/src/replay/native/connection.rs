@@ -436,6 +436,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                             fifo: None,
                         };
                         return Ok(Box::new(Delivery {
+                            control: None,
                             ready_to_write: false,
                             retain_anchor: false,
                             session_step: None,
@@ -549,6 +550,7 @@ struct Arrival {
 }
 
 struct Delivery<P: ReplayProtocolSet> {
+    control: Option<Arc<dyn ProtocolMessage>>,
     ready_to_write: bool,
     retain_anchor: bool,
     session_step: Option<ReplaySessionStep>,
@@ -624,6 +626,9 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
     }
     fn reference(&self) -> Option<traffic_model::recording::ProtocolRef> {
         Some(self.reference.clone())
+    }
+    fn selected_control(&self) -> Option<&dyn ProtocolMessage> {
+        self.control.as_deref()
     }
     fn session_step(&self) -> Option<&ReplaySessionStep> {
         self.session_step.as_ref()

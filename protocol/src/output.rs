@@ -17,6 +17,8 @@ pub enum OutputBoundary {
     FramingEnd,
     /// The peer ended the response before a normal protocol end marker.
     ClientTermination,
+    /// The upstream closed its write half before sending response headers.
+    ServerEof,
     /// An engine-observed process stop. This boundary carries no wire bytes.
     TargetStop,
 }
@@ -123,7 +125,10 @@ impl OutputStream for FramedOutput<'_> {
         };
         if chunk.boundary == OutputBoundary::TargetStop {
             self.framer.target_stopped();
-        } else if chunk.boundary != OutputBoundary::ClientTermination {
+        } else if !matches!(
+            chunk.boundary,
+            OutputBoundary::ClientTermination | OutputBoundary::ServerEof
+        ) {
             chunk.bytes = self.framer.frame(chunk.bytes)?;
         }
         Ok(Some(chunk))
