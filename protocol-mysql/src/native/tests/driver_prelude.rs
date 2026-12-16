@@ -632,3 +632,41 @@ fn interrupted_read_committed_scan_needs_a_complete_ordinary_wire() {
         assert!(cleared(&changed).is_empty(), "{field}");
     }
 }
+
+#[test]
+fn compact_checkout_requires_a_sealed_read_and_idle_control_sequence() {
+    use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let recover = |rows: &[Value]| {
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+                TransactionReproofAnchors {
+                    transaction_starts: [5014].into(),
+                    sealed: [5014].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for i in [2, 4, 5, 6] {
+            facts.observe(&rows[i]).unwrap();
+        }
+        facts
+            .finish()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.driver_prelude == Some(DriverPrelude::MysqlSqlalchemyPymysql))
+            .map(|d| d.sequence)
+            .collect::<Vec<_>>()
+    };
+    let rows = pooled_connection();
+    assert_eq!(recover(&rows), [4956, 4982, 4998]);
+    for (index, key, value) in [
+        (2, "server_status_before", json!(1)),
+        (4, "sql", json!("SET @v=1")),
+        (5, "sql", json!("ROLLBACK")),
+        (6, "sql", json!("SELECT id FROM users FOR UPDATE")),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[index][key] = value;
+        assert!(recover(&invalid).is_empty());
+    }
+}
