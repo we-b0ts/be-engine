@@ -70,20 +70,57 @@ pub(super) fn recover(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponseReference {
+    pointer: String,
+    extract: String,
+    pattern: String,
+}
+
+pub(super) fn resolve_response(site: String, input: Input, body: &[u8]) -> Result<Sample> {
+    validate_site(&site)?;
+    let Input::Text(reference) = input else {
+        anyhow::bail!("expected response reference")
+    };
+    let r: ResponseReference = serde_json::from_str(&reference)
+        .ok()
+        .context("invalid response reference")?;
+    let (input, constraint) = protected_json(body, &r.pointer, &r.pattern, Some(&r.extract))?;
+    let sample = Sample {
+        site,
+        input,
+        constraint,
+    };
+    sample.validate()?;
+    Ok(sample)
+}
+
 fn protected(
     data: &str,
     pointer: &str,
     pattern: &str,
     extract: Option<&str>,
 ) -> Result<(Input, Option<Constraint>)> {
-    let json: serde_json::Value = serde_json::from_slice(
+    protected_json(
         &STANDARD
             .decode(data)
             .ok()
             .context("invalid evidence encoding")?,
+        pointer,
+        pattern,
+        extract,
     )
-    .ok()
-    .context("invalid evidence JSON")?;
+}
+fn protected_json(
+    data: &[u8],
+    pointer: &str,
+    pattern: &str,
+    extract: Option<&str>,
+) -> Result<(Input, Option<Constraint>)> {
+    let json: serde_json::Value = serde_json::from_slice(data)
+        .ok()
+        .context("invalid evidence JSON")?;
     let value = json
         .pointer(pointer)
         .and_then(|v| v.as_str())
@@ -112,6 +149,19 @@ fn protected(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_reference_requires_the_declared_field_and_format() -> Result<()> {
+        let reference = Input::Text(
+            r#"{"pointer":"/url","extract":"[?&]key=([a-z]+)","pattern":"[a-z]{3}"}"#.into(),
+        );
+        let resolve = |data: &[u8]| resolve_response("example.key".into(), reference.clone(), data);
+        let sample = resolve(br#"{"url":"https://example.org/?key=abc"}"#)?;
+        assert!(matches!(sample.input,Input::Text(s) if s=="abc"));
+        assert!(resolve(br#"{"other":"?key=abc"}"#).is_err());
+        assert!(resolve(br#"{"url":"?key=ab"}"#).is_err());
+        Ok(())
+    }
+
     #[test]
     fn protected_field_is_required_and_constrained() -> Result<()> {
         let data = STANDARD.encode(br#"{"a":["abc"]}"#);

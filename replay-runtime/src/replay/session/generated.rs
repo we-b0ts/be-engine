@@ -71,6 +71,7 @@ impl Inputs {
             }
         }
         let mut inputs = Self::default();
+        let mut references = Vec::new();
         traffic_recording_store::observations::visit(root, |row| {
             let event = row.event;
             ensure!(
@@ -98,6 +99,20 @@ impl Inputs {
                     row.sequence
                 );
                 inputs.source_owners.insert((scope, task), (scope, owner));
+                if let Some(site) = sample.site.strip_prefix("response_ref/") {
+                    let RequestScope::Case { case_id } = scope else {
+                        anyhow::bail!("response reference requires Case scope")
+                    };
+                    references.push((
+                        case_id,
+                        owner,
+                        row.sequence,
+                        row.received_offset_micros,
+                        site.to_owned(),
+                        sample.input,
+                    ));
+                    return Ok(());
+                }
                 inputs.push(
                     (scope, owner),
                     row.sequence,
@@ -107,6 +122,25 @@ impl Inputs {
             }
             Ok(())
         })?;
+        let bodies = traffic_recording_store::session::referenced_responses(
+            root,
+            &references.iter().map(|r| r.0).collect(),
+        )?;
+        for (case_id, owner, sequence, offset, site, input) in references {
+            let scope = RequestScope::Case { case_id };
+            let body = bodies
+                .get(&case_id)
+                .context("missing referenced response")?;
+            let sample = evidence::resolve_response(site, input, body)
+                .with_context(|| format!("response reference at observation {sequence}"))?;
+            ensure!(
+                !inputs
+                    .streams
+                    .contains_key(&((scope, owner), sample.site.clone())),
+                "duplicate or conflicting response reference at observation {sequence}"
+            );
+            inputs.push((scope, owner), sequence, sample, offset)?;
+        }
         let mut supplements = Vec::new();
         for (plan, reference) in ownership
             .into_iter()

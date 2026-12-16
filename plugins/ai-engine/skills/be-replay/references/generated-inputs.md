@@ -51,6 +51,22 @@ business decision as generated inputs. Keep protected observations local.
 When an auth library uses its own clock, inject the sampled instant at its
 supported signing or validation boundary. Preserve verification.
 
+### One-time values already present in a protected JSON response
+
+If a Case creates a random ticket, uses its hash in Redis and returns the
+ticket in a URL, record only a selector. A Source adapter emits a generated
+text sample named `response_ref/<site>` with regex `.+`. Its value is a JSON
+string containing `pointer` (JSON Pointer), `extract` (regex with one capture)
+and `pattern` (full candidate constraint). The adapter returns the original
+ticket unchanged. Never put the ticket itself in a selector or diagnostics.
+
+Replay joins response parts for that same Case and validates the extracted
+text. Target wraps the original generator once with `generated::text` using
+the unprefixed site. Keep hashing and URL construction unchanged. Use this
+only for one draw per site per Case with a complete JSON response. A missing
+field, cancellation or redaction cannot establish the original input. Do not
+use this to substitute a business result, signature or authorization decision.
+
 ## Choose the smallest contract the application needs
 
 Declare it at Source, never in policy YAML. Use the generator's return type

@@ -32,6 +32,7 @@ pub mod ownership;
 mod request_lookup;
 pub use request_lookup::{
     PrimaryRequestLocation, PrimaryRoute, first_primary_request, primary_completion_offsets,
+    referenced_responses,
 };
 mod window;
 pub use window::{
