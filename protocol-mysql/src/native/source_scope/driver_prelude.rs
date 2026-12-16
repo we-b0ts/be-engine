@@ -125,7 +125,10 @@ fn compact_checkout(wire: &[WireEntry<'_>], anchors: &super::TransactionReproofA
             .is_some_and(|c| c.semantic_required && c.process_epoch == capture.process_epoch)
         && opens_implicit_read_transaction(read)
         && read.sql.as_deref().is_some_and(|s| {
-            session_control::read::classify(s) == session_control::read::Effect::ReadOnly
+            // Only the preceding control commands are excluded. Even a locking
+            // SELECT retains its sealed start, SQL and matching terminal.
+            crate::sql::bounds::statement_shared(s)
+                .is_some_and(|tokens| tokens.first().is_some_and(|token| token.is("select")))
         })
 }
 

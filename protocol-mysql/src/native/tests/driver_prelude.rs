@@ -659,11 +659,14 @@ fn compact_checkout_requires_a_sealed_read_and_idle_control_sequence() {
     };
     let rows = pooled_connection();
     assert_eq!(recover(&rows), [4956, 4982, 4998]);
+    let mut locked = rows.clone();
+    locked[6]["sql"] = json!("SELECT id FROM users FOR UPDATE SKIP LOCKED");
+    assert_eq!(recover(&locked), [4956, 4982, 4998]);
     for (index, key, value) in [
         (2, "server_status_before", json!(1)),
         (4, "sql", json!("SET @v=1")),
         (5, "sql", json!("ROLLBACK")),
-        (6, "sql", json!("SELECT id FROM users FOR UPDATE")),
+        (6, "sql", json!("UPDATE users SET id=42")),
     ] {
         let mut invalid = rows.clone();
         invalid[index][key] = value;
