@@ -1,6 +1,8 @@
 //! A schema inspection may be repeated by a different Target pool connection.
 //! The host still has to prove that the next statement belongs to this transaction.
-use crate::{HandshakeResponse, recorded::RecordedMysqlResponse as Response, sql::Token};
+use crate::{
+    HandshakeResponse, read_effect::show_table, recorded::RecordedMysqlResponse as Response,
+};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -186,29 +188,6 @@ impl Projection<'_> {
                 }
             })
             .or_insert_with(|| Some(response.columns.as_slice().into()));
-    }
-}
-
-fn show_table(sql: &str) -> bool {
-    if ["/*", "--", "#"].iter().any(|s| sql.contains(s)) {
-        return false;
-    }
-    let Some(t) = crate::sql::tokens(sql) else {
-        return false;
-    };
-    let ident = |t: &Token| matches!(t, Token::Identifier(_) | Token::Word(_));
-    let [show, create, table, rest @ ..] = t.as_slice() else {
-        return false;
-    };
-    let keyword =
-        |t: &Token, expected: &str| matches!(t,Token::Word(w) if w.eq_ignore_ascii_case(expected));
-    if !show.is("show") || !keyword(create, "create") || !keyword(table, "table") {
-        return false;
-    }
-    match rest {
-        [name] => ident(name),
-        [db, dot, name] => ident(db) && dot.is(".") && ident(name),
-        _ => false,
     }
 }
 

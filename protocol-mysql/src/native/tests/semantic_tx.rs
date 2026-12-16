@@ -409,3 +409,29 @@ fn implicit_reads_before_savepoint_keep_the_complete_write_tail() {
     rows[1]["sql"] = json!(WRITE);
     assert!(plan(&rows).steps.contains_key(&0));
 }
+
+#[test]
+fn schema_inspection_does_not_pin_preceding_reads_to_the_write_connection() {
+    let mut rows = [
+        record(10, 1, READ, 0, 1),
+        record(20, 2, READ, 1, 1),
+        record(30, 3, WRITE, 1, 1),
+        record(40, 4, READ, 1, 1),
+        record(50, 5, "COMMIT", 1, 0),
+    ];
+    rows[1]["sql"] = json!("SHOW CREATE TABLE `items`");
+    let prepared = plan(&rows);
+    assert!(!prepared.steps.contains_key(&0));
+    assert!(!prepared.steps.contains_key(&1));
+    assert_eq!(prepared.steps[&2], ReplaySessionStep::Start);
+    assert!(matches!(
+        prepared.steps[&3],
+        ReplaySessionStep::Continue { end: false, .. }
+    ));
+    assert!(matches!(
+        prepared.steps[&4],
+        ReplaySessionStep::Continue { end: true, .. }
+    ));
+    rows[1]["sql"] = json!("SHOW CREATE VIEW items");
+    assert!(plan(&rows).steps.contains_key(&0));
+}

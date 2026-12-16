@@ -418,7 +418,12 @@ fn statement<E>(record: &RecordedMysqlExchange<E>) -> Option<(bool, bool)> {
         return Some((true, false));
     }
     if optional_session::complete_read(record)
-        && optional_session::read::classify(sql) == optional_session::read::Effect::ReadOnly
+        && (optional_session::read::classify(sql) == optional_session::read::Effect::ReadOnly
+            || (sql
+                .trim_start()
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("show"))
+                && crate::read_effect::show_table(sql)))
     {
         return Some((false, false));
     }
