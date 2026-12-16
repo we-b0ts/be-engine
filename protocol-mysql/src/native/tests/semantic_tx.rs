@@ -432,6 +432,30 @@ fn schema_inspection_does_not_pin_preceding_reads_to_the_write_connection() {
         prepared.steps[&4],
         ReplaySessionStep::Continue { end: true, .. }
     ));
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                transaction_starts: [10].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let recovered = facts.finish().unwrap();
+    for seq in [10, 20] {
+        assert!(
+            recovered
+                .iter()
+                .any(|d| d.sequence == seq && d.step.is_none() && d.driver_prelude.is_none())
+        );
+    }
+    assert!(
+        recovered
+            .iter()
+            .any(|d| d.sequence == 30 && d.step == Some(ReplaySessionStep::Start))
+    );
     rows[1]["sql"] = json!("SHOW CREATE VIEW items");
     assert!(plan(&rows).steps.contains_key(&0));
 }

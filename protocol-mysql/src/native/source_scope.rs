@@ -279,7 +279,23 @@ fn prepare_exchanges(
                 (!has_savepoint || savepoint_boundary.is_some()) && !snapshot_sensitive
             });
             let boundary = semantic.and_then(|scope| {
-                savepoint_boundary.or_else(|| scope.first_lock_after_ordinary_reads(&segment))
+                savepoint_boundary
+                    .or_else(|| scope.first_lock_after_ordinary_reads(&segment))
+                    .or_else(|| {
+                        // Older sealed plans pinned the entire wire on schema inspection.
+                        // Re-project only complete ordinary prefixes before the first DML.
+                        let write = segment.first_write?;
+                        (reproof.is_some()
+                            && !segment.explicit
+                            && !segment.strict
+                            && segment.members[..write].iter().any(|i| {
+                                exchanges[i]
+                                    .sql
+                                    .as_deref()
+                                    .is_some_and(crate::read_effect::show_table)
+                            }))
+                        .then_some(write)
+                    })
             });
             let reprove_read_only = reproof
                 .as_ref()
