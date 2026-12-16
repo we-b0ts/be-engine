@@ -119,6 +119,16 @@ local task ID before issuing dependency requests. Replay binds the two IDs by
 path within the same Case or process scope. Paths must uniquely identify tasks
 within that scope for the recording. Use a stable instance key for siblings.
 
+### Decide whether to reuse a recording
+
+Fix missing Source instrumentation first. A bounded set of evidence-backed
+seq corrections (on the order of ten) is reasonable. If corrections scale
+with the number of requests, stop backfilling. Use the old batch to verify
+one complete Case per API, including dependencies and post-response work.
+Report sample results and open gaps, then run full Replay on a fresh recording
+with the events present. Only full passes count toward regression targets.
+See [generated inputs](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#recover-an-omitted-case-input-in-a-sealed-recording).
+
 Use `.traffic-e2e/regression.yaml` for corrections to one sealed recording:
 
 ```yaml

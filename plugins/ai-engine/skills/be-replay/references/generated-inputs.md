@@ -194,8 +194,23 @@ deferred differences. [Handoff](api-implementer-delivery.md)
 
 ### Recover an omitted Case input in a sealed recording
 
-Instrument the Source for future captures first. If the original value can
-be established from the same Case, use a local, recording-scoped entry in
+Instrument Source for future captures first. Group missing draws by site and
+count affected Cases across the recording before adding entries.
+
+- For roughly ten isolated, verifiable omissions, use the local corrections
+  below and run the full session. The count is a guideline.
+- If every request needs a new entry, stop even if the first sample is small.
+  For example, a missing signing clock on every download needs a Source
+  observation. Avoid generating O(n) mappings for the batch.
+- For that batch, select one complete Case per API (method and route pattern).
+  Use the assignment's `be-replay sequences` command. Trace the request,
+  dependencies, response and post-response work. Fix implementation gaps.
+  Record the representative Case seq, checks and unresolved inputs. Mark the
+  batch as sample-only. Verify the missing sites in a fresh capture before
+  starting full Replay.
+
+If the original value can be established from the same Case, use a local,
+recording-scoped entry in
 `.traffic-e2e/regression.yaml`. Leave the sealed files unchanged.
 
 ```yaml
