@@ -163,6 +163,15 @@ impl Native {
         {
             record.validate_termination(false)?;
             Some(traffic_protocol::output::OutputBoundary::ClientTermination)
+        } else if record.response_headers.is_none()
+            && record.outcome.termination().is_some_and(|end| {
+                end.side == traffic_model::TerminationSide::Server
+                    && end.kind == traffic_model::TerminationKind::Eof
+                    && end.scope == traffic_model::TerminationScope::WriteHalf
+            })
+        {
+            record.validate_termination(false)?;
+            Some(traffic_protocol::output::OutputBoundary::ServerEof)
         } else if record.outcome == DependencyExchangeOutcome::NoResponse {
             Some(traffic_protocol::output::OutputBoundary::TargetStop)
         } else {

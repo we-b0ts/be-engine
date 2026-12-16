@@ -40,7 +40,12 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
     let sequence = sequence.filter(|claim| {
         matches!(
             claim.reserved_kind(),
-            Some(EventKind::ResponseHeaders | EventKind::TargetStop | EventKind::ClientTermination)
+            Some(
+                EventKind::ResponseHeaders
+                    | EventKind::TargetStop
+                    | EventKind::ClientTermination
+                    | EventKind::ServerTermination
+            )
         )
     });
     let mut cursor = Cursor::new(
@@ -54,7 +59,9 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
         let first_chunk = cursor.active.is_none();
         let no_bytes = matches!(
             chunk.boundary,
-            OutputBoundary::TargetStop | OutputBoundary::ClientTermination
+            OutputBoundary::TargetStop
+                | OutputBoundary::ClientTermination
+                | OutputBoundary::ServerEof
         );
         ensure!(
             !no_bytes || chunk.bytes.is_empty() && chunk.complete,
@@ -97,7 +104,12 @@ pub async fn deliver_with_stall_recovery<F: Future<Output = Result<()>>>(
             cursor.ended = true;
             continue;
         }
-        if chunk.boundary == OutputBoundary::ClientTermination {
+        if chunk.boundary == OutputBoundary::ServerEof {
+            writer
+                .shutdown()
+                .await
+                .context("deliver recorded server EOF")?;
+        } else if chunk.boundary == OutputBoundary::ClientTermination {
             if !cursor.client_closed {
                 observe_client_close(output).await?;
             }
@@ -249,6 +261,7 @@ impl<'a> Cursor<'a> {
             OutputBoundary::End
             | OutputBoundary::FramingEnd
             | OutputBoundary::TargetStop
+            | OutputBoundary::ServerEof
             | OutputBoundary::ClientTermination => {
                 ensure!(
                     matches!(boundary, OutputBoundary::End | OutputBoundary::FramingEnd)
@@ -269,6 +282,10 @@ impl<'a> Cursor<'a> {
                                     self.sequence.and_then(SequenceClaim::reserved_kind)
                                 ),
                                 (OutputBoundary::TargetStop, Some(EventKind::TargetStop))
+                                    | (
+                                        OutputBoundary::ServerEof,
+                                        Some(EventKind::ServerTermination)
+                                    )
                                     | (
                                         OutputBoundary::ClientTermination,
                                         Some(EventKind::ClientTermination)
@@ -316,6 +333,7 @@ impl<'a> Cursor<'a> {
             OutputBoundary::Part => EventKind::ResponsePart,
             OutputBoundary::FramingEnd if sequence.reserve_framing_end()? => return Ok(()),
             OutputBoundary::End | OutputBoundary::FramingEnd => EventKind::ResponseEnd,
+            OutputBoundary::ServerEof => EventKind::ServerTermination,
             OutputBoundary::TargetStop => return sequence.wait_target_stop().await,
             OutputBoundary::ClientTermination => return sequence.wait_client_termination().await,
         };
@@ -394,6 +412,7 @@ impl<'a> Cursor<'a> {
             OutputBoundary::End
             | OutputBoundary::FramingEnd
             | OutputBoundary::TargetStop
+            | OutputBoundary::ServerEof
             | OutputBoundary::ClientTermination => {
                 if matches!(boundary, OutputBoundary::End | OutputBoundary::FramingEnd) {
                     flush(writer, output, boundary).await?;

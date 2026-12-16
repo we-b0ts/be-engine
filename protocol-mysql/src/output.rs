@@ -115,6 +115,7 @@ impl OutputStream for ResponseOutput<'_> {
             OutputBoundary::End
             | OutputBoundary::FramingEnd
             | OutputBoundary::TargetStop
+            | OutputBoundary::ServerEof
             | OutputBoundary::ClientTermination => self.end_context,
         }
     }
