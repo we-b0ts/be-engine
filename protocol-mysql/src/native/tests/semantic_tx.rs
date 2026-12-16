@@ -386,3 +386,25 @@ fn two_prefix_reads_are_independent_but_a_read_after_two_writes_is_not() {
         }
     }
 }
+
+#[test]
+fn implicit_reads_before_savepoint_keep_the_complete_write_tail() {
+    let mut rows = [
+        record(10, 1, READ, 0, 1),
+        record(11, 2, READ, 1, 1),
+        record(12, 3, "SAVEPOINT s", 1, 1),
+        record(13, 4, WRITE, 1, 1),
+        record(14, 5, "RELEASE SAVEPOINT s", 1, 1),
+        record(15, 6, "COMMIT", 1, 0),
+    ];
+    let p = plan(&rows);
+    assert!(!p.steps.contains_key(&0) && !p.steps.contains_key(&1));
+    assert_eq!(p.steps[&2], ReplaySessionStep::Start);
+    for i in 3..=5 {
+        assert!(matches!(p.steps[&i], ReplaySessionStep::Continue{end,..} if end == (i==5)));
+    }
+    rows[1]["sql"] = json!("SELECT id FROM t FOR UPDATE");
+    assert!(plan(&rows).steps.contains_key(&0));
+    rows[1]["sql"] = json!(WRITE);
+    assert!(plan(&rows).steps.contains_key(&0));
+}
