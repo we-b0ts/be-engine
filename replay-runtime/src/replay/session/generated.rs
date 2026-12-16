@@ -165,12 +165,38 @@ impl Inputs {
                 "cannot override recorded input {}",
                 sample.site
             );
-            supplements.push((scope, reference.evidence_seq, sample));
+            supplements.push((scope, reference.evidence_seq, sample, reference.repeat));
         }
-        for (scope, seq, sample) in supplements {
-            inputs.push((scope, None), seq, sample, None)?;
+        for (scope, seq, sample, repeat) in supplements {
+            inputs.supplement(scope, seq, sample, repeat)?;
         }
         Ok(inputs)
+    }
+
+    fn supplement(
+        &mut self,
+        scope: RequestScope,
+        seq: u64,
+        sample: Sample,
+        repeat: Option<std::num::NonZeroU8>,
+    ) -> Result<()> {
+        let count = repeat.map_or(1, std::num::NonZeroU8::get);
+        ensure!(
+            count == 1
+                || matches!(
+                    sample.input,
+                    Input::UnixSeconds(_)
+                        | Input::UnixMillis(_)
+                        | Input::UnixMicros(_)
+                        | Input::UnixSecondsF64(_)
+                        | Input::Rfc3339(_)
+                ),
+            "only clock evidence can be repeated"
+        );
+        for _ in 1..count {
+            self.push((scope, None), seq, sample.clone(), None)?;
+        }
+        self.push((scope, None), seq, sample, None)
     }
 
     pub(in crate::replay) fn push(
@@ -312,6 +338,34 @@ mod tests {
             candidate: (format == Format::Text).then(|| "candidate-value".into()),
         }
     }
+    #[test]
+    fn repeated_clock_evidence_has_an_exact_budget() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let scope = RequestScope::Case {
+            case_id: Uuid::new_v4(),
+        };
+        let task = Uuid::new_v4();
+        let sample = |input| Sample {
+            site: "jobs.sample".into(),
+            input,
+            constraint: None,
+        };
+        let twice = std::num::NonZeroU8::new(2);
+        assert!(
+            inputs
+                .supplement(scope, 1, sample(Input::Integer(1)), twice)
+                .is_err()
+        );
+        inputs.supplement(scope, 1, sample(Input::UnixSeconds(123)), twice)?;
+        let read = || request(scope, task, Format::UnixSeconds);
+        assert!(matches!(inputs.take(read())?, Input::UnixSeconds(123)));
+        assert!(inputs.verify().is_err());
+        assert!(matches!(inputs.take(read())?, Input::UnixSeconds(123)));
+        inputs.verify()?;
+        assert!(inputs.take(read()).is_err());
+        Ok(())
+    }
+
     #[test]
     fn stop_only_excludes_pending_inputs_strictly_after_cutoff() -> Result<()> {
         let mut inputs = Inputs::default();

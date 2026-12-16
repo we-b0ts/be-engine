@@ -242,6 +242,11 @@ recordings:
           input: {format: unix_seconds, value: 1767225600}
 ```
 
+For a small number of identical clock runs in one Case, set `repeat` next to
+`site` to the exact number of consecutive draws (1–255, including the first).
+Verify each draw from evidence in generation order, which may differ from
+response order. Each draw is consumed separately. Never repeat an ID or secret.
+
 Use literals for non-secret values only. For credentials reference the
 original JSON via `kind: response_part` or `kind: redis_argument` (also
 supply the zero-based argument `index`), with a JSON `pointer` and

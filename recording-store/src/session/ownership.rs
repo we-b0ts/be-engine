@@ -49,6 +49,9 @@ pub struct GeneratedEvidence {
     pub case_request_seq: u64,
     pub evidence_seq: u64,
     pub site: String,
+    /// Total consecutive reads represented by one timestamp, including the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<std::num::NonZeroU8>,
     pub source: EvidenceSource,
 }
 
