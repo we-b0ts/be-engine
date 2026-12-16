@@ -257,27 +257,29 @@ fn prepare_exchanges(
                         .is_none_or(|sequence| sequence >= *constraint)
                 });
             // A proved savepoint lifetime must stay intact. Only ordinary
-            // reads before its first SAVEPOINT may leave the transaction.
-            let savepoint_boundary = savepoint.filter(|&at| {
-                !segment.explicit
-                    && at > 0
-                    && segment.members[at..].iter().all(|i| {
-                        exchanges[i]
-                            .sql
-                            .as_deref()
-                            .and_then(crate::savepoint::parse)
-                            .is_some()
-                            || !crate::transaction_source::requires_source_setup(exchanges[i])
-                    })
-                    && segment.first_write.is_some_and(|write| at < write)
-                    && segment.members[..at].iter().all(|i| {
-                        session_control::complete_read(exchanges[i])
-                            && exchanges[i].sql.as_deref().is_some_and(|sql| {
-                                crate::session_control::read::classify(sql)
-                                    == crate::session_control::read::Effect::ReadOnly
-                            })
-                    })
-            });
+            // reads before both the first write and SAVEPOINT may leave it.
+            let savepoint_boundary = savepoint
+                .zip(segment.first_write)
+                .map(|(at, write)| at.min(write))
+                .filter(|&at| {
+                    !segment.explicit
+                        && at > 0
+                        && segment.members[at..].iter().all(|i| {
+                            exchanges[i]
+                                .sql
+                                .as_deref()
+                                .and_then(crate::savepoint::parse)
+                                .is_some()
+                                || !crate::transaction_source::requires_source_setup(exchanges[i])
+                        })
+                        && segment.members[..at].iter().all(|i| {
+                            session_control::complete_read(exchanges[i])
+                                && exchanges[i].sql.as_deref().is_some_and(|sql| {
+                                    crate::session_control::read::classify(sql)
+                                        == crate::session_control::read::Effect::ReadOnly
+                                })
+                        })
+                });
             let semantic = semantic.filter(|_| {
                 (!has_savepoint || savepoint_boundary.is_some()) && !snapshot_sensitive
             });

@@ -406,8 +406,13 @@ fn implicit_reads_before_savepoint_keep_the_complete_write_tail() {
     }
     rows[1]["sql"] = json!("SELECT id FROM t FOR UPDATE");
     assert!(plan(&rows).steps.contains_key(&0));
-    rows[1]["sql"] = json!(WRITE);
-    assert!(plan(&rows).steps.contains_key(&0));
+    rows[1] = record(11, 2, WRITE, 1, 1);
+    let p = plan(&rows);
+    assert!(!p.steps.contains_key(&0));
+    assert_eq!(p.steps[&1], ReplaySessionStep::Start);
+    for i in 2..=6 {
+        assert!(matches!(p.steps[&i], ReplaySessionStep::Continue{end,..} if end == (i==6)));
+    }
 }
 
 #[test]
