@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
     pub site: String,
@@ -12,7 +12,7 @@ pub struct Sample {
     pub constraint: Option<Constraint>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(
     tag = "format",
     content = "value",
@@ -73,7 +73,7 @@ pub fn validate_site(site: &str) -> Result<()> {
 }
 
 /// Source owns the contract. Target can submit a candidate, never a weaker rule.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Constraint {
     Hex { length: usize },

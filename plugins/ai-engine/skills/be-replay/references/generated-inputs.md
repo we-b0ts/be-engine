@@ -191,3 +191,33 @@ affected sequences, fix commit and focused checks. Escalate missing Source
 coverage to the coordinator with the required capture change. For a Target-only
 fix reuse the same recording. Verify the full session including exhaustion and
 deferred differences. [Handoff](api-implementer-delivery.md)
+
+### Recover an omitted Case input in a sealed recording
+
+Instrument the Source for future captures first. If the original value can
+be established from the same Case, use a local, recording-scoped entry in
+`.traffic-e2e/regression.yaml`. Leave the sealed files unchanged.
+
+```yaml
+version: 1
+recordings:
+  "20260101000000":
+    generated_inputs:
+      - case_request_seq: 42
+        evidence_seq: 47
+        site: document.created
+        source:
+          kind: literal
+          input: {format: unix_seconds, value: 1767225600}
+```
+
+Use literals for non-secret values only. For credentials reference the
+original JSON via `kind: response_part` or `kind: redis_argument` (also
+supply the zero-based argument `index`), with a JSON `pointer` and
+`pattern` matching the generated text. For a response string containing
+a token, set `extract` to a regex with exactly one capture group. The
+first match supplies the token. Never copy credentials into reports.
+The engine checks Case membership and orders repeated draws by evidence
+sequence. It rejects overrides of recorded sites. Verify each derivation
+and document any uncertainty. If the value cannot be recovered reliably,
+re-record. Keep Target generation and downstream comparisons unchanged.

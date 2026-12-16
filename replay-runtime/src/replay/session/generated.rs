@@ -1,4 +1,5 @@
 //! Consume non-deterministic inputs once in recording order within each owner/site.
+mod evidence;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -106,6 +107,35 @@ impl Inputs {
             }
             Ok(())
         })?;
+        let mut supplements = Vec::new();
+        for (plan, reference) in ownership
+            .into_iter()
+            .flat_map(|p| p.generated_inputs.iter().map(move |r| (p, r)))
+        {
+            let exchange = *plan
+                .generated_cases
+                .get(&reference.case_request_seq)
+                .context("missing frozen Case identity")?;
+            let (scope, sample) =
+                evidence::recover(root, reference, exchange).with_context(|| {
+                    format!(
+                        "generated input {} from evidence {}",
+                        reference.site, reference.evidence_seq
+                    )
+                })?;
+            ensure!(
+                !inputs
+                    .streams
+                    .keys()
+                    .any(|((s, _), site)| *s == scope && site == &sample.site),
+                "cannot override recorded input {}",
+                sample.site
+            );
+            supplements.push((scope, reference.evidence_seq, sample));
+        }
+        for (scope, seq, sample) in supplements {
+            inputs.push((scope, None), seq, sample, None)?;
+        }
         Ok(inputs)
     }
 
