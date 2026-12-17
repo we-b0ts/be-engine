@@ -43,6 +43,17 @@ A refused upgrade follows ordinary HTTP comparison. Other selected upgrades,
 CONNECT, and request trailers fail capture. Ordinary response streams and
 response trailers have recorded events.
 
+For a WebSocket **dependency**, instrument the outgoing handshake on Source
+and Target with the usual `x-traffic-e2e-request-meta` header. Use the opening
+Case or named task context. A reconnect is a new operation. Keep compression
+off and preserve authentication and offered subprotocols. Recorder removes
+the metadata before forwarding. Do not record generated values for WebSocket
+keys or masks. Replay computes its own handshake response and checks the
+Target's messages in sequence. For a mismatch, inspect the 101 exchange's
+stream chunk at the reported part (1-based), its direction, opcode, payload
+and first close. See the engine repository’s `docs/session-regression.md`
+for wire encoding and limits.
+
 ## Scheduled jobs
 
 For a queue framework migration, [record logical job events](scheduler.md#record-source-events)

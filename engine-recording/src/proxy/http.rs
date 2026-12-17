@@ -51,7 +51,7 @@ impl ConnectionOwnership {
     }
 }
 
-use crate::protocols::recording::http::stream;
+use crate::protocols::recording::http::{stream, websocket};
 mod network;
 #[cfg(test)]
 mod stream_tests;
@@ -232,13 +232,17 @@ async fn serve_mitm_connection(
 
     let result = ownership
         .termination
-        .serve(protocol_session.connection(io.into_inner(), service, true))
+        .serve(
+            protocol_session
+                .connection(io.into_inner(), service, true)
+                .with_upgrades(),
+        )
         .await;
     ownership.finish(result).await
 }
 
 async fn forward_and_record(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     state: AppState,
     client_addr: Option<String>,
     scheme: &str,
@@ -303,6 +307,7 @@ async fn forward_and_record(
         .as_ref()
         .map_or_else(Uuid::new_v4, |capture| capture.exchange_id());
 
+    let upgrade = websocket::offer(&state, &mut req);
     let request_body = match req.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(err) => {
@@ -347,7 +352,7 @@ async fn forward_and_record(
         }
     };
 
-    let outbound = match build_upstream_request(
+    let mut outbound = match build_upstream_request(
         &method,
         outbound_uri,
         request_body.clone(),
@@ -415,6 +420,9 @@ async fn forward_and_record(
         duration_ms: 0,
         error: None,
     };
+    if upgrade.is_some() {
+        traffic_protocol_http::session_websocket::set_upgrade(outbound.headers_mut());
+    }
     let pending = PendingHttpCapture::new(
         state.clone(),
         targets.clone(),
@@ -429,6 +437,9 @@ async fn forward_and_record(
                 Ok(upstream_response) => {
                     capture_event.upstream_addr =
                         crate::http::client::upstream_addr(&upstream_response);
+                    if upstream_response.status() == StatusCode::SWITCHING_PROTOCOLS {
+                        return websocket::response(upstream_response, upgrade, capture_context);
+                    }
                     if stream::is_stream(
                         &method,
                         upstream_response.status(),

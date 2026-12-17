@@ -1,4 +1,5 @@
 mod client_cancellation;
+mod websocket;
 
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -56,7 +57,7 @@ impl ResponseDelivery for Delivery {
                 sequence
                     .wait_delivery(tokio::time::Instant::now() + std::time::Duration::from_secs(1))
                     .await?;
-                let output = self.0.output(&values)?;
+                let output = framer.prepare_streamed_output(self.0.output(&values)?)?;
                 let mut output = traffic_protocol::output::FramedOutput::new(output, framer);
                 traffic_replay::output::deliver(io, &mut output, Some(sequence)).await?;
                 return sequence.publish();

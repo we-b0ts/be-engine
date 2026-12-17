@@ -776,3 +776,66 @@ fn http_exchange(sequence: u64, uri: &str, body: Option<&str>) -> Value {
         "response_body":capture_body(b"recorded body", usize::MAX), "capture":capture
     })
 }
+
+#[tokio::test]
+async fn managed_websocket_uses_stream_receipts_and_a_fresh_handshake() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    let mut source = http_exchange(SEQUENCE, "/device", None);
+    source["request_headers"] = json!({"host":["api.test"],"connection":["Upgrade"],"upgrade":["websocket"],
+        "sec-websocket-version":["13"],"sec-websocket-key":["dGhlIHNhbXBsZSBub25jZQ=="]});
+    source["response_status"] = json!(101);
+    source["response_headers"] = json!({"connection":["Upgrade"],"upgrade":["websocket"],
+        "sec-websocket-accept":["s3pPLMBiTxaQ9kYGzzhZRbK+xOo="]});
+    source["response_body"] = json!(capture_body(&[0x82, 7, 8], usize::MAX));
+    source["response_stream"] = json!({"version":2,"headers_ms":0,"chunks":[
+        {"at_ms":1,"start":0,"end":2},{"at_ms":2,"start":2,"end":3}],"end_ms":3,"complete":true});
+    let stream = [
+        EventKind::Request,
+        EventKind::ResponseHeadersStarted,
+        EventKind::ResponseHeaders,
+        EventKind::ResponsePartStarted,
+        EventKind::ResponsePart,
+        EventKind::ResponsePartStarted,
+        EventKind::ResponsePart,
+        EventKind::ResponseEndStarted,
+        EventKind::ResponseEnd,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, kind)| {
+        let sequence = SEQUENCE + i as u64;
+        StreamEvent {
+            source: SourceEvent {
+                sequence,
+                dependency_sequence: SEQUENCE,
+                offset_micros: i as u64,
+                kind,
+            },
+            receipt_start: (i > 0 && i % 2 == 0).then_some(sequence - 1),
+        }
+    })
+    .collect();
+    let fixture = Fixture::with_exchanges(vec![source], false, None, Some(stream)).await?;
+    let (socket, task) = fixture.connect("api.test").await?;
+    let mut req = "ws://api.test/device".into_client_request()?;
+    let meta = http_process_observation();
+    req.headers_mut().insert(
+        "x-traffic-e2e-request-meta",
+        format!("- {} {}", meta.task_id, meta.operation_id).parse()?,
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut ws, _) = tokio_tungstenite::client_async(req, socket).await?;
+        ws.send(Message::binary(vec![7])).await?;
+        assert_eq!(ws.next().await.unwrap()?, Message::Close(None));
+        let _ = ws.flush().await;
+        task.await??;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(
+        fixture.control("session_status").await?["session_events"]["complete"],
+        true
+    );
+    Ok(())
+}

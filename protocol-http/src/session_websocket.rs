@@ -1,4 +1,4 @@
-//! RFC 6455 messages on a Session primary exchange after HTTP 101.
+//! RFC 6455 messages on a Session HTTP exchange after HTTP 101.
 //!
 //! Parts retain the mask bit (sender) and opcode from the wire, followed by
 //! the unmasked message payload. Fragmentation, mask keys and transport
@@ -113,13 +113,17 @@ pub fn encode(sender: Sender, message: &Message) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-pub fn decode(part: &[u8]) -> Result<(Sender, Message)> {
-    let (&tag, body) = part.split_first().context("empty WebSocket part")?;
-    let sender = if tag & CLIENT == 0 {
+pub(crate) fn sender(tag: u8) -> Sender {
+    if tag & CLIENT == 0 {
         Sender::Server
     } else {
         Sender::Client
-    };
+    }
+}
+
+pub fn decode(part: &[u8]) -> Result<(Sender, Message)> {
+    let (&tag, body) = part.split_first().context("empty WebSocket part")?;
+    let sender = sender(tag);
     let message = match tag & !CLIENT {
         TEXT => Message::text(std::str::from_utf8(body)?),
         BINARY => Message::binary(body.to_vec()),

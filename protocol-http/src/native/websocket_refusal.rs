@@ -1,4 +1,4 @@
-//! Matching the HTTP exchange when a WebSocket opening handshake ends in HTTP.
+//! Match WebSocket offers across successful upgrades and HTTP refusals.
 use super::*;
 use crate::message::RequestView;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -10,7 +10,7 @@ pub(super) fn recorded_request(
     headers: &crate::headers::HeaderSnapshot,
     has_stream: bool,
 ) -> Arc<dyn ProtocolMessage> {
-    if !(200..600).contains(&status) || !has_websocket_offer(&request) {
+    if (status != 101 && !(200..600).contains(&status)) || offer_key(&request).is_none() {
         return Arc::new(request);
     }
     Arc::new(WebSocketOffer {
@@ -21,7 +21,7 @@ pub(super) fn recorded_request(
 }
 
 pub(super) fn target_request(request: RequestMessage, http11: bool) -> Arc<dyn ProtocolMessage> {
-    if !http11 || !has_websocket_offer(&request) {
+    if !http11 || offer_key(&request).is_none() {
         return Arc::new(request);
     }
     let request = Arc::new(request);
@@ -46,7 +46,7 @@ fn identity_refusal(headers: &crate::headers::HeaderSnapshot) -> bool {
         })
 }
 
-fn has_websocket_offer(request: &RequestMessage) -> bool {
+pub(super) fn offer_key(request: &RequestMessage) -> Option<String> {
     if request.method != "GET"
         || !request.body.is_empty()
         || !request
@@ -54,19 +54,20 @@ fn has_websocket_offer(request: &RequestMessage) -> bool {
             .keys()
             .any(|name| name.eq_ignore_ascii_case("upgrade"))
     {
-        return false;
+        return None;
     }
     let headers = crate::headers::normalized(&request.headers);
     let single = |name| match headers.get(name).map(Vec::as_slice) {
         Some([value]) => Some(value.as_str()),
         _ => None,
     };
-    single("upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+    let key = single("sec-websocket-key")?;
+    (single("upgrade")?.eq_ignore_ascii_case("websocket")
         && single("sec-websocket-version") == Some("13")
         && connection_upgrade(&headers)
-        && single("sec-websocket-key").is_some_and(|key| {
-            key.len() == 24 && STANDARD.decode(key).is_ok_and(|nonce| nonce.len() == 16)
-        })
+        && key.len() == 24
+        && STANDARD.decode(key).is_ok_and(|nonce| nonce.len() == 16))
+    .then(|| key.to_owned())
 }
 
 fn connection_upgrade(headers: &crate::headers::HeaderSnapshot) -> bool {

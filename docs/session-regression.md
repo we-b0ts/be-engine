@@ -30,6 +30,21 @@ holds the ingress reservation through the connection, and shutdown cancels
 open sockets at their recorded boundary. Keep messages and ticket-bearing
 URIs private, as they can contain screen contents or credentials.
 
+For an outgoing WS or WSS dependency, the HTTP/1.1 opening GET carries the
+same request metadata as any other dependency. The fake-IP gateway and HTTP
+proxy strip that metadata before forwarding. A successful 101 is one owned
+HTTP exchange. Its version-2 response stream indexes the same directional
+message encoding as ingress, one part per message through the first close.
+Recorder answers keepalives and close acknowledgements on each hop. The
+aggregate tagged stream must fit `recording.max_body_bytes`. An unexpected
+disconnect fails capture. Only a proven Source exit can seal a flushed prefix.
+
+Replay generates the accept challenge from the Target nonce, delivers device
+messages and requires exact Target messages before advancing their receipts.
+Each expected Target input, including a reply to a device close, has a 30 s
+deadline. WS payloads are private binary evidence. WSS uses normal HTTP TLS
+verification and the replay CA.
+
 Body references name a segment, byte offset and length under `payload/`.
 Structured dependency requests and responses each have one `fields-path:`
 reference. Embedded binary values remain raw segment slices. Exact protocol
