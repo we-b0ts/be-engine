@@ -9,6 +9,8 @@ Use `be-replay` to verify a Target against a sealed Source recording.
 The recording owner supplies the sealed directory under
 `.traffic-e2e/local/artifacts/recordings/<run-id>/`. [Recording handoff](references/coordinator-recording.md)
 
+If the recorder exits early, [diagnose capture before Replay](references/coordinator-recording.md#recorder-exited-early).
+
 Before recording, trace observable values and branch decisions back to their
 inputs. Use [generated inputs](references/generated-inputs.md) for local IDs,
 randomness and business clock reads. Declare ID format and timestamp unit at

@@ -54,6 +54,46 @@ stream chunk at the reported part (1-based), its direction, opcode, payload
 and first close. See the engine repository’s `docs/session-regression.md`
 for wire encoding and limits.
 
+## Recorder exited early
+
+1. Preserve the failed run and container logs before replacing anything. Check
+   `docker inspect --format '{{json .State}}' CONTAINER` for exit status, OOM
+   and start/finish times. Scope `docker logs --timestamps --since START CONTAINER`
+   to that launch. Check disk space, scheduled stops and `recording-run.json`
+   (status, completion reason, capture failures). Keep raw logs and payloads private.
+2. Find when admission closed and the first failure that caused it. The final
+   error can be printed after shutdown. Separate later disconnects and cancelled
+   tasks from that first cause. Align Source and Recorder timestamps to UTC.
+   Inspect the last relevant request, task and dependencies in `events.tsv`
+   (seq, elapsed microseconds, event kind). Use the run start as the time origin.
+   A failed capture may have no sealed index or seq for the missing event.
+3. Pick the fix from the evidence.
+   - **Missing metadata** on a decoded request. Trace the Case or process task
+     across callbacks, thread pools and client creation. Bind the missing context.
+   - **Source timer event timed out**. Recorder allows five seconds after accepting
+     a Unix connection to read a complete frame, record it and acknowledge its seq.
+     This covers scheduler events too. Check the Source stack for connect, write
+     or ACK wait. Look for an event-loop gap across unrelated requests. If Source
+     sent the frame promptly, check collector load, writer backlog and disk latency.
+     Without a decoded frame, avoid guessing the owner from the last seq.
+   - **WebSocket size error**. Distinguish a single frame or reassembled message
+     (up to 64 MiB) from a duplex dependency transcript (1 GiB). Raising the HTTP
+     body limit cannot extend the transcript budget. Check duration and bytes.
+   - **Startup or infrastructure failure**. Check readiness, port conflicts,
+     Redis registration, resource limits and the first Source exception.
+4. Fix the responsible component. Rebuild, verify the running image and admission
+   policy, then reproduce the trigger alongside an independent timer. Check timer
+   progress, ownership and successful sealing before using the new batch for Replay.
+   Avoid hiding a capture gap with a Replay rule or a longer timeout.
+
+Example: a VNC revocation timer failed in `open_unix_connection`. Concurrent
+API logs paused for 15.65 seconds while 26 sequential GitLab pages completed.
+An async handler called synchronous HTTP in a loop. Await the async client or
+offload blocking I/O with `asyncio.to_thread`, retaining context, page order,
+authentication retries and timeouts. Test that another coroutine progresses
+during the wait. The timer stack identified the affected task, while the
+dependency timeline identified the blocking work.
+
 ## Scheduled jobs
 
 For a queue framework migration, [record logical job events](scheduler.md#record-source-events)
