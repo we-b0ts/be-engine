@@ -157,33 +157,6 @@ pub(super) fn read_primary_route(
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_open_requests_receive_the_stop_offset() -> Result<()> {
-        let rows = "1\t0\tsource_start\n\
-                    2\t1\tprimary_request\n\
-                    3\t1\tprimary_request\n\
-                    4\t2\tprimary_response_end\t2\n\
-                    5\t3\tprimary_request\n\
-                    6\t4\tprimary_cancel\t5\n\
-                    7\t5\tprimary_request\n";
-        assert_eq!(
-            read_completion_offsets(rows.as_bytes())?,
-            [(2, 2), (5, 4)].into()
-        );
-        let stopped =
-            format!("{rows}8\t9\tstop\n9\t10\tprimary_response_end\t3\n10\t11\tprimary_request\n");
-        assert_eq!(
-            read_completion_offsets(stopped.as_bytes())?,
-            [(2, 2), (3, 9), (5, 4), (7, 9)].into()
-        );
-        Ok(())
-    }
-}
-
 /// Read only the selected Case bodies for recorded generated-input references.
 pub fn referenced_responses(root: &Path, cases: &HashSet<Uuid>) -> Result<BTreeMap<Uuid, Vec<u8>>> {
     let mut bodies = BTreeMap::<Uuid, Vec<u8>>::new();
@@ -215,4 +188,31 @@ pub fn referenced_responses(root: &Path, cases: &HashSet<Uuid>) -> Result<BTreeM
         row.clear();
     }
     Ok(bodies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_open_requests_receive_the_stop_offset() -> Result<()> {
+        let rows = "1\t0\tsource_start\n\
+                    2\t1\tprimary_request\n\
+                    3\t1\tprimary_request\n\
+                    4\t2\tprimary_response_end\t2\n\
+                    5\t3\tprimary_request\n\
+                    6\t4\tprimary_cancel\t5\n\
+                    7\t5\tprimary_request\n";
+        assert_eq!(
+            read_completion_offsets(rows.as_bytes())?,
+            [(2, 2), (5, 4)].into()
+        );
+        let stopped =
+            format!("{rows}8\t9\tstop\n9\t10\tprimary_response_end\t3\n10\t11\tprimary_request\n");
+        assert_eq!(
+            read_completion_offsets(stopped.as_bytes())?,
+            [(2, 2), (3, 9), (5, 4), (7, 9)].into()
+        );
+        Ok(())
+    }
 }
