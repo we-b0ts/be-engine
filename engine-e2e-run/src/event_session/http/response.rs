@@ -20,6 +20,7 @@ pub(super) type Headers = BTreeMap<String, Vec<String>>;
 
 pub(super) struct Response {
     expected: Value,
+    pub(super) websocket: Option<Box<super::websocket::ReplaySocket>>,
     checked_headers: Option<ResponseValues>,
     source_headers: Headers,
     source_body: Vec<u8>,
@@ -58,6 +59,7 @@ impl Response {
         Ok(Self {
             expected,
             checked_headers: None,
+            websocket: None,
             source_headers,
             source_body: Vec::new(),
             target_headers: snapshot_headers(&parts.headers),
@@ -82,6 +84,9 @@ impl Response {
             "invalid primary HTTP body part order"
         );
         self.last_part = Some(part);
+        if let Some(socket) = &mut self.websocket {
+            return socket.part(part, expected).await;
+        }
         self.seen_source_bytes = self.seen_source_bytes.saturating_add(expected.len());
         ensure!(
             self.seen_source_bytes <= self.limit,
@@ -174,6 +179,9 @@ impl Response {
     }
 
     pub(super) async fn end(&mut self) -> Result<()> {
+        if let Some(socket) = &self.websocket {
+            return socket.end();
+        }
         while self.data().await? {
             ensure!(
                 !self.streaming || self.actual_body.is_empty(),
@@ -188,6 +196,9 @@ impl Response {
     }
 
     pub(super) async fn expect_reset(&mut self) -> Result<()> {
+        if let Some(socket) = &mut self.websocket {
+            return socket.expect_reset().await;
+        }
         ensure!(
             self.actual_body.is_empty(),
             "Target sent extra body data before the recorded reset"
@@ -211,6 +222,12 @@ impl Response {
         verification: Verification<'_>,
         references: &mut ResponseReferences,
     ) -> Result<ResponseValues> {
+        if self.websocket.is_some() {
+            return self
+                .checked_headers
+                .take()
+                .context("missing WebSocket handshake assertion");
+        }
         if !self.streaming {
             if let Some(decoded) =
                 decoded_body(&self.source_body, &self.source_headers, self.limit)?

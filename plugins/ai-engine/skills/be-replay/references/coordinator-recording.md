@@ -34,9 +34,14 @@ Replay passes it to the Target process. The Source owner can supply a
 different numeric seed with `PYTHONHASHSEED` or `--python-hash-seed`.
 
 Keep ingress paths verbatim, including trailing slashes and repeated
-separators. A recorded 404 is normal assertion evidence. Selected ingress
-HTTP upgrades, CONNECT, and request trailers fail Session capture. Ordinary
-response streams and response trailers have recorded events.
+separators. A recorded 404 is normal assertion evidence. HTTP/1.1 WebSocket ingress
+uses the same GET selection and Case as the opening handshake. Preserve the
+Case context for the entire connection, including background callbacks.
+After a 101, check binary/text messages and close code and reason in both
+directions. Treat frame payloads, display contents and URI tickets as sensitive.
+A refused upgrade follows ordinary HTTP comparison. Other selected upgrades,
+CONNECT, and request trailers fail capture. Ordinary response streams and
+response trailers have recorded events.
 
 ## Scheduled jobs
 

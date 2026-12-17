@@ -13,6 +13,23 @@ and shutdown in increasing Source sequence. The first three columns are
 `seq`, `offset_us` and the event kind. Sequences can have gaps. An HTTP
 response refers to the sequence of its primary request.
 
+For a WebSocket GET, Recorder marks the primary request with
+`_session_websocket` and negotiates uncompressed RFC 6455 on HTTP/1.1.
+A refusal remains an HTTP response. After a 101, each `primary_response_part`
+stores one unmasked application message in either direction. The first byte
+encodes the opcode (1 text, 2 binary, 8 close) and bit 7 identifies a client
+input. The remaining bytes contain the complete payload, including the
+big-endian close code when present. Frame fragmentation, random mask keys
+and hop-local ping/pong traffic do not affect the message sequence.
+
+Replay checks the upgrade challenge and negotiated subprotocol, sends client
+inputs at their Source sequences, and compares Target message type and
+payload exactly. The body limit applies per message. Each message has its
+own progress timeout. Normal completion requires the server close. Recorder
+holds the ingress reservation through the connection, and shutdown cancels
+open sockets at their recorded boundary. Keep messages and ticket-bearing
+URIs private, as they can contain screen contents or credentials.
+
 Body references name a segment, byte offset and length under `payload/`.
 Structured dependency requests and responses each have one `fields-path:`
 reference. Embedded binary values remain raw segment slices. Exact protocol

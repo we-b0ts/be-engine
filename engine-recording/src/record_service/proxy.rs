@@ -34,6 +34,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod tunnel;
 mod wire;
 
 use interaction::InteractionRelay;
