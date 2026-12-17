@@ -528,3 +528,56 @@ fn lock_before_write_and_savepoint_binds_the_entire_tail() {
         assert!(matches!(p.steps[&i],ReplaySessionStep::Continue{end,..} if end==(i==7)));
     }
 }
+
+#[test]
+fn mixed_row_locks_keep_the_entire_write_tail_on_fresh_and_sealed_sessions() {
+    let mut rows = [
+        record(10, 1, READ, 0, 1),
+        record(20, 2, "SELECT id FROM items WHERE id=7 FOR UPDATE", 1, 1),
+        record(
+            30,
+            3,
+            "SELECT id FROM owners WHERE id=8 LIMIT 1 LOCK IN SHARE MODE",
+            1,
+            1,
+        ),
+        record(40, 4, WRITE, 1, 1),
+        record(50, 5, "COMMIT", 1, 0),
+    ];
+    let prepared = plan(&rows);
+    assert!(!prepared.steps.contains_key(&0));
+    assert_eq!(prepared.steps[&1], ReplaySessionStep::Start);
+    for index in 2..=4 {
+        assert_eq!(
+            prepared.steps[&index],
+            ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", Uuid::nil(), index as u64),
+                end: index == 4,
+            }
+        );
+    }
+    let recover = |rows: &[Value]| {
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+                TransactionReproofAnchors {
+                    sealed: [10, 20, 30, 40, 50].into(),
+                    transaction_starts: [10].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for row in rows {
+            facts.observe(row).unwrap();
+        }
+        facts.finish().unwrap()
+    };
+    let recovered = recover(&rows);
+    for (index, sequence) in [10, 20, 30, 40, 50].into_iter().enumerate() {
+        let decision = recovered.iter().find(|d| d.sequence == sequence).unwrap();
+        assert_eq!(decision.step.as_ref(), prepared.steps.get(&index));
+        assert!(decision.driver_prelude.is_none());
+    }
+    rows[2]["capture_complete"] = json!(false);
+    assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
+    assert!(recover(&rows).is_empty());
+}
