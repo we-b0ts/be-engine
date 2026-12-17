@@ -53,20 +53,27 @@ fn prepare_session_facts(
         Some(&semantic),
         reproof.as_deref_mut(),
     )?;
+    if let Some(proof) = reproof.as_ref() {
+        // Older recordings can omit nonsemantic connection setup. Only a
+        // sealed isolation/commit pair can establish the missing pool context.
+        driver_prelude.clear();
+        driver_prelude::resume_sealed_checkouts(
+            records,
+            proof.anchors,
+            &mut driver_prelude,
+            &mut independent_tail,
+        );
+    }
     // Prove only ordinary reads. Never drop SQL or create a synthetic end.
     for index in independent_tail {
         if plan.steps.get(&index) == Some(&ReplaySessionStep::InTransaction) {
             plan.steps.remove(&index);
         }
-        if let Some(proof) = reproof.as_mut() {
+        if let Some(proof) = reproof.as_mut()
+            && (!proof.anchors.sealed.contains(&(index as u64))
+                || proof.anchors.in_transaction.contains(&(index as u64)))
+        {
             proof.independent_reads.insert(index);
-        }
-    }
-    if !complete_session {
-        // Keep the sealed classifications for independent driver setup.
-        driver_prelude.clear();
-        if let Some(proof) = reproof.as_ref() {
-            driver_prelude::resume_sealed_checkouts(records, proof.anchors, &mut driver_prelude);
         }
     }
     let cleanup = idle_cleanup::prove(

@@ -61,6 +61,7 @@ pub trait SessionScopeFacts: Send + Sync {
 #[derive(Default)]
 pub struct TransactionReproofAnchors {
     pub pool_setup: BTreeSet<u64>,
+    pub in_transaction: BTreeSet<u64>,
     pub sealed: BTreeSet<u64>,
     pub unverified: BTreeSet<u64>,
     pub transaction_starts: BTreeSet<u64>,

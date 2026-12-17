@@ -49,9 +49,7 @@ pub(super) fn prove(
         let command_count = if valid(&wire, STARTUP_COMMANDS.len()) {
             STARTUP_COMMANDS.len()
         } else if let Some(pooled) = pooled_command_count(&wire) {
-            if ordinary_read_tail(&wire[pooled..]) {
-                independent_tail.extend(wire[pooled + 1..].iter().map(|entry| entry.1));
-            }
+            prove_read_tail(&wire[pooled..], independent_tail);
             pooled
         } else {
             continue;
@@ -94,6 +92,7 @@ pub(super) fn resume_sealed_checkouts(
     records: &BTreeMap<usize, ScopeRecord>,
     anchors: &super::TransactionReproofAnchors,
     excluded: &mut BTreeMap<usize, DriverPrelude>,
+    independent_tail: &mut BTreeSet<usize>,
 ) {
     let mut connections = BTreeMap::<Uuid, Vec<WireEntry<'_>>>::new();
     for (&position, record) in records {
@@ -151,12 +150,22 @@ pub(super) fn resume_sealed_checkouts(
                 && let Some(capture) = event.capture.as_ref()
                 && idle_checkout(mode, commit, &identity, capture.process_epoch)
             {
-                prove_checkouts(
-                    &wire[index + 2..],
-                    &commit.2.exchange,
-                    &anchors.sealed,
-                    excluded,
-                );
+                let tail = &wire[index + 2..];
+                if let Some((sequence, position, first)) = tail.first()
+                    && commit.0.checked_add(1) == Some(*sequence)
+                    && commit.1 < *position
+                    && session_identity::identity_from_exchange(&first.exchange).as_ref()
+                        == Some(&identity)
+                    && first
+                        .exchange
+                        .capture
+                        .as_ref()
+                        .is_some_and(|c| c.process_epoch == capture.process_epoch)
+                    && opens_implicit_read_transaction(&first.exchange)
+                {
+                    prove_read_tail(tail, independent_tail);
+                }
+                prove_checkouts(tail, &commit.2.exchange, &anchors.sealed, excluded);
                 break;
             }
         }
@@ -235,39 +244,88 @@ fn pooled_command_count(wire: &[WireEntry<'_>]) -> Option<usize> {
     .then_some(count)
 }
 
-/// A capture can stop mid-scan. The proven pool setup selected READ
-/// COMMITTED, so each non-locking SELECT sees its own snapshot. Require
-/// the entire business suffix on this wire, from the implicit first read.
-fn ordinary_read_tail(wire: &[WireEntry<'_>]) -> bool {
+/// READ COMMITTED gives each ordinary SELECT its own snapshot. Require
+/// uninterrupted evidence from the implicit first read to the wire boundary.
+/// A final client disconnect can bound the scan but never proves a response.
+fn prove_read_tail(wire: &[WireEntry<'_>], independent: &mut BTreeSet<usize>) {
     let [(first_sequence, _, first), _, ..] = wire else {
-        return false;
+        return;
     };
     let Some(owner) = first.exchange.observation else {
-        return false;
+        return;
     };
     let identity = session_identity::identity_from_exchange(&first.exchange);
     let epoch = first.exchange.capture.as_ref().map(|c| c.process_epoch);
-    wire.iter().enumerate().all(|(offset, (sequence, _, row))| {
+    let mut end = wire.len();
+    for (offset, (sequence, _, row)) in wire.iter().enumerate() {
         let read = &row.exchange;
-        first_sequence.checked_add(offset as u64) == Some(*sequence)
+        if !(first_sequence.checked_add(offset as u64) == Some(*sequence)
             && row.complete
             && !read.lifecycle_cleanup
             && read.command == "COM_QUERY"
-            && read
-                .capture
-                .as_ref()
-                .is_some_and(|c| c.semantic_required && Some(c.process_epoch) == epoch)
+            && read.capture.as_ref().is_some_and(|c| {
+                c.semantic_required
+                    && Some(c.process_epoch) == epoch
+                    && c.effect_index == 0
+                    && c.transformations.is_empty()
+                    && read.connection_id.is_some_and(|id| {
+                        c.protocol_ref == ProtocolRef::connection("mysql", id, *sequence)
+                    })
+            })
             && read
                 .observation
                 .is_some_and(|obs| obs.scope == owner.scope && obs.task_id == owner.task_id)
-            && read.server_status_before.map(transaction_flags) == Some(u16::from(offset != 0))
-            && read.response.server_status.map(transaction_flags) == Some(1)
             && session_identity::identity_from_exchange(read) == identity
-            && session_control::complete_read(read)
             && read.sql.as_deref().is_some_and(|sql| {
                 session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
-            })
-    })
+            }))
+        {
+            return;
+        }
+        if offset + 1 == wire.len() && client_interrupted_read(read) {
+            end = offset;
+        } else if read.server_status_before.map(transaction_flags) != Some(u16::from(offset != 0))
+            || read.response.server_status.map(transaction_flags) != Some(1)
+            || !read.response.wire_prefix.is_empty()
+            || !session_control::complete_read(read)
+        {
+            return;
+        }
+    }
+    independent.extend(wire[1..end].iter().map(|entry| entry.1));
+}
+
+/// This terminal is never projected or excluded. Only transport diagnostics
+/// are admissible here, and the original request and wire prefix stay intact.
+fn client_interrupted_read(read: &RecordedMysqlExchange) -> bool {
+    use traffic_model::{TerminationScope, TerminationSide};
+    let response = &read.response;
+    read.outcome.termination().is_some_and(|end| {
+        end.side == TerminationSide::Client && end.scope != TerminationScope::Stream
+    }) && read.outcome.validate().is_ok()
+        && read
+            .server_status_before
+            .is_none_or(|s| transaction_flags(s) == 1)
+        && response.status == "client_terminated"
+        && response.server_status.is_none()
+        && response.error_code.is_none()
+        && response.error_message.is_none()
+        && response.affected_rows.is_none()
+        && response.last_insert_id.is_none()
+        && !response.rows_truncated
+        && response.columns.is_empty()
+        && response.row_shape == Some((0, true))
+        && response
+            .wire_prefix
+            .iter()
+            .all(|part| !part.packet.truncated)
+        && read.parse_warnings.iter().all(|warning| {
+            matches!(
+                warning.as_str(),
+                "bidirectional half-close sequence requires multiple termination observations"
+                    | "MySQL response write failed after an unknown delivery prefix"
+            )
+        })
 }
 
 fn idle_checkout(
