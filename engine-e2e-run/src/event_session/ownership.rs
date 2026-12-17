@@ -226,7 +226,19 @@ pub(super) fn freeze(
                     r.evidence_seq,
                     case
                 ),
-                (None, Some(task)) => {
+                (case, Some(task)) => {
+                    let scope = match case {
+                        Some(seq) => {
+                            ensure!(
+                                assigned
+                                    .get(&seq)
+                                    .is_some_and(|s| s.contains(&r.evidence_seq)),
+                                "task evidence outside assigned Case"
+                            );
+                            RequestScope::Case { case_id: ids[&seq] }
+                        }
+                        None => RequestScope::Process,
+                    };
                     let mut dependency =
                         traffic_recording_store::session_records::query_dependency(
                             recording,
@@ -236,22 +248,20 @@ pub(super) fn freeze(
                         serde_json::from_value(dependency["observation"].take())
                             .context("task evidence needs dependency metadata")?;
                     ensure!(
-                        meta.scope == RequestScope::Process
+                        meta.scope == scope
                             && meta.task_id == task
                             && !task_ownership.contains_key(&task)
                             && !dependencies.contains_key(&r.evidence_seq)
                             && named_tasks
                                 .iter()
-                                .any(|t| t.scope == RequestScope::Process && t.task_id == task),
+                                .any(|t| t.scope == scope && t.task_id == task),
                         "generated input {} evidence {} outside named task {}",
                         r.site,
                         r.evidence_seq,
                         task
                     );
                 }
-                _ => anyhow::bail!(
-                    "generated input requires exactly one case_request_seq or source_task_id"
-                ),
+                _ => anyhow::bail!("generated input requires case_request_seq or source_task_id"),
             }
         }
     }

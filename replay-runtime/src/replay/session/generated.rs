@@ -147,14 +147,14 @@ impl Inputs {
             .flat_map(|p| p.generated_inputs.iter().map(move |r| (p, r)))
         {
             let owner = match (reference.case_request_seq, reference.source_task_id) {
-                (Some(seq), None) => (
+                (Some(seq), task) => (
                     RequestScope::Case {
                         case_id: *plan
                             .generated_cases
                             .get(&seq)
                             .context("missing frozen Case identity")?,
                     },
-                    None,
+                    task,
                 ),
                 (None, Some(task)) => (RequestScope::Process, Some(task)),
                 _ => anyhow::bail!("invalid frozen input owner"),
@@ -434,6 +434,37 @@ mod tests {
         }
         inputs.verify()?;
         assert!(inputs.take(read()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn case_child_correction_is_private_to_its_delivery() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let scope = RequestScope::Case {
+            case_id: Uuid::new_v4(),
+        };
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        inputs.bindings.insert((scope, target), source);
+        inputs.supplement(
+            (scope, Some(source)),
+            7,
+            Sample {
+                site: "jobs.sample".into(),
+                input: Input::UnixMicros(123),
+                constraint: None,
+            },
+            None,
+        )?;
+        assert!(
+            inputs
+                .take(request(scope, Uuid::new_v4(), Format::UnixMicros))
+                .is_err()
+        );
+        assert!(matches!(
+            inputs.take(request(scope, target, Format::UnixMicros))?,
+            Input::UnixMicros(123)
+        ));
         Ok(())
     }
 

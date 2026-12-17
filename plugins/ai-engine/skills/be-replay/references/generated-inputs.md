@@ -243,8 +243,9 @@ recordings:
 ```
 
 For a named process task, replace `case_request_seq` with the
-`source_task_id` from the dependency's observation. Use exactly one owner.
-The dependency at `evidence_seq` must belong to that process task. A scheduler
+`source_task_id` from the dependency's observation. For a named child
+within a Case, specify both fields. The dependency at `evidence_seq` must
+carry the exact named task ID and the matching Case or process scope. A scheduler
 delivery has its own ID, even when multiple deliveries share a job name.
 Use the recorded ID only in local corrections. Keep application code independent
 of the recording. Response parts require a Case.
