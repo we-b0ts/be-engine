@@ -225,6 +225,48 @@ fn the_semantic_projection_keeps_locking_reads_and_explicit_snapshot_constraints
 }
 
 #[test]
+fn guarded_noop_keeps_locks_and_end_together_after_an_ordinary_read() {
+    for end in ["COMMIT", "ROLLBACK"] {
+        let mut rows = [
+            record(10, 1, READ, 0, 1),
+            record(20, 2, "SELECT id FROM items WHERE id=7 FOR UPDATE", 1, 1),
+            record(30, 3, "SELECT id FROM items WHERE id=8 FOR UPDATE", 1, 1),
+            record(40, 4, end, 1, 0),
+        ];
+        let proved = plan(&rows);
+        assert!(!proved.steps.contains_key(&0));
+        assert_eq!(proved.steps[&1], ReplaySessionStep::Start);
+        for index in [2, 3] {
+            assert_eq!(
+                proved.steps[&index],
+                ReplaySessionStep::Continue {
+                    after: ProtocolRef::connection("mysql", Uuid::nil(), index as u64),
+                    end: index == 3,
+                }
+            );
+        }
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+                TransactionReproofAnchors {
+                    transaction_starts: [10].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for row in &rows {
+            facts.observe(row).unwrap();
+        }
+        let recovered = facts.finish().unwrap();
+        for (index, sequence) in [10, 20, 30, 40].into_iter().enumerate() {
+            let decision = recovered.iter().find(|d| d.sequence == sequence).unwrap();
+            assert_eq!(decision.step.as_ref(), proved.steps.get(&index));
+        }
+        rows[0]["capture_complete"] = json!(false);
+        assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
+    }
+}
+
+#[test]
 fn only_a_proven_ordinary_prefix_can_move_before_a_locking_write_tail() {
     let rows = [
         record(10, 1, READ, 0, 1),
