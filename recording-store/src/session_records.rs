@@ -280,32 +280,108 @@ fn resolve_admission(
     sequence: u64,
     purpose: ReadPurpose,
 ) -> Result<u64> {
+    Ok(resolve_admissions(root, manifest, &[sequence].into(), purpose)?[&sequence])
+}
+
+fn resolve_admissions(
+    root: &Path,
+    manifest: &RecordingManifest,
+    sequences: &BTreeSet<u64>,
+    purpose: ReadPurpose,
+) -> Result<BTreeMap<u64, u64>> {
+    let mut result: BTreeMap<_, _> = sequences.iter().map(|&seq| (seq, seq)).collect();
+    let mut wanted = sequences.iter().copied().peekable();
     let mut file = BufReader::new(crate::session_integrity::events_with(
         root, manifest, purpose,
     )?);
     let mut row = Vec::new();
-    while file.read_until(b'\n', &mut row)? > 0 {
-        let (row_seq, _, kind, _) = session::parse_prefix(&row)?;
-        if row_seq > sequence {
-            break;
-        }
-        if row_seq == sequence {
+    while wanted.peek().is_some() && file.read_until(b'\n', &mut row)? > 0 {
+        let (seq, _, kind, _) = session::parse_prefix(&row)?;
+        while wanted.next_if(|&n| n < seq).is_some() {}
+        if wanted.next_if_eq(&seq).is_some() {
             if let Some(cells) = record_cells(&row)? {
-                return compact_admission(cells);
-            }
-            if session::primary_kind(kind).is_none()
+                result.insert(seq, compact_admission(cells)?);
+            } else if session::primary_kind(kind).is_none()
                 && let Some(event) = event_format::decode_stream_event(&row, manifest.run_epoch)?
             {
-                return event
-                    .event
-                    .dependency_sequence()
-                    .context("Source event has no dependency");
+                result.insert(
+                    seq,
+                    event
+                        .event
+                        .dependency_sequence()
+                        .context("Source event has no dependency")?,
+                );
             }
-            break;
         }
         row.clear();
     }
-    Ok(sequence)
+    Ok(result)
+}
+
+/// Resolve task evidence in two sequential passes, keeping only metadata.
+/// Several lifecycle events may identify the same admitted dependency.
+pub fn query_dependency_owners(
+    root: &Path,
+    sequences: &BTreeSet<u64>,
+) -> Result<BTreeMap<u64, traffic_model::observation::RequestObservation>> {
+    if sequences.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(manifest.capture_complete, "Source lead-in is incomplete");
+    let owner = |mut row: Value| {
+        serde_json::from_value::<traffic_model::observation::RequestObservation>(
+            row["observation"].take(),
+        )
+        .context("task evidence needs dependency metadata")
+    };
+    if manifest.schema != SESSION_RECORDING_SCHEMA {
+        return sequences
+            .iter()
+            .map(|&n| Ok((n, owner(query_dependency(&root, n)?)?)))
+            .collect();
+    }
+    let purpose = ReadPurpose::Replay;
+    let admissions = resolve_admissions(&root, &manifest, sequences, purpose)?;
+    let mut pending = BTreeMap::<u64, Vec<u64>>::new();
+    for (seq, admission) in admissions {
+        pending.entry(admission).or_default().push(seq);
+    }
+    let mut result = BTreeMap::new();
+    let timeline = crate::session_integrity::events_with(&root, &manifest, purpose)?;
+    let observations = crate::session_integrity::open_sized(
+        &root,
+        &manifest,
+        partitions::FILES[partitions::OBSERVATIONS],
+    )?;
+    let files: [Box<dyn std::io::Read + Send>; 2] = [timeline, Box::new(observations)];
+    let mut row = Vec::new();
+    for input in files {
+        let mut file = BufReader::new(input);
+        while file.read_until(b'\n', &mut row)? > 0 {
+            if let Some(cells) = record_cells(&row)?
+                && let Some(refs) = pending.remove(&compact_admission(cells)?)
+            {
+                let meta = owner(super::source::materialize_session_row(
+                    &root,
+                    manifest.run_epoch,
+                    cells,
+                    purpose,
+                )?)?;
+                for seq in refs {
+                    result.insert(seq, meta);
+                }
+                if pending.is_empty() {
+                    return Ok(result);
+                }
+            }
+            row.clear();
+        }
+    }
+    anyhow::bail!(
+        "no protected dependency record for Source sequence {}",
+        pending.values().next().unwrap()[0]
+    )
 }
 
 fn legacy_dependency(root: &Path, sequence: u64) -> Result<Option<Value>> {

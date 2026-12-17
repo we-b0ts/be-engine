@@ -203,6 +203,14 @@ pub(super) fn freeze(
                 .map(|(task, c)| (*task, c.case_request_seq))
                 .collect(),
         )?;
+        let owners = traffic_recording_store::session_records::query_dependency_owners(
+            recording,
+            &generated_inputs
+                .iter()
+                .filter(|r| r.source_task_id.is_some())
+                .map(|r| r.evidence_seq)
+                .collect(),
+        )?;
         let mut sites = HashSet::new();
         for r in &generated_inputs {
             traffic_model::observation::generated::validate_site(&r.site)?;
@@ -239,14 +247,7 @@ pub(super) fn freeze(
                         }
                         None => RequestScope::Process,
                     };
-                    let mut dependency =
-                        traffic_recording_store::session_records::query_dependency(
-                            recording,
-                            r.evidence_seq,
-                        )?;
-                    let meta: traffic_model::observation::RequestObservation =
-                        serde_json::from_value(dependency["observation"].take())
-                            .context("task evidence needs dependency metadata")?;
+                    let meta = &owners[&r.evidence_seq];
                     ensure!(
                         meta.scope == scope
                             && meta.task_id == task
