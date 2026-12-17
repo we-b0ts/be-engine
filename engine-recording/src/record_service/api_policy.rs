@@ -1,9 +1,10 @@
-//! Startup gateway policy input; Recorder capture policy remains independent.
+//! Project the Recorder path selection into the Redis gateway policy at startup.
 
+use crate::{HttpGatewayConfig, HttpGatewayRuleConfig, gateway::http::rules::path_matches_prefix};
 use anyhow::{Context, Result, ensure};
 use brz_http_gateway::{RouteRule, RouteTable, RoutesConfig};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 pub(super) struct ApiPolicy {
     pub(super) json: String,
@@ -36,7 +37,75 @@ enum MatchKind {
     Exact,
 }
 
+// Gateway admission only sees a path. Never widen a conditional rule or turn
+// an empty intersection into the Redis convention for "all paths".
+fn project(rules: &[HttpGatewayRuleConfig], field: &str) -> Result<Vec<PathRule>> {
+    let mut exact = BTreeSet::new();
+    let mut prefixes = BTreeSet::new();
+    for (i, rule) in rules.iter().enumerate() {
+        ensure!(
+            rule.hosts.is_empty() && rule.methods.is_empty() && rule.headers.is_empty(),
+            "recorder.http_gateway.{field}[{i}] filters by host, method or header. Redis admission supports paths only. Use path-only rules or supply --api-policy"
+        );
+        if rule.paths.is_empty() {
+            if rule.path_prefixes.is_empty() {
+                prefixes.insert("/");
+            }
+            for prefix in &rule.path_prefixes {
+                let base = prefix.trim_end_matches('/');
+                prefixes.insert(if base.is_empty() { "/" } else { base });
+            }
+        } else {
+            for path in &rule.paths {
+                ensure!(
+                    !path.split('/').any(|s| s.starts_with([':', '*'])),
+                    "recorder.http_gateway.{field}[{i}] contains a literal path that the gateway interprets as a template"
+                );
+                if rule.path_prefixes.is_empty()
+                    || rule
+                        .path_prefixes
+                        .iter()
+                        .any(|p| path_matches_prefix(path, p))
+                {
+                    exact.insert(path.as_str());
+                }
+            }
+        }
+    }
+    ensure!(
+        rules.is_empty() || !prefixes.is_empty() || !exact.is_empty(),
+        "recorder.http_gateway.{field} has no matching paths after intersecting paths and path_prefixes"
+    );
+    let mut result = Vec::new();
+    for path in prefixes {
+        result.push(PathRule {
+            path: path.to_owned(),
+            kind: MatchKind::Prefix,
+        });
+    }
+    for path in exact {
+        if !result
+            .iter()
+            .any(|r| matches!(r.kind, MatchKind::Prefix) && path_matches_prefix(path, &r.path))
+        {
+            result.push(PathRule {
+                path: path.to_owned(),
+                kind: MatchKind::Exact,
+            });
+        }
+    }
+    Ok(result)
+}
+
 impl ApiPolicy {
+    pub(super) fn from_gateway(config: &HttpGatewayConfig) -> Result<Self> {
+        Self::validated(Document {
+            case_limit: None,
+            includes: project(&config.rules, "rules")?,
+            excludes: project(&config.exclude_rules, "exclude_rules")?,
+        })
+    }
+
     pub(super) fn load(path: &Path) -> Result<Self> {
         ensure!(
             path.is_file(),
@@ -56,7 +125,10 @@ impl ApiPolicy {
             bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
             "gateway API policy must be a JSON object"
         );
-        let document: Document = serde_json::from_slice(bytes)?;
+        Self::validated(serde_json::from_slice(bytes)?)
+    }
+
+    fn validated(document: Document) -> Result<Self> {
         ensure!(
             document
                 .case_limit

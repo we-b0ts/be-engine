@@ -446,9 +446,33 @@ must be the HTTP origin reachable by gateways, including any Docker port mapping
 
 ### Gateway API policy at startup
 
-In Redis coordination mode, `--api-policy PATH` / `TRAFFIC_E2E_API_POLICY` reads
-a gateway JSON policy before Source startup. Mount the file read-only in the
-recording container. For example, `api-policy.json` can select two API paths,
+In Redis coordination mode, Recorder derives gateway admission from
+`recorder.http_gateway` in `project.yaml`. Only Recorder reads the file.
+Gateways read the resulting policy from Redis. For example, this configuration
+admits API traffic except knowledge requests and leaves VNC on its original route.
+
+```yaml
+recorder:
+  http_gateway:
+    rules:
+      - path_prefixes: [/api]
+    exclude_rules:
+      - path_prefixes: [/api/knowledge]
+```
+
+`rules` supplies `includes` and `exclude_rules` supplies `excludes`.
+`paths` selects literal exact paths and `path_prefixes` selects segment prefixes.
+If a rule specifies both, an exact path must also satisfy a prefix. Separate
+rules are alternatives. Empty include lists allow all paths. No gateway
+case limit is inferred from local Recorder limits. Dependency selectors in
+`policy.yaml` and API grouping patterns do not select ingress traffic.
+
+Gateway admission sees only paths. Automatic publication fails at startup for
+method, host or header filters, template-like literal segments or an empty
+intersection that would otherwise enable all paths. Direct mode retains the
+full Recorder filters. For a separate gateway selection or admission limit,
+`--api-policy PATH` / `TRAFFIC_E2E_API_POLICY` explicitly replaces the generated
+policy. Mount this optional JSON file read-only in the recording container. For example, `api-policy.json` can select two API paths,
 each with the same admission limit:
 
 ```json
@@ -468,12 +492,10 @@ traffic-e2e record --coordination redis --api-policy /etc/traffic-e2e/api-policy
   -- python -m uvicorn app.main:app --host 127.0.0.1 --port 8080 --workers 1
 ```
 
-Use the same Redis and advertised-address environment as above. After readiness,
-before opening admission and registering its address, Recorder writes the policy
+Use the same Redis and advertised-address environment as above. Before opening admission and registering its address, Recorder writes the policy
 to `<prefix>:api-policy` and executes `DEL <prefix>:api-counts` once. Every Redis
-recording startup resets counts. When `--api-policy` is omitted, Recorder writes
-`{"includes":[],"excludes":[]}` to restore all paths without a gateway limit,
-replacing any previous round's selection or cap. Finish the previous
+recording startup resets counts. With no project rules or override, Recorder publishes
+`{"includes":[],"excludes":[]}` to clear the previous selection and cap. Finish the previous
 round before starting another Recorder with the same prefix. Publication or reset
 failure fails startup. Heartbeats and address re-registration never rewrite the
 policy or reset counts. Shutdown removes only the owned address; policy and counts
@@ -520,7 +542,7 @@ controller receives SIGTERM/SIGINT or a recording failure stops the run.
 | `--artifact-owner` / `TRAFFIC_E2E_ARTIFACT_OWNER` | invoking controller owner | Numeric host UID:GID for private storage and finalized runs; explicit values require root |
 | `--source-workdir` / `TRAFFIC_E2E_SOURCE_WORKDIR` | `/app` | Source working directory |
 | `--policy` / `TRAFFIC_E2E_POLICY` | unset | Unified policy for standalone recording; with `--config`, must name `project.policy` |
-| `--api-policy` / `TRAFFIC_E2E_API_POLICY` | all paths, no gateway limit | Redis-only gateway JSON policy; publish once at startup, independently of Recorder rules and limits |
+| `--api-policy` / `TRAFFIC_E2E_API_POLICY` | project HTTP path rules, no gateway limit | Optional Redis gateway JSON override published once at startup |
 | `--startup-timeout-seconds` | `300` | Startup/readiness deadline |
 | `--request-timeout-seconds` | project value or `30` seconds | Override request forwarding/response deadline |
 | `--dns-upstream` / `TRAFFIC_E2E_DNS_UPSTREAM` | project value or first system resolver | Override real DNS upstream before fake-IP projection |

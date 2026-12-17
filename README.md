@@ -223,6 +223,11 @@ recorder:
         headers: { x-record: "yes" }
 ```
 
+Redis recording automatically publishes path-only rules to the gateway.
+The example above includes method, host and header filters, so use direct
+mode or provide an explicit gateway selection with `--api-policy` for Redis.
+See [gateway admission](docs/recording.md#gateway-api-policy-at-startup).
+
 `recorder.http_gateway.exclude_rules` uses the same host, method, path-prefix, and
 exact-header conditions as ordinary rules. Exclusions are evaluated first;
 matching traffic uses the configured fallback and does not create a case. If

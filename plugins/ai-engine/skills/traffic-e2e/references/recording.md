@@ -63,12 +63,14 @@ through response completion. Both modes enforce an ingress concurrency limit
 that defaults to eight. Configure it with `--max-inflight-requests` or
 `recorder.recording.max_inflight_requests`.
 
-With Redis coordination, optional `--api-policy PATH` / `TRAFFIC_E2E_API_POLICY`
-loads gateway JSON (`case-limit`, `includes`, `excludes`) before Source startup.
-Recorder publishes it to `<prefix>:api-policy` and clears
-`<prefix>:api-counts` before Source starts. Counts reset on every
-Redis recording startup; omitting the file overwrites old policy with empty
-`includes` (all paths), empty `excludes` (exclude none) and no gateway limit.
+With Redis coordination, configure ingress paths once under
+`project.yaml` → `recorder.http_gateway`. Recorder publishes `rules` as
+`includes` and `exclude_rules` as `excludes` at `<prefix>:api-policy`, then
+clears `<prefix>:api-counts`. Gateways read Redis. Use `paths` for exact
+paths and `path_prefixes` for segment prefixes. No rules means all paths.
+Keep dependency policy separate. Method, host and header filters require
+an explicit gateway JSON override via `--api-policy` / `TRAFFIC_E2E_API_POLICY`.
+Use this override also for an independent gateway admission limit.
 Finish the previous round before restarting under the same prefix. Heartbeats
 and re-registration never repeat these writes. Invalid input or failed startup
 writes fail the run. Shutdown unregisters the owned address while retaining the
