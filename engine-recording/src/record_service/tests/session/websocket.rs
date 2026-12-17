@@ -227,6 +227,8 @@ async fn capture_dependency(shutdown: bool) {
     let temp = tempfile::tempdir().unwrap();
     let mut config = crate::AppConfig::default();
     config.recording.session_events = true;
+    // Every message fits, but the complete duplex transcript exceeds this limit.
+    config.recording.max_body_bytes = 4;
     config.recording.output_dir = temp.path().join("recordings");
     config.recording.encrypt_request_headers.clear();
     config.dns_mock.registry_path = temp.path().join("fake-dns.json");

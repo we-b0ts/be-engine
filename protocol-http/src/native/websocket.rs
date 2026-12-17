@@ -194,7 +194,12 @@ pub(super) async fn deliver(
         upgraded: Arc::default(),
     };
     let mut writer = Duplex {
-        socket: WebSocketStream::from_raw_socket(io, Role::Server, None).await,
+        socket: WebSocketStream::from_raw_socket(
+            io,
+            Role::Server,
+            Some(ws::message_config(crate::limits::MAX_BODY_BYTES)),
+        )
+        .await,
         upgraded: binding.upgraded.clone(),
         part: 0,
         wait_for_close: false,

@@ -567,6 +567,11 @@ deployment without project YAML, mount the policy and supply
 the Target catalog during regression. `--no-interception` supports local
 adapter tests.
 
+Session WebSocket frames and reassembled messages are each limited to 64 MiB
+or a smaller configured body limit. Each dependency connection buffers up to
+1 GiB of encoded messages across both directions, including one tag byte per
+message. Exceeding this budget fails the capture. It does not truncate data.
+
 ## Local generation sites
 
 Before capture, trace observable IDs and business timestamps to the first
