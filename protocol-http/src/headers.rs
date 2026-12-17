@@ -28,6 +28,16 @@ const IGNORED_HEADERS: &[&str] = &[
     "x-correlation-id",
     "x-amzn-trace-id",
     "x-cloud-trace-context",
+    // Stainless SDK diagnostics describe the client runtime and retry policy.
+    "x-stainless-arch",
+    "x-stainless-async",
+    "x-stainless-lang",
+    "x-stainless-os",
+    "x-stainless-package-version",
+    "x-stainless-retry-count",
+    "x-stainless-runtime",
+    "x-stainless-runtime-version",
+    "x-stainless-timeout",
 ];
 const IGNORED_PREFIXES: &[&str] = &["x-b3-", "x-datadog-"];
 
@@ -199,3 +209,22 @@ pub const STANDARD_RESPONSE_HEADERS: [&str; 15] = [
     "www-authenticate",
     X_REQUEST_ID,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_accept_independently_of_sdk_diagnostics() {
+        let source = HeaderSnapshot::from([
+            ("Accept".into(), vec!["application/json".into()]),
+            ("X-Stainless-Lang".into(), vec!["python".into()]),
+            ("X-Stainless-Timeout".into(), vec!["30".into()]),
+        ]);
+        let mut target = HeaderSnapshot::from([("accept".into(), vec!["application/json".into()])]);
+
+        assert!(exact_contract_match(&source, &target));
+        target.insert("accept".into(), vec!["text/plain".into()]);
+        assert!(!exact_contract_match(&source, &target));
+    }
+}
