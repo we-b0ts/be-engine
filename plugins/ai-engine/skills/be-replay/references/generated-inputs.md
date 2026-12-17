@@ -276,7 +276,10 @@ original JSON via `kind: response_part` or `kind: redis_argument` (also
 supply the zero-based argument `index`), with a JSON `pointer` and
 `pattern` matching the generated text. For a response string containing
 a token, set `extract` to a regex with exactly one capture group. The
-first match supplies the token. Never copy credentials into reports.
+first match supplies the token. For a plain quoted literal in a MySQL
+request, use `kind: mysql_literal`, the literal's lowercase SHA-256
+digest as `sha256`, and a `pattern`. Set `evidence_seq` to that request's
+admission sequence. Never copy credentials into reports.
 The engine checks Case membership and orders repeated draws by evidence
 sequence. It rejects overrides of recorded sites. Verify each derivation
 and document any uncertainty. If the value cannot be recovered reliably,

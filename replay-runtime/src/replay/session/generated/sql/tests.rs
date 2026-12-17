@@ -24,6 +24,20 @@ fn sql_reference_requires_no_recording_without_selectors() -> Result<()> {
 }
 
 #[test]
+fn exact_statement_reference_matches_digest_and_checks_the_pattern() -> Result<()> {
+    let protected = "synthetic-password-hash";
+    let sql = format!("INSERT INTO users VALUES ('unrelated', '{protected}')");
+    let sha256 = digest(protected.as_bytes());
+    let sample = resolve_literal("test.password".into(), &sql, &sha256, "^synthetic-.+$")?;
+    assert!(matches!(sample.input, Input::Text(value) if value == protected));
+    let error = resolve_literal("test.password".into(), &sql, &sha256, "^unrelated$")
+        .err()
+        .context("accepted a sample that disagrees with the reference pattern")?;
+    assert!(!format!("{error:#}").contains(protected));
+    Ok(())
+}
+
+#[test]
 fn sql_reference_rejects_invalid_selectors_and_never_reports_protected_values() -> Result<()> {
     let case = Uuid::new_v4();
     let mut literals = Literals::default();
@@ -89,6 +103,7 @@ async fn sql_reference_loads_only_admitted_mysql_request_and_validates_candidate
         let row = json!({
             "recording_id":epoch,
             "capture":{"sequence":seq,"process_epoch":epoch,"protocol_ref":{"protocol":protocol}},
+            "event_type": format!("{protocol}_exchange"),
             "capture_complete":true,"outcome":{"kind":"response"},
             "sql":format!("INSERT INTO t VALUES ('unrelated','{value}')")
         });
@@ -149,6 +164,22 @@ async fn sql_reference_loads_only_admitted_mysql_request_and_validates_candidate
         files: identities,
     };
     std::fs::write(root.join(MANIFEST_FILE), serde_json::to_vec(&manifest)?)?;
+    use traffic_recording_store::session::ownership::{EvidenceSource, GeneratedEvidence};
+    let mut correction = GeneratedEvidence {
+        case_request_seq: Some(1),
+        source_task_id: None,
+        evidence_seq: 7,
+        site: "test.recovered".into(),
+        repeat: None,
+        source: EvidenceSource::MysqlLiteral {
+            sha256: digest(text.as_bytes()),
+            pattern: "^generated-[a-z-]+$".into(),
+        },
+    };
+    let sample = super::super::evidence::recover(root, &correction, scope)?;
+    assert!(matches!(sample.input, Input::Text(value) if value == text));
+    correction.evidence_seq = 5;
+    assert!(super::super::evidence::recover(root, &correction, scope).is_err());
     let mut inputs = Inputs::load(root, None)?;
     let request = |candidate: &str| Request {
         version: 1,
