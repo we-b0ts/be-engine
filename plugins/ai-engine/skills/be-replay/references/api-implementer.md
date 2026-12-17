@@ -23,7 +23,16 @@ under the same reservation.
    to the coordinator.
    For queued jobs or unexpected broker Redis calls, check [scheduler matching](scheduler.md).
    For observable waits and shared deadlines, follow [Target timers](target-timers.md).
-3. Compare the assigned Case's Source inputs, outputs and downstream dependencies
+3. Review one complete execution before asking for another run. For a process
+   task, the assignment can contain only the blocking exchange. Resolve its
+   Source task ID and delivery from the dependency metadata. Trace that
+   execution in the sealed events through completion, cancellation or capture
+   stop. Include parallel children, stream reads, timers, writes, cleanup and
+   notifications. Keep retries and concurrent deliveries of the same job
+   separate. Compare remaining branches offline even when Replay stopped
+   early. Distinguish static checks from events actually matched in Replay.
+
+   Compare the assigned Case's Source inputs, outputs and downstream dependencies
    against the Target path, including the seqs after the failure and any
    deferred findings linked to the Case. Implement missing or
    mismatched behavior. Trace the earliest difference to its input. Prepare a rule proposal when evidence establishes that
