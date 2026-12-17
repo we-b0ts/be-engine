@@ -774,6 +774,47 @@ impl Workflow {
         }
     }
 
+    /// A build produced no business evidence. Reuse the original integration
+    /// receipt only for a reviewed descendant with identical deliveries.
+    /// The caller still runs normal report validation before persisting.
+    pub fn repair_build_candidate(
+        &mut self,
+        root: &Path,
+        failed: &E2eEventSessionResult,
+        receipt: &Receipt,
+    ) -> Result<()> {
+        let Receipt::Candidate {
+            attempt_id,
+            commit,
+            included_fixes,
+            included_rule_plans,
+            checks,
+            ..
+        } = receipt
+        else {
+            return Ok(());
+        };
+        let Some(previous) = self.candidate.as_mut() else {
+            return Ok(());
+        };
+        if previous.commit == *commit || previous.attempt_id != *attempt_id {
+            return Ok(());
+        }
+        ensure!(
+            failed.failed_before_playback()
+                && failed.phase == traffic_e2e::E2eEventSessionPhase::Building
+                && failed.target_commit.as_ref() == Some(&previous.commit)
+                && previous.included_fixes == *included_fixes
+                && previous.included_rule_plans == *included_rule_plans
+                && previous.checks == *checks
+                && is_ancestor(root, &previous.commit, commit)?,
+            "build repair must advance the failed candidate with identical deliveries"
+        );
+        previous.commit.clone_from(commit);
+        self.policy_findings.register_candidate(commit);
+        Ok(())
+    }
+
     fn accept_candidate(
         &mut self,
         root: &Path,

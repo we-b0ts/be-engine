@@ -204,7 +204,11 @@ For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. For a failed Target image build,
 give the code integrator the attempt evidence. Read `status` after committing
 the build repair. A forward change confined to the Target's `Cargo.lock`
-can resume the original candidate verification. For an environment repair on
+can resume the original candidate verification. If the registered candidate
+failed compilation before playback, have the original integrator review a
+forward build fix and resubmit the same candidate receipt with only `commit`
+changed to the repaired HEAD. Keep all original deliveries and checks.
+For an environment repair on
 the same commit, submit the issued `setup_resolved` receipt. The next
 `status` determines when to run. `failure.seq` identifies the
 failed Source read or preparation position when available.
