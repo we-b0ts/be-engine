@@ -542,6 +542,13 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
             &sequences,
         )?;
     }
+    if let Some(failed) = attempts.latest.attempt.as_ref()
+        && failed.failed_before_playback()
+    {
+        round
+            .workflow
+            .repair_build_candidate(&repo.root, failed, &receipt)?;
+    }
     let completed = round.workflow.report(
         &repo.root,
         &repo.head,

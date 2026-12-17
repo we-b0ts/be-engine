@@ -123,7 +123,7 @@ fn rule_matches(
     })
 }
 
-fn path_matches_prefix(path: &str, prefix: &str) -> bool {
+pub(crate) fn path_matches_prefix(path: &str, prefix: &str) -> bool {
     if prefix.is_empty() || prefix == "/" {
         return true;
     }

@@ -225,13 +225,22 @@ fn startup_publishes_gateway_policy_and_resets_counts_without_touching_heartbeat
 }
 
 #[test]
-fn startup_without_policy_resets_counts_and_replaces_previous_selection_with_all_apis() {
+fn startup_with_unfiltered_project_resets_counts_and_replaces_previous_selection() {
     runtime().block_on(async {
         let fixture = RegistrationFixture::new().await;
         fixture.state.lock().unwrap().policy =
             Some(br#"{"case-limit":0,"excludes":[{"path":"/"}]}"#.to_vec());
         fixture.state.lock().unwrap().count = 3;
-        fixture.coordination.initialize_round(None).await.unwrap();
+        assert!(fixture.coordination.initialize_round(None).await.is_err());
+        let policy = crate::record_service::api_policy::ApiPolicy::from_gateway(
+            &crate::AppConfig::default().http_gateway,
+        )
+        .unwrap();
+        fixture
+            .coordination
+            .initialize_round(Some(&policy))
+            .await
+            .unwrap();
         {
             let state = fixture.state.lock().unwrap();
             let policy: serde_json::Value =

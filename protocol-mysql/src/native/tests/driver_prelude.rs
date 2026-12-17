@@ -198,6 +198,58 @@ fn pooled_connection_proves_repeated_idle_checkout_pairs() {
 }
 
 #[test]
+fn failed_read_and_rollback_restore_checkout_proof_without_hiding_the_error() {
+    let mut rows = pooled_connection();
+    let mut failed = rows[6].clone();
+    failed["server_status_before"] = json!(1);
+    failed["response"] = json!({"status":"error","error_code":3024,"error_message":"timeout"});
+    let mut cleanup = rows[5].clone();
+    cleanup["sql"] = json!("ROLLBACK");
+    cleanup["server_status_before"] = Value::Null;
+    rows.extend([failed, cleanup, rows[4].clone(), rows[5].clone()]);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let sequence = index as u64 + 1;
+        row["query_sequence"] = json!(sequence);
+        row["capture"]["sequence"] = json!(sequence * 10);
+        row["capture"]["protocol_ref"] =
+            json!(ProtocolRef::connection("mysql", Uuid::nil(), sequence));
+    }
+    let proof = proven(&rows);
+    assert!(!proof.contains_key(&7));
+    assert_ne!(proof.get(&8), Some(&DriverPrelude::MysqlSqlalchemyPymysql));
+    assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let recovered = |setup| {
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+                TransactionReproofAnchors {
+                    pool_setup: setup,
+                    sealed: [50, 60, 90].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for row in &rows[4..] {
+            facts.observe(row).unwrap();
+        }
+        facts
+            .finish()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.driver_prelude == Some(DriverPrelude::MysqlSqlalchemyPymysql))
+            .map(|d| d.sequence)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recovered([50, 60].into()), [100, 110]);
+    assert!(recovered([50].into()).is_empty());
+    for (index, sql) in [(7, "UPDATE users SET id=9"), (8, "COMMIT")] {
+        let mut invalid = rows.clone();
+        invalid[index]["sql"] = json!(sql);
+        assert!(!proven(&invalid).contains_key(&9));
+    }
+}
+
+#[test]
 fn metadata_error_and_verified_rollback_allow_later_checkout_proof() -> Result<()> {
     use traffic_protocol::evidence::EvidenceAdapter;
     let mut rows = startup();
@@ -579,4 +631,36 @@ fn interrupted_read_committed_scan_needs_a_complete_ordinary_wire() {
         *changed[index].pointer_mut(field).unwrap() = invalid;
         assert!(cleared(&changed).is_empty(), "{field}");
     }
+}
+
+#[test]
+fn pooled_checkout_before_locked_read_retains_the_transaction() {
+    use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let mut rows = pooled_connection();
+    rows[6]["sql"] = json!("SELECT id FROM users LIMIT 1 FOR UPDATE SKIP LOCKED");
+    assert_eq!(proven(&rows).keys().copied().collect::<Vec<_>>(), [2, 4, 5]);
+    let recover = |rows: &[Value]| {
+        let mut facts = Box::new(
+            crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+                TransactionReproofAnchors {
+                    transaction_starts: [5014].into(),
+                    sealed: [5014].into(),
+                    ..Default::default()
+                },
+            )),
+        );
+        for v in rows {
+            facts.observe(v).unwrap();
+        }
+        facts
+            .finish()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.driver_prelude == Some(DriverPrelude::MysqlSqlalchemyPymysql))
+            .map(|d| d.sequence)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recover(&rows), [4956, 4982, 4998]);
+    rows.remove(3);
+    assert!(recover(&rows).is_empty());
 }

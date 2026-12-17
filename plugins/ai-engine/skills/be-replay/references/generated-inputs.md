@@ -51,6 +51,22 @@ business decision as generated inputs. Keep protected observations local.
 When an auth library uses its own clock, inject the sampled instant at its
 supported signing or validation boundary. Preserve verification.
 
+### One-time values already present in a protected JSON response
+
+If a Case creates a random ticket, uses its hash in Redis and returns the
+ticket in a URL, record only a selector. A Source adapter emits a generated
+text sample named `response_ref/<site>` with regex `.+`. Its value is a JSON
+string containing `pointer` (JSON Pointer), `extract` (regex with one capture)
+and `pattern` (full candidate constraint). The adapter returns the original
+ticket unchanged. Never put the ticket itself in a selector or diagnostics.
+
+Replay joins response parts for that same Case and validates the extracted
+text. Target wraps the original generator once with `generated::text` using
+the unprefixed site. Keep hashing and URL construction unchanged. Use this
+only for one draw per site per Case with a complete JSON response. A missing
+field, cancellation or redaction cannot establish the original input. Do not
+use this to substitute a business result, signature or authorization decision.
+
 ## Choose the smallest contract the application needs
 
 Declare it at Source, never in policy YAML. Use the generator's return type
@@ -191,3 +207,61 @@ affected sequences, fix commit and focused checks. Escalate missing Source
 coverage to the coordinator with the required capture change. For a Target-only
 fix reuse the same recording. Verify the full session including exhaustion and
 deferred differences. [Handoff](api-implementer-delivery.md)
+
+### Recover an omitted Case input in a sealed recording
+
+Instrument Source for future captures first. Group missing draws by site and
+count affected Cases across the recording before adding entries.
+
+- For roughly ten isolated, verifiable omissions, use the local corrections
+  below and run the full session. The count is a guideline.
+- If every request needs a new entry, stop even if the first sample is small.
+  For example, a missing signing clock on every download needs a Source
+  observation. Avoid generating O(n) mappings for the batch.
+- For that batch, select one complete Case per API (method and route pattern).
+  Use the assignment's `be-replay sequences` command. Trace the request,
+  dependencies, response and post-response work. Fix implementation gaps.
+  Record the representative Case seq, checks and unresolved inputs. Mark the
+  batch as sample-only. Verify the missing sites in a fresh capture before
+  starting full Replay.
+
+If the original value can be established from the same Case, use a local,
+recording-scoped entry in
+`.traffic-e2e/regression.yaml`. Leave the sealed files unchanged.
+
+```yaml
+version: 1
+recordings:
+  "20260101000000":
+    generated_inputs:
+      - case_request_seq: 42
+        evidence_seq: 47
+        site: document.created
+        source:
+          kind: literal
+          input: {format: unix_seconds, value: 1767225600}
+```
+
+For a named process task, replace `case_request_seq` with the
+`source_task_id` from the dependency's observation. For a named child
+within a Case, specify both fields. The dependency at `evidence_seq` must
+carry the exact named task ID and the matching Case or process scope. A scheduler
+delivery has its own ID, even when multiple deliveries share a job name.
+Use the recorded ID only in local corrections. Keep application code independent
+of the recording. Response parts require a Case.
+
+For a small number of identical clock runs in one Case, set `repeat` next to
+`site` to the exact number of consecutive draws (1–255, including the first).
+Verify each draw from evidence in generation order, which may differ from
+response order. Each draw is consumed separately. Never repeat an ID or secret.
+
+Use literals for non-secret values only. For credentials reference the
+original JSON via `kind: response_part` or `kind: redis_argument` (also
+supply the zero-based argument `index`), with a JSON `pointer` and
+`pattern` matching the generated text. For a response string containing
+a token, set `extract` to a regex with exactly one capture group. The
+first match supplies the token. Never copy credentials into reports.
+The engine checks Case membership and orders repeated draws by evidence
+sequence. It rejects overrides of recorded sites. Verify each derivation
+and document any uncertainty. If the value cannot be recovered reliably,
+re-record. Keep Target generation and downstream comparisons unchanged.

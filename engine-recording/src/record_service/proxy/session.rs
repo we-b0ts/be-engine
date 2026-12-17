@@ -6,6 +6,7 @@ use http_body::Body as _;
 use http_body_util::StreamBody;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Instant, timeout_at};
+use traffic_protocol_http::session_websocket;
 
 use super::*;
 use crate::gateway::http::SESSION_UPGRADE_HEADER;
@@ -70,6 +71,11 @@ impl<R: Redis + Clone + 'static> Relay<R> {
 
         request.headers_mut().remove(ADMISSION_SCOPE_HEADER);
         request.headers_mut().remove(ADMISSION_TOKEN_HEADER);
+        let websocket = session_websocket::is_upgrade(request.headers());
+        let downstream = websocket.then(|| hyper::upgrade::on(&mut request));
+        let tasks = request
+            .extensions_mut()
+            .remove::<transport::TransportTasks>();
         if request.headers().contains_key(hyper::header::UPGRADE)
             || request.method() == hyper::Method::CONNECT
         {
@@ -88,15 +94,17 @@ impl<R: Redis + Clone + 'static> Relay<R> {
             Ok(uri) => *request.uri_mut() = uri,
             Err(_) => return response(StatusCode::BAD_REQUEST, "invalid request URI"),
         }
-        remove_hop_headers(request.headers_mut());
-        request.headers_mut().insert(
-            hyper::header::TE,
-            hyper::header::HeaderValue::from_static("trailers"),
-        );
-        request.headers_mut().insert(
-            hyper::header::CONNECTION,
-            hyper::header::HeaderValue::from_static("TE"),
-        );
+        wire::remove_hop_headers_with_upgrade(request.headers_mut(), websocket);
+        if !websocket {
+            request.headers_mut().insert(
+                hyper::header::TE,
+                hyper::header::HeaderValue::from_static("trailers"),
+            );
+            request.headers_mut().insert(
+                hyper::header::CONNECTION,
+                hyper::header::HeaderValue::from_static("TE"),
+            );
+        }
         let mut admission = Admission {
             _permit: permit,
             lease: ticket,
@@ -109,7 +117,7 @@ impl<R: Redis + Clone + 'static> Relay<R> {
             upstream = self.client.request(request) => upstream,
             _ = admission.lease_lost() => return response(StatusCode::SERVICE_UNAVAILABLE, "recording reservation lost"),
         };
-        let upstream = match upstream {
+        let mut upstream = match upstream {
             Ok(response) => response,
             Err(error) => {
                 if session.app.inner.session_ingress.disconnected() {
@@ -122,6 +130,37 @@ impl<R: Redis + Clone + 'static> Relay<R> {
                 return response(StatusCode::BAD_GATEWAY, "session recorder transport failed");
             }
         };
+        if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
+            let Some(downstream) = downstream else {
+                session
+                    .app
+                    .fail_session_recording("unexpected session protocol upgrade");
+                return response(StatusCode::BAD_GATEWAY, "unexpected recorder upgrade");
+            };
+            let upgraded = hyper::upgrade::on(&mut upstream);
+            let session = session.clone();
+            let relay = async move {
+                let transfer = async {
+                    let (client, gateway) = tokio::try_join!(downstream, upgraded)?;
+                    tunnel::forward(client, gateway).await?;
+                    Ok::<(), RelayError>(())
+                };
+                tokio::select! {
+                    result = transfer => if let Err(error) = result {
+                        warn!(%error, "session WebSocket relay ended");
+                    },
+                    _ = admission.lease_lost() => {},
+                    _ = session.wait_for_disconnect() => {},
+                }
+            };
+            if let Some(tasks) = tasks {
+                tasks.spawn(relay);
+            } else {
+                tokio::spawn(relay);
+            }
+            wire::strip_private(upstream.headers_mut());
+            return upstream.map(|_| full(Bytes::new()));
+        }
         let (mut parts, body) = upstream.into_parts();
         wire::remove_response_hop_headers(&mut parts.headers);
         wire::strip_private(&mut parts.headers);

@@ -65,6 +65,9 @@ fn prepare_session_facts(
     if !complete_session {
         // Keep the sealed classifications for independent driver setup.
         driver_prelude.clear();
+        if let Some(proof) = reproof.as_ref() {
+            driver_prelude::resume_sealed_checkouts(records, proof.anchors, &mut driver_prelude);
+        }
     }
     let cleanup = idle_cleanup::prove(
         &mandatory,
@@ -254,32 +257,61 @@ fn prepare_exchanges(
                         .is_none_or(|sequence| sequence >= *constraint)
                 });
             // A proved savepoint lifetime must stay intact. Only ordinary
-            // reads before its first SAVEPOINT may leave the transaction.
-            let savepoint_boundary = savepoint.filter(|&at| {
-                !segment.explicit
-                    && at > 0
-                    && segment.members[at..].iter().all(|i| {
-                        exchanges[i]
-                            .sql
-                            .as_deref()
-                            .and_then(crate::savepoint::parse)
-                            .is_some()
-                            || !crate::transaction_source::requires_source_setup(exchanges[i])
-                    })
-                    && segment.first_write.is_some_and(|write| at < write)
-                    && segment.members[..at].iter().all(|i| {
-                        session_control::complete_read(exchanges[i])
-                            && exchanges[i].sql.as_deref().is_some_and(|sql| {
-                                crate::session_control::read::classify(sql)
-                                    == crate::session_control::read::Effect::ReadOnly
-                            })
-                    })
-            });
+            // reads before the first lock, write or SAVEPOINT may leave it.
+            let savepoint_boundary = savepoint
+                .zip(segment.first_write)
+                .map(|(at, write)| {
+                    let limit = at.min(write);
+                    segment.members[..limit]
+                        .iter()
+                        .position(|i| {
+                            exchanges[i]
+                                .sql
+                                .as_deref()
+                                .is_some_and(transaction_source::locking_read::transaction_local)
+                        })
+                        .unwrap_or(limit)
+                })
+                .filter(|&at| {
+                    !segment.explicit
+                        && at > 0
+                        && segment.members[at..].iter().all(|i| {
+                            exchanges[i]
+                                .sql
+                                .as_deref()
+                                .and_then(crate::savepoint::parse)
+                                .is_some()
+                                || !crate::transaction_source::requires_source_setup(exchanges[i])
+                        })
+                        && segment.members[..at].iter().all(|i| {
+                            session_control::complete_read(exchanges[i])
+                                && exchanges[i].sql.as_deref().is_some_and(|sql| {
+                                    crate::session_control::read::classify(sql)
+                                        == crate::session_control::read::Effect::ReadOnly
+                                })
+                        })
+                });
             let semantic = semantic.filter(|_| {
                 (!has_savepoint || savepoint_boundary.is_some()) && !snapshot_sensitive
             });
             let boundary = semantic.and_then(|scope| {
-                savepoint_boundary.or_else(|| scope.first_lock_after_ordinary_reads(&segment))
+                savepoint_boundary
+                    .or_else(|| scope.first_lock_after_ordinary_reads(&segment))
+                    .or_else(|| {
+                        // Older sealed plans pinned the entire wire on schema inspection.
+                        // Re-project only complete ordinary prefixes before the first DML.
+                        let write = segment.first_write?;
+                        (reproof.is_some()
+                            && !segment.explicit
+                            && !segment.strict
+                            && segment.members[..write].iter().any(|i| {
+                                exchanges[i]
+                                    .sql
+                                    .as_deref()
+                                    .is_some_and(crate::read_effect::show_table)
+                            }))
+                        .then_some(write)
+                    })
             });
             let reprove_read_only = reproof
                 .as_ref()

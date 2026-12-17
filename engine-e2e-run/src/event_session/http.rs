@@ -4,6 +4,7 @@ mod references;
 mod response;
 #[cfg(test)]
 mod tests;
+mod websocket;
 
 use std::{collections::HashMap, io::ErrorKind, path::Path};
 
@@ -91,6 +92,9 @@ impl<'a> Http<'a> {
             sent_at,
         )
         .context("could not prepare recorded primary HTTP request")?;
+        if request["_session_websocket"] == true {
+            traffic_protocol_http::session_websocket::set_upgrade(outbound.headers_mut());
+        }
         // A captured client header cannot supply Replay's Source clock.
         outbound.headers_mut().remove(SOURCE_TIMESTAMP_HEADER);
         outbound.headers_mut().remove(CASE_ID_HEADER);
@@ -196,7 +200,7 @@ impl<'a> Http<'a> {
             .incoming
             .take()
             .context("duplicate primary response headers")?;
-        let response = join(incoming, &mut exchange.budget).await?;
+        let mut response = join(incoming, &mut exchange.budget).await?;
         let actual = response.response.status().as_u16();
         let expected_status = expected["status"]
             .as_u64()
@@ -209,8 +213,29 @@ impl<'a> Http<'a> {
         if exchange.probe && actual == self.config.target_readiness_status {
             self.ready_probe_seen = true;
         }
-        let mut response =
-            Response::begin(expected, response, self.config.target_max_response_bytes)?;
+        let limit = self.config.target_max_response_bytes;
+        let socket = if actual == 101 {
+            ensure!(
+                exchange.request["_session_websocket"] == true,
+                "unexpected Target upgrade"
+            );
+            Some(
+                exchange
+                    .budget
+                    .wait(websocket::ReplaySocket::open(
+                        &exchange.headers,
+                        &expected,
+                        &mut response.response,
+                        limit,
+                    ))
+                    .await
+                    .context("Target WebSocket upgrade timed out")??,
+            )
+        } else {
+            None
+        };
+        let mut response = Response::begin(expected, response, limit)?;
+        response.websocket = socket;
         let findings = response.verify_headers(Verification {
             id,
             request: &exchange.request,
@@ -233,6 +258,16 @@ impl<'a> Http<'a> {
             .response
             .as_mut()
             .context("response part preceded HTTP headers")?;
+        if response.websocket.is_some() {
+            // A VNC exchange can outlive the HTTP dispatch allowance. Each
+            // scheduled message has a separate bounded progress deadline.
+            return tokio::time::timeout(
+                self.config.target_request_timeout,
+                response.part(part, expected),
+            )
+            .await
+            .context("Target WebSocket message timed out")?;
+        }
         exchange
             .budget
             .wait(response.part(part, expected))
@@ -513,7 +548,7 @@ async fn request_target(
     stream.set_nodelay(true)?;
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
     let connection = Connection(tokio::spawn(async move {
-        let _ = connection.await;
+        let _ = connection.with_upgrades().await;
     }));
     let response = sender
         .send_request(request)

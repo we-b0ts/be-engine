@@ -82,6 +82,11 @@ impl ServerSession for Server {
                 let http11 = head.http11;
                 let mut request = reader.request_body(head).await?;
                 request.observation = observation;
+                let key = if host.event_session() && http11 {
+                    websocket_refusal::offer_key(&request)
+                } else {
+                    None
+                };
                 let request = websocket_refusal::target_request(request, http11);
                 let request = if tls && http11 {
                     crate::request_metadata::tls_target_request(request)
@@ -90,6 +95,10 @@ impl ServerSession for Server {
                 };
                 let delivery = host.execute_observed(request, observed).await?;
                 let extra_input = reader.has_buffered_input();
+                if let Some(key) = key {
+                    ensure!(!extra_input, "WebSocket data arrived before the handshake");
+                    return websocket::deliver(key, reader.io, delivery).await;
+                }
                 let (read, mut write) = tokio::io::split(reader.io);
                 let mut framer = Framer {
                     check_http10_head: !http11,

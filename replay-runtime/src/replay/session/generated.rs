@@ -1,4 +1,5 @@
 //! Consume non-deterministic inputs once in recording order within each owner/site.
+mod evidence;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -70,6 +71,7 @@ impl Inputs {
             }
         }
         let mut inputs = Self::default();
+        let mut references = Vec::new();
         traffic_recording_store::observations::visit(root, |row| {
             let event = row.event;
             ensure!(
@@ -97,6 +99,20 @@ impl Inputs {
                     row.sequence
                 );
                 inputs.source_owners.insert((scope, task), (scope, owner));
+                if let Some(site) = sample.site.strip_prefix("response_ref/") {
+                    let RequestScope::Case { case_id } = scope else {
+                        anyhow::bail!("response reference requires Case scope")
+                    };
+                    references.push((
+                        case_id,
+                        owner,
+                        row.sequence,
+                        row.received_offset_micros,
+                        site.to_owned(),
+                        sample.input,
+                    ));
+                    return Ok(());
+                }
                 inputs.push(
                     (scope, owner),
                     row.sequence,
@@ -106,7 +122,88 @@ impl Inputs {
             }
             Ok(())
         })?;
+        let bodies = traffic_recording_store::session::referenced_responses(
+            root,
+            &references.iter().map(|r| r.0).collect(),
+        )?;
+        for (case_id, owner, sequence, offset, site, input) in references {
+            let scope = RequestScope::Case { case_id };
+            let body = bodies
+                .get(&case_id)
+                .context("missing referenced response")?;
+            let sample = evidence::resolve_response(site, input, body)
+                .with_context(|| format!("response reference at observation {sequence}"))?;
+            ensure!(
+                !inputs
+                    .streams
+                    .contains_key(&((scope, owner), sample.site.clone())),
+                "duplicate or conflicting response reference at observation {sequence}"
+            );
+            inputs.push((scope, owner), sequence, sample, offset)?;
+        }
+        let mut supplements = Vec::new();
+        for (plan, reference) in ownership
+            .into_iter()
+            .flat_map(|p| p.generated_inputs.iter().map(move |r| (p, r)))
+        {
+            let owner = match (reference.case_request_seq, reference.source_task_id) {
+                (Some(seq), task) => (
+                    RequestScope::Case {
+                        case_id: *plan
+                            .generated_cases
+                            .get(&seq)
+                            .context("missing frozen Case identity")?,
+                    },
+                    task,
+                ),
+                (None, Some(task)) => (RequestScope::Process, Some(task)),
+                _ => anyhow::bail!("invalid frozen input owner"),
+            };
+            let sample = evidence::recover(root, reference, owner.0).with_context(|| {
+                format!(
+                    "generated input {} from evidence {}",
+                    reference.site, reference.evidence_seq
+                )
+            })?;
+            ensure!(
+                !inputs.streams.keys().any(|((s, task), site)| *s == owner.0
+                    && (owner.1.is_none() || *task == owner.1)
+                    && site == &sample.site),
+                "cannot override recorded input {}",
+                sample.site
+            );
+            supplements.push((owner, reference.evidence_seq, sample, reference.repeat));
+        }
+        for (owner, seq, sample, repeat) in supplements {
+            inputs.supplement(owner, seq, sample, repeat)?;
+        }
         Ok(inputs)
+    }
+
+    fn supplement(
+        &mut self,
+        owner: Owner,
+        seq: u64,
+        sample: Sample,
+        repeat: Option<std::num::NonZeroU8>,
+    ) -> Result<()> {
+        let count = repeat.map_or(1, std::num::NonZeroU8::get);
+        ensure!(
+            count == 1
+                || matches!(
+                    sample.input,
+                    Input::UnixSeconds(_)
+                        | Input::UnixMillis(_)
+                        | Input::UnixMicros(_)
+                        | Input::UnixSecondsF64(_)
+                        | Input::Rfc3339(_)
+                ),
+            "only clock evidence can be repeated"
+        );
+        for _ in 1..count {
+            self.push(owner, seq, sample.clone(), None)?;
+        }
+        self.push(owner, seq, sample, None)
     }
 
     pub(in crate::replay) fn push(
@@ -249,6 +346,64 @@ mod tests {
         }
     }
     #[test]
+    fn supplement_stays_with_its_scheduler_delivery() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let scope = RequestScope::Process;
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        inputs.bind(scope, target, source);
+        inputs.bind(scope, other, Uuid::new_v4());
+        inputs.supplement(
+            (scope, Some(source)),
+            7,
+            Sample {
+                site: "jobs.sample".into(),
+                input: Input::UnixMicros(42),
+                constraint: None,
+            },
+            None,
+        )?;
+        assert!(
+            inputs
+                .take(request(scope, other, Format::UnixMicros))
+                .is_err()
+        );
+        assert!(matches!(
+            inputs.take(request(scope, target, Format::UnixMicros))?,
+            Input::UnixMicros(42)
+        ));
+        inputs.verify()
+    }
+    #[test]
+    fn repeated_clock_evidence_has_an_exact_budget() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let scope = RequestScope::Case {
+            case_id: Uuid::new_v4(),
+        };
+        let task = Uuid::new_v4();
+        let sample = |input| Sample {
+            site: "jobs.sample".into(),
+            input,
+            constraint: None,
+        };
+        let twice = std::num::NonZeroU8::new(2);
+        assert!(
+            inputs
+                .supplement((scope, None), 1, sample(Input::Integer(1)), twice)
+                .is_err()
+        );
+        inputs.supplement((scope, None), 1, sample(Input::UnixSeconds(123)), twice)?;
+        let read = || request(scope, task, Format::UnixSeconds);
+        assert!(matches!(inputs.take(read())?, Input::UnixSeconds(123)));
+        assert!(inputs.verify().is_err());
+        assert!(matches!(inputs.take(read())?, Input::UnixSeconds(123)));
+        inputs.verify()?;
+        assert!(inputs.take(read()).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn stop_only_excludes_pending_inputs_strictly_after_cutoff() -> Result<()> {
         let mut inputs = Inputs::default();
         let scope = RequestScope::Process;
@@ -279,6 +434,37 @@ mod tests {
         }
         inputs.verify()?;
         assert!(inputs.take(read()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn case_child_correction_is_private_to_its_delivery() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let scope = RequestScope::Case {
+            case_id: Uuid::new_v4(),
+        };
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        inputs.bindings.insert((scope, target), source);
+        inputs.supplement(
+            (scope, Some(source)),
+            7,
+            Sample {
+                site: "jobs.sample".into(),
+                input: Input::UnixMicros(123),
+                constraint: None,
+            },
+            None,
+        )?;
+        assert!(
+            inputs
+                .take(request(scope, Uuid::new_v4(), Format::UnixMicros))
+                .is_err()
+        );
+        assert!(matches!(
+            inputs.take(request(scope, target, Format::UnixMicros))?,
+            Input::UnixMicros(123)
+        ));
         Ok(())
     }
 

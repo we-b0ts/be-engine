@@ -12,8 +12,6 @@ use super::*;
 use crate::recorder::CaseInvalidation;
 use transport::{TransportTasks, WeakTransportTasks};
 
-mod tunnel;
-
 #[derive(Clone)]
 pub(super) struct InteractionRelay {
     state: crate::AppState,

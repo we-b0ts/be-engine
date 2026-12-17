@@ -47,7 +47,7 @@ pub async fn run(mut options: RecordOptions) -> Result<()> {
     process::prepare_fixed_identity()?;
     options.session_events = true;
     let config = options.config()?;
-    let api_policy = options.load_api_policy()?;
+    let api_policy = options.load_api_policy(&config)?;
     if let Some(path) = &options.config_path {
         info!(path = %path.display(), case_path_patterns = config.http_gateway.case_path_patterns.len(),
             post_ready_settle_ms = config.recording.post_ready_settle_ms,

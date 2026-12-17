@@ -88,6 +88,81 @@ pub(super) fn prove(
     excluded
 }
 
+/// Replay evidence can omit nonsemantic charset setup. Start from an
+/// already sealed idle isolation/commit pair, never infer a pool from SQL alone.
+pub(super) fn resume_sealed_checkouts(
+    records: &BTreeMap<usize, ScopeRecord>,
+    anchors: &super::TransactionReproofAnchors,
+    excluded: &mut BTreeMap<usize, DriverPrelude>,
+) {
+    let mut connections = BTreeMap::<Uuid, Vec<WireEntry<'_>>>::new();
+    for (&position, record) in records {
+        if let (Some(connection), Some(sequence)) = (
+            record.exchange.connection_id,
+            record.exchange.query_sequence,
+        ) {
+            connections
+                .entry(connection)
+                .or_default()
+                .push((sequence, position, record));
+        }
+    }
+    for mut wire in connections.into_values() {
+        wire.sort_unstable_by_key(|entry| entry.0);
+        if wire.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            continue;
+        }
+        // Old schedules can retain a locking transaction start while failing
+        // to classify the preceding driver controls. Reprove only those controls.
+        if let Some(count) = pooled_command_count(&wire)
+            && anchors.transaction_starts.contains(&(wire[count].1 as u64))
+            && wire[..count]
+                .iter()
+                .all(|entry| !anchors.sealed.contains(&(entry.1 as u64)))
+        {
+            for &(_, position, record) in &wire[..count] {
+                if record
+                    .exchange
+                    .capture
+                    .as_ref()
+                    .is_some_and(|c| c.semantic_required)
+                {
+                    excluded.insert(position, DriverPrelude::MysqlSqlalchemyPymysql);
+                }
+            }
+            prove_checkouts(
+                &wire[count..],
+                &wire[count - 1].2.exchange,
+                &anchors.sealed,
+                excluded,
+            );
+            continue;
+        }
+        for (index, pair) in wire.windows(2).enumerate() {
+            let [mode, commit] = pair else { continue };
+            if !pair
+                .iter()
+                .all(|entry| anchors.pool_setup.contains(&(entry.1 as u64)))
+            {
+                continue;
+            }
+            let event = &mode.2.exchange;
+            if let Some(identity) = session_identity::identity_from_exchange(event)
+                && let Some(capture) = event.capture.as_ref()
+                && idle_checkout(mode, commit, &identity, capture.process_epoch)
+            {
+                prove_checkouts(
+                    &wire[index + 2..],
+                    &commit.2.exchange,
+                    &anchors.sealed,
+                    excluded,
+                );
+                break;
+            }
+        }
+    }
+}
+
 pub(super) fn continue_after_metadata_rollback(
     records: &BTreeMap<usize, ScopeRecord>,
     anchor: usize,
@@ -150,6 +225,12 @@ fn pooled_command_count(wire: &[WireEntry<'_>]) -> Option<usize> {
         && opens_implicit_read_transaction(first_app)
         && first_app.sql.as_deref().is_some_and(|sql| {
             session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+                || crate::sql::bounds::statement_shared(sql).is_some_and(|tokens| {
+                    tokens.first().is_some_and(|t| t.is("select"))
+                        && tokens
+                            .windows(2)
+                            .any(|pair| pair[0].is("for") && pair[1].is("update"))
+                })
         }))
     .then_some(count)
 }
@@ -250,6 +331,36 @@ fn prove_checkouts(
                 }
             }
             previous = second.0;
+            wire = after;
+            continue;
+        }
+        // ERR has no status flags. A successful adjacent rollback restores
+        // evidence of an idle connection. Retain both exchanges for replay.
+        if let [cleanup, after @ ..] = rest
+            && exchange.command == "COM_QUERY"
+            && exchange.response.status == "error"
+            && exchange.response.server_status.is_none()
+            && exchange
+                .server_status_before
+                .map(transaction_flags)
+                .is_some_and(|flags| flags <= 1)
+            && exchange.sql.as_deref().is_some_and(|sql| {
+                session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+            })
+            && sequence.checked_add(1) == Some(cleanup.0)
+            && first.1 < cleanup.1
+            && cleanup.2.complete
+            && session_identity::identity_from_exchange(&cleanup.2.exchange).as_ref()
+                == Some(&identity)
+            && cleanup
+                .2
+                .exchange
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.process_epoch == capture.process_epoch)
+            && matches_command(&cleanup.2.exchange, 11, "rollback", None)
+        {
+            previous = cleanup.0;
             wire = after;
             continue;
         }

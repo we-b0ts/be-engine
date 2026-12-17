@@ -17,6 +17,7 @@ pub mod query_token;
 pub mod request_metadata;
 pub mod request_sigv4;
 pub mod response_headers;
+pub mod session_websocket;
 pub mod sse;
 pub mod stream_capture;
 pub mod termination;

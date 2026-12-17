@@ -56,9 +56,9 @@ impl Coordination {
         let Some((redis, prefix)) = &self.startup else {
             return Ok(());
         };
-        let json = policy.map_or(r#"{"includes":[],"excludes":[]}"#, |policy| {
-            policy.json.as_str()
-        });
+        let json = &policy
+            .context("missing Redis gateway admission policy")?
+            .json;
         let mut command = cmd("SET");
         command.arg(format!("{prefix}:api-policy")).arg(json);
         let reply: Value = redis

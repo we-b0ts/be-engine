@@ -18,6 +18,12 @@ its call site, e.g. `brz_replay::now!("jobs.due.now", Utc::now()).await?`.
 Keep formatting and business helpers free of Replay. Removing the wrapper
 must leave the native operation intact. Check the same guide at a failed seq.
 
+Estimate missing events across the recording before backfilling a failed seq.
+A small fixed set (roughly ten) can use [local corrections](references/generated-inputs.md#recover-an-omitted-case-input-in-a-sealed-recording).
+If corrections grow with requests, fix Source and use the old recording to
+check one complete Case per API. Reserve full Replay for a fresh recording.
+Report sample coverage separately from a full PASS.
+
 When an in-process cache can change which dependencies a request reaches or
 what it returns, evaluate Source instrumentation before recording and plan the
 Target cache integration. [Source recording](references/coordinator-recording.md#local-cache)

@@ -22,6 +22,7 @@ traffic-policy-execution = { workspace = true }
 traffic-contract = { workspace = true }
 traffic-policy = { workspace = true }
 traffic-protocol = { workspace = true }
+traffic-protocol-http = { workspace = true }
 traffic-recording-store = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 anyhow = { workspace = true }

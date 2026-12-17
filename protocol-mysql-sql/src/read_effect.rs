@@ -196,3 +196,27 @@ pub fn has_session_effect(tokens: &[Token]) -> bool {
                 && !tokens.get(index + 2).is_some_and(|next| next.is(")")))
     })
 }
+
+/// Exact schema inspection grammar shared by transaction planning and the schema cache.
+pub fn show_table(sql: &str) -> bool {
+    if ["/*", "--", "#"].iter().any(|s| sql.contains(s)) {
+        return false;
+    }
+    let Some(t) = crate::sql::tokens(sql) else {
+        return false;
+    };
+    let ident = |t: &Token| matches!(t, Token::Identifier(_) | Token::Word(_));
+    let [show, create, table, rest @ ..] = t.as_slice() else {
+        return false;
+    };
+    let keyword =
+        |t: &Token, expected: &str| matches!(t,Token::Word(w) if w.eq_ignore_ascii_case(expected));
+    if !show.is("show") || !keyword(create, "create") || !keyword(table, "table") {
+        return false;
+    }
+    match rest {
+        [name] => ident(name),
+        [db, dot, name] => ident(db) && dot.is(".") && ident(name),
+        _ => false,
+    }
+}

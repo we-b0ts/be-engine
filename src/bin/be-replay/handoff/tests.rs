@@ -2,6 +2,7 @@ use super::*;
 use serde_json::json;
 use traffic_e2e::E2eEventSessionState;
 
+mod build_repair;
 mod gap_revisions;
 
 const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

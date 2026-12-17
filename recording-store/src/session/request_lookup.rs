@@ -157,6 +157,39 @@ pub(super) fn read_primary_route(
     }))
 }
 
+/// Read only the selected Case bodies for recorded generated-input references.
+pub fn referenced_responses(root: &Path, cases: &HashSet<Uuid>) -> Result<BTreeMap<Uuid, Vec<u8>>> {
+    let mut bodies = BTreeMap::<Uuid, Vec<u8>>::new();
+    if cases.is_empty() {
+        return Ok(bodies);
+    }
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(manifest.capture_complete, "incomplete response recording");
+    let mut input = BufReader::with_capacity(
+        65536,
+        session_integrity::events_with(&root, &manifest, recording::ReadPurpose::Replay)?,
+    );
+    let mut segments =
+        SegmentWindow::new_copying(root).with_manifest(&manifest, recording::ReadPurpose::Replay);
+    let mut row = Vec::new();
+    while input.read_until(b'\n', &mut row)? != 0 {
+        let (seq, _, kind, fields) = parse_prefix(&row)?;
+        if kind == b"primary_response_part" {
+            let mut cells = fields.split(|&b| b == b'\t');
+            let id = super::linked_exchange(&mut cells, manifest.run_epoch, seq)?;
+            if cases.contains(&id) {
+                let reference = cells.nth(1).context("missing response data")?;
+                if reference != b"-" {
+                    let data = segments.read(&super::parse_reference(reference)?)?;
+                    bodies.entry(id).or_default().extend_from_slice(&data);
+                }
+            }
+        }
+        row.clear();
+    }
+    Ok(bodies)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

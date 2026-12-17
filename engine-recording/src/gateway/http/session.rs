@@ -10,6 +10,7 @@ use http_body_util::{BodyExt as _, Limited, StreamBody};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, body::Incoming};
 use tokio::time::{Instant, timeout_at};
 use traffic_model::{observation::CASE_ID_HEADER, session::SessionEvent};
+use traffic_protocol_http::session_websocket as ws;
 use uuid::Uuid;
 
 use super::rules::{RuleDecision, evaluate_request, request_authority};
@@ -24,6 +25,7 @@ use crate::protocols::recording::events::{capture_case_body, redact_headers};
 use crate::protocols::recording::http::case::{CaseRequestRecord, CaseResponseRecord};
 
 mod ingress;
+mod websocket;
 pub(crate) use ingress::Ingress;
 
 pub(super) async fn handle(
@@ -60,7 +62,8 @@ pub(super) async fn handle(
             );
         }
     }
-    if upgrade {
+    let websocket = request.method() == Method::GET && ws::is_upgrade(request.headers());
+    if upgrade && !websocket {
         state.fail_session_recording("unsupported HTTP upgrade in session recording");
         return simple_response(
             StatusCode::NOT_IMPLEMENTED,
@@ -87,7 +90,14 @@ pub(super) async fn handle(
             "HTTP request trailers not supported by session recording",
         );
     }
-    let request = Request::from_parts(parts, collected.to_bytes());
+    let body = collected.to_bytes();
+    if websocket && !body.is_empty() {
+        return simple_response(
+            StatusCode::BAD_REQUEST,
+            "WebSocket upgrade must have an empty body",
+        );
+    }
+    let request = Request::from_parts(parts, body);
     match forward(
         state,
         config,
@@ -151,10 +161,11 @@ impl ForwardError {
 async fn forward(
     state: &AppState,
     config: &HttpGatewayConfig,
-    request: Request<Bytes>,
+    mut request: Request<Bytes>,
     deadline: Instant,
     origin: Origin,
 ) -> std::result::Result<Response<GatewayBody>, ForwardError> {
+    let downstream = ws::is_upgrade(request.headers()).then(|| hyper::upgrade::on(&mut request));
     let (parts, body) = request.into_parts();
     let build = || {
         let uri = build_upstream_uri(&config.matched_upstream, &parts.uri)?;
@@ -166,7 +177,11 @@ async fn forward(
             &parts.headers,
             preserve_host,
         )?;
-        super::response::prefer_uncompressed_stream(&mut outbound);
+        if downstream.is_some() {
+            ws::set_upgrade(outbound.headers_mut());
+        } else {
+            super::response::prefer_uncompressed_stream(&mut outbound);
+        }
         Ok::<_, anyhow::Error>(outbound)
     };
     let mut outbound = build().map_err(|error| ForwardError::capture(state, error))?;
@@ -192,7 +207,7 @@ async fn forward(
         terminal: false,
     };
     let started = Instant::now();
-    let upstream = match timeout_at(deadline, send_upstream(state.client(), outbound)).await {
+    let mut upstream = match timeout_at(deadline, send_upstream(state.client(), outbound)).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             let _ = observation.cancel("source_request_failed");
@@ -209,11 +224,27 @@ async fn forward(
             });
         }
     };
+    let upgrade = if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let downstream = downstream
+            .ok_or_else(|| ForwardError::capture(state, anyhow!("unexpected protocol upgrade")))?;
+        let key = parts
+            .headers
+            .get(hyper::header::SEC_WEBSOCKET_KEY)
+            .ok_or_else(|| ForwardError::capture(state, anyhow!("missing WebSocket challenge")))?;
+        ws::check_handshake(key.as_bytes(), upstream.headers())
+            .map_err(|error| ForwardError::capture(state, error))?;
+        Some((downstream, hyper::upgrade::on(&mut upstream)))
+    } else {
+        None
+    };
     let (mut parts, body) = upstream.into_parts();
     let mut headers = HeaderMap::new();
     append_end_to_end_headers(&parts.headers, &mut headers, HostHeaderPolicy::Preserve);
     for trailer in parts.headers.get_all(hyper::header::TRAILER) {
         headers.append(hyper::header::TRAILER, trailer.clone());
+    }
+    if upgrade.is_some() {
+        ws::set_upgrade(&mut headers);
     }
     parts.headers = headers;
     let response = serde_json::to_value(CaseResponseRecord {
@@ -232,7 +263,10 @@ async fn forward(
     observation
         .record(SessionEvent::PrimaryResponseHeaders { exchange, response })
         .map_err(ForwardError::record)?;
-    let body = if body.is_end_stream() {
+    let body = if let Some((client, source)) = upgrade {
+        websocket::start(observation, client, source);
+        body.map_err(anyhow::Error::from).boxed_unsync()
+    } else if body.is_end_stream() {
         observation.end().map_err(ForwardError::record)?;
         body.map_err(anyhow::Error::from).boxed_unsync()
     } else {
@@ -271,6 +305,9 @@ fn record_request(
         interaction: None,
     })?;
     stored["session_connection"] = serde_json::to_value(connection)?;
+    if ws::is_upgrade(source_headers) {
+        stored["_session_websocket"] = true.into();
+    }
     if probe {
         stored["_session_probe"] = true.into();
     }

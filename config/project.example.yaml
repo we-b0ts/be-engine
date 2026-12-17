@@ -117,8 +117,7 @@ recorder:
     exclude_rules:
     - name: exclude-health
       hosts: []
-      methods:
-      - GET
+      methods: []
       path_prefixes:
       - /health
       - /metrics

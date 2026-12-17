@@ -185,6 +185,11 @@ impl PendingHttpCapture {
     {
         let result = future.await;
         self.event = None;
+        if result.status() == hyper::StatusCode::SWITCHING_PROTOCOLS && self.state.session_events()
+        {
+            // The upgrade pump owns the output receipts beyond the HTTP head.
+            return result;
+        }
         crate::http::wire_events::record(
             result,
             self.targets.capture.clone(),

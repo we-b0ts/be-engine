@@ -185,7 +185,7 @@ pub async fn send_https_observed(
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
         tokio::spawn(async move {
-            let _ = connection.await;
+            let _ = connection.with_upgrades().await;
         });
         let mut response = sender.send_request(request).await?;
         response.extensions_mut().insert(observation.clone());

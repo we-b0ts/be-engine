@@ -21,6 +21,7 @@ mod server;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod websocket;
 mod websocket_refusal;
 mod wire;
 
@@ -259,7 +260,7 @@ impl Native {
             .response_status
             .context("HTTP response status missing")?;
         ensure!(
-            status != 101,
+            status != 101 || (event_session && !client_terminated),
             "HTTP upgrades require an installed streaming capability"
         );
         let body = recorded::decode_body(
@@ -274,16 +275,33 @@ impl Native {
             body: body.into(),
             head_request: request.method == "HEAD",
         };
+        let upgrade_key = if status == 101 {
+            Some(websocket_refusal::offer_key(&request).context("invalid WebSocket request")?)
+        } else {
+            None
+        };
         let request = websocket_refusal::recorded_request(
             request,
             status,
             &response.headers,
             record.response_stream.is_some(),
         );
-        let response: Arc<dyn MessageEncoder> = match record.response_stream {
-            Some(stream) => Arc::new(StreamResponse::new(response, stream, client_terminated)?),
-            None => Arc::new(response),
-        };
+        let (response, response_delay_ms): (Arc<dyn MessageEncoder>, _) =
+            match (upgrade_key, record.response_stream) {
+                (Some(key), stream) => {
+                    let stream = stream.context("missing WebSocket stream evidence")?;
+                    let delay = stream.headers_ms;
+                    (
+                        Arc::new(websocket::Response::new(&key, response, stream)?),
+                        delay,
+                    )
+                }
+                (None, Some(stream)) => (
+                    Arc::new(StreamResponse::new(response, stream, client_terminated)?),
+                    response_delay_ms,
+                ),
+                (None, None) => (Arc::new(response), response_delay_ms),
+            };
         Ok(Some(RecordedExchange {
             reference,
             endpoint,

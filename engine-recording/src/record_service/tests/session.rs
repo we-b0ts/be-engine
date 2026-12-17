@@ -7,6 +7,7 @@ use traffic_model::{DependencyExchangeOutcome, capture::capture_body};
 use traffic_recording_store::{session::PrimaryEventKind, session_timeline::SessionTimelineEvent};
 
 mod observation;
+mod websocket;
 
 #[test]
 fn session_ingress_opens_while_startup_is_active_and_records_overlapping_responses() {

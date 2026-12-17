@@ -405,7 +405,84 @@ fn implicit_reads_before_savepoint_keep_the_complete_write_tail() {
         assert!(matches!(p.steps[&i], ReplaySessionStep::Continue{end,..} if end == (i==6)));
     }
     rows[1]["sql"] = json!("SELECT id FROM t FOR UPDATE");
+    let locked = plan(&rows);
+    assert!(!locked.steps.contains_key(&0));
+    assert_eq!(locked.steps[&1], ReplaySessionStep::Start);
+    rows[1] = record(11, 2, WRITE, 1, 1);
+    let p = plan(&rows);
+    assert!(!p.steps.contains_key(&0));
+    assert_eq!(p.steps[&1], ReplaySessionStep::Start);
+    for i in 2..=6 {
+        assert!(matches!(p.steps[&i], ReplaySessionStep::Continue{end,..} if end == (i==6)));
+    }
+}
+
+#[test]
+fn schema_inspection_does_not_pin_preceding_reads_to_the_write_connection() {
+    let mut rows = [
+        record(10, 1, READ, 0, 1),
+        record(20, 2, READ, 1, 1),
+        record(30, 3, WRITE, 1, 1),
+        record(40, 4, READ, 1, 1),
+        record(50, 5, "COMMIT", 1, 0),
+    ];
+    rows[1]["sql"] = json!("SHOW CREATE TABLE `items`");
+    let prepared = plan(&rows);
+    assert!(!prepared.steps.contains_key(&0));
+    assert!(!prepared.steps.contains_key(&1));
+    assert_eq!(prepared.steps[&2], ReplaySessionStep::Start);
+    assert!(matches!(
+        prepared.steps[&3],
+        ReplaySessionStep::Continue { end: false, .. }
+    ));
+    assert!(matches!(
+        prepared.steps[&4],
+        ReplaySessionStep::Continue { end: true, .. }
+    ));
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                transaction_starts: [10].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let recovered = facts.finish().unwrap();
+    for seq in [10, 20] {
+        assert!(
+            recovered
+                .iter()
+                .any(|d| d.sequence == seq && d.step.is_none() && d.driver_prelude.is_none())
+        );
+    }
+    assert!(
+        recovered
+            .iter()
+            .any(|d| d.sequence == 30 && d.step == Some(ReplaySessionStep::Start))
+    );
+    rows[1]["sql"] = json!("SHOW CREATE VIEW items");
     assert!(plan(&rows).steps.contains_key(&0));
-    rows[1]["sql"] = json!(WRITE);
-    assert!(plan(&rows).steps.contains_key(&0));
+}
+
+#[test]
+fn lock_before_write_and_savepoint_binds_the_entire_tail() {
+    let rows = [
+        record(10, 1, READ, 0, 1),
+        record(11, 2, "SELECT id FROM t LIMIT 1 FOR UPDATE", 1, 1),
+        record(12, 3, READ, 1, 1),
+        record(13, 4, WRITE, 1, 1),
+        record(14, 5, "SAVEPOINT s", 1, 1),
+        record(15, 6, WRITE, 1, 1),
+        record(16, 7, "RELEASE SAVEPOINT s", 1, 1),
+        record(17, 8, "COMMIT", 1, 0),
+    ];
+    let p = plan(&rows);
+    assert!(!p.steps.contains_key(&0));
+    assert_eq!(p.steps[&1], ReplaySessionStep::Start);
+    for i in 2..=7 {
+        assert!(matches!(p.steps[&i],ReplaySessionStep::Continue{end,..} if end==(i==7)));
+    }
 }

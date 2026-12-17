@@ -5,7 +5,6 @@ edition.workspace = true
 
 [features]
 test-support = [
-    "dep:base64",
     "dep:hyper",
     "dep:traffic-engine-recording",
     "traffic-engine-recording/test-support",
@@ -27,7 +26,8 @@ traffic-recording-store = { workspace = true }
 traffic-protocol = { workspace = true }
 traffic-replay = { workspace = true }
 anyhow = { workspace = true }
-base64 = { workspace = true, optional = true }
+base64.workspace = true
+regex-automata.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 futures-util = { workspace = true, features = ["sink"] }
 hyper = { workspace = true, features = ["client", "http1", "server"], optional = true }

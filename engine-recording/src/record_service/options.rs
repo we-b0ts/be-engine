@@ -119,7 +119,7 @@ pub struct RecordOptions {
     /// Unified traffic-policy/v3; with --config it must name project.policy.
     #[arg(long, env = "TRAFFIC_E2E_POLICY", value_name = "PATH")]
     pub policy: Option<PathBuf>,
-    /// Publish gateway case-limit/includes/excludes JSON at startup (Redis only).
+    /// Override project path selection for Redis gateway admission with a JSON file.
     #[arg(
         long,
         env = "TRAFFIC_E2E_API_POLICY",
@@ -184,15 +184,22 @@ impl RecordOptions {
             .unwrap_or_else(|| format!("{}:url", self.prefix))
     }
 
-    pub(super) fn load_api_policy(&self) -> Result<Option<super::api_policy::ApiPolicy>> {
+    pub(super) fn load_api_policy(
+        &self,
+        config: &AppConfig,
+    ) -> Result<Option<super::api_policy::ApiPolicy>> {
         ensure!(
             self.api_policy.is_none() || self.coordination.is_some(),
             "--api-policy requires Redis coordination"
         );
-        self.api_policy
-            .as_deref()
-            .map(super::api_policy::ApiPolicy::load)
-            .transpose()
+        if self.coordination.is_none() {
+            return Ok(None);
+        }
+        match &self.api_policy {
+            Some(path) => super::api_policy::ApiPolicy::load(path),
+            None => super::api_policy::ApiPolicy::from_gateway(&config.http_gateway),
+        }
+        .map(Some)
     }
 
     pub(super) fn ingress_capacity(&self, config: &AppConfig) -> NonZeroU32 {

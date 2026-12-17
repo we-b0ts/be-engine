@@ -228,3 +228,112 @@ async fn spawn_http_upstream() -> SocketAddr {
     });
     addr
 }
+
+#[tokio::test]
+async fn websocket_dependency_uses_verified_tls_on_both_hops() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    tokio::time::timeout(std::time::Duration::from_secs(5), secure_websocket())
+        .await
+        .unwrap();
+}
+
+async fn secure_websocket() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use traffic_model::session::SessionEvent;
+    let temp = tempdir().unwrap();
+    let mut config = crate::AppConfig::default();
+    config.recording.session_events = true;
+    config.recording.output_dir = temp.path().join("recordings");
+    config.recording.encrypt_request_headers.clear();
+    config.dns_mock.registry_path = temp.path().join("fake-dns.json");
+    config.tls.ca_cert_path = temp.path().join("ca.pem");
+    config.tls.ca_key_path = temp.path().join("ca-key.pem");
+    let state = crate::AppState::new(config).await.unwrap();
+    state.session_event(SessionEvent::SourceStart).unwrap();
+    state.session_event(SessionEvent::Ready).unwrap();
+
+    let tls = TlsAcceptor::from(state.ca().server_config_for_host("example.test").unwrap());
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let device = tokio::spawn(async move {
+        let (socket, _) = upstream.accept().await.unwrap();
+        let tls = tls.accept(socket).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tls).await.unwrap();
+        assert_eq!(
+            ws.next().await.unwrap().unwrap(),
+            Message::binary(vec![7, 8])
+        );
+        ws.send(Message::Close(None)).await.unwrap();
+        assert_eq!(ws.next().await.unwrap().unwrap(), Message::Close(None));
+    });
+    let entry = FakeDnsEntry {
+        domain: "example.test".into(),
+        fake_ip: Ipv4Addr::new(198, 18, 0, 1),
+        real_ips: vec![Ipv4Addr::LOCALHOST],
+        response_alias: false,
+        upstream_authority: None,
+        upstream_protocol: None,
+        first_seen: Utc::now(),
+        last_seen: Utc::now(),
+    };
+    let fake_addr = SocketAddr::new(IpAddr::V4(entry.fake_ip), upstream_addr.port());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (client, peer) = listener.accept().await.unwrap();
+    let gateway = tokio::spawn(serve_https_mitm_connection(
+        client,
+        fake_addr,
+        entry,
+        Some(peer.to_string()),
+        state.clone(),
+    ));
+    let mut roots = RootCertStore::empty();
+    roots.add(state.ca().ca_cert_der()).unwrap();
+    let connector = TlsConnector::from(Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
+    let tls = connector
+        .connect(ServerName::try_from("example.test").unwrap(), stream)
+        .await
+        .unwrap();
+    let mut request = "wss://example.test/socket".into_client_request().unwrap();
+    request.headers_mut().insert(
+        traffic_protocol_http::observation::REQUEST_META_HEADER,
+        format!("- {} {}", Uuid::new_v4(), Uuid::new_v4())
+            .parse()
+            .unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::client_async(request, tls).await.unwrap();
+    ws.send(Message::Ping(Bytes::from_static(b"check")))
+        .await
+        .unwrap();
+    assert_eq!(
+        ws.next().await.unwrap().unwrap(),
+        Message::Pong(Bytes::from_static(b"check"))
+    );
+    ws.send(Message::binary(vec![7, 8])).await.unwrap();
+    assert_eq!(ws.next().await.unwrap().unwrap(), Message::Close(None));
+    device.await.unwrap();
+    gateway.await.unwrap().unwrap();
+    state.session_event(SessionEvent::Stop).unwrap();
+    state
+        .session_event(SessionEvent::SourceExit {
+            status: Some(0),
+            forced_by_recorder: false,
+        })
+        .unwrap();
+    state.begin_case_quiescing();
+    assert!(state.close_dependency_capture().await);
+    state.recorder().finish_run().await.unwrap();
+    assert!(
+        crate::dependency_index::recording::manifest(&state.recorder().run_dir)
+            .unwrap()
+            .1
+            .capture_complete
+    );
+}

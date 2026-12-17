@@ -11,6 +11,10 @@ pub const FROZEN_FILE: &str = "replay-dependency-ownership.json";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnershipOverrides {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated_inputs: Vec<GeneratedEvidence>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub generated_cases: BTreeMap<u64, Uuid>,
     pub recording_id: String,
     pub recording_epoch: Uuid,
     pub dependencies: BTreeMap<u64, CaseOwner>,
@@ -36,4 +40,41 @@ pub struct InheritedTask {
     pub scope: traffic_model::observation::RequestScope,
     pub task_id: Uuid,
     pub owner: Uuid,
+}
+
+/// Non-secret samples may be inline. Keep credentials in protected evidence.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_request_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task_id: Option<Uuid>,
+    pub evidence_seq: u64,
+    pub site: String,
+    /// Total consecutive reads represented by one timestamp, including the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<std::num::NonZeroU8>,
+    pub source: EvidenceSource,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EvidenceSource {
+    Literal {
+        input: traffic_model::observation::generated::Input,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<traffic_model::observation::generated::Constraint>,
+    },
+    RedisArgument {
+        index: usize,
+        pointer: String,
+        pattern: String,
+    },
+    ResponsePart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extract: Option<String>,
+        pointer: String,
+        pattern: String,
+    },
 }

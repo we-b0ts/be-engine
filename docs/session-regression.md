@@ -13,6 +13,38 @@ and shutdown in increasing Source sequence. The first three columns are
 `seq`, `offset_us` and the event kind. Sequences can have gaps. An HTTP
 response refers to the sequence of its primary request.
 
+For a WebSocket GET, Recorder marks the primary request with
+`_session_websocket` and negotiates uncompressed RFC 6455 on HTTP/1.1.
+A refusal remains an HTTP response. After a 101, each `primary_response_part`
+stores one unmasked application message in either direction. The first byte
+encodes the opcode (1 text, 2 binary, 8 close) and bit 7 identifies a client
+input. The remaining bytes contain the complete payload, including the
+big-endian close code when present. Frame fragmentation, random mask keys
+and hop-local ping/pong traffic do not affect the message sequence.
+
+Replay checks the upgrade challenge and negotiated subprotocol, sends client
+inputs at their Source sequences, and compares Target message type and
+payload exactly. The body limit applies per message. Each message has its
+own progress timeout. Normal completion requires the server close. Recorder
+holds the ingress reservation through the connection, and shutdown cancels
+open sockets at their recorded boundary. Keep messages and ticket-bearing
+URIs private, as they can contain screen contents or credentials.
+
+For an outgoing WS or WSS dependency, the HTTP/1.1 opening GET carries the
+same request metadata as any other dependency. The fake-IP gateway and HTTP
+proxy strip that metadata before forwarding. A successful 101 is one owned
+HTTP exchange. Its version-2 response stream indexes the same directional
+message encoding as ingress, one part per message through the first close.
+Recorder answers keepalives and close acknowledgements on each hop. The
+aggregate tagged stream must fit `recording.max_body_bytes`. An unexpected
+disconnect fails capture. Only a proven Source exit can seal a flushed prefix.
+
+Replay generates the accept challenge from the Target nonce, delivers device
+messages and requires exact Target messages before advancing their receipts.
+Each expected Target input, including a reply to a device close, has a 30 s
+deadline. WS payloads are private binary evidence. WSS uses normal HTTP TLS
+verification and the replay CA.
+
 Body references name a segment, byte offset and length under `payload/`.
 Structured dependency requests and responses each have one `fields-path:`
 reference. Embedded binary values remain raw segment slices. Exact protocol
@@ -118,6 +150,16 @@ relative name to the enclosing path. The Target registers its full path and
 local task ID before issuing dependency requests. Replay binds the two IDs by
 path within the same Case or process scope. Paths must uniquely identify tasks
 within that scope for the recording. Use a stable instance key for siblings.
+
+### Decide whether to reuse a recording
+
+Fix missing Source instrumentation first. A bounded set of evidence-backed
+seq corrections (on the order of ten) is reasonable. If corrections scale
+with the number of requests, stop backfilling. Use the old batch to verify
+one complete Case per API, including dependencies and post-response work.
+Report sample results and open gaps, then run full Replay on a fresh recording
+with the events present. Only full passes count toward regression targets.
+See [generated inputs](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#recover-an-omitted-case-input-in-a-sealed-recording).
 
 Use `.traffic-e2e/regression.yaml` for corrections to one sealed recording:
 
