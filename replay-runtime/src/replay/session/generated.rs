@@ -1,5 +1,6 @@
 //! Consume non-deterministic inputs once in recording order within each owner/site.
 mod evidence;
+mod sql;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -71,7 +72,13 @@ impl Inputs {
             }
         }
         let mut inputs = Self::default();
+        enum Reference {
+            Response(Input),
+            Sql(sql::Reference),
+        }
         let mut references = Vec::new();
+        let mut response_cases = std::collections::HashSet::new();
+        let mut literals = sql::Literals::default();
         traffic_recording_store::observations::visit(root, |row| {
             let event = row.event;
             ensure!(
@@ -99,9 +106,20 @@ impl Inputs {
                     row.sequence
                 );
                 inputs.source_owners.insert((scope, task), (scope, owner));
-                if let Some(site) = sample.site.strip_prefix("response_ref/") {
+                if let Some((kind @ ("response_ref" | "sql_ref"), site)) =
+                    sample.site.split_once('/')
+                {
                     let RequestScope::Case { case_id } = scope else {
-                        anyhow::bail!("response reference requires Case scope")
+                        anyhow::bail!("generated reference requires Case scope")
+                    };
+                    validate_site(site)?;
+                    let reference = if kind == "sql_ref" {
+                        Reference::Sql(literals.register(case_id, sample.input).with_context(
+                            || format!("SQL reference at observation {}", row.sequence),
+                        )?)
+                    } else {
+                        response_cases.insert(case_id);
+                        Reference::Response(sample.input)
                     };
                     references.push((
                         case_id,
@@ -109,7 +127,7 @@ impl Inputs {
                         row.sequence,
                         row.received_offset_micros,
                         site.to_owned(),
-                        sample.input,
+                        reference,
                     ));
                     return Ok(());
                 }
@@ -122,22 +140,27 @@ impl Inputs {
             }
             Ok(())
         })?;
-        let bodies = traffic_recording_store::session::referenced_responses(
-            root,
-            &references.iter().map(|r| r.0).collect(),
-        )?;
-        for (case_id, owner, sequence, offset, site, input) in references {
+        let bodies = traffic_recording_store::session::referenced_responses(root, &response_cases)?;
+        literals.load(root)?;
+        for (case_id, owner, sequence, offset, site, reference) in references {
             let scope = RequestScope::Case { case_id };
-            let body = bodies
-                .get(&case_id)
-                .context("missing referenced response")?;
-            let sample = evidence::resolve_response(site, input, body)
-                .with_context(|| format!("response reference at observation {sequence}"))?;
+            let sample = match reference {
+                Reference::Response(input) => {
+                    let body = bodies
+                        .get(&case_id)
+                        .context("missing referenced response")?;
+                    evidence::resolve_response(site, input, body)
+                        .with_context(|| format!("response reference at observation {sequence}"))?
+                }
+                Reference::Sql(reference) => literals
+                    .resolve(case_id, site, reference)
+                    .with_context(|| format!("SQL reference at observation {sequence}"))?,
+            };
             ensure!(
                 !inputs
                     .streams
                     .contains_key(&((scope, owner), sample.site.clone())),
-                "duplicate or conflicting response reference at observation {sequence}"
+                "duplicate or conflicting generated reference at observation {sequence}"
             );
             inputs.push((scope, owner), sequence, sample, offset)?;
         }

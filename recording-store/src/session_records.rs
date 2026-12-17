@@ -1,14 +1,18 @@
 //! Sequential access to complete dependency cells embedded in Session rows.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use traffic_model::recording::{RecordingManifest, SESSION_RECORDING_SCHEMA};
+use traffic_model::{
+    recording::{RecordingManifest, SESSION_RECORDING_SCHEMA},
+    trace::CaptureEvent,
+};
+use uuid::Uuid;
 
 use crate::{
     event_format, partitions, session,
@@ -20,6 +24,71 @@ use crate::{
 
 pub fn observation_path(root: &Path) -> PathBuf {
     root.join(partitions::FILES[partitions::OBSERVATIONS])
+}
+
+/// Visit request fields only for dependencies admitted to the selected Cases.
+/// The admission, not temporal proximity or connection identity, establishes
+/// ownership. Never read response payloads for this projection.
+pub fn visit_case_requests_for_replay<T: serde::de::DeserializeOwned>(
+    root: &Path,
+    cases: &HashSet<Uuid>,
+    protocol: &str,
+    mut visit: impl FnMut(Uuid, T) -> Result<()>,
+) -> Result<()> {
+    if cases.is_empty() {
+        return Ok(());
+    }
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(
+        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
+        "expected a sealed Source Session"
+    );
+    let epoch = manifest.run_epoch;
+    let terms = crate::dependency_columns::ReadTerms::open_for_replay(&root)?;
+    let mut input = BufReader::with_capacity(
+        65536,
+        crate::session_integrity::events_with(&root, &manifest, ReadPurpose::Replay)?,
+    );
+    let mut segments = crate::source::segment_window::SegmentWindow::new_copying(root)
+        .with_manifest(&manifest, ReadPurpose::Replay);
+    let mut selected = HashMap::new();
+    let mut row = Vec::new();
+    while input.read_until(b'\n', &mut row)? != 0 {
+        let (seq, _, kind, cells) = session::parse_prefix(&row)?;
+        match kind {
+            b"capture_started" => {
+                if let Some(event) = event_format::decode_stream_event(&row, epoch)?
+                    && let CaptureEvent::Started {
+                        admitted_case: Some(case),
+                        ..
+                    } = event.event
+                    && cases.contains(&case)
+                {
+                    selected.insert(seq, case);
+                }
+            }
+            b"dependency" if !selected.is_empty() => {
+                if let Some(case) = selected.remove(&compact_admission(cells)?)
+                    && compact_connection(cells)?.0 == protocol.as_bytes()
+                {
+                    let request = crate::format::PendingDependency::materialize_with_response(
+                        cells,
+                        epoch,
+                        &terms,
+                        |reference| Ok(segments.read(reference)?.to_vec()),
+                        |_| false,
+                    )?;
+                    let request = serde_json::from_value(request)
+                        .ok()
+                        .context("invalid recorded request projection")?;
+                    visit(case, request)?;
+                }
+            }
+            _ => {}
+        }
+        row.clear();
+    }
+    Ok(())
 }
 
 /// Visit sealed dependency records on the native connections identified by

@@ -67,6 +67,22 @@ only for one draw per site per Case with a complete JSON response. A missing
 field, cancellation or redaction cannot establish the original input. Do not
 use this to substitute a business result, signature or authorization decision.
 
+### One-time values already present in a protected MySQL request
+
+For a high-entropy random input written as a plain single-quoted MySQL
+literal, Source may emit one text sample named `sql_ref/<site>` with regex
+`.+`. Its value is a JSON string with two fields. Set `sha256` to the 64
+lowercase hex digits of the SHA-256 digest of the unquoted UTF-8 value and
+`pattern` to the generator's full-match regex. Keep the value out of the
+selector, diagnostics and logs. Avoid low-entropy inputs that could be guessed
+from their digest.
+
+Replay reads only MySQL requests admitted to the same Case. It ignores
+comments, escaped values, other quoting styles and bound parameters. Missing
+matches, invalid patterns or a conflicting sample at the same site fail the
+load. Target uses `generated::text` with the unprefixed site. Both the
+recorded literal and the Target candidate must match the declared pattern.
+
 ## Choose the smallest contract the application needs
 
 Declare it at Source, never in policy YAML. Use the generator's return type
