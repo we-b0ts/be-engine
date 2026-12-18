@@ -716,3 +716,33 @@ fn failed_write_keeps_the_write_tail_and_rollback_after_ordinary_reads() {
     rows[0]["sql"] = json!("SELECT id FROM items FOR UPDATE");
     assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
 }
+
+#[test]
+fn sealed_write_after_independent_reads_preserves_only_the_idle_cleanup_exclusion() {
+    let rows = [
+        record(1, 40, READ, 0, 1),
+        record(2, 41, READ, 1, 1),
+        record(3, 42, WRITE, 1, 1),
+        record(4, 43, "COMMIT", 1, 0x800),
+        record(5, 44, "ROLLBACK", 0x800, 0),
+    ];
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                sealed: [3, 4].into(),
+                transaction_starts: [3].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let recovered = facts.finish().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].sequence, 5);
+    assert_eq!(
+        recovered[0].driver_prelude,
+        Some(DriverPrelude::MysqlPostTransactionIdleRollback)
+    );
+}

@@ -139,6 +139,20 @@ impl TransactionReproof<'_> {
             && self.complete(&segment.members)
     }
 
+    // A schedule can already have released ordinary reads before its first
+    // lock or write. Only attest the terminal for idle cleanup here; never
+    // move the sealed start or change any of the transaction members.
+    fn has_sealed_tail(&self, segment: &transaction_source::Segment) -> bool {
+        self.starts_at_sealed_boundary(segment)
+            || (self.complete(&segment.members)
+                && segment.members.split_last().is_some_and(|(end, prior)| {
+                    self.anchors.sealed.contains(&(*end as u64))
+                        && prior
+                            .iter()
+                            .any(|i| self.anchors.transaction_starts.contains(&(*i as u64)))
+                }))
+    }
+
     fn include(&mut self, members: &[usize]) -> bool {
         if !members
             .iter()
@@ -245,7 +259,7 @@ fn prepare_exchanges(
             // those steps and retain its proven terminal solely for checking
             // the next wire command for redundant pool cleanup.
             if let Some(proof) = reproof.as_mut()
-                && proof.starts_at_sealed_boundary(&segment)
+                && proof.has_sealed_tail(&segment)
             {
                 proof
                     .sealed_ends
