@@ -248,6 +248,14 @@ fn failed_read_and_rollback_restore_checkout_proof_without_hiding_the_error() {
     let proof = proven(&busy);
     assert!(!proof.contains_key(&7) && !proof.contains_key(&8));
     assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    let mut timeout = rows.clone();
+    timeout[7]["sql"] = json!("UPDATE items SET seen=1 WHERE id=7");
+    timeout[7]["response"]["error_code"] = json!(1205);
+    let proof = proven(&timeout);
+    assert!(!proof.contains_key(&7) && !proof.contains_key(&8));
+    assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    timeout[8]["sql"] = json!("COMMIT");
+    assert!(!proven(&timeout).contains_key(&9));
     busy[8]["sql"] = json!("COMMIT");
     assert!(!proven(&busy).contains_key(&9));
     for (index, sql) in [(7, "UPDATE users SET id=9"), (8, "COMMIT")] {

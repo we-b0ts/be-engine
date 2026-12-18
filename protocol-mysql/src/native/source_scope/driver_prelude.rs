@@ -404,6 +404,9 @@ fn prove_checkouts(
                 .is_some_and(|flags| flags <= 1)
             && exchange.sql.as_deref().is_some_and(|sql| {
                 session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+                    || (exchange.response.error_code == Some(1205)
+                        && exchange.server_status_before.map(transaction_flags) == Some(1)
+                        && crate::transaction_source::failed_dml(exchange))
                     || (exchange.response.error_code == Some(3572)
                         && crate::transaction_source::locking_read::transaction_local(sql))
             })
