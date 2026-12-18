@@ -1,4 +1,20 @@
-//! Recognize the access-path hint supported by the MySQL Replay proof.
+//! Recognize SELECT hints for MySQL transaction proofs.
+
+// Keep deadlines in request matching. Only effect classification and sealed
+// transaction reproof may look through MAX_EXECUTION_TIME.
+pub fn without_read_hint(sql: &str) -> Option<String> {
+    let (select, hint) = sql.split_once("/*+")?;
+    let (hint, rest) = hint.split_once("*/")?;
+    let (name, arguments) = hint.trim_ascii().strip_suffix(')')?.split_once('(')?;
+    if !name.trim_ascii().eq_ignore_ascii_case("max_execution_time") {
+        return without_join_index_hint(sql);
+    }
+    let ms = arguments.trim_ascii();
+    (select.trim_ascii().eq_ignore_ascii_case("select")
+        && ms.bytes().all(|b| b.is_ascii_digit())
+        && ms.parse::<u32>().is_ok())
+    .then(|| format!("{select} {rest}"))
+}
 
 // JOIN_INDEX chooses an access path but does not turn an ordinary SELECT into
 // a locking read. Admit only the captured form, without changing SQL matching.

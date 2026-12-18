@@ -98,6 +98,11 @@ fn reproof_clears_only_a_complete_hinted_ordinary_read_span() {
         && decision.driver_prelude == Some(DriverPrelude::MysqlReadOnlyTransactionEnd)));
     assert!(reprove(plain, false).is_empty());
     assert!(reprove(&format!("{plain} FOR UPDATE"), true).is_empty());
+    let timed = "SELECT /*+ MAX_EXECUTION_TIME(10000) */ count(*) FROM (SELECT id FROM items UNION ALL SELECT id FROM other_items LIMIT 10001) AS ids";
+    assert_eq!(reprove(timed, true).len(), 3);
+    assert!(reprove(timed, false).is_empty());
+    assert!(reprove(&format!("{timed} FOR UPDATE"), true).is_empty());
+    assert!(reprove(&timed.replace("10000", "1) SET_VAR(a=1"), true).is_empty());
     assert!(reprove(READ, true).is_empty());
 }
 

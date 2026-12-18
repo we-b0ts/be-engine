@@ -12,7 +12,7 @@ pub mod table_template;
 mod wire;
 pub use wire::query_text;
 
-pub use hints::without_join_index_hint;
+pub use hints::{without_join_index_hint, without_read_hint};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Token {

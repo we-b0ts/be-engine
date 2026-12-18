@@ -162,7 +162,7 @@ impl TransactionReproof<'_> {
                     .exchange
                     .sql
                     .as_deref()
-                    .is_some_and(|sql| crate::sql::without_join_index_hint(sql).is_some())
+                    .is_some_and(|sql| crate::sql::without_read_hint(sql).is_some())
             })
     }
 
