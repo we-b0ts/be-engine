@@ -104,15 +104,27 @@ impl ApiCatalog {
         Ok(serde_yaml::to_string(&groups)?)
     }
 
-    /// An explicit static route takes precedence over a wildcard. Retain the
-    /// existing lexical precedence between wildcard patterns.
+    /// Match exact routes first, then the most constrained wildcard route.
+    /// Equal specificity retains the catalog's lexical order.
     pub fn case_paths(&self) -> Vec<String> {
-        let (mut exact, wildcards): (Vec<_>, Vec<_>) = self
+        let (mut exact, mut wildcards): (Vec<_>, Vec<_>) = self
             .routes
             .keys()
             .filter(|route| route.starts_with('/'))
             .cloned()
             .partition(|route| !route.contains('*'));
+        wildcards.sort_by_cached_key(|path| {
+            let segments = path.split('/').skip(1);
+            let literals = segments
+                .clone()
+                .filter(|s| !matches!(*s, "*" | "**"))
+                .count();
+            (
+                std::cmp::Reverse(literals),
+                path.ends_with("/**"),
+                std::cmp::Reverse(segments.count()),
+            )
+        });
         exact.extend(wildcards);
         exact
     }
@@ -165,6 +177,21 @@ mod tests {
             ["/items/current", "/ready", "/items/*"]
         );
         assert_eq!(ApiCatalog::parse(&yaml).unwrap().encode().unwrap(), yaml);
+    }
+
+    #[test]
+    fn nested_literal_precedes_parameter_and_catch_all() {
+        let catalog = ApiCatalog::parse(
+            "jobs: [/jobs/*/lease/*, /jobs/*/lease/release, /jobs/*/lease/**, /jobs/*/lease/*/**]\n",
+        ).unwrap();
+        let paths = catalog.case_paths();
+        for (path, expected) in [
+            ("/jobs/a/lease/release", "/jobs/*/lease/release"),
+            ("/jobs/a/lease/2", "/jobs/*/lease/*"),
+            ("/jobs/a/lease/2/info", "/jobs/*/lease/*/**"),
+        ] {
+            assert_eq!(matching_case_pattern(&paths, path), Some(expected));
+        }
     }
 
     #[test]
