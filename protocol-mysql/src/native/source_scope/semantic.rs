@@ -77,11 +77,13 @@ fn admission_order(records: &BTreeMap<usize, &ScopeRecord>) -> BTreeMap<u64, boo
 
 impl Scope<'_> {
     pub(super) fn first_lock_after_ordinary_reads(&self, segment: &Segment) -> Option<usize> {
-        let first_write = segment.first_write?;
-        if !segment.strict || segment.explicit || first_write < 2 {
+        // A guarded write may stop after the locks when its predicate fails.
+        // The last member is always the transaction end.
+        let limit = segment.first_write.unwrap_or(segment.members.len() - 1);
+        if !segment.strict || segment.explicit || limit < 2 {
             return None;
         }
-        let first_lock = segment.members[..first_write].iter().position(|index| {
+        let first_lock = segment.members[..limit].iter().position(|index| {
             self.records[index]
                 .exchange
                 .sql
@@ -155,7 +157,8 @@ impl Scope<'_> {
         // A partial connection view proves the write span, but cannot prove
         // global isolation for autocommit or add a driver setup omission.
         if self.admissions.is_none()
-            && (segment.explicit || segment.first_write.is_none() && !reprove_read_only)
+            && (segment.explicit
+                || first_lock.is_none() && segment.first_write.is_none() && !reprove_read_only)
         {
             return false;
         }

@@ -7,7 +7,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::{Buf as _, BytesMut};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
-use hyper::{HeaderMap, body::Incoming, header};
+use hyper::{
+    HeaderMap,
+    body::{Body, Incoming},
+    header,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -28,7 +32,9 @@ pub(super) struct Response {
     target_status: u16,
     target_headers_at: DateTime<Utc>,
     actual_body: BytesMut,
-    incoming: Incoming,
+    incoming: Option<Incoming>,
+    reader: Option<BodyReader>,
+    pending_trailers: Option<HeaderMap>,
     _connection: Connection,
     streaming: bool,
     sse: bool,
@@ -36,6 +42,15 @@ pub(super) struct Response {
     seen_target_bytes: usize,
     seen_source_bytes: usize,
     last_part: Option<u64>,
+}
+
+type BufferedBody = (Incoming, BytesMut, Option<HeaderMap>);
+struct BodyReader(tokio::task::JoinHandle<Result<BufferedBody>>);
+
+impl Drop for BodyReader {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Response {
@@ -64,7 +79,9 @@ impl Response {
             source_body: Vec::new(),
             target_headers: snapshot_headers(&parts.headers),
             target_status: parts.status.as_u16(),
-            incoming,
+            incoming: Some(incoming),
+            reader: None,
+            pending_trailers: None,
             _connection: opened.connection,
             target_headers_at: Utc::now(),
             actual_body: BytesMut::new(),
@@ -113,7 +130,57 @@ impl Response {
                     "Target primary response ended before a recorded body part"
                 );
             }
+            // A proxy may need to forward the entire upstream response before
+            // its delivery receipt. Waiting for the primary end can deadlock
+            // both sockets. Read ahead without advancing any session event.
+            if self.seen_target_bytes > 0
+                && self
+                    .incoming
+                    .as_ref()
+                    .is_some_and(|body| !body.is_end_stream())
+            {
+                let mut body = self.incoming.take().context("missing primary body")?;
+                let mut bytes = std::mem::take(&mut self.actual_body);
+                let limit = self.limit;
+                self.reader = Some(BodyReader(tokio::spawn(async move {
+                    while let Some(frame) = body
+                        .frame()
+                        .await
+                        .transpose()
+                        .context("Target primary HTTP receive failed")?
+                    {
+                        match frame.into_data() {
+                            Ok(data) => {
+                                ensure!(
+                                    bytes.len().saturating_add(data.len()) <= limit,
+                                    "Target primary HTTP body exceeds the response budget"
+                                );
+                                bytes.extend_from_slice(&data);
+                            }
+                            Err(frame) => {
+                                let trailers = frame
+                                    .into_trailers()
+                                    .ok()
+                                    .context("unsupported Target HTTP frame")?;
+                                return Ok((body, bytes, Some(trailers)));
+                            }
+                        }
+                    }
+                    Ok((body, bytes, None))
+                })));
+            }
             self.source_body.extend_from_slice(expected);
+        }
+        Ok(())
+    }
+
+    async fn finish_reader(&mut self) -> Result<()> {
+        if let Some(mut reader) = self.reader.take() {
+            let (body, bytes, trailers) = (&mut reader.0).await??;
+            self.incoming = Some(body);
+            self.seen_target_bytes = bytes.len();
+            self.actual_body = bytes;
+            self.pending_trailers = trailers;
         }
         Ok(())
     }
@@ -121,6 +188,8 @@ impl Response {
     async fn data(&mut self) -> Result<bool> {
         let Some(frame) = self
             .incoming
+            .as_mut()
+            .context("missing primary body")?
             .frame()
             .await
             .transpose()
@@ -144,9 +213,15 @@ impl Response {
     pub(super) async fn trailers(&mut self, expected: Value) -> Result<()> {
         let expected: Headers =
             serde_json::from_value(expected).context("invalid recorded HTTP trailers")?;
+        self.finish_reader().await?;
         let actual = loop {
+            if let Some(trailers) = self.pending_trailers.take() {
+                break trailers;
+            }
             let frame = self
                 .incoming
+                .as_mut()
+                .context("missing primary body")?
                 .frame()
                 .await
                 .transpose()?
@@ -182,6 +257,11 @@ impl Response {
         if let Some(socket) = &self.websocket {
             return socket.end();
         }
+        self.finish_reader().await?;
+        ensure!(
+            self.pending_trailers.is_none(),
+            "Target sent HTTP trailers where data was expected"
+        );
         while self.data().await? {
             ensure!(
                 !self.streaming || self.actual_body.is_empty(),
@@ -204,7 +284,14 @@ impl Response {
             "Target sent extra body data before the recorded reset"
         );
         ensure!(
-            matches!(self.incoming.frame().await, Some(Err(_))),
+            matches!(
+                self.incoming
+                    .as_mut()
+                    .context("missing primary body")?
+                    .frame()
+                    .await,
+                Some(Err(_))
+            ),
             "Target did not reset the primary response as recorded"
         );
         Ok(())

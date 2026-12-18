@@ -21,6 +21,7 @@ pub(super) fn collect(
             // Load the full wire even when the recording ended before a
             // transaction terminal. This does not authorize a write reproof.
             Some(ReplaySessionStep::InTransaction) => {
+                anchors.in_transaction.insert(decision.sequence);
                 admissions.insert(decision.sequence);
             }
             Some(ReplaySessionStep::Unverified) => {

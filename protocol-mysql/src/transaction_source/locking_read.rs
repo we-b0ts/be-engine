@@ -7,12 +7,27 @@ use sqlparser::{
 use std::ops::ControlFlow;
 
 pub fn transaction_local(sql: &str) -> bool {
-    let Some(tokens) = crate::sql::tokens(sql) else {
+    let Some((tokens, spans)) = crate::sql::tokens_with_spans(sql) else {
         return false;
     };
     if crate::read_effect::has_session_effect(&tokens) {
         return false;
     }
+    // sqlparser accepts FOR SHARE but not MySQL's older spelling. Only
+    // adapt an unquoted terminal clause for this AST proof. Matching and
+    // delivery continue to use the recorded SQL, including the actual lock.
+    let normalized;
+    let sql = if let Some(suffix) = spans.last_chunk::<4>()
+        && suffix
+            .iter()
+            .zip(["lock", "in", "share", "mode"])
+            .all(|(span, word)| sql[span.clone()].eq_ignore_ascii_case(word))
+    {
+        normalized = format!("{}FOR SHARE", &sql[..suffix[0].start]);
+        &normalized
+    } else {
+        sql
+    };
     let Ok(statements) = Parser::new(&MySqlDialect {})
         .with_recursion_limit(64)
         .try_with_sql(sql)
@@ -54,13 +69,18 @@ mod tests {
         for sql in [
             "SELECT users.id, users.name FROM users WHERE users.id=7 FOR UPDATE",
             "SELECT id FROM users WHERE id=? LIMIT 1 FOR SHARE",
+            "SELECT id FROM users WHERE id=7 LOCK IN SHARE MODE",
+            "SELECT id FROM users LIMIT 1 lock /* row */ IN Share\nMode;",
         ] {
             assert!(transaction_local(sql), "{sql}");
         }
         for sql in [
-            // This parser does not support the legacy lock syntax. Retain the
-            // conservative setup boundary rather than guessing an AST proof.
-            "SELECT id FROM users WHERE id=7 LOCK IN SHARE MODE",
+            "SELECT 'LOCK IN SHARE MODE' FROM users",
+            "SELECT id FROM users /* LOCK IN SHARE MODE */",
+            "SELECT id FROM users LOCK IN SHARE `mode`",
+            "SELECT @session_value FROM users LOCK IN SHARE MODE",
+            "SELECT (SELECT id FROM users) LOCK IN SHARE MODE",
+            "SELECT id FROM users LOCK IN SHARE MODE; COMMIT",
             "SELECT id FROM users WHERE id=7",
             "SELECT @session_value FROM users FOR UPDATE",
             "SELECT GET_LOCK('name',0) FROM users FOR UPDATE",

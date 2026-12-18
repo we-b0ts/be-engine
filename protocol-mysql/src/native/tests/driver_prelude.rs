@@ -575,10 +575,7 @@ fn timezone_init_commit_requires_a_complete_idle_driver_prefix() {
     assert!(!proven(&rows).contains_key(&1));
 }
 
-#[test]
-fn interrupted_read_committed_scan_needs_a_complete_ordinary_wire() {
-    use crate::native::source_scope::ScopeFacts;
-    use traffic_protocol::evidence::SessionScopeFacts;
+fn read_scan() -> Vec<Value> {
     let mut rows = pooled_connection();
     rows[6]["observation"] =
         json!({"scope":{"kind":"process"},"task_id":Uuid::new_v4(),"operation_id":Uuid::new_v4()});
@@ -592,6 +589,14 @@ fn interrupted_read_committed_scan_needs_a_complete_ordinary_wire() {
         next["server_status_before"] = json!(1);
         rows.push(next);
     }
+    rows
+}
+
+#[test]
+fn interrupted_read_committed_scan_needs_a_complete_ordinary_wire() {
+    use crate::native::source_scope::ScopeFacts;
+    use traffic_protocol::evidence::SessionScopeFacts;
+    let rows = read_scan();
     let cleared = |rows: &[Value]| {
         let mut proof = Box::new(ScopeFacts::reprove_transactions(Default::default()));
         for row in rows {
@@ -663,4 +668,94 @@ fn pooled_checkout_before_locked_read_retains_the_transaction() {
     assert_eq!(recover(&rows), [4956, 4982, 4998]);
     rows.remove(3);
     assert!(recover(&rows).is_empty());
+}
+
+fn interrupted_scan() -> Vec<Value> {
+    let mut rows = read_scan();
+    rows[7]["response"]["rows_truncated"] = json!(false);
+    let last = rows.last_mut().unwrap();
+    last["server_status_before"] = Value::Null;
+    last["outcome"] = json!({"terminated":{"side":"client","scope":"write_half","kind":"eof"}});
+    last["response"] = json!({
+        "status":"client_terminated", "rows_truncated":false,
+        "wire_prefix":[{"offset_ms":1,"packet":{"encoding":"base64","data":"AA==","truncated":false}}]
+    });
+    last["parse_warnings"] = json!([
+        "bidirectional half-close sequence requires multiple termination observations",
+        "MySQL response write failed after an unknown delivery prefix"
+    ]);
+    rows
+}
+
+fn recover_pool_reads(rows: &[Value], in_transaction: bool) -> Vec<u64> {
+    use crate::native::source_scope::ScopeFacts;
+    use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let mut anchors = TransactionReproofAnchors {
+        sealed: [4982, 4998, 5016].into(),
+        pool_setup: [4982, 4998].into(),
+        ..Default::default()
+    };
+    if in_transaction {
+        anchors.in_transaction.insert(5016);
+    }
+    let mut proof = Box::new(ScopeFacts::reprove_transactions(std::sync::Arc::new(
+        anchors,
+    )));
+    // Sealed semantic records omit the nonsemantic SET NAMES commands.
+    for row in &rows[4..] {
+        proof.observe(row).unwrap();
+    }
+    proof
+        .finish()
+        .unwrap()
+        .into_iter()
+        .filter(|decision| decision.step.is_none() && decision.driver_prelude.is_none())
+        .map(|decision| decision.sequence)
+        .collect()
+}
+
+#[test]
+fn client_disconnect_at_scan_end_only_releases_completed_reads() {
+    let rows = interrupted_scan();
+    let plan = Native
+        .prepare_event_session(&rows.iter().enumerate().collect::<Vec<_>>())
+        .unwrap();
+    assert!(!plan.steps.contains_key(&7));
+    assert!(!plan.driver_prelude.contains_key(&7));
+    assert!(!plan.driver_prelude.contains_key(&8));
+    assert_eq!(recover_pool_reads(&rows, true), [5016]);
+    assert!(recover_pool_reads(&rows, false).is_empty());
+    let intact = read_scan();
+    assert_eq!(recover_pool_reads(&intact, true), [5016, 5018]);
+}
+
+#[test]
+fn interrupted_scan_preserves_protected_boundaries_and_corruption() {
+    let rows = interrupted_scan();
+    for (index, field, invalid) in [
+        (
+            4,
+            "/sql",
+            json!("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"),
+        ),
+        (6, "/server_status_before", json!(1)),
+        (7, "/sql", json!("SELECT id FROM users FOR UPDATE")),
+        (7, "/response/rows_truncated", json!(true)),
+        (8, "/sql", json!("DELETE FROM users")),
+        (8, "/sql", json!("SELECT id FROM users LOCK IN SHARE MODE")),
+        (8, "/capture_complete", json!(false)),
+        (8, "/response/rows_truncated", json!(true)),
+        (8, "/response/wire_prefix/0/packet/truncated", json!(true)),
+        (8, "/parse_warnings", json!(["corrupt packet"])),
+        (8, "/observation/task_id", json!(Uuid::new_v4())),
+        (8, "/capture/process_epoch", json!(Uuid::new_v4())),
+        (8, "/outcome/terminated/side", json!("server")),
+        (8, "/query_sequence", json!(10)),
+    ] {
+        let mut changed = rows.clone();
+        *changed[index]
+            .pointer_mut(field)
+            .unwrap_or_else(|| panic!("{field}")) = invalid;
+        assert!(recover_pool_reads(&changed, true).is_empty(), "{field}");
+    }
 }

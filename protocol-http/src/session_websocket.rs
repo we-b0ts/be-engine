@@ -18,11 +18,15 @@ use tokio_tungstenite::{
 
 pub type Socket = WebSocketStream<TokioIo<Upgraded>>;
 
-pub async fn open(stream: Upgraded, role: Role, limit: usize) -> Socket {
-    let config = WebSocketConfig::default()
+pub(crate) fn message_config(limit: usize) -> WebSocketConfig {
+    let limit = limit.min(crate::limits::MAX_BODY_BYTES);
+    WebSocketConfig::default()
         .max_frame_size(Some(limit))
-        .max_message_size(Some(limit));
-    WebSocketStream::from_raw_socket(TokioIo::new(stream), role, Some(config)).await
+        .max_message_size(Some(limit))
+}
+
+pub async fn open(stream: Upgraded, role: Role, limit: usize) -> Socket {
+    WebSocketStream::from_raw_socket(TokioIo::new(stream), role, Some(message_config(limit))).await
 }
 
 pub fn is_upgrade(headers: &HeaderMap) -> bool {
@@ -193,5 +197,14 @@ mod tests {
         ] {
             assert!(decode(malformed).is_err());
         }
+    }
+}
+
+#[test]
+fn frame_and_reassembled_message_stay_bounded() {
+    for (configured, expected) in [(512 << 20, 64 << 20), (4096, 4096)] {
+        let config = message_config(configured);
+        assert_eq!(config.max_frame_size, Some(expected));
+        assert_eq!(config.max_message_size, Some(expected));
     }
 }

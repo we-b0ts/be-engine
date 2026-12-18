@@ -1,14 +1,18 @@
 //! Sequential access to complete dependency cells embedded in Session rows.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use traffic_model::recording::{RecordingManifest, SESSION_RECORDING_SCHEMA};
+use traffic_model::{
+    recording::{RecordingManifest, SESSION_RECORDING_SCHEMA},
+    trace::CaptureEvent,
+};
+use uuid::Uuid;
 
 use crate::{
     event_format, partitions, session,
@@ -20,6 +24,71 @@ use crate::{
 
 pub fn observation_path(root: &Path) -> PathBuf {
     root.join(partitions::FILES[partitions::OBSERVATIONS])
+}
+
+/// Visit request fields only for dependencies admitted to the selected Cases.
+/// The admission, not temporal proximity or connection identity, establishes
+/// ownership. Never read response payloads for this projection.
+pub fn visit_case_requests_for_replay<T: serde::de::DeserializeOwned>(
+    root: &Path,
+    cases: &HashSet<Uuid>,
+    protocol: &str,
+    mut visit: impl FnMut(Uuid, T) -> Result<()>,
+) -> Result<()> {
+    if cases.is_empty() {
+        return Ok(());
+    }
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(
+        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
+        "expected a sealed Source Session"
+    );
+    let epoch = manifest.run_epoch;
+    let terms = crate::dependency_columns::ReadTerms::open_for_replay(&root)?;
+    let mut input = BufReader::with_capacity(
+        65536,
+        crate::session_integrity::events_with(&root, &manifest, ReadPurpose::Replay)?,
+    );
+    let mut segments = crate::source::segment_window::SegmentWindow::new_copying(root)
+        .with_manifest(&manifest, ReadPurpose::Replay);
+    let mut selected = HashMap::new();
+    let mut row = Vec::new();
+    while input.read_until(b'\n', &mut row)? != 0 {
+        let (seq, _, kind, cells) = session::parse_prefix(&row)?;
+        match kind {
+            b"capture_started" => {
+                if let Some(event) = event_format::decode_stream_event(&row, epoch)?
+                    && let CaptureEvent::Started {
+                        admitted_case: Some(case),
+                        ..
+                    } = event.event
+                    && cases.contains(&case)
+                {
+                    selected.insert(seq, case);
+                }
+            }
+            b"dependency" if !selected.is_empty() => {
+                if let Some(case) = selected.remove(&compact_admission(cells)?)
+                    && compact_connection(cells)?.0 == protocol.as_bytes()
+                {
+                    let request = crate::format::PendingDependency::materialize_with_response(
+                        cells,
+                        epoch,
+                        &terms,
+                        |reference| Ok(segments.read(reference)?.to_vec()),
+                        |_| false,
+                    )?;
+                    let request = serde_json::from_value(request)
+                        .ok()
+                        .context("invalid recorded request projection")?;
+                    visit(case, request)?;
+                }
+            }
+            _ => {}
+        }
+        row.clear();
+    }
+    Ok(())
 }
 
 /// Visit sealed dependency records on the native connections identified by
@@ -280,32 +349,108 @@ fn resolve_admission(
     sequence: u64,
     purpose: ReadPurpose,
 ) -> Result<u64> {
+    Ok(resolve_admissions(root, manifest, &[sequence].into(), purpose)?[&sequence])
+}
+
+fn resolve_admissions(
+    root: &Path,
+    manifest: &RecordingManifest,
+    sequences: &BTreeSet<u64>,
+    purpose: ReadPurpose,
+) -> Result<BTreeMap<u64, u64>> {
+    let mut result: BTreeMap<_, _> = sequences.iter().map(|&seq| (seq, seq)).collect();
+    let mut wanted = sequences.iter().copied().peekable();
     let mut file = BufReader::new(crate::session_integrity::events_with(
         root, manifest, purpose,
     )?);
     let mut row = Vec::new();
-    while file.read_until(b'\n', &mut row)? > 0 {
-        let (row_seq, _, kind, _) = session::parse_prefix(&row)?;
-        if row_seq > sequence {
-            break;
-        }
-        if row_seq == sequence {
+    while wanted.peek().is_some() && file.read_until(b'\n', &mut row)? > 0 {
+        let (seq, _, kind, _) = session::parse_prefix(&row)?;
+        while wanted.next_if(|&n| n < seq).is_some() {}
+        if wanted.next_if_eq(&seq).is_some() {
             if let Some(cells) = record_cells(&row)? {
-                return compact_admission(cells);
-            }
-            if session::primary_kind(kind).is_none()
+                result.insert(seq, compact_admission(cells)?);
+            } else if session::primary_kind(kind).is_none()
                 && let Some(event) = event_format::decode_stream_event(&row, manifest.run_epoch)?
             {
-                return event
-                    .event
-                    .dependency_sequence()
-                    .context("Source event has no dependency");
+                result.insert(
+                    seq,
+                    event
+                        .event
+                        .dependency_sequence()
+                        .context("Source event has no dependency")?,
+                );
             }
-            break;
         }
         row.clear();
     }
-    Ok(sequence)
+    Ok(result)
+}
+
+/// Resolve task evidence in two sequential passes, keeping only metadata.
+/// Several lifecycle events may identify the same admitted dependency.
+pub fn query_dependency_owners(
+    root: &Path,
+    sequences: &BTreeSet<u64>,
+) -> Result<BTreeMap<u64, traffic_model::observation::RequestObservation>> {
+    if sequences.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let (root, manifest) = recording::manifest(root)?;
+    ensure!(manifest.capture_complete, "Source lead-in is incomplete");
+    let owner = |mut row: Value| {
+        serde_json::from_value::<traffic_model::observation::RequestObservation>(
+            row["observation"].take(),
+        )
+        .context("task evidence needs dependency metadata")
+    };
+    if manifest.schema != SESSION_RECORDING_SCHEMA {
+        return sequences
+            .iter()
+            .map(|&n| Ok((n, owner(query_dependency(&root, n)?)?)))
+            .collect();
+    }
+    let purpose = ReadPurpose::Replay;
+    let admissions = resolve_admissions(&root, &manifest, sequences, purpose)?;
+    let mut pending = BTreeMap::<u64, Vec<u64>>::new();
+    for (seq, admission) in admissions {
+        pending.entry(admission).or_default().push(seq);
+    }
+    let mut result = BTreeMap::new();
+    let timeline = crate::session_integrity::events_with(&root, &manifest, purpose)?;
+    let observations = crate::session_integrity::open_sized(
+        &root,
+        &manifest,
+        partitions::FILES[partitions::OBSERVATIONS],
+    )?;
+    let files: [Box<dyn std::io::Read + Send>; 2] = [timeline, Box::new(observations)];
+    let mut row = Vec::new();
+    for input in files {
+        let mut file = BufReader::new(input);
+        while file.read_until(b'\n', &mut row)? > 0 {
+            if let Some(cells) = record_cells(&row)?
+                && let Some(refs) = pending.remove(&compact_admission(cells)?)
+            {
+                let meta = owner(super::source::materialize_session_row(
+                    &root,
+                    manifest.run_epoch,
+                    cells,
+                    purpose,
+                )?)?;
+                for seq in refs {
+                    result.insert(seq, meta);
+                }
+                if pending.is_empty() {
+                    return Ok(result);
+                }
+            }
+            row.clear();
+        }
+    }
+    anyhow::bail!(
+        "no protected dependency record for Source sequence {}",
+        pending.values().next().unwrap()[0]
+    )
 }
 
 fn legacy_dependency(root: &Path, sequence: u64) -> Result<Option<Value>> {

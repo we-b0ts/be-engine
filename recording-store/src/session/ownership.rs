@@ -71,6 +71,10 @@ pub enum EvidenceSource {
         pointer: String,
         pattern: String,
     },
+    MysqlLiteral {
+        sha256: String,
+        pattern: String,
+    },
     ResponsePart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extract: Option<String>,

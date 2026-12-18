@@ -315,6 +315,24 @@ async fn target_response(wire: Bytes, expected: Value, limit: usize) -> Response
 }
 
 async fn opened_target_response(wire: Bytes) -> Opened {
+    response_with_receipt(wire).await.0
+}
+
+#[tokio::test]
+async fn proxy_can_finish_writing_before_the_next_primary_part() -> Result<()> {
+    const SIZE: usize = 16 * 1024 * 1024;
+    let mut wire = format!("HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\n\r\n").into_bytes();
+    wire.resize(wire.len() + SIZE, b'x');
+    let (opened, receipt) = response_with_receipt(wire.into()).await;
+    let mut response = Response::begin(json!({"headers":{}}), opened, SIZE)?;
+    response.part(1, b"x").await?;
+    tokio::time::timeout(Duration::from_secs(5), receipt).await??;
+    response.part(2, &vec![b'x'; SIZE - 1]).await?;
+    response.end().await
+}
+
+async fn response_with_receipt(wire: Bytes) -> (Opened, tokio::sync::oneshot::Receiver<()>) {
+    let (done, receipt) = tokio::sync::oneshot::channel();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -324,6 +342,7 @@ async fn opened_target_response(wire: Bytes) -> Opened {
             headers.push(stream.read_u8().await.unwrap());
         }
         stream.write_all(&wire).await.unwrap();
+        let _ = done.send(());
         stream.shutdown().await.unwrap();
     });
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -331,10 +350,11 @@ async fn opened_target_response(wire: Bytes) -> Opened {
         .uri(format!("http://{addr}/stream"))
         .body(Full::new(Bytes::new()))
         .unwrap();
-    tokio::time::timeout_at(deadline, request_target(request, deadline, false))
+    let opened = tokio::time::timeout_at(deadline, request_target(request, deadline, false))
         .await
         .unwrap()
-        .unwrap()
+        .unwrap();
+    (opened, receipt)
 }
 
 #[tokio::test]

@@ -456,6 +456,11 @@ async fn session_uses_one_sealed_journal_and_resolves_dependency_cells() -> Resu
         process_epoch,
         initialization_unit: "session".into(),
     };
+    let meta = traffic_model::observation::RequestObservation {
+        scope: traffic_model::observation::RequestScope::Process,
+        task_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+    };
     for (sequence, kind) in [
         (2, RecordKind::Exchange),
         (4, RecordKind::Message),
@@ -469,6 +474,7 @@ async fn session_uses_one_sealed_journal_and_resolves_dependency_cells() -> Resu
             "response": traffic_model::capture::capture_body(b"response", usize::MAX),
         });
         let request_stamp = matches!(kind, RecordKind::Exchange).then(|| {
+            record["observation"] = json!(meta);
             record["request"] =
                 serde_json::to_value(traffic_model::capture::capture_body(b"request", usize::MAX))
                     .unwrap();
@@ -567,6 +573,13 @@ async fn session_uses_one_sealed_journal_and_resolves_dependency_cells() -> Resu
         crate::session_records::dependency(root, 3)?["response"],
         response
     );
+
+    let owners = crate::session_records::query_dependency_owners(root, &[2, 3].into())?;
+    for seq in [2, 3] {
+        let single = crate::session_records::query_dependency(root, seq)?;
+        assert_eq!(json!(owners[&seq]), single["observation"]);
+    }
+    assert!(crate::session_records::query_dependency_owners(root, &[2, 99].into()).is_err());
 
     let replay = RecordSource::new(
         &path,

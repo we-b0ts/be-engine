@@ -13,6 +13,17 @@ use traffic_protocol_http::{
     stream::{ResponseChunk, ResponseStream},
 };
 
+// Both directions share one encoded dependency transcript.
+const MAX_TRANSCRIPT_BYTES: usize = 1 << 30;
+
+fn check_transcript_size(stored: usize, next: usize) -> Result<()> {
+    ensure!(
+        stored.saturating_add(next) <= MAX_TRANSCRIPT_BYTES,
+        "dependency WebSocket transcript exceeds 1 GiB"
+    );
+    Ok(())
+}
+
 pub fn offer(
     state: &crate::AppState,
     req: &mut Request<Incoming>,
@@ -135,10 +146,7 @@ async fn pump(
         }
         let bytes = ws::encode(sender, &message)?;
         let start = payload.len();
-        ensure!(
-            bytes.len() <= limit - start,
-            "dependency WebSocket exceeds recording.max_body_bytes"
-        );
+        check_transcript_size(start, bytes.len())?;
         payload.extend_from_slice(&bytes);
         let close = message.is_close();
         let receipt = context
@@ -172,4 +180,11 @@ async fn pump(
     context.event.response_body = Some(Bytes::from(payload).into());
     context.event.response_stream = Some(stream);
     Ok(())
+}
+
+#[test]
+fn transcript_budget_is_independent_of_message_limit() {
+    assert!(check_transcript_size(64 << 20, 1).is_ok());
+    assert!(check_transcript_size((1 << 30) - 1, 1).is_ok());
+    assert!(check_transcript_size(1 << 30, 1).is_err());
 }

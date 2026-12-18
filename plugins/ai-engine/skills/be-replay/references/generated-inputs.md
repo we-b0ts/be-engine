@@ -67,6 +67,22 @@ only for one draw per site per Case with a complete JSON response. A missing
 field, cancellation or redaction cannot establish the original input. Do not
 use this to substitute a business result, signature or authorization decision.
 
+### One-time values already present in a protected MySQL request
+
+For a high-entropy random input written as a plain single-quoted MySQL
+literal, Source may emit one text sample named `sql_ref/<site>` with regex
+`.+`. Its value is a JSON string with two fields. Set `sha256` to the 64
+lowercase hex digits of the SHA-256 digest of the unquoted UTF-8 value and
+`pattern` to the generator's full-match regex. Keep the value out of the
+selector, diagnostics and logs. Avoid low-entropy inputs that could be guessed
+from their digest.
+
+Replay reads only MySQL requests admitted to the same Case. It ignores
+comments, escaped values, other quoting styles and bound parameters. Missing
+matches, invalid patterns or a conflicting sample at the same site fail the
+load. Target uses `generated::text` with the unprefixed site. Both the
+recorded literal and the Target candidate must match the declared pattern.
+
 ## Choose the smallest contract the application needs
 
 Declare it at Source, never in policy YAML. Use the generator's return type
@@ -260,7 +276,10 @@ original JSON via `kind: response_part` or `kind: redis_argument` (also
 supply the zero-based argument `index`), with a JSON `pointer` and
 `pattern` matching the generated text. For a response string containing
 a token, set `extract` to a regex with exactly one capture group. The
-first match supplies the token. Never copy credentials into reports.
+first match supplies the token. For a plain quoted literal in a MySQL
+request, use `kind: mysql_literal`, the literal's lowercase SHA-256
+digest as `sha256`, and a `pattern`. Set `evidence_seq` to that request's
+admission sequence. Never copy credentials into reports.
 The engine checks Case membership and orders repeated draws by evidence
 sequence. It rejects overrides of recorded sites. Verify each derivation
 and document any uncertainty. If the value cannot be recovered reliably,

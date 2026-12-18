@@ -50,6 +50,26 @@ fn tokens_with_spans_shared(sql: &str) -> Option<lexical_cache::Lexed> {
     lexical_cache::tokens_with_spans(sql)
 }
 
+/// Return plain single-quoted text only, excluding escapes, comments, quoted
+/// identifiers, and hex literals. Bypass the shared cache for protected SQL.
+pub fn plain_single_quoted_literals(sql: &str) -> Vec<&str> {
+    let mut literals = Vec::new();
+    if scan(sql, |span| {
+        if let Some(value) = sql[span]
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            && !value.contains(['\'', '"', '\\'])
+        {
+            literals.push(value);
+        }
+    })
+    .is_none()
+    {
+        literals.clear();
+    }
+    literals
+}
+
 fn scan(sql: &str, mut span: impl FnMut(std::ops::Range<usize>)) -> Option<Vec<Token>> {
     let bytes = sql.as_bytes();
     let mut out = Vec::new();
@@ -576,5 +596,17 @@ mod tests {
         );
         assert_ne!(tokens("SELECT NOW ()"), tokens("SELECT now ()"));
         assert_ne!(tokens("SELECT NOW(3)"), tokens("SELECT now(3)"));
+    }
+
+    #[test]
+    fn plain_single_quoted_literals_preserve_sql_boundaries() {
+        assert_eq!(
+            plain_single_quoted_literals(
+                r#"SELECT 'first', "a'b", `x'y`, X'6162', 'skip"double', 'a''b', 'a\'b', 'a\\b', /* 'skip' */ 'last' -- 'skip'"#
+            ),
+            ["first", "last"]
+        );
+        assert!(plain_single_quoted_literals("SELECT 'valid', 'broken").is_empty());
+        assert!(plain_single_quoted_literals("SELECT 'valid' /*! 'hidden' */").is_empty());
     }
 }
