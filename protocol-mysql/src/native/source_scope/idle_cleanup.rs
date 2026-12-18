@@ -20,6 +20,7 @@ pub(super) fn prove(
     steps: &BTreeMap<usize, ReplaySessionStep>,
     exclusions: &BTreeMap<usize, DriverPrelude>,
     sealed_ends: Option<&BTreeSet<usize>>,
+    conflict_ends: &BTreeSet<usize>,
 ) -> BTreeMap<usize, DriverPrelude> {
     let mut wire_order = BTreeMap::<(Uuid, u64), Option<(usize, &ScopeRecord)>>::new();
     for (&position, &record) in records {
@@ -71,10 +72,12 @@ pub(super) fn prove(
         if !proved_end || !end.complete || !cleanup.complete {
             continue;
         }
-        // ERR has no status flags. The read-only proof already verified the
+        // ERR has no status flags. The transaction scanner already verified the
         // uninterrupted transaction through its successful rollback.
         let after_error = end.exchange.server_status_before.is_none()
-            && exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
+            && session_control::successful_end(&end.exchange, &["rollback"])
+            && (exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd)
+                || conflict_ends.contains(&end_position));
         if idle_rollback_after(&end.exchange, &cleanup.exchange, after_error) {
             excluded.insert(position, DriverPrelude::MysqlPostTransactionIdleRollback);
         }

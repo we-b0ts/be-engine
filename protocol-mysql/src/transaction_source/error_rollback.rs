@@ -26,8 +26,15 @@ pub fn prove<E>(
                         && !optional_session::read::has_session_effect(&tokens)
                 })
         });
+    // ER_LOCK_NOWAIT is a failed locking SELECT, not a free read. Retain
+    // its exact error and rollback on the same transaction as earlier locks.
+    let lock_conflict = error.response.error_code == Some(3572)
+        && error
+            .sql
+            .as_deref()
+            .is_some_and(locking_read::transaction_local);
     if !complete_error(error)
-        || !(read_timeout || failed_dml(error))
+        || !(read_timeout || lock_conflict || failed_dml(error))
         || before & 0x2009 != 1
         || end.server_status_before.is_some()
         || !optional_session::successful_end(end, &["rollback"])
@@ -72,11 +79,10 @@ pub fn prove<E>(
     if next_sequence != sequence || next_status & 0x200b != before & 0x200b {
         return None;
     }
-    let first_write = active
-        .iter()
-        .position(|(_, write, _)| *write)
-        .unwrap_or(active.len());
-    let write_count = active.iter().filter(|(_, write, _)| *write).count() + 1;
+    let first_write = active.iter().position(|(_, write, _)| *write);
+    let failed_write = !read_timeout && !lock_conflict;
+    let write_count =
+        active.iter().filter(|(_, write, _)| *write).count() + usize::from(failed_write);
     let mut members = active
         .iter()
         .map(|(index, _, _)| *index)
@@ -84,8 +90,8 @@ pub fn prove<E>(
     members.extend([error_index, end_index]);
     Some(Segment {
         members,
-        first_write: (!read_timeout).then_some(first_write),
-        write_count: if read_timeout { 0 } else { write_count },
+        first_write: first_write.or_else(|| failed_write.then_some(active.len())),
+        write_count,
         explicit,
         // No autocommit equivalence, free reads or end omission. The existing
         // delivery witness must retain the whole ordered physical transaction.

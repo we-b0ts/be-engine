@@ -593,3 +593,64 @@ fn mixed_row_locks_keep_the_entire_write_tail_on_fresh_and_sealed_sessions() {
     assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
     assert!(recover(&rows).is_empty());
 }
+
+#[test]
+fn nowait_conflict_preserves_the_first_lock_and_real_rollback() {
+    let mut rows = [
+        record(1, 40, READ, 0, 1),
+        record(2, 41, "SELECT id FROM items WHERE id=7 FOR UPDATE", 1, 1),
+        record(
+            3,
+            42,
+            "SELECT id FROM projects LIMIT 1 FOR SHARE NOWAIT",
+            1,
+            1,
+        ),
+        record(4, 43, "ROLLBACK", 1, 0),
+        record(5, 44, "ROLLBACK", 0, 0),
+    ];
+    rows[2]["response"] = json!({"status":"error","error_code":3572,"error_message":"busy"});
+    rows[3]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(!prepared.steps.contains_key(&0));
+    assert_eq!(prepared.steps[&1], ReplaySessionStep::Start);
+    for i in [2, 3] {
+        assert_eq!(
+            prepared.steps[&i],
+            ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", Uuid::nil(), 39 + i as u64),
+                end: i == 3,
+            }
+        );
+    }
+    assert_eq!(
+        prepared.driver_prelude[&4],
+        DriverPrelude::MysqlPostTransactionIdleRollback
+    );
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                unverified: [2, 3, 4].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let decisions = facts.finish().unwrap();
+    assert!(
+        decisions
+            .iter()
+            .any(|d| d.sequence == 2 && d.step == Some(ReplaySessionStep::Start))
+    );
+    for (i, key, value) in [
+        (2, "sql", json!(READ)),
+        (3, "sql", json!("COMMIT")),
+        (3, "query_sequence", json!(47)),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[i][key] = value;
+        assert_eq!(plan(&invalid).steps[&1], ReplaySessionStep::Unverified);
+    }
+}

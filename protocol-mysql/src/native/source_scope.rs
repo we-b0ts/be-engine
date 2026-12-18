@@ -43,6 +43,7 @@ fn prepare_session_facts(
         .collect();
     let complete_session = reproof.is_none();
     let semantic = semantic::Scope::new(&mandatory, complete_session);
+    let mut conflict_ends = BTreeSet::new();
     let mut plan = prepare_exchanges(
         DependencyScope::Startup,
         mandatory
@@ -52,6 +53,7 @@ fn prepare_session_facts(
         true,
         Some(&semantic),
         reproof.as_deref_mut(),
+        &mut conflict_ends,
     )?;
     if let Some(proof) = reproof.as_ref() {
         // Older recordings can omit nonsemantic connection setup. Only a
@@ -81,6 +83,7 @@ fn prepare_session_facts(
         &plan.steps,
         &plan.driver_prelude,
         reproof.as_ref().map(|proof| &proof.sealed_ends),
+        &conflict_ends,
     );
     plan.steps
         .retain(|position, _| !cleanup.contains_key(position));
@@ -115,6 +118,7 @@ pub(super) fn prepare(
         event_session,
         None,
         None,
+        &mut BTreeSet::new(),
     )
     .map(|plan| plan.steps)
 }
@@ -185,6 +189,7 @@ fn prepare_exchanges(
     event_session: bool,
     semantic: Option<&semantic::Scope<'_>>,
     mut reproof: Option<&mut TransactionReproof<'_>>,
+    conflict_ends: &mut BTreeSet<usize>,
 ) -> Result<EventSessionPreparation> {
     let mut snapshot_constraints = BTreeMap::new();
     for record in exchanges.values() {
@@ -333,6 +338,12 @@ fn prepare_exchanges(
                 && !reprove_read_only
                 && !reprove_locked_tail
             {
+                continue;
+            }
+            if let Some(semantic) = semantic
+                && semantic.project_lock_conflict(&segment, &mut projection)
+            {
+                conflict_ends.insert(*segment.members.last().expect("proved rollback"));
                 continue;
             }
             if let Some(semantic) = semantic

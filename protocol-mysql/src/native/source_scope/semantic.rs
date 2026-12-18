@@ -111,6 +111,49 @@ impl Scope<'_> {
         .then_some(boundary)
     }
 
+    // The transaction scanner has checked the full ERR -> ROLLBACK wire
+    // sequence. A missing status packet here cannot loosen a locking read.
+    pub(super) fn project_lock_conflict(
+        &self,
+        segment: &Segment,
+        result: &mut EventSessionPreparation,
+    ) -> bool {
+        let [prefix @ .., failed, end] = segment.members.as_slice() else {
+            return false;
+        };
+        let error = &self.records[failed].exchange;
+        if !segment.strict
+            || segment.explicit
+            || segment.write_count != 0
+            || error.response.error_code != Some(3572)
+            || !error
+                .sql
+                .as_deref()
+                .is_some_and(locking_read::transaction_local)
+            || !self.clean_control(*end)
+            || !successful_end(&self.records[end].exchange, &["rollback"])
+            || !segment.members.iter().all(|i| self.records[i].complete)
+        {
+            return false;
+        }
+        let mut boundary = prefix.len();
+        for (pos, index) in prefix.iter().enumerate() {
+            let record = &self.records[index].exchange;
+            if !crate::session_control::complete_read(record) || requires_source_setup(record) {
+                return false;
+            }
+            if record
+                .sql
+                .as_deref()
+                .is_some_and(locking_read::transaction_local)
+            {
+                boundary = boundary.min(pos);
+            }
+        }
+        self.project_transaction_tail(segment, boundary, result);
+        true
+    }
+
     /// The ERR packet lacks status bits. The transaction scanner proves the
     /// contiguous connection, ordinary prefix and immediate successful rollback.
     /// Keep the failed SELECT executable and deliver its original error.
