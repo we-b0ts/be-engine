@@ -42,7 +42,7 @@ pub(super) fn prove(
             continue;
         };
         if cleanup.exchange.command != "COM_QUERY"
-            || cleanup.exchange.server_status_before != Some(0)
+            || !idle(cleanup.exchange.server_status_before)
             || !cleanup.exchange.sql.as_deref().is_some_and(|sql| {
                 let sql = sql.trim();
                 sql.strip_suffix(';')
@@ -85,6 +85,12 @@ pub(super) fn prove(
     excluded
 }
 
+// A slow COMMIT itself can set SERVER_QUERY_WAS_SLOW on its OK packet.
+// Keep the exact wire continuity check in addition to proving idle state.
+fn idle(status: Option<u16>) -> bool {
+    status.is_some_and(|flags| flags & !QUERY_DIAGNOSTICS == 0)
+}
+
 fn idle_rollback_after(
     end: &RecordedMysqlExchange,
     cleanup: &RecordedMysqlExchange,
@@ -97,9 +103,9 @@ fn idle_rollback_after(
         || end
             .server_status_before
             .is_some_and(|flags| flags & !QUERY_DIAGNOSTICS == SERVER_STATUS_IN_TRANS))
-        && end.response.server_status == Some(0)
-        && cleanup.server_status_before == Some(0)
-        && cleanup.response.server_status == Some(0)
+        && idle(end.response.server_status)
+        && cleanup.server_status_before == end.response.server_status
+        && idle(cleanup.response.server_status)
         && identity.is_some()
         && session_identity::identity_from_exchange(cleanup) == identity
         && session_control::successful_end(end, &["commit", "rollback"])

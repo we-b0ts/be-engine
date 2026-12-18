@@ -394,6 +394,20 @@ fn reproof_keeps_an_already_sealed_transaction_and_excludes_its_idle_cleanup() {
         proved[0].driver_prelude,
         Some(DriverPrelude::MysqlPostTransactionIdleRollback)
     );
+    let mut slow = rows.clone();
+    slow[2]["response"]["server_status"] = json!(0x800);
+    slow[3]["server_status_before"] = json!(0x800);
+    let recovered = decisions(&slow, 1);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].driver_prelude, proved[0].driver_prelude);
+    assert_eq!(
+        plan(&slow).driver_prelude[&3],
+        DriverPrelude::MysqlPostTransactionIdleRollback
+    );
+    slow[3]["server_status_before"] = json!(0);
+    assert!(decisions(&slow, 1).is_empty());
+    slow[3]["server_status_before"] = json!(0x801);
+    assert!(decisions(&slow, 1).is_empty());
     assert!(decisions(&rows, 2).is_empty());
     let mut incomplete = rows.clone();
     incomplete[1]["capture_complete"] = json!(false);
