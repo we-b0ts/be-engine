@@ -128,3 +128,50 @@ async fn exchange(input: Message) {
         assert!(format!("{err:#}").contains("differs at part 2"), "{err:#}");
     }
 }
+
+#[tokio::test]
+async fn idle_dependency_answers_ping_while_waiting_for_source_output() {
+    use traffic_protocol::connection::{NativeFuture, OutputIo, ResponseDelivery, ResponseFramer};
+    struct Idle(tokio::sync::oneshot::Receiver<()>);
+    impl ResponseDelivery for Idle {
+        fn write<'a>(
+            self: Box<Self>,
+            io: &'a mut dyn OutputIo,
+            _: &'a mut dyn ResponseFramer,
+        ) -> NativeFuture<'a, ()> {
+            Box::pin(async move {
+                io.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                    .await?;
+                io.flush().await?;
+                self.0.await?;
+                Ok(())
+            })
+        }
+    }
+    let (client, server) = tokio::io::duplex(4096);
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(super::super::websocket::deliver(
+        "nonce".to_owned(),
+        Box::new(server),
+        Box::new(Idle(wait)),
+    ));
+    let mut client = tokio::io::BufReader::new(client);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert_ne!(client.read_line(&mut head).await.unwrap(), 0);
+    }
+    let mut socket =
+        tokio_tungstenite::WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    for value in [1u8, 2] {
+        socket
+            .send(Message::Ping(vec![value].into()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            .await
+            .unwrap();
+        assert_eq!(reply.unwrap().unwrap(), Message::Pong(vec![value].into()));
+    }
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}

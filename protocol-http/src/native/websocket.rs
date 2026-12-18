@@ -193,7 +193,7 @@ pub(super) async fn deliver(
         accept: derive_accept_key(key.as_bytes()),
         upgraded: Arc::default(),
     };
-    let mut writer = Duplex {
+    let writer = Duplex {
         socket: WebSocketStream::from_raw_socket(
             io,
             Role::Server,
@@ -202,17 +202,55 @@ pub(super) async fn deliver(
         .await,
         upgraded: binding.upgraded.clone(),
         part: 0,
+        buffered: None,
+        headers_sent: false,
         wait_for_close: false,
         deadline: None,
     };
-    delivery.write(&mut writer, &mut binding).await?;
-    let _ = writer.shutdown().await;
+    let mut output = SharedWriter(Arc::new(std::sync::Mutex::new(writer)));
+    let idle = output.0.clone();
+    {
+        let mut write = delivery.write(&mut output, &mut binding);
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(result) = write.as_mut().poll(cx) {
+                return Poll::Ready(result);
+            }
+            // The recording can be idle for minutes between application frames.
+            // Poll control traffic on the same waker as the delivery future.
+            idle.lock().unwrap().poll_idle(cx)?;
+            Poll::Pending
+        })
+        .await?;
+    }
+    let _ = output.shutdown().await;
     Ok(())
 }
 
 // The shared receipt loop writes each complete native part exactly once. A
 // client part consumes a masked message and never echoes its recorded bytes.
+struct SharedWriter(Arc<std::sync::Mutex<Duplex>>);
+
+impl AsyncWrite for SharedWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_shutdown(cx)
+    }
+}
+
 struct Duplex {
+    buffered: Option<Message>,
+    headers_sent: bool,
     socket: WebSocketStream<Box<dyn ConnectionIo>>,
     upgraded: Arc<AtomicBool>,
     part: usize,
@@ -221,7 +259,27 @@ struct Duplex {
 }
 
 impl Duplex {
+    fn poll_idle(&mut self, cx: &mut TaskContext<'_>) -> io::Result<()> {
+        if !self.headers_sent || self.deadline.is_some() || self.buffered.is_some() {
+            return Ok(());
+        }
+        // Tungstenite queues the automatic Pong and flushes it on the next read.
+        // Hold at most one application frame until its recorded input boundary.
+        loop {
+            match Pin::new(&mut self.socket).poll_next(cx) {
+                Poll::Ready(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                Poll::Ready(Some(Ok(message))) => self.buffered = Some(message),
+                Poll::Ready(Some(Err(error))) => return Err(io::Error::other(error)),
+                Poll::Ready(None) | Poll::Pending => {}
+            }
+            return Ok(());
+        }
+    }
+
     fn poll_input(&mut self, cx: &mut TaskContext<'_>) -> Poll<io::Result<Message>> {
+        if let Some(message) = self.buffered.take() {
+            return Poll::Ready(Ok(message));
+        }
         let deadline = self.deadline.get_or_insert_with(|| {
             Box::pin(tokio::time::sleep(std::time::Duration::from_secs(30)))
         });
@@ -286,7 +344,9 @@ impl AsyncWrite for Duplex {
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
         if !self.upgraded.load(Ordering::Acquire) {
-            return Pin::new(self.socket.get_mut()).poll_flush(cx);
+            ready!(Pin::new(self.socket.get_mut()).poll_flush(cx))?;
+            self.headers_sent = true;
+            return Poll::Ready(Ok(()));
         }
         ready!(Pin::new(&mut self.socket).poll_flush(cx)).map_err(io::Error::other)?;
         if self.wait_for_close {
