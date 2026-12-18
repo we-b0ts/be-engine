@@ -404,6 +404,8 @@ fn prove_checkouts(
                 .is_some_and(|flags| flags <= 1)
             && exchange.sql.as_deref().is_some_and(|sql| {
                 session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+                    || (exchange.response.error_code == Some(3572)
+                        && crate::transaction_source::locking_read::transaction_local(sql))
             })
             && sequence.checked_add(1) == Some(cleanup.0)
             && first.1 < cleanup.1

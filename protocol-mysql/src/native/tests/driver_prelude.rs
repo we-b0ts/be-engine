@@ -242,6 +242,14 @@ fn failed_read_and_rollback_restore_checkout_proof_without_hiding_the_error() {
     };
     assert_eq!(recovered([50, 60].into()), [100, 110]);
     assert!(recovered([50].into()).is_empty());
+    let mut busy = rows.clone();
+    busy[7]["sql"] = json!("SELECT id FROM projects LIMIT 1 FOR SHARE NOWAIT");
+    busy[7]["response"]["error_code"] = json!(3572);
+    let proof = proven(&busy);
+    assert!(!proof.contains_key(&7) && !proof.contains_key(&8));
+    assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    busy[8]["sql"] = json!("COMMIT");
+    assert!(!proven(&busy).contains_key(&9));
     for (index, sql) in [(7, "UPDATE users SET id=9"), (8, "COMMIT")] {
         let mut invalid = rows.clone();
         invalid[index]["sql"] = json!(sql);
