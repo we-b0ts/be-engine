@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite},
     time::timeout,
@@ -34,6 +34,7 @@ pub(super) struct Wait {
     pub(super) register: u64,
     pub(super) finish: u64,
     terminal: TimerTransition,
+    final_process_wait: bool,
 }
 
 impl Recorded {
@@ -83,6 +84,7 @@ impl Recorded {
                 register,
                 finish: row.sequence,
                 terminal: row.event.transition,
+                final_process_wait: false,
             };
             ensure!(
                 index
@@ -95,6 +97,13 @@ impl Recorded {
             );
         }
         ensure!(pending.is_empty(), "Source timer has no terminal event");
+        for ((scope, _, _), waits) in &mut index.streams {
+            if scope == super::super::session::TIMER_SCOPE
+                && let Some(last) = waits.values_mut().max_by_key(|wait| wait.register)
+            {
+                last.final_process_wait = true;
+            }
+        }
         Ok(index)
     }
 
@@ -183,13 +192,16 @@ impl Wait {
                 );
             }
             frontier(sequence, self.finish).await?;
+        } else if wait_or_cancel(sequence, self.finish, read).await? {
+            // Shutdown order can differ across runtimes. A final process wake
+            // may lose to cancellation, but never advance past intervening I/O.
+            ensure!(
+                self.final_process_wait && sequence.session_stopped(),
+                "Target cancelled a timer that woke in Source at sequence {}",
+                self.finish
+            );
+            frontier(sequence, self.finish).await?;
         } else {
-            if wait_or_cancel(sequence, self.finish, read).await? {
-                bail!(
-                    "Target cancelled a timer that woke in Source at sequence {}",
-                    self.finish
-                );
-            }
             timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::Wake)).await??;
             let Completion::End = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
         }
@@ -204,13 +216,14 @@ async fn wait_or_cancel(
     read: &mut (impl AsyncBufRead + Unpin),
 ) -> Result<bool> {
     tokio::select! {
-        reached = frontier(sequence, at) => {
-            reached?;
-            Ok(false)
-        }
+        biased;
         frame = read.fill_buf() => {
             ensure!(frame?.is_empty(), "unexpected frame from Target timer");
             Ok(true)
+        }
+        reached = frontier(sequence, at) => {
+            reached?;
+            Ok(false)
         }
     }
 }
@@ -284,6 +297,7 @@ mod tests {
                         register,
                         finish: register + 1,
                         terminal,
+                        final_process_wait: false,
                     },
                 )]),
             );
@@ -374,11 +388,13 @@ mod tests {
                 register: 2,
                 finish: 5,
                 terminal: TimerTransition::Wake,
+                final_process_wait: false,
             };
             let cancel = Wait {
                 register: 3,
                 finish: 7,
                 terminal: TimerTransition::Cancel,
+                final_process_wait: false,
             };
             let (cancel_target, cancel_engine) = duplex(256);
             let (wake_target, wake_engine) = duplex(256);
@@ -413,6 +429,54 @@ mod tests {
             Ok(())
         })
         .await?
+    }
+
+    #[tokio::test]
+    async fn only_final_process_wait_can_end_early_after_stop() -> Result<()> {
+        for (last, stopped) in [(false, true), (true, false), (true, true)] {
+            let runtime = SequenceRuntime::streaming_session_with_timers(
+                Some(Duration::ZERO),
+                [],
+                [
+                    (3, RecordedTimerGate::Registration),
+                    (5, RecordedTimerGate::ProcessWake),
+                ],
+            );
+            runtime.push_stream(
+                vec![
+                    event(1, EventKind::SessionSourceStart),
+                    event(2, EventKind::SessionReady),
+                    event(3, EventKind::TimerAnchor),
+                    event(4, EventKind::SessionStop),
+                    event(5, EventKind::TimerAnchor),
+                    event(6, EventKind::SessionSourceExit),
+                ],
+                true,
+            )?;
+            runtime.commit_driver(1)?;
+            runtime.commit_driver(2)?;
+            let (target, engine) = duplex(256);
+            let (read, mut write) = split(engine);
+            let shared = runtime.clone();
+            let worker = tokio::spawn(async move {
+                Wait {
+                    register: 3,
+                    finish: 5,
+                    terminal: TimerTransition::Wake,
+                    final_process_wait: last,
+                }
+                .drive(&shared, &mut BufReader::new(read), &mut write)
+                .await
+            });
+            frontier_at(&runtime, 4).await;
+            if stopped {
+                runtime.commit_driver(4)?;
+            }
+            drop(target);
+            let result = timeout(Duration::from_secs(2), worker).await??;
+            assert_eq!(result.is_ok(), last && stopped, "{result:?}");
+        }
+        Ok(())
     }
 
     async fn frontier_at(runtime: &SequenceRuntime, sequence: u64) {
