@@ -303,7 +303,7 @@ fn prepare_exchanges(
             });
             let boundary = semantic.and_then(|scope| {
                 savepoint_boundary
-                    .or_else(|| scope.first_lock_after_ordinary_reads(&segment))
+                    .or_else(|| scope.locked_tail_after_ordinary_reads(&segment))
                     .or_else(|| {
                         // Older sealed plans pinned the entire wire on schema inspection.
                         // Re-project only complete ordinary prefixes before the first DML.

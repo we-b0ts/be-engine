@@ -76,32 +76,39 @@ fn admission_order(records: &BTreeMap<usize, &ScopeRecord>) -> BTreeMap<u64, boo
 }
 
 impl Scope<'_> {
-    pub(super) fn first_lock_after_ordinary_reads(&self, segment: &Segment) -> Option<usize> {
+    pub(super) fn locked_tail_after_ordinary_reads(&self, segment: &Segment) -> Option<usize> {
         // A guarded write may stop after the locks when its predicate fails.
         // The last member is always the transaction end.
         let limit = segment.first_write.unwrap_or(segment.members.len() - 1);
-        if !segment.strict || segment.explicit || limit < 2 {
+        if !segment.strict || segment.explicit || limit == 0 {
             return None;
         }
-        let first_lock = segment.members[..limit].iter().position(|index| {
-            self.records[index]
-                .exchange
-                .sql
-                .as_deref()
-                .is_none_or(|sql| read::classify(sql) != read::Effect::ReadOnly)
-        })?;
-        let lock = &self.records[&segment.members[first_lock]].exchange;
-        // Only the ordinary prefix can be independent. Keep the first lock,
-        // all following SQL, and the actual end on one Target connection.
-        (first_lock > 0
-            && lock
-                .sql
-                .as_deref()
-                .is_some_and(locking_read::transaction_local)
-            && segment.members[first_lock + 1..]
+        // The first write may precede the first lock. Keep the entire tail
+        // from the earlier of the two on one connection, through its end.
+        let boundary = segment.members[..limit]
+            .iter()
+            .position(|index| {
+                let record = &self.records[index].exchange;
+                !crate::session_control::complete_read(record)
+                    || record
+                        .sql
+                        .as_deref()
+                        .is_none_or(|sql| read::classify(sql) != read::Effect::ReadOnly)
+            })
+            .or(segment.first_write)?;
+        let tail = &segment.members[boundary..];
+        (boundary > 0
+            && tail
                 .iter()
-                .all(|index| !requires_source_setup(&self.records[index].exchange)))
-        .then_some(first_lock)
+                .all(|index| !requires_source_setup(&self.records[index].exchange))
+            && tail.iter().any(|index| {
+                self.records[index]
+                    .exchange
+                    .sql
+                    .as_deref()
+                    .is_some_and(locking_read::transaction_local)
+            }))
+        .then_some(boundary)
     }
 
     /// The ERR packet lacks status bits. The transaction scanner proves the

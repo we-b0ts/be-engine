@@ -577,6 +577,13 @@ fn mixed_row_locks_keep_the_entire_write_tail_on_fresh_and_sealed_sessions() {
         assert_eq!(decision.step.as_ref(), prepared.steps.get(&index));
         assert!(decision.driver_prelude.is_none());
     }
+    // A write followed by a lock has the same connection boundary.
+    rows[1] = record(20, 2, WRITE, 1, 1);
+    assert_eq!(plan(&rows).steps, prepared.steps);
+    assert_eq!(
+        recover(&rows).iter().map(|d| &d.step).collect::<Vec<_>>(),
+        recovered.iter().map(|d| &d.step).collect::<Vec<_>>()
+    );
     rows[2]["capture_complete"] = json!(false);
     assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
     assert!(recover(&rows).is_empty());
