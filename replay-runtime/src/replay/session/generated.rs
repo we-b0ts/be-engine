@@ -201,6 +201,14 @@ impl Inputs {
                     reference.site, reference.evidence_seq
                 )
             })?;
+            if let Some(anchor) = reference.before_observation {
+                ensure!(
+                    reference.repeat.is_none(),
+                    "anchored evidence requires one draw"
+                );
+                inputs.insert_before(owner, anchor, reference.evidence_seq, sample)?;
+                continue;
+            }
             ensure!(
                 !inputs.streams.keys().any(|((s, task), site)| *s == owner.0
                     && (owner.1.is_none() || *task == owner.1)
@@ -214,6 +222,26 @@ impl Inputs {
             inputs.supplement(owner, seq, sample, repeat)?;
         }
         Ok(inputs)
+    }
+
+    fn insert_before(&mut self, owner: Owner, anchor: u64, seq: u64, sample: Sample) -> Result<()> {
+        sample.validate()?;
+        let stream = self
+            .streams
+            .get_mut(&(owner, sample.site.clone()))
+            .context("missing recorded stream for anchored input")?;
+        let index = stream
+            .queue
+            .iter()
+            .position(|(id, _, offset)| *id == anchor && offset.is_some())
+            .context("anchor must be a recorded observation on the same owner and site")?;
+        ensure!(
+            stream.queue[index].1.input.format() == sample.input.format(),
+            "generated input format differs from anchor"
+        );
+        stream.queue.insert(index, (seq, sample, None));
+        self.pending += 1;
+        Ok(())
     }
 
     fn supplement(
@@ -411,6 +439,43 @@ mod tests {
         ));
         inputs.verify()
     }
+    #[test]
+    fn anchored_draws_preserve_the_original_sample() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let owner = (
+            RequestScope::Case {
+                case_id: Uuid::new_v4(),
+            },
+            None,
+        );
+        let sample = |input| Sample {
+            site: "jobs.sample".into(),
+            input,
+            constraint: None,
+        };
+        inputs.push(owner, 20, sample(Input::UnixSeconds(3)), Some(45))?;
+        assert!(
+            inputs
+                .insert_before(owner, 20, 10, sample(Input::Integer(1)))
+                .is_err()
+        );
+        for i in 1..=2 {
+            inputs.insert_before(owner, 20, i, sample(Input::UnixSeconds(i as i64)))?;
+        }
+        assert!(
+            inputs
+                .insert_before(owner, 1, 2, sample(Input::UnixSeconds(1)))
+                .is_err()
+        );
+        let task = Uuid::new_v4();
+        for i in 1..=3 {
+            assert!(
+                matches!(inputs.take(request(owner.0, task, Format::UnixSeconds))?, Input::UnixSeconds(n) if n == i)
+            );
+        }
+        inputs.verify()
+    }
+
     #[test]
     fn repeated_clock_evidence_has_an_exact_budget() -> Result<()> {
         let mut inputs = Inputs::default();

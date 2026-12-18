@@ -157,6 +157,7 @@ async fn http_reference_loads_only_admitted_http_request_and_validates_candidate
     std::fs::write(root.join(MANIFEST_FILE), serde_json::to_vec(&manifest)?)?;
     use traffic_recording_store::session::ownership::{EvidenceSource, GeneratedEvidence};
     let mut correction = GeneratedEvidence {
+        before_observation: None,
         case_request_seq: Some(1),
         source_task_id: None,
         evidence_seq: 7,

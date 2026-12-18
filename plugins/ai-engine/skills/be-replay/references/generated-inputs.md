@@ -286,6 +286,13 @@ delivery has its own ID, even when multiple deliveries share a job name.
 Use the recorded ID only in local corrections. Keep application code independent
 of the recording. Response parts require a Case.
 
+If only some draws are missing, specify `before_observation` beside
+`evidence_seq`. Use the next existing Source observation sequence from
+`source-observations.jsonl` for that exact owner and site. Verify the entire
+ordered stream against dependency evidence first. Each correction inserts one
+draw of the same format without replacing the anchor. Multiple gaps before
+one anchor use ascending evidence sequence. Do not combine with `repeat`.
+
 For a small number of identical clock runs in one Case, set `repeat` next to
 `site` to the exact number of consecutive draws (1–255, including the first).
 Verify each draw from evidence in generation order, which may differ from
