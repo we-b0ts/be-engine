@@ -195,7 +195,7 @@ impl Scope<'_> {
     /// The ERR packet lacks status bits. The transaction scanner proves the
     /// contiguous connection, ordinary prefix and immediate successful rollback.
     /// Keep the failed SELECT executable and deliver its original error.
-    pub(super) fn project_read_timeout(
+    pub(super) fn project_read_error(
         &self,
         segment: &Segment,
         result: &mut EventSessionPreparation,
@@ -208,7 +208,10 @@ impl Scope<'_> {
             || segment.write_count != 0
             || segment.first_write.is_some()
             || prefix.is_empty()
-            || self.records[failed].exchange.response.error_code != Some(3024)
+            || !matches!(
+                self.records[failed].exchange.response.error_code,
+                Some(1146 | 3024)
+            )
             || !self.clean_control(*end)
             || !successful_end(&self.records[end].exchange, &["rollback"])
             || !segment.members.iter().all(|index| {

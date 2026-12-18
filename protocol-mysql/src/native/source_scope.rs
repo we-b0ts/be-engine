@@ -372,7 +372,7 @@ fn prepare_exchanges(
                 continue;
             }
             if let Some(semantic) = semantic
-                && semantic.project_read_timeout(&segment, &mut projection)
+                && semantic.project_read_error(&segment, &mut projection)
             {
                 if let Some(proof) = reproof.as_mut() {
                     proof.independent_reads.extend(&segment.members);

@@ -15,16 +15,16 @@ pub fn prove<E>(
     let (end_index, end) = *records.get(position + 1)?;
     let before = error.server_status_before?;
     let after = status_after(end)?;
-    let read_timeout = !explicit
+    let read_error = !explicit
         && active.iter().all(|(_, write, strict)| !write && !strict)
         && before & 2 == 0
-        && error.response.error_code == Some(3024)
+        && matches!(error.response.error_code, Some(1146 | 3024))
         && error.sql.as_deref().is_some_and(|sql| {
-            optional_session::read::classify(sql) == optional_session::read::Effect::ReadOnly
-                && crate::sql::tokens(sql).is_some_and(|tokens| {
-                    tokens.first().is_some_and(|first| first.is("select"))
-                        && !optional_session::read::has_session_effect(&tokens)
-                })
+            // The classifier parses the entire query (including CTE bodies)
+            // and rejects locking reads, writes and session effects.
+            sql.split_ascii_whitespace().next().is_some_and(|word| {
+                word.eq_ignore_ascii_case("select") || word.eq_ignore_ascii_case("with")
+            }) && optional_session::read::classify(sql) == optional_session::read::Effect::ReadOnly
         });
     // ER_LOCK_NOWAIT is a failed locking SELECT, not a free read. Retain
     // its exact error and rollback on the same transaction as earlier locks.
@@ -34,7 +34,7 @@ pub fn prove<E>(
             .as_deref()
             .is_some_and(locking_read::transaction_local);
     if !complete_error(error)
-        || !(read_timeout || lock_conflict || failed_dml(error))
+        || !(read_error || lock_conflict || failed_dml(error))
         || before & 0x2009 != 1
         || end.server_status_before.is_some()
         || !optional_session::successful_end(end, &["rollback"])
@@ -80,7 +80,7 @@ pub fn prove<E>(
         return None;
     }
     let first_write = active.iter().position(|(_, write, _)| *write);
-    let failed_write = !read_timeout && !lock_conflict;
+    let failed_write = !read_error && !lock_conflict;
     let write_count =
         active.iter().filter(|(_, write, _)| *write).count() + usize::from(failed_write);
     let mut members = active

@@ -316,6 +316,54 @@ fn only_a_proven_ordinary_prefix_can_move_before_a_locking_write_tail() {
 }
 
 #[test]
+fn missing_table_in_read_only_cte_preserves_error_and_closes_the_pool_span() {
+    let mut rows = [
+        record(1, 40, READ, 0, 1),
+        record(
+            2,
+            41,
+            "WITH c AS (SELECT id FROM items) SELECT id FROM c",
+            1,
+            1,
+        ),
+        record(3, 42, "ROLLBACK", 1, 0),
+        record(4, 43, "ROLLBACK", 0, 0),
+    ];
+    rows[1]["response"] =
+        json!({"status":"error","error_code":1146,"error_message":"missing table"});
+    rows[2]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(prepared.steps.is_empty(), "{:?}", prepared.steps);
+    assert_eq!(
+        prepared.driver_prelude,
+        [
+            (2, DriverPrelude::MysqlReadOnlyTransactionEnd),
+            (3, DriverPrelude::MysqlPostTransactionIdleRollback),
+        ]
+        .into()
+    );
+    for (index, field, value) in [
+        (
+            1,
+            "sql",
+            json!("WITH c AS (SELECT id FROM items) SELECT id FROM c FOR UPDATE"),
+        ),
+        (
+            1,
+            "sql",
+            json!("WITH c AS (SELECT id FROM items) DELETE FROM items"),
+        ),
+        (2, "query_sequence", json!(45)),
+        (2, "sql", json!("COMMIT")),
+        (0, "sql", json!(WRITE)),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[index][field] = value;
+        assert!(plan(&invalid).driver_prelude.is_empty(), "{field}");
+    }
+}
+
+#[test]
 fn timed_out_read_requires_a_contiguous_ordinary_span_and_rollback() {
     let mut rows = [
         record(1, 40, READ, 0, 1),
