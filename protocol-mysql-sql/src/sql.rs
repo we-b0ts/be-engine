@@ -9,6 +9,8 @@ pub mod insert;
 mod lexical_cache;
 pub mod projection;
 pub mod table_template;
+mod wire;
+pub use wire::query_text;
 
 pub use hints::without_join_index_hint;
 
