@@ -306,8 +306,10 @@ fn prepare_exchanges(
             let semantic = semantic.filter(|_| {
                 (!has_savepoint || savepoint_boundary.is_some()) && !snapshot_sensitive
             });
+            let failed_write = semantic.and_then(|scope| scope.failed_write_boundary(&segment));
             let boundary = semantic.and_then(|scope| {
                 savepoint_boundary
+                    .or(failed_write)
                     .or_else(|| scope.locked_tail_after_ordinary_reads(&segment))
                     .or_else(|| {
                         // Older sealed plans pinned the entire wire on schema inspection.
@@ -338,6 +340,15 @@ fn prepare_exchanges(
                 && !reprove_read_only
                 && !reprove_locked_tail
             {
+                continue;
+            }
+            if let (Some(scope), Some(first)) = (semantic, failed_write) {
+                scope.project_transaction_tail(&segment, first, &mut projection);
+                if let Some(proof) = reproof.as_mut() {
+                    proof.covered.extend(&segment.members);
+                    proof.independent_reads.extend(&segment.members[..first]);
+                }
+                conflict_ends.insert(*segment.members.last().expect("proved rollback"));
                 continue;
             }
             if let Some(semantic) = semantic

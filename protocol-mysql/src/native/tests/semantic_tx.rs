@@ -654,3 +654,51 @@ fn nowait_conflict_preserves_the_first_lock_and_real_rollback() {
         assert_eq!(plan(&invalid).steps[&1], ReplaySessionStep::Unverified);
     }
 }
+
+#[test]
+fn failed_write_keeps_the_write_tail_and_rollback_after_ordinary_reads() {
+    let mut rows = [
+        record(10, 1, READ, 0, 1),
+        record(20, 2, WRITE, 1, 1),
+        record(30, 3, READ, 1, 1),
+        record(40, 4, WRITE, 1, 1),
+        record(50, 5, "ROLLBACK", 1, 0),
+    ];
+    rows[3]["response"] = json!({"status":"error","error_code":1205,"error_message":"timeout"});
+    rows[4]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(!prepared.steps.contains_key(&0));
+    assert_eq!(prepared.steps[&1], ReplaySessionStep::Start);
+    for i in 2..5 {
+        assert_eq!(
+            prepared.steps[&i],
+            ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", Uuid::nil(), i as u64),
+                end: i == 4
+            }
+        );
+    }
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                sealed: [10, 20, 30, 40, 50].into(),
+                transaction_starts: [10].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let decisions = facts.finish().unwrap();
+    assert_eq!(
+        decisions.iter().find(|d| d.sequence == 10).unwrap().step,
+        None
+    );
+    assert_eq!(
+        decisions.iter().find(|d| d.sequence == 20).unwrap().step,
+        Some(ReplaySessionStep::Start)
+    );
+    rows[0]["sql"] = json!("SELECT id FROM items FOR UPDATE");
+    assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
+}

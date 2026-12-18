@@ -76,6 +76,44 @@ fn admission_order(records: &BTreeMap<usize, &ScopeRecord>) -> BTreeMap<u64, boo
 }
 
 impl Scope<'_> {
+    // The scanner has proved a contiguous failed DML and its real rollback.
+    // ERR has no status flags. Only the ordinary reads before the first write
+    // can be independent; preserve every subsequent read, write and error.
+    pub(super) fn failed_write_boundary(&self, segment: &Segment) -> Option<usize> {
+        let first = segment.first_write?;
+        let [prior @ .., failed, end] = segment.members.as_slice() else {
+            return None;
+        };
+        let error = &self.records[failed].exchange;
+        if !segment.strict
+            || segment.explicit
+            || first == 0
+            || first > prior.len()
+            || error.response.status != "error"
+            || error.response.server_status.is_some()
+            || !crate::transaction_source::failed_dml(error)
+            || !self.clean_control(*end)
+            || !successful_end(&self.records[end].exchange, &["rollback"])
+            || !segment.members.iter().all(|i| self.records[i].complete)
+        {
+            return None;
+        }
+        prior
+            .iter()
+            .enumerate()
+            .all(|(pos, i)| {
+                let record = &self.records[i].exchange;
+                !requires_source_setup(record)
+                    && (pos >= first
+                        || crate::session_control::complete_read(record)
+                            && record
+                                .sql
+                                .as_deref()
+                                .is_some_and(|sql| read::classify(sql) == read::Effect::ReadOnly))
+            })
+            .then_some(first)
+    }
+
     pub(super) fn locked_tail_after_ordinary_reads(&self, segment: &Segment) -> Option<usize> {
         // A guarded write may stop after the locks when its predicate fails.
         // The last member is always the transaction end.
@@ -256,7 +294,7 @@ impl Scope<'_> {
         true
     }
 
-    fn project_transaction_tail(
+    pub(super) fn project_transaction_tail(
         &self,
         segment: &Segment,
         first_effect: usize,

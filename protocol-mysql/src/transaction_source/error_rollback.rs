@@ -112,7 +112,7 @@ fn complete_error<E>(record: &RecordedMysqlExchange<E>) -> bool {
         && record.response.no_rows()
 }
 
-fn failed_dml<E>(record: &RecordedMysqlExchange<E>) -> bool {
+pub(crate) fn failed_dml<E>(record: &RecordedMysqlExchange<E>) -> bool {
     if !record.response.columns.is_empty() {
         return false;
     }
