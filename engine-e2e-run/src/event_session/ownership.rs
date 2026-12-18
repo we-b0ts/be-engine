@@ -39,7 +39,17 @@ struct Recording {
     #[serde(default)]
     task_paths: Vec<TaskPathCorrection>,
     #[serde(default)]
+    task_parents: Vec<MissingParent>,
+    #[serde(default)]
     task_ownership: Vec<WholeTaskCorrection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MissingParent {
+    source_task_id: Uuid,
+    parent_path: String,
+    evidence_seq: u64,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +64,7 @@ pub(super) struct Plan {
     generated_inputs: Vec<GeneratedEvidence>,
     dependencies: BTreeMap<u64, u64>,
     task_paths: Vec<TaskPathCorrection>,
+    task_parents: Vec<MissingParent>,
     task_ownership: BTreeMap<Uuid, u64>,
 }
 
@@ -123,12 +134,14 @@ pub(super) fn freeze(
         generated_inputs,
         dependencies,
         task_paths,
+        task_parents,
         task_ownership,
     } = plan;
     let mut named_tasks = std::mem::take(&mut observations.tasks);
     if generated_inputs.is_empty()
         && dependencies.is_empty()
         && task_paths.is_empty()
+        && task_parents.is_empty()
         && task_ownership.is_empty()
         && named_tasks.is_empty()
     {
@@ -189,6 +202,32 @@ pub(super) fn freeze(
         }
     }
     validate_paths(&named_tasks)?;
+    if !task_parents.is_empty() {
+        let owners = traffic_recording_store::session_records::query_dependency_owners(
+            recording,
+            &task_parents.iter().map(|r| r.evidence_seq).collect(),
+        )?;
+        for correction in task_parents {
+            let child = correction.source_task_id;
+            let meta = &owners[&correction.evidence_seq];
+            ensure!(
+                meta.scope == RequestScope::Process
+                    && meta.task_id == child
+                    && !child.is_nil()
+                    && !dependencies.contains_key(&correction.evidence_seq)
+                    && !task_ownership.contains_key(&child)
+                    && !observations.cases_by_task.contains_key(&child),
+                "expected unassigned process dependency {} of {child}",
+                correction.evidence_seq
+            );
+            restore_parent(
+                &mut observations.parents,
+                &named_tasks,
+                child,
+                &correction.parent_path,
+            )?;
+        }
+    }
     if !generated_inputs.is_empty() {
         let requests = generated_inputs
             .iter()
@@ -322,6 +361,25 @@ fn case_ids(recording: &Path, mut cases: BTreeSet<u64>) -> Result<BTreeMap<u64, 
     Ok(ids)
 }
 
+fn restore_parent(
+    parents: &mut HashMap<(RequestScope, Uuid), Uuid>,
+    named: &[NamedTask],
+    child: Uuid,
+    path: &str,
+) -> Result<()> {
+    let scope = RequestScope::Process;
+    let parent = named
+        .iter()
+        .find(|t| t.scope == scope && t.path == path)
+        .ok_or_else(|| anyhow::anyhow!("unknown Source process task {path}"))?;
+    ensure!(
+        !parents.contains_key(&(scope, child)) && !named.iter().any(|t| t.task_id == child),
+        "cannot replace existing task ownership for {child}"
+    );
+    parents.insert((scope, child), parent.task_id);
+    Ok(())
+}
+
 // Resolve edges once, independent of observation order. A child with its own
 // path (including a reviewed correction) starts a separate binding.
 fn inherit_tasks(
@@ -410,6 +468,7 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
         }
         result.generated_inputs = recording.generated_inputs;
         result.generated_inputs.sort_by_key(|r| r.evidence_seq);
+        result.task_parents = recording.task_parents;
         result.task_paths = recording.task_paths;
         for task in recording.task_ownership {
             ensure!(
@@ -452,6 +511,12 @@ mod tests {
                 path: "service/worker".into(),
             },
         ];
+        let mut missing = HashMap::new();
+        assert!(restore_parent(&mut missing, &tasks, worker, "service").is_err());
+        assert!(restore_parent(&mut missing, &tasks, child, "unknown").is_err());
+        restore_parent(&mut missing, &tasks, child, "service")?;
+        assert!(restore_parent(&mut missing, &tasks, child, "service/worker").is_err());
+        assert_eq!(missing[&(scope, child)], root);
         let mut parents = HashMap::from([
             ((scope, child), root),
             ((scope, leaf), child),
