@@ -1,5 +1,6 @@
 //! Consume non-deterministic inputs once in recording order within each owner/site.
 mod evidence;
+mod protected;
 mod sql;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -75,9 +76,11 @@ impl Inputs {
         enum Reference {
             Response(Input),
             Sql(sql::Reference),
+            RequestField(usize),
         }
         let mut references = Vec::new();
         let mut response_cases = std::collections::HashSet::new();
+        let mut requests = protected::Requests::default();
         let mut literals = sql::Literals::default();
         traffic_recording_store::observations::visit(root, |row| {
             let event = row.event;
@@ -106,14 +109,22 @@ impl Inputs {
                     row.sequence
                 );
                 inputs.source_owners.insert((scope, task), (scope, owner));
-                if let Some((kind @ ("response_ref" | "sql_ref"), site)) =
-                    sample.site.split_once('/')
+                if let Some((
+                    kind @ ("response_ref" | "sql_ref" | "http_ref" | "redis_ref"),
+                    site,
+                )) = sample.site.split_once('/')
                 {
                     let RequestScope::Case { case_id } = scope else {
                         anyhow::bail!("generated reference requires Case scope")
                     };
                     validate_site(site)?;
-                    let reference = if kind == "sql_ref" {
+                    let reference = if kind == "http_ref" || kind == "redis_ref" {
+                        Reference::RequestField(requests.register(
+                            case_id,
+                            sample.input,
+                            kind == "redis_ref",
+                        )?)
+                    } else if kind == "sql_ref" {
                         Reference::Sql(literals.register(case_id, sample.input).with_context(
                             || format!("SQL reference at observation {}", row.sequence),
                         )?)
@@ -142,6 +153,7 @@ impl Inputs {
         })?;
         let bodies = traffic_recording_store::session::referenced_responses(root, &response_cases)?;
         literals.load(root)?;
+        requests.load(root)?;
         for (case_id, owner, sequence, offset, site, reference) in references {
             let scope = RequestScope::Case { case_id };
             let sample = match reference {
@@ -152,6 +164,7 @@ impl Inputs {
                     evidence::resolve_response(site, input, body)
                         .with_context(|| format!("response reference at observation {sequence}"))?
                 }
+                Reference::RequestField(index) => requests.resolve(index, site)?,
                 Reference::Sql(reference) => literals
                     .resolve(case_id, site, reference)
                     .with_context(|| format!("SQL reference at observation {sequence}"))?,

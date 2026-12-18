@@ -67,6 +67,26 @@ only for one draw per site per Case with a complete JSON response. A missing
 field, cancellation or redaction cannot establish the original input. Do not
 use this to substitute a business result, signature or authorization decision.
 
+### High-entropy values sent in a dependency request
+
+For a one-time generated string in an outbound JSON payload, emit a text
+reference with regex `.+` under the same Case. Use the SHA-256 digest of the
+original UTF-8 string in lowercase hex and the full generator regex. Keep raw
+values out of the reference, logs and handoffs. Avoid low-entropy fields.
+
+- `redis_ref/<site>` carries JSON fields `sha256`, `pattern`, `index` (zero-based
+  command argument) and `pointer` (JSON Pointer to the string in that argument).
+- `http_ref/<site>` carries `sha256`, `pattern`, `pointer`, `encoding` (`text` or
+  `base64`) and `extract` (regex with one capture group). Select the field in
+  the request JSON, decode that field and capture only the generated input.
+  For missing events use the same fields with `kind: http_request` and the
+  dependency admission as `evidence_seq` in the local correction.
+
+Target wraps the native generator once with `brz_replay::generated::text`
+using the original site without the reference prefix. Verify that each
+reference can resolve from a complete request in the same Case. If a failure
+path never sends the value, do not emit an orphan reference.
+
 ### One-time values already present in a protected MySQL request
 
 For a high-entropy random input written as a plain single-quoted MySQL
