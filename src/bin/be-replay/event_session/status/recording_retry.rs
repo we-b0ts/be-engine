@@ -152,7 +152,7 @@ pub(super) fn result_stamp(failed: &E2eEventSessionResult) -> Result<Option<Snap
     SnapshotStamp::read(&failed.progress.with_file_name("event-result.json"))
 }
 
-pub(super) fn action(
+pub(in crate::event_session) fn action(
     repo: &Repository,
     round: &Round,
     failed: &E2eEventSessionResult,

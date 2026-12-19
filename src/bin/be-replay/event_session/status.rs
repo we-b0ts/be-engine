@@ -25,7 +25,7 @@ mod coordinator_view;
 mod diagnostic_retry;
 mod engine_failure;
 mod input_stamps;
-mod recording_retry;
+pub(super) mod recording_retry;
 mod settled_work;
 use case_gate::{blocked_engine_replay, engine_retry_action};
 pub(super) use coordinator_view::{
