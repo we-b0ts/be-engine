@@ -21,7 +21,7 @@ use traffic_recording_store::session::{
 use uuid::Uuid;
 
 pub(crate) const PATH: &str = ".traffic-e2e/regression.yaml";
-const LIMIT: u64 = 1024 * 1024;
+const LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,7 +104,7 @@ pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= LIMIT,
-        "regression plan exceeds size limit"
+        "{PATH} exceeds the {LIMIT}-byte regression plan limit"
     );
     Ok(Some(bytes))
 }
@@ -509,6 +509,19 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_plan_read_is_bounded() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(PATH);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let file = File::create(path)?;
+        file.set_len(LIMIT)?;
+        assert_eq!(read(root.path())?.unwrap().len() as u64, LIMIT);
+        file.set_len(LIMIT + 1)?;
+        assert!(read(root.path()).unwrap_err().to_string().contains(PATH));
+        Ok(())
+    }
 
     #[test]
     fn missing_http_is_scoped_to_one_recording() -> Result<()> {
