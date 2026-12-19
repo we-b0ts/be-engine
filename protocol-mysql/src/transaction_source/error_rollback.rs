@@ -18,7 +18,7 @@ pub fn prove<E>(
     let read_error = !explicit
         && active.iter().all(|(_, write, strict)| !write && !strict)
         && before & 2 == 0
-        && matches!(error.response.error_code, Some(1146 | 3024))
+        && matches!(error.response.error_code, Some(1038 | 1146 | 3024))
         && error.sql.as_deref().is_some_and(|sql| {
             // The classifier parses the entire query (including CTE bodies)
             // and rejects locking reads, writes and session effects.

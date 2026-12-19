@@ -316,6 +316,31 @@ fn only_a_proven_ordinary_prefix_can_move_before_a_locking_write_tail() {
 }
 
 #[test]
+fn out_of_sort_memory_preserves_the_failed_read_and_requires_immediate_rollback() {
+    let mut rows = [
+        record(1, 40, READ, 0, 1),
+        record(2, 41, "SELECT id FROM items ORDER BY id DESC", 1, 1),
+        record(3, 42, "ROLLBACK", 1, 0),
+        record(4, 43, "ROLLBACK", 0, 0),
+    ];
+    rows[1]["response"] =
+        json!({"status":"error","error_code":1038,"error_message":"Out of sort memory"});
+    rows[2]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(prepared.steps.is_empty());
+    assert_eq!(
+        prepared.driver_prelude[&2],
+        DriverPrelude::MysqlReadOnlyTransactionEnd
+    );
+    assert_eq!(
+        prepared.driver_prelude[&3],
+        DriverPrelude::MysqlPostTransactionIdleRollback
+    );
+    rows[2]["sql"] = json!("COMMIT");
+    assert!(!plan(&rows).steps.is_empty());
+}
+
+#[test]
 fn missing_table_in_read_only_cte_preserves_error_and_closes_the_pool_span() {
     let mut rows = [
         record(1, 40, READ, 0, 1),

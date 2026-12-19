@@ -210,7 +210,7 @@ impl Scope<'_> {
             || prefix.is_empty()
             || !matches!(
                 self.records[failed].exchange.response.error_code,
-                Some(1146 | 3024)
+                Some(1038 | 1146 | 3024)
             )
             || !self.clean_control(*end)
             || !successful_end(&self.records[end].exchange, &["rollback"])
