@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, path::Path};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Evidence {
-    request_seq: u64,
+    pub(super) request_seq: u64,
     base64: String,
 }
 

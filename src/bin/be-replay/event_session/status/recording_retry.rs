@@ -189,6 +189,16 @@ pub(in crate::event_session) fn action(
             "timer_plan_changed",
             "Verify the current failure with the changed recording timer plan.",
         )
+    } else if execution_identity::added_mysql_literal(
+        &repo.root,
+        &failed.report,
+        &round.recording_id,
+        seq,
+    )? {
+        (
+            "mysql_literal_added",
+            "Verify restored binary evidence for the failed MySQL request.",
+        )
     } else if let Some(reason) = failed
         .events
         .failure

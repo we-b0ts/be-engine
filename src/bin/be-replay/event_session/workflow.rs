@@ -472,7 +472,12 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         let timer_changed = super::status::timer_plan_changed(&repo, &round, attempt)?;
         let plan_changed = !round.workflow.policy_repairs_pending()
             && super::status::recording_retry::action(&repo, &round, attempt, seq)?.is_some_and(
-                |a| a["details"]["reason"] == "generated_input_added" || timer_changed,
+                |a| {
+                    matches!(
+                        a["details"]["reason"].as_str(),
+                        Some("generated_input_added" | "mysql_literal_added")
+                    ) || timer_changed
+                },
             );
         ensure!(
             round.engine_retry_available(&repo, attempt)? || plan_changed,

@@ -114,6 +114,34 @@ pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+/// Admit a retry only for a newly supplied literal at this failed request.
+/// Replay preparation validates the original digest and lossy bytes.
+pub fn added_mysql_literal(
+    target: &Path,
+    report: &Path,
+    recording: &str,
+    seq: u64,
+) -> Result<bool> {
+    let plan = prepare(target, recording)?;
+    if !plan
+        .mysql_binary_literals
+        .iter()
+        .any(|row| row.request_seq == seq)
+    {
+        return Ok(false);
+    }
+    match File::open(report.with_file_name(FROZEN_FILE)) {
+        Ok(file) => {
+            let frozen: OwnershipOverrides =
+                serde_json::from_reader(std::io::BufReader::new(file))?;
+            ensure!(frozen.recording_id == recording, "recording changed");
+            Ok(!frozen.restored_mysql.contains_key(&seq))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub(crate) fn added_sample(
     target: &Path,
     report: &Path,
@@ -548,6 +576,29 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_retry_requires_new_evidence_at_the_failed_sequence() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join(".traffic-e2e");
+        std::fs::create_dir_all(&dir)?;
+        let report = dir.join("report.json");
+        std::fs::write(
+            root.path().join(PATH),
+            "version: 1\nrecordings:\n  '42':\n    mysql_binary_literals: [{request_seq: 12, base64: '/w=='}]\n",
+        )?;
+        assert!(added_mysql_literal(root.path(), &report, "42", 12)?);
+        assert!(!added_mysql_literal(root.path(), &report, "42", 13)?);
+        assert!(!added_mysql_literal(root.path(), &report, "43", 12)?);
+        std::fs::write(
+            dir.join(FROZEN_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "recording_id":"42","recording_epoch":Uuid::nil(),"dependencies":{},"restored_mysql":{"12":"restored"}
+            }))?,
+        )?;
+        assert!(!added_mysql_literal(root.path(), &report, "42", 12)?);
+        Ok(())
+    }
 
     #[test]
     fn added_sample_is_scoped_to_the_recording_and_site() -> Result<()> {
