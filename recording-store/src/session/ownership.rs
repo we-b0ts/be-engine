@@ -13,6 +13,8 @@ pub const FROZEN_FILE: &str = "replay-dependency-ownership.json";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnershipOverrides {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated_sites: Vec<GeneratedSite>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub restored_mysql: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -109,4 +111,13 @@ pub struct HttpReference {
 pub enum FieldEncoding {
     Base64,
     Text,
+}
+
+/// Split an old generated stream without replacing a sample or its owner.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedSite {
+    pub observation: u64,
+    pub source_site: String,
+    pub target_site: String,
 }

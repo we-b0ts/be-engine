@@ -311,3 +311,24 @@ The engine checks Case membership and orders repeated draws by evidence
 sequence. It rejects overrides of recorded sites. Verify each derivation
 and document any uncertainty. If the value cannot be recovered reliably,
 re-record. Keep Target generation and downstream comparisons unchanged.
+
+## Concurrent draws under one owner
+
+If two concurrent requests carry each other's generated values, check whether
+they share a site. Include a stable destination discriminator in the site on
+both sides, derived from the same delivered input. Keep fan-out concurrent.
+
+For an older recording, when a downstream request proves which destination
+used a unique draw, add a row under that recording in local regression.yaml.
+Use the sequence from source-observations.jsonl, not the dependency sequence.
+
+```yaml
+generated_sites:
+  - observation: 413
+    source_site: rpc.request_id
+    target_site: rpc.device_a.request_id
+```
+
+This changes only the site. The original value, format, owner, and consumption
+checks remain in force. Duplicate, missing and wrong-site observations fail
+preparation. Never infer a destination from Target arrival order.

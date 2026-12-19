@@ -82,6 +82,15 @@ impl Inputs {
         let mut response_cases = std::collections::HashSet::new();
         let mut requests = protected::Requests::default();
         let mut literals = sql::Literals::default();
+        let mut sites = HashMap::new();
+        for site in ownership.into_iter().flat_map(|o| &o.generated_sites) {
+            validate_site(&site.target_site)?;
+            ensure!(
+                site.observation > 0 && sites.insert(site.observation, site).is_none(),
+                "invalid or duplicate generated observation {}",
+                site.observation
+            );
+        }
         traffic_recording_store::observations::visit(root, |row| {
             let event = row.event;
             ensure!(
@@ -89,7 +98,7 @@ impl Inputs {
                 "invalid generated input observation {}",
                 row.sequence
             );
-            if let Some(sample) = event.generated_value {
+            if let Some(mut sample) = event.generated_value {
                 ensure!(
                     event.phase == Some("complete"),
                     "incomplete generated input observation {}",
@@ -142,6 +151,14 @@ impl Inputs {
                     ));
                     return Ok(());
                 }
+                if let Some(site) = sites.remove(&row.sequence) {
+                    ensure!(
+                        sample.site == site.source_site,
+                        "wrong generated source site at observation {}",
+                        row.sequence
+                    );
+                    sample.site.clone_from(&site.target_site);
+                }
                 inputs.push(
                     (scope, owner),
                     row.sequence,
@@ -151,6 +168,10 @@ impl Inputs {
             }
             Ok(())
         })?;
+        ensure!(
+            sites.is_empty(),
+            "missing generated observation for site correction"
+        );
         let bodies = traffic_recording_store::session::referenced_responses(root, &response_cases)?;
         literals.load(root)?;
         requests.load(root)?;
