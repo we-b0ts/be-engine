@@ -103,6 +103,12 @@ fn a_playback_failure_takes_precedence_over_an_earlier_attempts_gap() -> Result<
     assert_eq!(blocked["details"]["seq"], 13);
     assert_eq!(json!(failure_view(&latest))["origin"], "engine");
 
+    let mut corrected = latest.clone();
+    corrected.target_commit = Some(repo.head.clone());
+    corrected.timer_plan_fingerprint = Some("previous-anchor".into());
+    let retry = load(&corrected)?.action(&repo, &round)?.output;
+    assert_eq!(retry["command"], json!(["run"]));
+
     latest.engine_revision = Some("engine-with-skipped-anchor".into());
     let current = load(&latest)?;
     assert!(

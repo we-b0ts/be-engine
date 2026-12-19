@@ -251,6 +251,7 @@ A successful wire write does not prove the Target has processed a stream
 fragment. When the protected Target observation is an exact prefix of the
 recorded batch, first check the final fragment and the next fragment. Put
 the reviewed `wake_at` after the last intended fragment and before the next.
+Use a real event sequence from the recording. Sequence numbers may have gaps, so do not assume the next event is at `seq + 1`.
 An explicit learned wake can also specify `settle_ms` (0–255, default 0)
 to keep the frontier gated briefly before notifying the SDK. This provides
 scheduling time, not a consumption guarantee. It does not change byte
