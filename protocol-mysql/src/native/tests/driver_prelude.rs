@@ -775,3 +775,31 @@ fn interrupted_scan_preserves_protected_boundaries_and_corruption() {
         assert!(recover_pool_reads(&changed, true).is_empty(), "{field}");
     }
 }
+
+#[test]
+fn interrupted_scan_after_a_prior_pool_user_requires_continuous_read_committed_evidence() {
+    let mut rows = interrupted_scan();
+    let mut previous = rows[6].clone();
+    previous["observation"]["task_id"] = json!(Uuid::new_v4());
+    let mut end = rows[5].clone();
+    end["sql"] = json!("ROLLBACK");
+    end["server_status_before"] = json!(1);
+    rows.splice(6..6, [previous, end]);
+    for (i, row) in rows.iter_mut().enumerate().skip(6) {
+        let seq = (i + 1) as u64;
+        row["query_sequence"] = json!(seq);
+        row["capture"]["sequence"] = json!(4998 + i * 2);
+        row["capture"]["protocol_ref"] = json!(ProtocolRef::connection("mysql", Uuid::nil(), seq));
+    }
+    assert!(recover_pool_reads(&rows, true).contains(&5016));
+    for (index, sql) in [
+        (6, "SELECT id FROM users FOR UPDATE"),
+        (7, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[index]["sql"] = json!(sql);
+        assert!(!recover_pool_reads(&invalid, true).contains(&5016));
+    }
+    rows.remove(6);
+    assert!(!recover_pool_reads(&rows, true).contains(&5016));
+}

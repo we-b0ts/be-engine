@@ -47,9 +47,11 @@ pub(super) fn prove(
     for mut wire in connections.into_values() {
         wire.sort_unstable_by_key(|(sequence, _, _)| *sequence);
         let command_count = if valid(&wire, STARTUP_COMMANDS.len()) {
+            prove_reused_scan(&wire[CONNECTION_COMMAND_COUNT..], independent_tail);
             STARTUP_COMMANDS.len()
         } else if let Some(pooled) = pooled_command_count(&wire) {
             prove_read_tail(&wire[pooled..], independent_tail);
+            prove_reused_scan(&wire[pooled..], independent_tail);
             pooled
         } else {
             continue;
@@ -165,6 +167,20 @@ pub(super) fn resume_sealed_checkouts(
                 {
                     prove_read_tail(tail, independent_tail);
                 }
+                if commit.0.checked_add(1) == tail.first().map(|e| e.0)
+                    && tail.first().is_some_and(|(_, pos, first)| {
+                        *pos > commit.1
+                            && session_identity::identity_from_exchange(&first.exchange).as_ref()
+                                == Some(&identity)
+                            && first
+                                .exchange
+                                .capture
+                                .as_ref()
+                                .is_some_and(|c| c.process_epoch == capture.process_epoch)
+                    })
+                {
+                    prove_reused_scan(tail, independent_tail);
+                }
                 prove_checkouts(tail, &commit.2.exchange, &anchors.sealed, excluded);
                 break;
             }
@@ -242,6 +258,79 @@ fn pooled_command_count(wire: &[WireEntry<'_>]) -> Option<usize> {
                 })
         }))
     .then_some(count)
+}
+
+/// Carry a proven READ COMMITTED checkout across completed read-only uses
+/// of the same wire. A rollback separates owners. Never reclassify the prior
+/// transactions or the interrupted request itself.
+fn prove_reused_scan(wire: &[WireEntry<'_>], independent: &mut BTreeSet<usize>) {
+    let Some((_, _, last)) = wire.last() else {
+        return;
+    };
+    if !client_interrupted_read(&last.exchange) {
+        return;
+    }
+    let Some(boundary) = wire.iter().rposition(|(_, _, row)| {
+        row.exchange
+            .sql
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("rollback"))
+    }) else {
+        return;
+    };
+    let (prefix, scan) = wire.split_at(boundary + 1);
+    let first = &wire[0].2.exchange;
+    let Some(identity) = session_identity::identity_from_exchange(first) else {
+        return;
+    };
+    let Some(epoch) = first.capture.as_ref().map(|c| c.process_epoch) else {
+        return;
+    };
+    let mut active = false;
+    for (i, &(seq, pos, row)) in prefix.iter().enumerate() {
+        let event = &row.exchange;
+        let (next, next_pos, next_row) = wire[i + 1];
+        if !row.complete
+            || seq.checked_add(1) != Some(next)
+            || pos >= next_pos
+            || session_identity::identity_from_exchange(&next_row.exchange).as_ref()
+                != Some(&identity)
+            || next_row
+                .exchange
+                .capture
+                .as_ref()
+                .is_none_or(|c| c.process_epoch != epoch)
+            || event.command != "COM_QUERY"
+            || event.capture.as_ref().is_none_or(|c| {
+                !c.semantic_required || !c.transformations.is_empty() || c.effect_index != 0
+            })
+        {
+            return;
+        }
+        if !active && i < 5 && matches_command(event, 6 + i, STARTUP_COMMANDS[6 + i], Some(0)) {
+            continue;
+        }
+        if matches_command(event, 11, "rollback", Some(u16::from(active))) {
+            active = false;
+        } else if event.server_status_before.map(transaction_flags) == Some(u16::from(active))
+            && event
+                .response
+                .server_status
+                .map(transaction_flags)
+                .is_some_and(|flags| flags <= 1)
+            && session_control::complete_read(event)
+            && event.sql.as_deref().is_some_and(|sql| {
+                session_control::read::classify(sql) == session_control::read::Effect::ReadOnly
+            })
+        {
+            active = event.response.server_status.map(transaction_flags) == Some(1);
+        } else {
+            return;
+        }
+    }
+    if !active {
+        prove_read_tail(scan, independent);
+    }
 }
 
 /// READ COMMITTED gives each ordinary SELECT its own snapshot. Require
