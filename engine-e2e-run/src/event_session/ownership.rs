@@ -45,6 +45,8 @@ struct Recording {
     #[serde(default)]
     generated_inputs: Vec<GeneratedEvidence>,
     #[serde(default)]
+    missing_cache_operations: Vec<crate::replay_cache::plan::MissingOperation>,
+    #[serde(default)]
     dependency_ownership: Vec<Ownership>,
     #[serde(default)]
     task_paths: Vec<TaskPathCorrection>,
@@ -75,6 +77,7 @@ pub(super) struct Plan {
     mysql_binary_literals: Vec<binary::Evidence>,
     missing_http_exchanges: Vec<missing_http::Exchange>,
     generated_inputs: Vec<GeneratedEvidence>,
+    missing_cache_operations: Vec<crate::replay_cache::plan::MissingOperation>,
     dependencies: BTreeMap<u64, u64>,
     task_paths: Vec<TaskPathCorrection>,
     task_parents: Vec<MissingParent>,
@@ -221,6 +224,7 @@ pub(super) fn freeze(
         mysql_binary_literals,
         missing_http_exchanges,
         generated_inputs,
+        missing_cache_operations,
         dependencies,
         task_paths,
         task_parents,
@@ -231,6 +235,7 @@ pub(super) fn freeze(
         && mysql_binary_literals.is_empty()
         && missing_http_exchanges.is_empty()
         && generated_inputs.is_empty()
+        && missing_cache_operations.is_empty()
         && dependencies.is_empty()
         && task_paths.is_empty()
         && task_parents.is_empty()
@@ -247,6 +252,7 @@ pub(super) fn freeze(
             .chain(task_paths.iter().filter_map(|task| task.case_request_seq))
             .chain(task_ownership.values().copied())
             .chain(missing_http_exchanges.iter().map(|r| r.case_request_seq))
+            .chain(missing_cache_operations.iter().map(|r| r.case_request_seq))
             .chain(generated_inputs.iter().filter_map(|r| r.case_request_seq))
             .collect(),
     )?;
@@ -321,10 +327,11 @@ pub(super) fn freeze(
             )?;
         }
     }
-    if !generated_inputs.is_empty() {
+    if !generated_inputs.is_empty() || !missing_cache_operations.is_empty() {
         let requests = generated_inputs
             .iter()
             .filter_map(|r| r.case_request_seq)
+            .chain(missing_cache_operations.iter().map(|r| r.case_request_seq))
             .collect();
         let assigned = session::assigned_case_sequences(
             recording,
@@ -334,6 +341,12 @@ pub(super) fn freeze(
                 .iter()
                 .map(|(task, c)| (*task, c.case_request_seq))
                 .collect(),
+        )?;
+        crate::replay_cache::plan::supplement(
+            &mut observations.cache,
+            missing_cache_operations,
+            &ids,
+            &assigned,
         )?;
         let owners = traffic_recording_store::session_records::query_dependency_owners(
             recording,
@@ -574,6 +587,10 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
         result.generated_sites = recording.generated_sites;
         result.mysql_binary_literals = recording.mysql_binary_literals;
         result.missing_http_exchanges = recording.missing_http_exchanges;
+        result.missing_cache_operations = recording.missing_cache_operations;
+        result
+            .missing_cache_operations
+            .sort_by_key(|r| r.evidence_seq);
         result.generated_inputs = recording.generated_inputs;
         result.generated_inputs.sort_by_key(|r| r.evidence_seq);
         result.task_parents = recording.task_parents;

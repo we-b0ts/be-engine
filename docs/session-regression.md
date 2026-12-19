@@ -178,6 +178,19 @@ recordings:
         dependency_seqs: [128, 131]
 ```
 
+For a missing generated input on a named child of a Case, supply both
+`case_request_seq` and `source_task_id`. A task ID alone selects process scope.
+
+If an older recording lacks all observations for a cache key, use
+`missing_cache_operations` only when the Case evidence establishes the
+operations. Each row includes `case_request_seq`, a distinct `evidence_seq`
+in that Case, the cache `name`, the `key_sha256` digest of the canonical JSON
+key, and an `operation` such as `{kind: miss, joined_inflight: false}` or
+`{kind: write, ttl_ms: 30000}`. Supply the whole key history in evidence
+order. Replay refuses overrides for keys with native observations. The
+application still computes cached values. Document inferred operations
+and record native events for future sessions.
+
 Use `task_paths` when Source captured the task ID before named tasks were
 available. For an already attributed Case task, include `case_request_seq`.
 Use `task_ownership` when a declared process task's dependencies all belong to
