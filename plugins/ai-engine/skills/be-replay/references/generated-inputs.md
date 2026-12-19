@@ -291,7 +291,11 @@ If only some draws are missing, specify `before_observation` beside
 `source-observations.jsonl` for that exact owner and site. Verify the entire
 ordered stream against dependency evidence first. Each correction inserts one
 draw of the same format without replacing the anchor. Multiple gaps before
-one anchor use ascending evidence sequence. Do not combine with `repeat`.
+one anchor use ascending evidence sequence. For missing draws at the end,
+use `after_last_observation` with the last recorded observation on the same
+stream. The engine rejects an earlier anchor. Use only one anchor per draw
+and never combine an anchor with `repeat`. Check each site independently,
+even when an ID and timestamp usually occur together.
 
 For a small number of identical clock runs in one Case, set `repeat` next to
 `site` to the exact number of consecutive draws (1–255, including the first).

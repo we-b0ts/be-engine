@@ -167,6 +167,7 @@ async fn sql_reference_loads_only_admitted_mysql_request_and_validates_candidate
     use traffic_recording_store::session::ownership::{EvidenceSource, GeneratedEvidence};
     let mut correction = GeneratedEvidence {
         before_observation: None,
+        after_last_observation: None,
         case_request_seq: Some(1),
         source_task_id: None,
         evidence_seq: 7,

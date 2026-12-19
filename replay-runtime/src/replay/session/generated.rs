@@ -222,12 +222,26 @@ impl Inputs {
                     reference.site, reference.evidence_seq
                 )
             })?;
-            if let Some(anchor) = reference.before_observation {
+            if let Some(anchor) = reference
+                .before_observation
+                .or(reference.after_last_observation)
+            {
+                ensure!(
+                    reference.before_observation.is_none()
+                        || reference.after_last_observation.is_none(),
+                    "choose only one observation anchor"
+                );
                 ensure!(
                     reference.repeat.is_none(),
                     "anchored evidence requires one draw"
                 );
-                inputs.insert_before(owner, anchor, reference.evidence_seq, sample)?;
+                inputs.insert_anchored(
+                    owner,
+                    anchor,
+                    reference.evidence_seq,
+                    sample,
+                    reference.after_last_observation.is_some(),
+                )?;
                 continue;
             }
             ensure!(
@@ -245,7 +259,14 @@ impl Inputs {
         Ok(inputs)
     }
 
-    fn insert_before(&mut self, owner: Owner, anchor: u64, seq: u64, sample: Sample) -> Result<()> {
+    fn insert_anchored(
+        &mut self,
+        owner: Owner,
+        anchor: u64,
+        seq: u64,
+        sample: Sample,
+        append: bool,
+    ) -> Result<()> {
         sample.validate()?;
         let stream = self
             .streams
@@ -260,7 +281,19 @@ impl Inputs {
             stream.queue[index].1.input.format() == sample.input.format(),
             "generated input format differs from anchor"
         );
-        stream.queue.insert(index, (seq, sample, None));
+        if append {
+            ensure!(
+                stream
+                    .queue
+                    .iter()
+                    .skip(index + 1)
+                    .all(|(_, _, offset)| offset.is_none()),
+                "tail anchor must be the last recorded observation"
+            );
+            stream.queue.push_back((seq, sample, None));
+        } else {
+            stream.queue.insert(index, (seq, sample, None));
+        }
         self.pending += 1;
         Ok(())
     }
@@ -477,19 +510,34 @@ mod tests {
         inputs.push(owner, 20, sample(Input::UnixSeconds(3)), Some(45))?;
         assert!(
             inputs
-                .insert_before(owner, 20, 10, sample(Input::Integer(1)))
+                .insert_anchored(owner, 20, 10, sample(Input::Integer(1)), false)
                 .is_err()
         );
         for i in 1..=2 {
-            inputs.insert_before(owner, 20, i, sample(Input::UnixSeconds(i as i64)))?;
+            inputs.insert_anchored(owner, 20, i, sample(Input::UnixSeconds(i as i64)), false)?;
         }
         assert!(
             inputs
-                .insert_before(owner, 1, 2, sample(Input::UnixSeconds(1)))
+                .insert_anchored(owner, 1, 2, sample(Input::UnixSeconds(1)), false)
                 .is_err()
         );
+        inputs.push(owner, 30, sample(Input::UnixSeconds(4)), Some(60))?;
+        assert!(
+            inputs
+                .insert_anchored(owner, 20, 31, sample(Input::UnixSeconds(5)), true)
+                .is_err()
+        );
+        for i in 5..=6 {
+            inputs.insert_anchored(
+                owner,
+                30,
+                30 + i as u64,
+                sample(Input::UnixSeconds(i)),
+                true,
+            )?;
+        }
         let task = Uuid::new_v4();
-        for i in 1..=3 {
+        for i in 1..=6 {
             assert!(
                 matches!(inputs.take(request(owner.0, task, Format::UnixSeconds))?, Input::UnixSeconds(n) if n == i)
             );

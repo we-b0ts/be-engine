@@ -62,6 +62,9 @@ pub struct GeneratedEvidence {
     /// Insert a missing draw before an existing Source observation on this stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_observation: Option<u64>,
+    /// Append missing draws only if this is the final recorded observation on this stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_last_observation: Option<u64>,
     pub site: String,
     /// Total consecutive reads represented by one timestamp, including the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
