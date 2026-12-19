@@ -189,6 +189,22 @@ pub(in crate::event_session) fn action(
             "timer_plan_changed",
             "Verify the current failure with the changed recording timer plan.",
         )
+    } else if let Some(reason) = failed
+        .events
+        .failure
+        .as_ref()
+        .and_then(|f| f["reason"].as_str())
+        && execution_identity::added_generated_input(
+            &repo.root,
+            &failed.report,
+            &round.recording_id,
+            reason,
+        )?
+    {
+        (
+            "generated_input_added",
+            "Verify additional recording evidence for the missing generated input.",
+        )
     } else if let Some(inputs) = failed.target_inputs.as_deref()
         && execution_identity::only_session_dispatch_changed(&repo.root, &failed.report, inputs)?
     {

@@ -71,6 +71,7 @@ impl Workflow {
                     | "reviewed_request_policy_changed"
                     | "diagnostic_prefix_verified"
                     | "primary_dispatch_plan_changed"
+                    | "generated_input_added"
             )
         ) && self.groups.needs_api_dispatch()
         {

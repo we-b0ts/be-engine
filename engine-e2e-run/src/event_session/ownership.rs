@@ -114,6 +114,36 @@ pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+pub(crate) fn added_sample(
+    target: &Path,
+    report: &Path,
+    recording: &str,
+    site: &str,
+) -> Result<bool> {
+    let current = prepare(target, recording)?;
+    let samples = |rows: &[GeneratedEvidence]| -> Result<Vec<Vec<u8>>> {
+        rows.iter()
+            .filter(|r| r.site == site)
+            .map(|r| Ok(serde_json::to_vec(r)?))
+            .collect()
+    };
+    let next = samples(&current.generated_inputs)?;
+    if next.is_empty() {
+        return Ok(false);
+    }
+    let saved = match File::open(report.with_file_name(FROZEN_FILE)) {
+        Ok(file) => {
+            let frozen: OwnershipOverrides =
+                serde_json::from_reader(std::io::BufReader::new(file))?;
+            ensure!(frozen.recording_id == recording, "recording changed");
+            samples(&frozen.generated_inputs)?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(next.len() > saved.len() && saved.iter().all(|x| next.contains(x)))
+}
+
 pub(super) fn prepare(target: &Path, recording_id: &str) -> Result<Plan> {
     match read(target)? {
         Some(bytes) => plan(&bytes, recording_id),
@@ -518,6 +548,38 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_sample_is_scoped_to_the_recording_and_site() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join(".traffic-e2e");
+        std::fs::create_dir_all(&dir)?;
+        let report = dir.join("report.json");
+        std::fs::write(
+            root.path().join(PATH),
+            br#"version: 1
+recordings:
+  "42":
+    generated_inputs:
+      - case_request_seq: 1
+        evidence_seq: 2
+        site: test.day
+        source: {kind: literal, input: {format: integer, value: 3}}
+"#,
+        )?;
+        assert!(added_sample(root.path(), &report, "42", "test.day")?);
+        assert!(!added_sample(root.path(), &report, "42", "other")?);
+        assert!(!added_sample(root.path(), &report, "43", "test.day")?);
+        let rows = prepare(root.path(), "42")?.generated_inputs;
+        std::fs::write(
+            dir.join(FROZEN_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "recording_id":"42","recording_epoch":Uuid::nil(),"dependencies":{},"generated_inputs":rows
+            }))?,
+        )?;
+        assert!(!added_sample(root.path(), &report, "42", "test.day")?);
+        Ok(())
+    }
 
     #[test]
     fn regression_plan_read_is_bounded() -> Result<()> {

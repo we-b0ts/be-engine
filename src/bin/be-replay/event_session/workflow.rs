@@ -469,13 +469,14 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         && let Some(seq) = failed_sequence(current).filter(|seq| sequences.contains(seq))
     {
         let attempt = current.attempt.as_ref().context("missing failed attempt")?;
+        let timer_changed = super::status::timer_plan_changed(&repo, &round, attempt)?;
+        let plan_changed = !round.workflow.policy_repairs_pending()
+            && super::status::recording_retry::action(&repo, &round, attempt, seq)?.is_some_and(
+                |a| a["details"]["reason"] == "generated_input_added" || timer_changed,
+            );
         ensure!(
-            round.engine_retry_available(&repo, attempt)?
-                || (!round.workflow.policy_repairs_pending()
-                    && super::status::timer_plan_changed(&repo, &round, attempt)?
-                    && super::status::recording_retry::action(&repo, &round, attempt, seq)?
-                        .is_some()),
-            "the current failed sequence requires a repair, a corrected recording timer plan or an updated engine"
+            round.engine_retry_available(&repo, attempt)? || plan_changed,
+            "the current failed sequence requires a repair, a corrected recording plan or an updated engine"
         );
     }
     let reviewed_requests = if let Receipt::Confirmed {

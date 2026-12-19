@@ -47,6 +47,25 @@ fn repository_with_dispatch(target_root: &Path, dispatch: Option<&[u8]>) -> Resu
     runtime_inputs_fingerprint(target_root, hash)
 }
 
+/// Permit a fresh verification after adding evidence for the missing draw.
+pub fn added_generated_input(
+    target: &Path,
+    report: &Path,
+    recording: &str,
+    reason: &str,
+) -> Result<bool> {
+    let Some((site, rest)) = reason
+        .strip_prefix("generated input ")
+        .and_then(|s| s.split_once(' '))
+    else {
+        return Ok(false);
+    };
+    if !rest.contains("has no Source event for") {
+        return Ok(false);
+    }
+    crate::event_session::ownership::added_sample(target, report, recording, site)
+}
+
 pub fn only_session_dispatch_changed(
     target_root: &Path,
     report: &Path,
