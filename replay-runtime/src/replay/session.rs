@@ -375,6 +375,7 @@ pub(super) fn plan(
                 .contains(&sequence)
                 .then_some(Ok(SessionPlanEvent::Dependency(event)))
         }
+        Ok(SessionTimelineEvent::ClockAnchor { .. }) => None,
         Ok(SessionTimelineEvent::Timer(event)) => Some(Err(anyhow::anyhow!(
             "Source timer at sequence {} requires streaming Session Replay",
             event.sequence

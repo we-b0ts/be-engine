@@ -115,7 +115,8 @@ fn events_with(
             crate::session_timeline::read_with(&root, purpose)?.filter_map(|row| match row {
                 Ok(
                     crate::session_timeline::SessionTimelineEvent::Primary(_)
-                    | crate::session_timeline::SessionTimelineEvent::Timer(_),
+                    | crate::session_timeline::SessionTimelineEvent::Timer(_)
+                    | crate::session_timeline::SessionTimelineEvent::ClockAnchor { .. },
                 ) => None,
                 Ok(crate::session_timeline::SessionTimelineEvent::Dependency(event)) => {
                     Some(Ok(event))

@@ -17,6 +17,11 @@ pub enum SessionTimelineEvent {
     Primary(RecordedEvent<session::PrimaryEventKind>),
     Dependency(RecordedEvent<CaptureEvent>),
     Timer(RecordedEvent<SourceTimerEvent>),
+    /// A metadata-only row referenced by a replay clock, never a wire event.
+    ClockAnchor {
+        sequence: u64,
+        offset_micros: u64,
+    },
 }
 
 pub fn read(root: &Path) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
@@ -85,6 +90,22 @@ pub(crate) fn read_with(
     root: &Path,
     purpose: recording::ReadPurpose,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
+    read_anchored(root, purpose, Default::default())
+}
+
+/// Preserve requested clock positions even on rows omitted from the wire timeline.
+pub fn read_for_replay_with_anchors(
+    root: &Path,
+    anchors: std::collections::HashSet<u64>,
+) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
+    read_anchored(root, recording::ReadPurpose::Replay, anchors)
+}
+
+fn read_anchored(
+    root: &Path,
+    purpose: recording::ReadPurpose,
+    anchors: std::collections::HashSet<u64>,
+) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
     let (mut input, run_epoch) = timeline_reader(root, purpose)?;
     let mut row = Vec::new();
     let mut previous = (0, 0);
@@ -127,10 +148,11 @@ pub(crate) fn read_with(
                         payload,
                     )?)));
                 }
-                if let Some(event) = event_format::decode_stream_event(&row, run_epoch)
-                    .with_context(|| format!("parse session event {sequence}"))?
+                if let Some(event) =
+                    dependency_or_anchor(&row, run_epoch, sequence, offset_micros, &anchors)
+                        .with_context(|| format!("parse session event {sequence}"))?
                 {
-                    return Ok(Some(SessionTimelineEvent::Dependency(event)));
+                    return Ok(Some(event));
                 }
             }
         })();
@@ -160,4 +182,47 @@ fn timeline_reader(
         BufReader::with_capacity(64 * 1024, input),
         manifest.run_epoch,
     ))
+}
+
+fn dependency_or_anchor(
+    row: &[u8],
+    epoch: uuid::Uuid,
+    sequence: u64,
+    offset_micros: u64,
+    anchors: &std::collections::HashSet<u64>,
+) -> Result<Option<SessionTimelineEvent>> {
+    if let Some(event) = event_format::decode_stream_event(row, epoch)? {
+        return Ok(Some(SessionTimelineEvent::Dependency(event)));
+    }
+    Ok(anchors
+        .contains(&sequence)
+        .then_some(SessionTimelineEvent::ClockAnchor {
+            sequence,
+            offset_micros,
+        }))
+}
+
+#[test]
+fn only_anchored_descriptors_retain_their_exact_clock_position() {
+    let epoch = uuid::Uuid::nil();
+    for kind in ["notification", "dependency", "observation"] {
+        let row = format!("42\t230\t{kind}\t...\n");
+        assert!(
+            dependency_or_anchor(row.as_bytes(), epoch, 42, 230, &[43].into())
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            dependency_or_anchor(row.as_bytes(), epoch, 42, 230, &[42].into()).unwrap(),
+            Some(SessionTimelineEvent::ClockAnchor {
+                sequence: 42,
+                offset_micros: 230
+            })
+        ));
+    }
+    let row = b"42\t230\tmessage_started\n";
+    assert!(matches!(
+        dependency_or_anchor(row, epoch, 42, 230, &[42].into()).unwrap(),
+        Some(SessionTimelineEvent::Dependency(_))
+    ));
 }

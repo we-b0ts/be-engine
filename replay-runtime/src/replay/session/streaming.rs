@@ -169,7 +169,10 @@ impl Source {
         timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
         reader: Arc<std::sync::Mutex<RecordReader>>,
     ) -> Result<(Self, StreamEvent)> {
-        let mut timeline = Box::new(session_timeline::read_for_replay(root)?) as Tape<_>;
+        let mut timeline = Box::new(session_timeline::read_for_replay_with_anchors(
+            root,
+            timer_anchors.keys().copied().collect(),
+        )?) as Tape<_>;
         let first = match timeline.next().transpose()? {
             Some(SessionTimelineEvent::Primary(event)) => driver_event(event),
             _ => anyhow::bail!("Session timeline does not start with Source launch"),
@@ -289,16 +292,7 @@ impl Source {
             .timer_anchors
             .first_key_value()
             .is_some_and(|(&sequence, _)| sequence == event.sequence);
-        (anchor
-            && matches!(
-                event.event,
-                CaptureEvent::Started { .. }
-                    | CaptureEvent::MessageStarted { .. }
-                    | CaptureEvent::OutputStarted { .. }
-                    | CaptureEvent::Output { .. }
-                    | CaptureEvent::Terminal { .. }
-            ))
-        .then_some(StreamEvent {
+        (anchor && event.event.dependency_sequence().is_some()).then_some(StreamEvent {
             source: SourceEvent {
                 sequence: event.sequence,
                 offset_micros: event.offset_micros,
@@ -485,13 +479,21 @@ impl Source {
                     }
                     entry
                 }
-                SessionTimelineEvent::Timer(timer) => {
-                    self.at = Some(timer.sequence);
+                SessionTimelineEvent::Timer(RecordedEvent {
+                    sequence,
+                    offset_micros,
+                    ..
+                })
+                | SessionTimelineEvent::ClockAnchor {
+                    sequence,
+                    offset_micros,
+                } => {
+                    self.at = Some(sequence);
                     Some(Entry {
                         event: Some(StreamEvent {
                             source: SourceEvent {
-                                sequence: timer.sequence,
-                                offset_micros: timer.offset_micros,
+                                sequence,
+                                offset_micros,
                                 dependency_sequence: 0,
                                 kind: EventKind::TimerAnchor,
                             },
