@@ -68,6 +68,7 @@ impl Settings {
         }
         if first.eq_ignore_ascii_case("show") {
             if self.disabled || sql.len() > 1024 || !show_table(sql) {
+                tracing::debug!(disabled = self.disabled, "schema cache lookup not eligible");
                 return None;
             }
             let key = Key {
@@ -77,6 +78,12 @@ impl Settings {
                 sql: sql.into(),
             };
             let entries = cache.0.lock().expect("schema results");
+            tracing::info!(
+                settings_count = self.commands.len(),
+                schema_count = entries.results.len(),
+                generation = entries.generation,
+                "schema cache scope"
+            );
             return Some(Lookup {
                 cache,
                 cached: entries.results.get(&key).cloned().flatten(),
@@ -85,6 +92,15 @@ impl Settings {
             });
         }
         if first.eq_ignore_ascii_case("set") {
+            // A one-transaction isolation choice changes neither the session
+            // defaults nor SHOW CREATE TABLE. Do not accumulate it across
+            // pooled checkouts. The transaction matcher still verifies it.
+            if matches!(
+                crate::isolation::setting(sql),
+                Some((crate::isolation::Scope::Next, _))
+            ) {
+                return None;
+            }
             if self.commands.len() >= 16 || sql.len() > 1024 {
                 self.disabled = true;
             } else {
@@ -326,6 +342,14 @@ mod tests {
                 .unwrap()
                 .valid()
         );
+        for _ in 0..20 {
+            settings.observe(
+                &cache,
+                &user,
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            );
+        }
+        assert!(settings.observe(&cache, &user, SQL).unwrap().valid());
         settings.observe(&cache, &user, "SET sql_mode='ANSI'");
         assert!(!settings.observe(&cache, &user, SQL).unwrap().valid());
     }
