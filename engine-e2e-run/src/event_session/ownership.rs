@@ -153,13 +153,21 @@ pub(crate) fn added_sample(
     site: &str,
 ) -> Result<bool> {
     let current = prepare(target, recording)?;
-    let samples = |rows: &[GeneratedEvidence]| -> Result<Vec<Vec<u8>>> {
-        rows.iter()
+    // Compare evidence independently of its owner. A corrected task binding
+    // can supply a missing draw without changing the number or values of draws.
+    let samples = |rows: Vec<GeneratedEvidence>| -> Result<Vec<_>> {
+        let mut samples = rows
+            .into_iter()
             .filter(|r| r.site == site)
-            .map(|r| Ok(serde_json::to_vec(r)?))
-            .collect()
+            .map(|mut r| {
+                let owner = (r.case_request_seq.take(), r.source_task_id.take());
+                Ok((serde_json::to_vec(&r)?, owner))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        samples.sort_unstable();
+        Ok(samples)
     };
-    let next = samples(&current.generated_inputs)?;
+    let next = samples(current.generated_inputs)?;
     if next.is_empty() {
         return Ok(false);
     }
@@ -168,12 +176,19 @@ pub(crate) fn added_sample(
             let frozen: OwnershipOverrides =
                 serde_json::from_reader(std::io::BufReader::new(file))?;
             ensure!(frozen.recording_id == recording, "recording changed");
-            samples(&frozen.generated_inputs)?
+            samples(frozen.generated_inputs)?
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    Ok(next.len() > saved.len() && saved.iter().all(|x| next.contains(x)))
+    if next == saved {
+        return Ok(false);
+    }
+    // Require every previous sample, including duplicate occurrences.
+    let mut remaining = next.iter();
+    Ok(saved
+        .iter()
+        .all(|(key, _)| remaining.any(|(candidate, _)| candidate == key)))
 }
 
 pub(super) fn prepare(target: &Path, recording_id: &str) -> Result<Plan> {
@@ -637,6 +652,21 @@ recordings:
             }))?,
         )?;
         assert!(!added_sample(root.path(), &report, "42", "test.day")?);
+        let path = root.path().join(PATH);
+        let original = std::fs::read_to_string(&path)?;
+        let rebound = original.replace(
+            "case_request_seq: 1",
+            "source_task_id: 11111111-1111-4111-8111-111111111111",
+        );
+        std::fs::write(&path, &rebound)?;
+        assert!(added_sample(root.path(), &report, "42", "test.day")?);
+        for modified in [
+            rebound.replace("value: 3", "value: 4"),
+            rebound.replace("evidence_seq: 2", "evidence_seq: 3"),
+        ] {
+            std::fs::write(&path, modified)?;
+            assert!(!added_sample(root.path(), &report, "42", "test.day")?);
+        }
         Ok(())
     }
 

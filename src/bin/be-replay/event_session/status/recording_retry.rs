@@ -213,7 +213,7 @@ pub(in crate::event_session) fn action(
     {
         (
             "generated_input_added",
-            "Verify additional recording evidence for the missing generated input.",
+            "Verify new or reassigned evidence for the missing generated input.",
         )
     } else if let Some(inputs) = failed.target_inputs.as_deref()
         && execution_identity::only_session_dispatch_changed(&repo.root, &failed.report, inputs)?
