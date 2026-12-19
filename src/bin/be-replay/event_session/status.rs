@@ -451,7 +451,7 @@ fn wait_for_replay(phase: E2eEventSessionPhase) -> Value {
     json!({"kind":"wait_required", "summary":summary, "query":["status"]})
 }
 
-fn timer_plan_changed(
+pub(super) fn timer_plan_changed(
     repo: &Repository,
     round: &Round,
     attempt: &E2eEventSessionResult,

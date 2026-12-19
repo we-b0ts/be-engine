@@ -472,8 +472,9 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         ensure!(
             round.engine_retry_available(&repo, attempt)?
                 || (!round.workflow.policy_repairs_pending()
+                    && super::status::timer_plan_changed(&repo, &round, attempt)?
                     && super::status::recording_retry::action(&repo, &round, attempt, seq)?
-                        .is_some_and(|a| a["details"]["reason"] == "timer_plan_changed")),
+                        .is_some()),
             "the current failed sequence requires a repair, a corrected recording timer plan or an updated engine"
         );
     }
