@@ -46,6 +46,45 @@ fn binary_literals(bytes: &[u8]) -> Option<String> {
     Some(out)
 }
 
+/// Recover one lossy literal only when the same statement independently
+/// contains its verified digest. Preserve every other byte of the statement.
+pub fn restore_literal(sql: &str, bytes: &[u8], digest: &str) -> Option<String> {
+    use std::fmt::Write;
+    let lost = String::from_utf8_lossy(bytes);
+    if !lost.contains(char::REPLACEMENT_CHARACTER) || std::str::from_utf8(bytes).is_ok() {
+        return None;
+    }
+    let mut found = Vec::new();
+    let mut verified = false;
+    scan(sql, |span| {
+        if sql.as_bytes()[span.start] != b'\'' {
+            return;
+        }
+        if let Some((value, end)) = quoted(sql.as_bytes(), span.start, b'\'')
+            && end == span.end
+        {
+            if value == lost.as_bytes() {
+                found.push(span);
+            }
+            verified |= value == digest.as_bytes();
+        }
+    })?;
+    let [span] = found.as_slice() else {
+        return None;
+    };
+    if !verified {
+        return None;
+    }
+    let mut out = sql[..span.start].to_owned();
+    out.push_str("X'");
+    for b in bytes {
+        write!(out, "{b:02x}").ok()?;
+    }
+    out.push('\'');
+    out.push_str(&sql[span.end..]);
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

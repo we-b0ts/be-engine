@@ -13,6 +13,8 @@ pub const FROZEN_FILE: &str = "replay-dependency-ownership.json";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnershipOverrides {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub restored_mysql: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_http_exchanges: Vec<missing_http::Exchange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

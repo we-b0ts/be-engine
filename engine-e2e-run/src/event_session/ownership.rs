@@ -20,6 +20,8 @@ use traffic_recording_store::session::{
 };
 use uuid::Uuid;
 
+mod binary;
+
 pub(crate) const PATH: &str = ".traffic-e2e/regression.yaml";
 const LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -33,6 +35,8 @@ struct Regression {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recording {
+    #[serde(default)]
+    mysql_binary_literals: Vec<binary::Evidence>,
     #[serde(default)]
     missing_http_exchanges: Vec<missing_http::Exchange>,
     #[serde(default)]
@@ -64,6 +68,7 @@ struct WholeTaskCorrection {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    mysql_binary_literals: Vec<binary::Evidence>,
     missing_http_exchanges: Vec<missing_http::Exchange>,
     generated_inputs: Vec<GeneratedEvidence>,
     dependencies: BTreeMap<u64, u64>,
@@ -135,6 +140,7 @@ pub(super) fn freeze(
     observations: &mut crate::source_observations::Plans,
 ) -> Result<()> {
     let Plan {
+        mysql_binary_literals,
         missing_http_exchanges,
         generated_inputs,
         dependencies,
@@ -143,7 +149,8 @@ pub(super) fn freeze(
         task_ownership,
     } = plan;
     let mut named_tasks = std::mem::take(&mut observations.tasks);
-    if missing_http_exchanges.is_empty()
+    if mysql_binary_literals.is_empty()
+        && missing_http_exchanges.is_empty()
         && generated_inputs.is_empty()
         && dependencies.is_empty()
         && task_paths.is_empty()
@@ -314,6 +321,7 @@ pub(super) fn freeze(
     }
     missing_http::validate(recording, &missing_http_exchanges, &ids)?;
     let overrides = OwnershipOverrides {
+        restored_mysql: binary::restore(recording, mysql_binary_literals)?,
         generated_cases: generated_inputs
             .iter()
             .filter_map(|r| r.case_request_seq.map(|seq| (seq, ids[&seq])))
@@ -483,6 +491,7 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
                 );
             }
         }
+        result.mysql_binary_literals = recording.mysql_binary_literals;
         result.missing_http_exchanges = recording.missing_http_exchanges;
         result.generated_inputs = recording.generated_inputs;
         result.generated_inputs.sort_by_key(|r| r.evidence_seq);

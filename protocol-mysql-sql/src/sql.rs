@@ -10,7 +10,7 @@ mod lexical_cache;
 pub mod projection;
 pub mod table_template;
 mod wire;
-pub use wire::query_text;
+pub use wire::{query_text, restore_literal};
 
 pub use hints::{without_join_index_hint, without_read_hint};
 

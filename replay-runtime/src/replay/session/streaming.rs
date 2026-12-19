@@ -43,6 +43,7 @@ pub(in crate::replay) struct Source {
     pending_cancellations: HashMap<u64, u64>,
     unscheduled_admissions: BTreeSet<u64>,
     timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
+    restored_mysql: BTreeMap<u64, String>,
     ownership: BTreeMap<u64, CaseOwner>,
     task_ownership: BTreeMap<Uuid, CaseOwner>,
     mandatory_count: usize,
@@ -63,6 +64,7 @@ struct Admission {
     prelude: Option<DriverPrelude>,
     emission: bool,
     isolated_start: bool,
+    restored_sql: Option<String>,
     owner: Option<CaseOwner>,
 }
 
@@ -99,6 +101,13 @@ impl Admission {
             "Source dependency descriptor at sequence {} is not mandatory",
             self.sequence
         );
+        if let Some(sql) = &self.restored_sql {
+            ensure!(
+                value["event_type"] == "mysql_exchange" && value["command"] == "COM_QUERY",
+                "expected a recorded MySQL query"
+            );
+            value["sql"] = Value::String(sql.clone());
+        }
         let owner = ownership::resolve(
             &value,
             &preparation.task_ownership,
@@ -192,6 +201,7 @@ impl Source {
             pending_cancellations: Default::default(),
             unscheduled_admissions: summary.unscheduled_admissions.into_iter().collect(),
             timer_anchors,
+            restored_mysql: BTreeMap::new(),
             ownership: BTreeMap::new(),
             task_ownership: BTreeMap::new(),
             mandatory_count,
@@ -334,6 +344,7 @@ impl Source {
                 let reference = self.locate(dependency, runtime)?;
                 self.mandatory_seen += 1;
                 admission = (!self.stopped).then_some(Admission {
+                    restored_sql: self.restored_mysql.remove(&dependency),
                     sequence: dependency,
                     reference,
                     step,
@@ -524,7 +535,7 @@ impl Source {
             "Replay timer anchor is outside the Source Session"
         );
         ensure!(
-            self.ownership.is_empty(),
+            self.ownership.is_empty() && self.restored_mysql.is_empty(),
             "ownership corrections have no matching Source request: {:?}",
             self.ownership.keys().collect::<Vec<_>>()
         );
@@ -654,6 +665,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
             let (mut source, first) =
                 Source::open(&root, summary, mandatory_count, anchors, reader)?;
             let (task_paths, inherited) = if let Some(ownership) = ownership {
+                source.restored_mysql = ownership.restored_mysql;
                 source.ownership = ownership.dependencies;
                 source.task_ownership = ownership.task_ownership;
                 (ownership.task_paths, ownership.inherited_tasks)
