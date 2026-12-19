@@ -73,6 +73,7 @@ impl Workflow {
                     | "primary_dispatch_plan_changed"
                     | "generated_input_added"
                     | "mysql_literal_added"
+                    | "task_parent_added"
             )
         ) && self.groups.needs_api_dispatch()
         {

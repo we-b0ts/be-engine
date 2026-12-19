@@ -149,6 +149,31 @@ pub fn added_mysql_literal(
     }
 }
 
+/// A lost child-task observation can leave a dependency without its parent.
+/// Only a new binding evidenced at the failed request permits another attempt.
+pub fn added_task_parent(target: &Path, report: &Path, recording: &str, seq: u64) -> Result<bool> {
+    let Some(row) = prepare(target, recording)?
+        .task_parents
+        .into_iter()
+        .find(|r| r.evidence_seq == seq)
+    else {
+        return Ok(false);
+    };
+    match File::open(report.with_file_name(FROZEN_FILE)) {
+        Ok(file) => {
+            let frozen: OwnershipOverrides =
+                serde_json::from_reader(std::io::BufReader::new(file))?;
+            ensure!(frozen.recording_id == recording, "recording changed");
+            Ok(!frozen
+                .inherited_tasks
+                .iter()
+                .any(|r| r.task_id == row.source_task_id))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub(crate) fn added_sample(
     target: &Path,
     report: &Path,
@@ -706,6 +731,37 @@ recordings:
             std::fs::write(&path, modified)?;
             assert!(!added_sample(root.path(), &report, "42", "test.day")?);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn task_parent_retry_requires_new_binding_at_failure() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join(".traffic-e2e");
+        std::fs::create_dir_all(&dir)?;
+        let report = dir.join("report.json");
+        let id = Uuid::new_v4();
+        std::fs::write(
+            root.path().join(PATH),
+            format!(
+                "version: 1\nrecordings:\n  '42':\n    task_parents:\n      - source_task_id: {id}\n        parent_path: worker\n        evidence_seq: 9\n"
+            ),
+        )?;
+        assert!(added_task_parent(root.path(), &report, "42", 9)?);
+        assert!(!added_task_parent(root.path(), &report, "42", 8)?);
+        assert!(!added_task_parent(root.path(), &report, "43", 9)?);
+        let binding = InheritedTask {
+            scope: RequestScope::Process,
+            task_id: id,
+            owner: Uuid::new_v4(),
+        };
+        std::fs::write(
+            dir.join(FROZEN_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "recording_id":"42","recording_epoch":Uuid::nil(),"dependencies":{},"inherited_tasks":[binding]
+            }))?,
+        )?;
+        assert!(!added_task_parent(root.path(), &report, "42", 9)?);
         Ok(())
     }
 

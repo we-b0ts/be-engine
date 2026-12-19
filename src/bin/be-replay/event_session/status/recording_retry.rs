@@ -199,6 +199,16 @@ pub(in crate::event_session) fn action(
             "mysql_literal_added",
             "Verify restored binary evidence for the failed MySQL request.",
         )
+    } else if execution_identity::added_task_parent(
+        &repo.root,
+        &failed.report,
+        &round.recording_id,
+        seq,
+    )? {
+        (
+            "task_parent_added",
+            "Verify the restored parent for the failed dependency.",
+        )
     } else if let Some(reason) = failed
         .events
         .failure

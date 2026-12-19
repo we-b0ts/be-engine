@@ -475,7 +475,7 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
                 |a| {
                     matches!(
                         a["details"]["reason"].as_str(),
-                        Some("generated_input_added" | "mysql_literal_added")
+                        Some("generated_input_added" | "mysql_literal_added" | "task_parent_added")
                     ) || timer_changed
                 },
             );

@@ -47,7 +47,7 @@ fn repository_with_dispatch(target_root: &Path, dispatch: Option<&[u8]>) -> Resu
     runtime_inputs_fingerprint(target_root, hash)
 }
 
-pub use crate::event_session::ownership::added_mysql_literal;
+pub use crate::event_session::ownership::{added_mysql_literal, added_task_parent};
 
 /// Permit a fresh verification after adding evidence for the missing draw.
 pub fn added_generated_input(
