@@ -288,7 +288,9 @@ impl ServerSession for Server {
                         (Arc::new(request), None, None)
                     };
                 let sql = prepared_sql.as_deref().unwrap_or(sql);
+                let (mut reader, mut writer) = tokio::io::split(&mut io);
                 let mut framer = Framer {
+                    reader: Some(&mut reader),
                     projection: schema.and_then(|cache| settings.projection(cache, &identity, sql)),
                     streamed: false,
                     status,
@@ -439,7 +441,7 @@ impl ServerSession for Server {
                 } else {
                     None
                 };
-                delivery.write(&mut io, &mut framer).await?;
+                delivery.write(&mut writer, &mut framer).await?;
                 if framer.successful
                     && let Some((source, target)) = binding
                 {
@@ -554,6 +556,7 @@ fn session_response(
 }
 
 struct Framer<'a> {
+    reader: Option<&'a mut (dyn tokio::io::AsyncRead + Send + Unpin)>,
     projection: Option<schema::Projection<'a>>,
     streamed: bool,
     status: u16,
@@ -565,6 +568,9 @@ struct Framer<'a> {
     schema_response: Option<Arc<crate::recorded::RecordedMysqlResponse>>,
 }
 impl ResponseFramer for Framer<'_> {
+    fn wait_for_client_close(&mut self) -> NativeFuture<'_, ()> {
+        super::interrupted::wait_close(&mut self.reader)
+    }
     fn prepare_streamed_output(
         &mut self,
         output: Box<dyn OutputStream>,
@@ -577,6 +583,13 @@ impl ResponseFramer for Framer<'_> {
         mut output: Box<dyn OutputStream>,
     ) -> Result<Box<dyn OutputStream>> {
         let mut envelope = ResponseMessage::read_output(output.as_mut())?;
+        if envelope.response.status == "client_terminated" {
+            ensure!(
+                self.prepared_columns.is_none(),
+                "cannot translate interrupted text response to binary"
+            );
+            return super::interrupted::output(&envelope.response);
+        }
         if self.streamed
             && envelope.response.status == "error"
             && envelope.response.columns.is_empty()
@@ -941,6 +954,7 @@ mod tests {
             .map(|(path, value)| (path, value.bytes))
             .collect();
         let mut framer = Framer {
+            reader: None,
             projection: None,
             streamed: false,
             status: SERVER_STATUS_AUTOCOMMIT,
