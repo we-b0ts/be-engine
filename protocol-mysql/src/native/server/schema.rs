@@ -78,7 +78,7 @@ impl Settings {
                 sql: sql.into(),
             };
             let entries = cache.0.lock().expect("schema results");
-            tracing::info!(
+            tracing::debug!(
                 settings_count = self.commands.len(),
                 schema_count = entries.results.len(),
                 generation = entries.generation,
