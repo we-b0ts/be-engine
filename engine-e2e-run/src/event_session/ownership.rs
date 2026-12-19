@@ -13,6 +13,7 @@ use traffic_model::{
     observation::{RequestScope, task::NamedTask},
     session::SessionEvent,
 };
+use traffic_recording_store::session::ownership::missing_http;
 use traffic_recording_store::session::{
     self, ReplayEvents,
     ownership::{CaseOwner, FROZEN_FILE, GeneratedEvidence, InheritedTask, OwnershipOverrides},
@@ -32,6 +33,8 @@ struct Regression {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recording {
+    #[serde(default)]
+    missing_http_exchanges: Vec<missing_http::Exchange>,
     #[serde(default)]
     generated_inputs: Vec<GeneratedEvidence>,
     #[serde(default)]
@@ -61,6 +64,7 @@ struct WholeTaskCorrection {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    missing_http_exchanges: Vec<missing_http::Exchange>,
     generated_inputs: Vec<GeneratedEvidence>,
     dependencies: BTreeMap<u64, u64>,
     task_paths: Vec<TaskPathCorrection>,
@@ -131,6 +135,7 @@ pub(super) fn freeze(
     observations: &mut crate::source_observations::Plans,
 ) -> Result<()> {
     let Plan {
+        missing_http_exchanges,
         generated_inputs,
         dependencies,
         task_paths,
@@ -138,7 +143,8 @@ pub(super) fn freeze(
         task_ownership,
     } = plan;
     let mut named_tasks = std::mem::take(&mut observations.tasks);
-    if generated_inputs.is_empty()
+    if missing_http_exchanges.is_empty()
+        && generated_inputs.is_empty()
         && dependencies.is_empty()
         && task_paths.is_empty()
         && task_parents.is_empty()
@@ -154,6 +160,7 @@ pub(super) fn freeze(
             .copied()
             .chain(task_paths.iter().filter_map(|task| task.case_request_seq))
             .chain(task_ownership.values().copied())
+            .chain(missing_http_exchanges.iter().map(|r| r.case_request_seq))
             .chain(generated_inputs.iter().filter_map(|r| r.case_request_seq))
             .collect(),
     )?;
@@ -305,12 +312,19 @@ pub(super) fn freeze(
             }
         }
     }
+    missing_http::validate(recording, &missing_http_exchanges, &ids)?;
     let overrides = OwnershipOverrides {
         generated_cases: generated_inputs
             .iter()
             .filter_map(|r| r.case_request_seq.map(|seq| (seq, ids[&seq])))
+            .chain(
+                missing_http_exchanges
+                    .iter()
+                    .map(|r| (r.case_request_seq, ids[&r.case_request_seq])),
+            )
             .collect(),
         generated_inputs,
+        missing_http_exchanges,
         recording_id: tape.run_id().to_owned(),
         recording_epoch: tape.recording_epoch(),
         dependencies: dependencies
@@ -329,10 +343,13 @@ pub(super) fn freeze(
         task_paths: named_tasks,
         task_ownership,
     };
-    std::fs::write(
-        reports.join(FROZEN_FILE),
-        serde_json::to_vec_pretty(&overrides)?,
-    )?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(reports.join(FROZEN_FILE))?;
+    serde_json::to_writer(file, &overrides)?;
     Ok(())
 }
 
@@ -466,6 +483,7 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
                 );
             }
         }
+        result.missing_http_exchanges = recording.missing_http_exchanges;
         result.generated_inputs = recording.generated_inputs;
         result.generated_inputs.sort_by_key(|r| r.evidence_seq);
         result.task_parents = recording.task_parents;
@@ -491,6 +509,31 @@ fn plan(bytes: &[u8], recording_id: &str) -> Result<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_http_is_scoped_to_one_recording() -> Result<()> {
+        let yaml = br#"
+version: 1
+recordings:
+  "42":
+    missing_http_exchanges:
+      - case_request_seq: 7
+        after_response_seq: 9
+        before_request_seq: 11
+        provenance: derived
+        request:
+          authority: "192.0.2.7:8080"
+          method: POST
+          path: /probe
+          headers: {content-type: application/json}
+          body: '{}'
+        response: {status: 200, body: '{}'}
+"#;
+        assert!(plan(yaml, "43")?.missing_http_exchanges.is_empty());
+        let plan = plan(yaml, "42")?;
+        assert_eq!(plan.missing_http_exchanges.len(), 1);
+        plan.missing_http_exchanges[0].check()
+    }
 
     #[test]
     fn inherited_tasks_stop_at_the_nearest_named_task_and_scope() -> Result<()> {

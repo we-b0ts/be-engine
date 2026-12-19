@@ -188,6 +188,39 @@ Replay freezes the resolved ownership in
 `reports/replay-dependency-ownership.json` and applies it before indexing the
 requests. The Source recording stays read-only.
 
+For a sealed recording that missed one direct IPv4 HTTP call, use
+`missing_http_exchanges` only when other Source evidence establishes the
+request and a minimal JSON reply. Keep the plan local with mode 0600. Correct
+the recording path separately for future batches. For example, under the
+recording ID in the same file add
+
+```yaml
+    missing_http_exchanges:
+      - case_request_seq: 120
+        after_response_seq: 134
+        before_request_seq: 145
+        provenance: derived
+        request:
+          authority: "192.0.2.7:8080"
+          method: POST
+          path: /probe
+          headers: {content-type: application/json}
+          body: '{"key":"example"}'
+        response:
+          status: 200
+          body: '{"exists":true}'
+```
+
+Use the previous HTTP dependency result seq and the next HTTP admission seq.
+Replay checks both are consecutive for the same Case. Only the Replay UID's
+TCP traffic to that address and port is redirected. A recorded destination
+takes precedence and a conflicting correction fails. The engine checks the
+Case ID, sequence interval, method, Host including port, path including query,
+configured headers and exact body bytes. This supports one plain HTTP/1.1
+exchange per gap. Missing or repeated delivery fails verification. The session
+report lists `derived_http_exchanges` separately with both anchors and the
+claim and delivery state. Disclose these derived responses in the handoff.
+
 Before the first attempt, select the earliest request for each HTTP method
 and resolved catalog pattern. Check the complete Case, including the primary
 response or cancellation, linked dependencies, observed timers and work after

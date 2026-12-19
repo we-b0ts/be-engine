@@ -22,7 +22,7 @@ const SOURCE_WORKERS: usize = 4;
 
 mod transaction_tail;
 use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
-mod ownership;
+pub(in crate::replay) mod ownership;
 mod preparation;
 mod schedule_continuation;
 mod transaction_reproof;
@@ -636,9 +636,10 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     });
     let runtime = SequenceRuntime::streaming_session_with_timers(cap, gates, recorded);
     let providers = state.providers.clone();
-    let (source, first, task_paths, inherited, generated) =
+    let (source, first, task_paths, inherited, generated, gaps) =
         tokio::task::spawn_blocking(move || {
-            let ownership = ownership::load(&root, &report)?;
+            let mut ownership = ownership::load(&root, &report)?;
+            let gaps = super::missing_http::Gaps::load(ownership.as_mut())?;
             let generated = super::generated::Inputs::load(&root, ownership.as_ref())?;
             let retained_requests = anchors
                 .values()
@@ -661,7 +662,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
             };
             source.supplemental_preludes = supplemental;
             source.reproved_transactions = transaction_reproof::collect(&root, &providers)?;
-            Ok::<_, anyhow::Error>((source, first, task_paths, inherited, generated))
+            Ok::<_, anyhow::Error>((source, first, task_paths, inherited, generated, gaps))
         })
         .await
         .context("Session source opening task failed")??;
@@ -673,6 +674,8 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     );
     let mut session = Session::new(runtime, timeout);
     session.generated = generated;
+    gaps.check_targets(&state.targets)?;
+    session.missing_http = gaps;
     session.task_paths = super::task_paths::TaskPaths::new(&task_paths);
     for task in task_paths {
         state.native.core.protect_task(task.scope, task.task_id);

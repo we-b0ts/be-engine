@@ -6,11 +6,15 @@ use serde::{Deserialize, Serialize};
 use traffic_model::observation::task::NamedTask;
 use uuid::Uuid;
 
+pub mod missing_http;
+
 pub const FROZEN_FILE: &str = "replay-dependency-ownership.json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnershipOverrides {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_http_exchanges: Vec<missing_http::Exchange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generated_inputs: Vec<GeneratedEvidence>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

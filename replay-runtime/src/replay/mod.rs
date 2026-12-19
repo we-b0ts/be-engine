@@ -58,6 +58,21 @@ pub(crate) use traffic_engine_replay::replay::execution_plan;
 use traffic_engine_replay::replay::model;
 pub(crate) mod native_index;
 mod network_access;
+
+/// Literal replay redirects must come from this exact recording and epoch.
+pub fn direct_http_addresses(
+    root: &Path,
+    report: &Path,
+) -> Result<BTreeSet<std::net::SocketAddrV4>> {
+    let mut addresses = BTreeSet::new();
+    if let Some(plan) = session::streaming::ownership::load(root, report)? {
+        for gap in plan.missing_http_exchanges {
+            gap.check()?;
+            addresses.insert(gap.request.authority);
+        }
+    }
+    Ok(addresses)
+}
 pub mod policy;
 mod preparation;
 pub(crate) use traffic_replay::preparation::{PreparedProtocols, RunSequenceReference};
@@ -459,6 +474,12 @@ async fn replay_destination_for_stream<P: ReplayProtocolSet>(
     let original = original_dst(stream).ok();
     let state = state.lock().await;
     if let Some(target) = exact_replay_target_for_original(original, &state.targets) {
+        return ReplayDestination::Recorded(target);
+    }
+    if let Some(SocketAddr::V4(addr)) = original
+        && let Some(session) = &state.session_events
+        && let Some(target) = session.missing_http.target(addr)
+    {
         return ReplayDestination::Recorded(target);
     }
     if let Some(SocketAddr::V4(addr)) = original

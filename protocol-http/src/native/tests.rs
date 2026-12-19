@@ -883,3 +883,57 @@ impl traffic_protocol::evidence::EvidenceSecrets for Secrets {
         Ok(std::borrow::Cow::Borrowed(value))
     }
 }
+
+#[tokio::test]
+async fn missing_http_uses_native_http_framing_and_case_metadata() -> Result<()> {
+    use traffic_protocol::connection::{DerivedHttpResponse, DirectHttpRequest};
+    struct Derived;
+    impl RequestHost for Derived {
+        fn event_session(&self) -> bool {
+            true
+        }
+        fn direct_http<'a>(
+            &'a self,
+            req: DirectHttpRequest<'a>,
+        ) -> Option<NativeFuture<'a, DerivedHttpResponse>> {
+            Some(Box::pin(async move {
+                assert_eq!(req.path, "/probe");
+                assert_eq!(req.headers["host"], ["192.0.2.7:8080"]);
+                assert_eq!(req.body, b"{}");
+                Ok(DerivedHttpResponse {
+                    status: 200,
+                    json: "{}".to_string(),
+                    delivered: Box::new(|| ()),
+                })
+            }))
+        }
+        fn execute(
+            &self,
+            _: Arc<dyn ProtocolMessage>,
+        ) -> NativeFuture<'_, Box<dyn ResponseDelivery>> {
+            panic!("unexpected normal admission")
+        }
+    }
+    let (mut client, io) = tokio::io::duplex(4096);
+    let task = tokio::spawn(
+        Native
+            .server_session(info())?
+            .run(Box::new(io), Arc::new(Derived)),
+    );
+    let meta = format!(
+        "{} {} {}",
+        uuid::Uuid::new_v4(),
+        uuid::Uuid::new_v4(),
+        uuid::Uuid::new_v4()
+    );
+    let req = format!(
+        "POST /probe HTTP/1.1\r\nHost: 192.0.2.7:8080\r\nx-traffic-e2e-request-meta: {meta}\r\nContent-Length: 2\r\n\r\n{{}}"
+    );
+    client.write_all(req.as_bytes()).await?;
+    let mut response = String::new();
+    client.read_to_string(&mut response).await?;
+    task.await??;
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(response.ends_with("\r\n\r\n{}"));
+    Ok(())
+}

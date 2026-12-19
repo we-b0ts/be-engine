@@ -15,7 +15,7 @@ use traffic_recording_store::{
 };
 use uuid::Uuid;
 
-pub(super) fn load(root: &Path, report: &Path) -> Result<Option<OwnershipOverrides>> {
+pub(in crate::replay) fn load(root: &Path, report: &Path) -> Result<Option<OwnershipOverrides>> {
     let path = report.with_file_name(FROZEN_FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
