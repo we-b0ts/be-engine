@@ -64,13 +64,14 @@ struct Row {
     occurrence: u64,
     consumed_through: u64,
     wake_at: Option<u64>,
+    settle_ms: Option<u8>,
     wake_window: Option<SourceWakeWindow>,
     cancelled: Option<Cancelled>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
-    WakeAt(u64),
+    WakeAt(u64, u8),
     InferredWake {
         wake_at: u64,
         window: Option<SourceWakeWindow>,
@@ -81,7 +82,7 @@ pub(super) enum Action {
 impl Action {
     fn wake_sequence(self) -> Option<u64> {
         match self {
-            Self::WakeAt(seq) | Self::InferredWake { wake_at: seq, .. } => Some(seq),
+            Self::WakeAt(seq, _) | Self::InferredWake { wake_at: seq, .. } => Some(seq),
             Self::AwaitCancellation => None,
         }
     }
@@ -112,6 +113,10 @@ impl Learned {
                 valid_name(&row.site) && valid_name(&row.stream) && row.occurrence > 0,
                 "invalid learned Replay timer key"
             );
+            ensure!(
+                row.settle_ms.is_none() || (!inferred && row.wake_at.is_some()),
+                "settle_ms requires an explicit reviewed wake"
+            );
             let action = match (row.wake_at, row.cancelled, row.wake_window) {
                 (Some(seq), None, window) if seq > 0 && inferred => {
                     if let Some(window) = window {
@@ -122,7 +127,9 @@ impl Learned {
                         window,
                     }
                 }
-                (Some(seq), None, None) if seq > 0 => Action::WakeAt(seq),
+                (Some(seq), None, None) if seq > 0 => {
+                    Action::WakeAt(seq, row.settle_ms.unwrap_or_default())
+                }
                 (None, Some(bounds), None)
                     if bounds.after_seq != Some(0)
                         && bounds.before_seq != Some(0)
@@ -258,6 +265,24 @@ impl Wait {
                 }
             }
         }
+        // A socket write receipt precedes consumption by the Target application.
+        // Keep the frontier gated during an explicitly reviewed drain interval.
+        if let Action::WakeAt(_, ms @ 1..) = self.action {
+            tokio::select! {
+                biased;
+                data = read.fill_buf() => {
+                    ensure!(data?.is_empty(), "unexpected frame before learned timer wake");
+                    return Ok(());
+                }
+                result = self.scope.changed() => {
+                    result?;
+                    ensure!(self.sequence.session_stopped(), "learned timer scope ended");
+                    return timeout(FRAME_TIMEOUT, write_frame(write, &Outcome::WallClock)).await?;
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(ms.into())) => {}
+            }
+            ensure!(!self.sequence.failed(), "Replay timer session failed");
+        }
         tracing::debug!(planned_seq = at, current_seq = ?self.sequence.expected().map(|e| e.sequence),
             "delivering learned Replay timer wake");
         let frontier = self.sequence.expected();
@@ -277,5 +302,26 @@ impl Wait {
         }
         let Completion::End = timeout(FRAME_TIMEOUT, read_frame(read)).await??;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_explicit_wakes_allow_bounded_settling() {
+        let row = r#"{"site":"flush","stream":"a","occurrence":1,"consumed_through":0,"wake_at":42,"settle_ms":5}"#;
+        let parse = |s: &str| serde_json::from_str::<Row>(s).unwrap();
+        assert!(Learned::from_rows(vec![parse(row)], false).is_ok());
+        assert!(Learned::from_rows(vec![parse(row)], true).is_err());
+        assert!(
+            Learned::from_rows(
+                vec![parse(&row.replace("\"wake_at\":42", "\"cancelled\":{}"))],
+                false
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<Row>(&row.replace(":5}", ":256}")).is_err());
     }
 }

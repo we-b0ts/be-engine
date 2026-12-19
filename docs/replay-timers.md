@@ -244,3 +244,14 @@ Combining writes, dropping a poll round or changing the order remains visible
 to normal matching. Use this feature with providers that can replay the
 recorded sequence. The built-in finite HTTP provider currently rejects SSE
 dependency recordings.
+
+### Stream consumption before a reviewed wake
+
+A successful wire write does not prove the Target has processed a stream
+fragment. When the protected Target observation is an exact prefix of the
+recorded batch, first check the final fragment and the next fragment. Put
+the reviewed `wake_at` after the last intended fragment and before the next.
+An explicit learned wake can also specify `settle_ms` (0–255, default 0)
+to keep the frontier gated briefly before notifying the SDK. This provides
+scheduling time, not a consumption guarantee. It does not change byte
+comparison. Inference and cancellations reject this option.
