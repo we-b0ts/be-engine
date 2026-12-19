@@ -128,6 +128,10 @@ mod tests {
         ];
         let prefix=packets.map(|p| json!({"offset_ms":0,"packet":{"encoding":"base64","data":STANDARD.encode(p),"truncated":false}}));
         let mut response:RecordedMysqlResponse=serde_json::from_value(json!({"status":"client_terminated","wire_prefix":prefix,"rows_truncated":false,"columns":[],"rows":[]})).unwrap();
+        use traffic_protocol::connection::NativeProtocol;
+        let decode = crate::native::Native.session_response_decoder().unwrap();
+        let stored = decode(&json!({"event_type":"mysql_exchange","response":response})).unwrap();
+        assert!(crate::native::unchanged_output(stored.as_ref()).is_some());
         let mut out = output(&response).unwrap();
         assert_eq!(out.part_count(), 1);
         for (i, p) in packets.iter().enumerate() {

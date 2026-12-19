@@ -98,12 +98,6 @@ impl NativeProtocol for Native {
             return Ok(None);
         }
         Ok(Some(recorded_request(record, |response, before| {
-            if response.status == "client_terminated" {
-                return Ok(Arc::new(response::ResponseMessage {
-                    response: Arc::new(response),
-                    source_status_before: before,
-                }));
-            }
             Ok(Arc::new(response::ResponseMessage::new(response, before)?))
         })?))
     }
@@ -122,6 +116,12 @@ impl NativeProtocol for Native {
             let response = RecordedMysqlResponse::deserialize(body)?;
             verify_recorded_rows(&response, body)?;
             let before = Option::<u16>::deserialize(&event["server_status_before"])?;
+            if response.status == "client_terminated" {
+                return Ok(Arc::new(response::ResponseMessage {
+                    response: Arc::new(response),
+                    source_status_before: before,
+                }));
+            }
             Ok(Arc::new(response::ResponseMessage::new(response, before)?))
         })
     }
