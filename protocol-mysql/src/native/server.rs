@@ -322,12 +322,22 @@ impl ServerSession for Server {
                         && command.command_name == "COM_QUERY"
                         && is_database_observation(sql)
                 });
+                if let Some(hit) = lookup.as_ref() {
+                    tracing::info!(
+                        cached = hit.cached.is_some(),
+                        implicit_start_pending,
+                        anchored = predecessor.is_some(),
+                        status,
+                        "MySQL schema observation"
+                    );
+                }
                 let mut delivery = if let Some(hit) = lookup.as_ref()
                     && let Some(response) = hit.cached.as_ref()
                     // Ordinary reads before the first write need not leave
                     // an anchor, but BEGIN must still be in effect.
                     && (predecessor.is_some() || status & IN_TRANSACTION != 0)
-                    && !implicit_start_pending
+                    // A cached probe does not consume the pending implicit start.
+                    // The next real command must still prove that same start.
                     && request.request_observation().is_some()
                 {
                     if let Some(delivery) = host

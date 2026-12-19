@@ -368,7 +368,7 @@ fn exchange(
         "query_sequence":query_sequence, "target_host":"mysql.test", "target_port":3306,
         "database":"app", "username":"reader", "command":"COM_QUERY", "sql":sql,
         "timestamp":observed, "request_started_at":observed, "server_status_before":before,
-        "observation":matches!(sql, SHOW_SCHEMA | CHECK_SCHEMA).then(|| json!({
+        "observation":matches!(sql, SHOW_SCHEMA | CHECK_SCHEMA | CACHE_WRITE).then(|| json!({
             "scope":{"kind":"process"}, "task_id":connection, "operation_id":Uuid::new_v4()
         })),
         "response":response,
@@ -816,29 +816,43 @@ async fn semantic_session_rejects_autocommitting_an_update_that_source_rolled_ba
     Ok(())
 }
 
+const CACHE_WRITE: &str = "INSERT INTO notes (id) VALUES (18)";
 const SHOW_SCHEMA: &str = "SHOW CREATE TABLE notes";
 const CHECK_SCHEMA: &str = "SELECT id FROM notes WHERE id = 8";
 
 #[tokio::test]
 async fn extra_show_create_reuses_a_prior_result_without_consuming_a_later_show() -> Result<()> {
-    exercise_schema_cache(true).await
+    exercise_schema_cache(true, false).await
 }
 
 #[tokio::test]
 async fn extra_show_create_after_ordinary_reads_before_first_write() -> Result<()> {
-    exercise_schema_cache(false).await
+    exercise_schema_cache(false, false).await
 }
 
-async fn exercise_schema_cache(write_first: bool) -> Result<()> {
+#[tokio::test]
+async fn cached_schema_before_the_first_statement_preserves_the_write_anchor() -> Result<()> {
+    exercise_schema_cache(false, true).await
+}
+
+async fn exercise_schema_cache(write_first: bool, probe_first: bool) -> Result<()> {
     let mut statements = Vec::new();
     for recorded_show in [true, false, true] {
-        statements.push((if write_first { WRITE } else { CHECK_SCHEMA }, 0, 1));
-        if recorded_show {
-            statements.push((SHOW_SCHEMA, 1, 1));
+        if !probe_first {
+            statements.push((if write_first { WRITE } else { CHECK_SCHEMA }, 0, 1));
         }
-        statements.push((CHECK_SCHEMA, 1, 1));
+        if recorded_show {
+            statements.push((SHOW_SCHEMA, u16::from(!probe_first), 1));
+        }
+        if !probe_first {
+            statements.push((CHECK_SCHEMA, 1, 1));
+        }
         if !write_first {
-            statements.push((WRITE, 1, 1));
+            statements.push((
+                if probe_first { CACHE_WRITE } else { WRITE },
+                u16::from(!probe_first || recorded_show),
+                1,
+            ));
         }
         statements.push(("COMMIT", 1, 0));
     }
@@ -850,7 +864,7 @@ async fn exercise_schema_cache(write_first: bool) -> Result<()> {
         assert_eq!(ok_status(&mut client, "BEGIN").await & 3, 3);
         if write_first {
             assert_eq!(update_status(&mut client).await & 3, 3);
-        } else {
+        } else if !probe_first {
             assert_eq!(
                 select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
                 3
@@ -871,11 +885,15 @@ async fn exercise_schema_cache(write_first: bool) -> Result<()> {
         let end = packet(&mut client).await.unwrap().payload;
         assert_eq!(end[0], 0xfe);
         assert_eq!(end[3] & 3, 3);
-        assert_eq!(
-            select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
-            3
-        );
-        if !write_first {
+        if !probe_first {
+            assert_eq!(
+                select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
+                3
+            );
+        }
+        if probe_first {
+            assert_eq!(ok_status(&mut client, &observed(CACHE_WRITE)).await & 3, 3);
+        } else if !write_first {
             assert_eq!(update_status(&mut client).await & 3, 3);
         }
         assert_eq!(ok_status(&mut client, "COMMIT").await & 3, 2);
