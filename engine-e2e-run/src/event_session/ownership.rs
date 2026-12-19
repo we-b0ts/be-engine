@@ -155,13 +155,33 @@ pub(crate) fn added_sample(
     recording: &str,
     site: &str,
 ) -> Result<bool> {
+    added_matching_sample(target, report, recording, |r| r.site == site)
+}
+
+// Missing intermediate draws can shift all subsequent values at the same
+// site. In that case the failure is a dependency mismatch, not a missing draw.
+pub(crate) fn added_sample_at(
+    target: &Path,
+    report: &Path,
+    recording: &str,
+    seq: u64,
+) -> Result<bool> {
+    added_matching_sample(target, report, recording, |r| r.evidence_seq == seq)
+}
+
+fn added_matching_sample(
+    target: &Path,
+    report: &Path,
+    recording: &str,
+    matches: impl Fn(&GeneratedEvidence) -> bool,
+) -> Result<bool> {
     let current = prepare(target, recording)?;
     // Compare evidence independently of its owner. A corrected task binding
     // can supply a missing draw without changing the number or values of draws.
     let samples = |rows: Vec<GeneratedEvidence>| -> Result<Vec<_>> {
         let mut samples = rows
             .into_iter()
-            .filter(|r| r.site == site)
+            .filter(&matches)
             .map(|mut r| {
                 let owner = (r.case_request_seq.take(), r.source_task_id.take());
                 Ok((serde_json::to_vec(&r)?, owner))
@@ -658,6 +678,8 @@ recordings:
         source: {kind: literal, input: {format: integer, value: 3}}
 "#,
         )?;
+        assert!(added_sample_at(root.path(), &report, "42", 2)?);
+        assert!(!added_sample_at(root.path(), &report, "42", 3)?);
         assert!(added_sample(root.path(), &report, "42", "test.day")?);
         assert!(!added_sample(root.path(), &report, "42", "other")?);
         assert!(!added_sample(root.path(), &report, "43", "test.day")?);

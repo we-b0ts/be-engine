@@ -209,6 +209,7 @@ pub(in crate::event_session) fn action(
             &failed.report,
             &round.recording_id,
             reason,
+            seq,
         )?
     {
         (

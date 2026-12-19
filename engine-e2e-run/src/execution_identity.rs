@@ -55,7 +55,11 @@ pub fn added_generated_input(
     report: &Path,
     recording: &str,
     reason: &str,
+    seq: u64,
 ) -> Result<bool> {
+    if crate::event_session::ownership::added_sample_at(target, report, recording, seq)? {
+        return Ok(true);
+    }
     let Some((site, rest)) = reason
         .strip_prefix("generated input ")
         .and_then(|s| s.split_once(' '))
