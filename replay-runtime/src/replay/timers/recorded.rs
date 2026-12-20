@@ -96,7 +96,38 @@ impl Recorded {
                 "duplicate Source timer occurrence at sequence {register}"
             );
         }
-        ensure!(pending.is_empty(), "Source timer has no terminal event");
+        if !pending.is_empty() {
+            let (_, manifest) = crate::dependency_index::recording::manifest(root)?;
+            let stop = manifest
+                .coverage
+                .replay_stop_before
+                .filter(|_| !manifest.capture_complete)
+                .context("Source timer has no terminal event")?
+                .get();
+            for (register, start) in pending.into_values() {
+                ensure!(register < stop, "timer starts outside replay prefix");
+                let scope = match start.context.scope {
+                    RequestScope::Process => super::super::session::TIMER_SCOPE.to_owned(),
+                    RequestScope::Case { case_id } => case_id.to_string(),
+                };
+                // The diagnostic prefix ends while this timer is still registered.
+                let wait = Wait {
+                    register,
+                    finish: stop,
+                    terminal: TimerTransition::Register,
+                    final_process_wait: false,
+                };
+                ensure!(
+                    index
+                        .streams
+                        .entry((scope, start.site, start.stream))
+                        .or_default()
+                        .insert(start.occurrence, wait)
+                        .is_none(),
+                    "duplicate Source timer occurrence at sequence {register}"
+                );
+            }
+        }
         for ((scope, _, _), waits) in &mut index.streams {
             if scope == super::super::session::TIMER_SCOPE
                 && let Some(last) = waits.values_mut().max_by_key(|wait| wait.register)
@@ -111,17 +142,16 @@ impl Recorded {
         self.streams.iter().flat_map(|((scope, _, _), waits)| {
             let process = scope == super::super::session::TIMER_SCOPE;
             waits.values().flat_map(move |wait| {
-                [
-                    (wait.register, RecordedTimerGate::Registration),
-                    (
+                std::iter::once((wait.register, RecordedTimerGate::Registration)).chain(
+                    (wait.terminal != TimerTransition::Register).then_some((
                         wait.finish,
                         if process && wait.terminal == TimerTransition::Wake {
                             RecordedTimerGate::ProcessWake
                         } else {
                             RecordedTimerGate::Terminal
                         },
-                    ),
-                ]
+                    )),
+                )
             })
         })
     }
@@ -175,6 +205,19 @@ impl Wait {
         write: &mut (impl AsyncWrite + Unpin),
     ) -> Result<()> {
         let cancelled = wait_or_cancel(sequence, self.register, read).await?;
+        if self.terminal == TimerTransition::Register {
+            ensure!(
+                !cancelled,
+                "Target cancelled an open timer before registration"
+            );
+            sequence.release_event_gate(self.register)?;
+            // No terminal gate or synthetic wake. Hold the socket until teardown.
+            ensure!(
+                read.fill_buf().await?.is_empty(),
+                "unexpected frame from open timer"
+            );
+            return Ok(());
+        }
         ensure!(
             !cancelled || self.terminal == TimerTransition::Cancel,
             "Target cancelled a timer that woke in Source at sequence {}",
@@ -259,6 +302,24 @@ mod tests {
             },
             receipt_start: None,
         }
+    }
+
+    #[test]
+    fn open_prefix_timer_only_gates_registration() {
+        let mut timers = Recorded::default();
+        timers.streams.insert(
+            ("case".into(), "poll".into(), "stream".into()),
+            HashMap::from([(
+                1,
+                Wait {
+                    register: 7,
+                    finish: 12,
+                    terminal: TimerTransition::Register,
+                    final_process_wait: false,
+                },
+            )]),
+        );
+        assert_eq!(timers.gates().map(|(seq, _)| seq).collect::<Vec<_>>(), [7]);
     }
 
     #[tokio::test]
