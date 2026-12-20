@@ -8,7 +8,15 @@ pub(super) fn collect(
     root: &Path,
     providers: &DependencyProviders,
 ) -> Result<BTreeMap<u64, SessionDecision>> {
-    let mut anchors = TransactionReproofAnchors::default();
+    let (_, manifest) = crate::dependency_index::recording::manifest(root)?;
+    let mut anchors = TransactionReproofAnchors {
+        prefix_end: manifest
+            .coverage
+            .replay_stop_before
+            .filter(|_| !manifest.capture_complete)
+            .map(|n| n.get()),
+        ..Default::default()
+    };
     let mut admissions = BTreeSet::new();
     for decision in session_schedule::read_for_replay(root)? {
         let decision = decision?;

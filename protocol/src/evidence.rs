@@ -60,6 +60,8 @@ pub trait SessionScopeFacts: Send + Sync {
 /// Sealed admissions selected for transaction reproof on their native connections.
 #[derive(Default)]
 pub struct TransactionReproofAnchors {
+    /// Exclusive frontier of an explicitly incomplete diagnostic replay.
+    pub prefix_end: Option<u64>,
     pub pool_setup: BTreeSet<u64>,
     pub in_transaction: BTreeSet<u64>,
     pub sealed: BTreeSet<u64>,

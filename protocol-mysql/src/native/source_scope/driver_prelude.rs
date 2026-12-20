@@ -113,6 +113,10 @@ pub(super) fn resume_sealed_checkouts(
         if wire.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             continue;
         }
+        if let Some(stop) = anchors.prefix_end {
+            let end = wire.partition_point(|entry| (entry.1 as u64) < stop);
+            prove_diagnostic_tail(&wire[..end], independent_tail);
+        }
         // Old schedules can retain a locking transaction start while failing
         // to classify the preceding driver controls. Reprove only those controls.
         if let Some(count) = pooled_command_count(&wire)
@@ -330,6 +334,33 @@ fn prove_reused_scan(wire: &[WireEntry<'_>], independent: &mut BTreeSet<usize>) 
     }
     if !active {
         prove_read_tail(scan, independent);
+    }
+}
+
+/// A diagnostic cut may exclude the rollback after the last ordinary read.
+/// Require the physical READ COMMITTED checkout immediately before this scan.
+fn prove_diagnostic_tail(wire: &[WireEntry<'_>], independent: &mut BTreeSet<usize>) {
+    let Some(start) = wire
+        .iter()
+        .rposition(|entry| opens_implicit_read_transaction(&entry.2.exchange))
+    else {
+        return;
+    };
+    let [.., mode, commit] = &wire[..start] else {
+        return;
+    };
+    let first = &wire[start];
+    let Some(identity) = session_identity::identity_from_exchange(&first.2.exchange) else {
+        return;
+    };
+    let Some(capture) = first.2.exchange.capture.as_ref() else {
+        return;
+    };
+    if commit.0.checked_add(1) == Some(first.0)
+        && commit.1 < first.1
+        && idle_checkout(mode, commit, &identity, capture.process_epoch)
+    {
+        prove_read_tail(&wire[start..], independent);
     }
 }
 

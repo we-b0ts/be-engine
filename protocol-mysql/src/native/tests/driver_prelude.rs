@@ -803,3 +803,37 @@ fn interrupted_scan_after_a_prior_pool_user_requires_continuous_read_committed_e
     rows.remove(6);
     assert!(!recover_pool_reads(&rows, true).contains(&5016));
 }
+
+#[test]
+fn diagnostic_prefix_ends_before_the_unverified_terminal() {
+    use crate::native::source_scope::ScopeFacts;
+    use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let cleared = |rows: &[Value], prefix_end| {
+        let anchors = TransactionReproofAnchors {
+            prefix_end,
+            sealed: [4982, 4998, 5016, 5018].into(),
+            pool_setup: [4982, 4998].into(),
+            in_transaction: [5016].into(),
+            unverified: [5018].into(),
+            ..Default::default()
+        };
+        let mut facts = Box::new(ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            anchors,
+        )));
+        for row in &rows[4..] {
+            facts.observe(row).unwrap();
+        }
+        facts
+            .finish()
+            .unwrap()
+            .into_iter()
+            .any(|d| d.sequence == 5016 && d.step.is_none() && d.driver_prelude.is_none())
+    };
+    let mut rows = read_scan();
+    rows[8]["sql"] = json!("ROLLBACK");
+    rows[8]["response"]["server_status"] = Value::Null;
+    assert!(cleared(&rows, Some(5018)));
+    assert!(!cleared(&rows, None));
+    rows[7]["sql"] = json!("SELECT id FROM users FOR UPDATE");
+    assert!(!cleared(&rows, Some(5018)));
+}
