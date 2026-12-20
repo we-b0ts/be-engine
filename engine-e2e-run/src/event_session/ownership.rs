@@ -209,7 +209,8 @@ fn added_matching_sample(
             .filter(&matches)
             .map(|mut r| {
                 let owner = (r.case_request_seq.take(), r.source_task_id.take());
-                Ok((serde_json::to_vec(&r)?, owner))
+                let count = r.repeat.take().map_or(1, |n| n.get());
+                Ok((serde_json::to_vec(&r)?, count, owner))
             })
             .collect::<Result<Vec<_>>>()?;
         samples.sort_unstable();
@@ -236,7 +237,7 @@ fn added_matching_sample(
     let mut remaining = next.iter();
     Ok(saved
         .iter()
-        .all(|(key, _)| remaining.any(|(candidate, _)| candidate == key)))
+        .all(|(key, count, _)| remaining.any(|(candidate, n, _)| candidate == key && n >= count)))
 }
 
 pub(super) fn prepare(target: &Path, recording_id: &str) -> Result<Plan> {
@@ -718,6 +719,38 @@ recordings:
         assert!(!added_sample(root.path(), &report, "42", "test.day")?);
         let path = root.path().join(PATH);
         let original = std::fs::read_to_string(&path)?;
+        let extra = "extra generated input test.day for Process, task None";
+        assert!(!crate::execution_identity::added_generated_input(
+            root.path(),
+            &report,
+            "42",
+            extra,
+            9
+        )?);
+        std::fs::write(
+            &path,
+            original
+                .replace("site: test.day", "site: test.day\n        repeat: 2")
+                .replace("format: integer", "format: unix_seconds"),
+        )?;
+        assert!(!crate::execution_identity::added_generated_input(
+            root.path(),
+            &report,
+            "42",
+            extra,
+            9
+        )?);
+        std::fs::write(
+            &path,
+            original.replace("site: test.day", "site: test.day\n        repeat: 2"),
+        )?;
+        assert!(crate::execution_identity::added_generated_input(
+            root.path(),
+            &report,
+            "42",
+            extra,
+            9
+        )?);
         let rebound = original.replace(
             "case_request_seq: 1",
             "source_task_id: 11111111-1111-4111-8111-111111111111",

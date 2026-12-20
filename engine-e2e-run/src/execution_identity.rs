@@ -60,6 +60,12 @@ pub fn added_generated_input(
     if crate::event_session::ownership::added_sample_at(target, report, recording, seq)? {
         return Ok(true);
     }
+    if let Some((site, _)) = reason
+        .strip_prefix("extra generated input ")
+        .and_then(|s| s.split_once(" for "))
+    {
+        return crate::event_session::ownership::added_sample(target, report, recording, site);
+    }
     let Some((site, rest)) = reason
         .strip_prefix("generated input ")
         .and_then(|s| s.split_once(' '))
