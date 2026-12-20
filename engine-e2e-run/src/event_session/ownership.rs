@@ -121,6 +121,37 @@ pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+/// A derived HTTP exchange fills a gap immediately before the stalled request.
+/// Full preparation still validates ownership and both boundary events.
+pub fn added_http_exchange(
+    target: &Path,
+    report: &Path,
+    recording: &str,
+    seq: u64,
+) -> Result<bool> {
+    let Some(gap) = prepare(target, recording)?
+        .missing_http_exchanges
+        .into_iter()
+        .find(|row| row.before_request_seq == seq)
+    else {
+        return Ok(false);
+    };
+    gap.check()?;
+    match File::open(report.with_file_name(FROZEN_FILE)) {
+        Ok(file) => {
+            let frozen: OwnershipOverrides =
+                serde_json::from_reader(std::io::BufReader::new(file))?;
+            ensure!(frozen.recording_id == recording, "recording changed");
+            Ok(!frozen
+                .missing_http_exchanges
+                .iter()
+                .any(|row| row.before_request_seq == seq))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Admit a retry only for a newly supplied literal at this failed request.
 /// Replay preparation validates the original digest and lossy bytes.
 pub fn added_mysql_literal(
@@ -833,7 +864,23 @@ recordings:
         assert!(plan(yaml, "43")?.missing_http_exchanges.is_empty());
         let plan = plan(yaml, "42")?;
         assert_eq!(plan.missing_http_exchanges.len(), 1);
-        plan.missing_http_exchanges[0].check()
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join(".traffic-e2e");
+        std::fs::create_dir_all(&dir)?;
+        let report = dir.join("report.json");
+        std::fs::write(root.path().join(PATH), yaml)?;
+        assert!(added_http_exchange(root.path(), &report, "42", 11)?);
+        assert!(!added_http_exchange(root.path(), &report, "42", 9)?);
+        assert!(!added_http_exchange(root.path(), &report, "43", 11)?);
+        std::fs::write(
+            dir.join(FROZEN_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "recording_id":"42","recording_epoch":Uuid::nil(),"dependencies":{},
+                "missing_http_exchanges":plan.missing_http_exchanges
+            }))?,
+        )?;
+        assert!(!added_http_exchange(root.path(), &report, "42", 11)?);
+        Ok(())
     }
 
     #[test]

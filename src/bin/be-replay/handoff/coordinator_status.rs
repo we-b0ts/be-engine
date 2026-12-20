@@ -72,6 +72,7 @@ impl Workflow {
                     | "diagnostic_prefix_verified"
                     | "primary_dispatch_plan_changed"
                     | "generated_input_added"
+                    | "http_exchange_added"
                     | "mysql_literal_added"
                     | "task_parent_added"
             )

@@ -189,6 +189,16 @@ pub(in crate::event_session) fn action(
             "timer_plan_changed",
             "Verify the current failure with the changed recording timer plan.",
         )
+    } else if execution_identity::added_http_exchange(
+        &repo.root,
+        &failed.report,
+        &round.recording_id,
+        seq,
+    )? {
+        (
+            "http_exchange_added",
+            "Verify the new derived HTTP exchange before the stalled request.",
+        )
     } else if execution_identity::added_mysql_literal(
         &repo.root,
         &failed.report,
