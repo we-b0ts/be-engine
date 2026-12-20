@@ -403,6 +403,7 @@ impl ServerSession for Server {
                             )
                             .await?;
                             status = next_status;
+                            last_read = None;
                             read_only = true;
                             implicit_start_pending = defer_begin;
                             continue;
