@@ -58,8 +58,15 @@ pub fn added_generated_input(
     recording: &str,
     reason: &str,
     seq: u64,
+    case_request: Option<u64>,
 ) -> Result<bool> {
-    if crate::event_session::ownership::added_sample_at(target, report, recording, seq)? {
+    if crate::event_session::ownership::added_sample_at(
+        target,
+        report,
+        recording,
+        seq,
+        case_request,
+    )? {
         return Ok(true);
     }
     if let Some((site, _)) = reason

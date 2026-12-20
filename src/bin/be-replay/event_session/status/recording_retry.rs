@@ -230,6 +230,7 @@ pub(in crate::event_session) fn action(
             &round.recording_id,
             reason,
             seq,
+            workflow.case_for_sequence(seq).map(|c| c.request_seq),
         )?
     {
         (

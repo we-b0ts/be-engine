@@ -221,8 +221,17 @@ pub(crate) fn added_sample_at(
     report: &Path,
     recording: &str,
     seq: u64,
+    case_request: Option<u64>,
 ) -> Result<bool> {
-    added_matching_sample(target, report, recording, |r| r.evidence_seq == seq)
+    added_matching_sample(target, report, recording, |r| {
+        // Inserting an earlier draw shifts subsequent uses of the same stream.
+        // Only retry the owning Case. Replay still validates every draw and request.
+        r.evidence_seq == seq
+            || (r.before_observation.is_some()
+                && case_request.is_some_and(|c| {
+                    r.case_request_seq == Some(c) && c < r.evidence_seq && r.evidence_seq < seq
+                }))
+    })
 }
 
 fn added_matching_sample(
@@ -735,8 +744,8 @@ recordings:
         source: {kind: literal, input: {format: integer, value: 3}}
 "#,
         )?;
-        assert!(added_sample_at(root.path(), &report, "42", 2)?);
-        assert!(!added_sample_at(root.path(), &report, "42", 3)?);
+        assert!(added_sample_at(root.path(), &report, "42", 2, None)?);
+        assert!(!added_sample_at(root.path(), &report, "42", 3, None)?);
         assert!(added_sample(root.path(), &report, "42", "test.day")?);
         assert!(!added_sample(root.path(), &report, "42", "other")?);
         assert!(!added_sample(root.path(), &report, "43", "test.day")?);
@@ -750,13 +759,24 @@ recordings:
         assert!(!added_sample(root.path(), &report, "42", "test.day")?);
         let path = root.path().join(PATH);
         let original = std::fs::read_to_string(&path)?;
+        let anchored = original.replace(
+            "site: test.day",
+            "site: test.day\n        before_observation: 100",
+        );
+        std::fs::write(&path, anchored)?;
+        assert!(added_sample_at(root.path(), &report, "42", 3, Some(1))?);
+        assert!(!added_sample_at(root.path(), &report, "42", 3, Some(9))?);
+        assert!(!added_sample_at(root.path(), &report, "42", 3, None)?);
+        assert!(!added_sample_at(root.path(), &report, "42", 1, Some(1))?);
+        std::fs::write(&path, &original)?;
         let extra = "extra generated input test.day for Process, task None";
         assert!(!crate::execution_identity::added_generated_input(
             root.path(),
             &report,
             "42",
             extra,
-            9
+            9,
+            None
         )?);
         std::fs::write(
             &path,
@@ -769,7 +789,8 @@ recordings:
             &report,
             "42",
             extra,
-            9
+            9,
+            None
         )?);
         std::fs::write(
             &path,
@@ -780,7 +801,8 @@ recordings:
             &report,
             "42",
             extra,
-            9
+            9,
+            None
         )?);
         let rebound = original.replace(
             "case_request_seq: 1",

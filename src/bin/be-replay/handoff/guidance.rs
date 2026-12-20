@@ -50,14 +50,21 @@ impl Workflow {
         })
     }
 
+    pub fn case_for_sequence(&self, seq: u64) -> Option<&traffic_e2e::session::CaseAssignment> {
+        self.window
+            .as_ref()?
+            .case_assignments
+            .as_ref()?
+            .iter()
+            .find(|case| case.findings.contains(&seq) || case.request_seq == seq)
+    }
+
     pub fn case_progress(&self) -> Option<CaseProgress> {
         let cases = self.window.as_ref()?.case_assignments.as_ref()?;
         let pending = self.pending_case_deliveries();
         let owner = self.failure.as_ref().and_then(|failure| {
             let seq = failure.seq;
-            let case = cases
-                .iter()
-                .find(|case| case.findings.contains(&seq) || case.request_seq == seq);
+            let case = self.case_for_sequence(seq);
             let owner = self.failure_owner(seq).ok()??;
             Some(Focus {
                 seq,
