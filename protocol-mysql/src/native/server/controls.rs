@@ -14,6 +14,12 @@ pub(super) fn preserves_read_only(sql: &str, successful: bool) -> bool {
             == crate::session_control::read::Effect::ReadOnly
 }
 
+/// Only called after safe_control has ruled out writes, locks and anchors
+/// for transaction ends. Still attempt a matching control at the current head.
+pub(super) fn wait_for_later_match(sql: &str) -> bool {
+    !is_plain(sql, &["rollback", "commit"])
+}
+
 pub(super) fn safe_control(
     sql: &str,
     status: u16,
@@ -127,4 +133,20 @@ fn failed_read_allows_cleanup_only_without_a_transaction_anchor() {
     ] {
         assert!(!preserves_read_only(sql, false), "{sql}");
     }
+}
+
+#[test]
+fn ordinary_read_prefix_can_commit_before_the_next_query() {
+    let clean = preserves_read_only("SELECT id FROM users WHERE id = 1", true);
+    assert!(clean);
+    assert_eq!(
+        safe_control("COMMIT", IN_TRANSACTION, clean, false),
+        Some(0)
+    );
+    assert!(!wait_for_later_match("COMMIT"));
+    assert!(!wait_for_later_match("ROLLBACK"));
+    assert!(wait_for_later_match("BEGIN"));
+    assert!(wait_for_later_match("COMMIT AND CHAIN"));
+    assert_eq!(safe_control("COMMIT", IN_TRANSACTION, clean, true), None);
+    assert_eq!(safe_control("COMMIT", IN_TRANSACTION, false, false), None);
 }
