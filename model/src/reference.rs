@@ -45,6 +45,11 @@ impl ProtocolRef {
         &self.identity
     }
 
+    /// Connection identity for protocols using connection-scoped sequence numbers.
+    pub fn connection_id(&self) -> Option<Uuid> {
+        self.identity.get("connection_id")?.as_str()?.parse().ok()
+    }
+
     pub fn connection(protocol: &str, connection_id: Uuid, sequence: u64) -> Self {
         Self {
             protocol: protocol.into(),

@@ -196,12 +196,13 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &self,
         message: Arc<dyn ProtocolMessage>,
         session: RequestSession,
+        prior_connection: Option<uuid::Uuid>,
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(self.execute_request(
             message,
             None,
             Some(session),
-            request::RequestAdmission::CachedObservation,
+            request::RequestAdmission::CachedObservation(prior_connection),
             None,
         ))
     }

@@ -98,6 +98,7 @@ impl ServerSession for Server {
             let mut read_only = true;
             let mut snapshot_sensitive = false;
             let mut predecessor: Option<ProtocolRef> = None;
+            let mut last_read = None;
             let mut names = Arc::new(crate::savepoint_binding::Bindings::default());
             let mut implicit_start_pending = false;
             let mut statements = Statements::default();
@@ -333,7 +334,11 @@ impl ServerSession for Server {
                     && request.request_observation().is_some()
                 {
                     if let Some(delivery) = host
-                        .try_execute_cached_observation(request, target_session)
+                        .try_execute_cached_observation(
+                            request,
+                            target_session,
+                            last_read.filter(|_| status & IN_TRANSACTION != 0),
+                        )
                         .await?
                     {
                         delivery
@@ -438,6 +443,12 @@ impl ServerSession for Server {
                         .context("MySQL transaction receipt missing")?;
                     delivery.retain_as_anchor();
                     Some(reference)
+                } else {
+                    None
+                };
+                // Ordinary reads provide evidence for cached SHOW only, never a transaction anchor.
+                last_read = if status & IN_TRANSACTION != 0 && next.is_none() {
+                    delivery.reference().and_then(|r| r.connection_id())
                 } else {
                     None
                 };

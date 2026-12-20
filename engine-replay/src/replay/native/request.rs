@@ -26,7 +26,7 @@ pub enum RequestAdmission {
     Required,
     LegacyControl,
     DriverObservation,
-    CachedObservation,
+    CachedObservation(Option<Uuid>),
     SessionControl { wait_for_later_match: bool },
     ProvenSessionControl,
     AutocommitCompletion,

@@ -151,6 +151,7 @@ pub trait RequestHost: Send + Sync {
         &self,
         request: Arc<dyn ProtocolMessage>,
         session: RequestSession,
+        _prior_connection: Option<uuid::Uuid>,
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(async move { self.execute_in_session(request, session).await.map(Some) })
     }
