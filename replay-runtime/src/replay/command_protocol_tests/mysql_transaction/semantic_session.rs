@@ -822,20 +822,29 @@ const CHECK_SCHEMA: &str = "SELECT id FROM notes WHERE id = 8";
 
 #[tokio::test]
 async fn extra_show_create_reuses_a_prior_result_without_consuming_a_later_show() -> Result<()> {
-    exercise_schema_cache(true, false).await
+    exercise_schema_cache(true, false, false).await
 }
 
 #[tokio::test]
 async fn extra_show_create_after_ordinary_reads_before_first_write() -> Result<()> {
-    exercise_schema_cache(false, false).await
+    exercise_schema_cache(false, false, false).await
 }
 
 #[tokio::test]
 async fn cached_schema_before_the_first_statement_preserves_the_write_anchor() -> Result<()> {
-    exercise_schema_cache(false, true).await
+    exercise_schema_cache(false, true, false).await
 }
 
-async fn exercise_schema_cache(write_first: bool, probe_first: bool) -> Result<()> {
+#[tokio::test]
+async fn cached_schema_before_bare_commit_uses_delivered_owner() -> Result<()> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        exercise_schema_cache(false, false, true),
+    )
+    .await?
+}
+
+async fn exercise_schema_cache(write_first: bool, probe_first: bool, terminal: bool) -> Result<()> {
     let mut statements = Vec::new();
     for recorded_show in [true, false, true] {
         if !probe_first {
@@ -844,10 +853,10 @@ async fn exercise_schema_cache(write_first: bool, probe_first: bool) -> Result<(
         if recorded_show {
             statements.push((SHOW_SCHEMA, u16::from(!probe_first), 1));
         }
-        if !probe_first {
+        if !probe_first && !terminal {
             statements.push((CHECK_SCHEMA, 1, 1));
         }
-        if !write_first {
+        if !write_first && !terminal {
             statements.push((
                 if probe_first { CACHE_WRITE } else { WRITE },
                 u16::from(!probe_first || recorded_show),
@@ -885,7 +894,7 @@ async fn exercise_schema_cache(write_first: bool, probe_first: bool) -> Result<(
         let end = packet(&mut client).await.unwrap().payload;
         assert_eq!(end[0], 0xfe);
         assert_eq!(end[3] & 3, 3);
-        if !probe_first {
+        if !probe_first && !terminal {
             assert_eq!(
                 select_status(&mut client, &observed(CHECK_SCHEMA)).await & 3,
                 3
@@ -893,7 +902,7 @@ async fn exercise_schema_cache(write_first: bool, probe_first: bool) -> Result<(
         }
         if probe_first {
             assert_eq!(ok_status(&mut client, &observed(CACHE_WRITE)).await & 3, 3);
-        } else if !write_first {
+        } else if !write_first && !terminal {
             assert_eq!(update_status(&mut client).await & 3, 3);
         }
         assert_eq!(ok_status(&mut client, "COMMIT").await & 3, 2);

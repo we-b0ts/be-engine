@@ -317,9 +317,12 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                     )
                     && let Some(source) = next.native.request()
                     && check_request_owner(self.session_owner.as_ref(), next).is_ok()
-                    && native
-                        .core
-                        .same_observation_owner(self.message.as_ref(), source)
+                    // Bare transaction ends carry no metadata. Only the delivered
+                    // predecessor on this connection can establish their owner.
+                    && native.core.matches_observation_owner(self.message.as_ref(), source.request_observation().or_else(|| {
+                        if !source.ends_native_transaction() { return None; }
+                        self.session_owner.as_ref()?.predecessor.as_ref()
+                    }))
                     && self.message.same_session_identity(source)
                     && self.message.can_reuse_before(source)
                 {

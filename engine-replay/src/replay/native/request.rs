@@ -43,6 +43,7 @@ impl RequestAdmission {
 
 #[derive(Clone)]
 pub struct SessionOwner {
+    pub predecessor: Option<traffic_model::observation::RequestObservation>,
     pub scope: ReplaySource,
     pub case: Option<String>,
     pub epoch: Option<u64>,

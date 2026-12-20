@@ -835,6 +835,11 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                                             .lane
                                             .clone(),
                                         owner: request::SessionOwner {
+                                            predecessor: state.native.core.exchanges[matched.index]
+                                                .native
+                                                .request()
+                                                .and_then(|m| m.request_observation())
+                                                .copied(),
                                             scope: state.native.core.exchanges[matched.index]
                                                 .source
                                                 .source,
