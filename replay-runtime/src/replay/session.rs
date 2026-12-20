@@ -305,7 +305,7 @@ pub(super) fn source_scope(source: &Path) -> Result<attribution::Frozen> {
         "session Replay requires the sealed recording root"
     );
     ensure!(
-        manifest.capture_complete,
+        manifest.readable_session(),
         "session recording has incomplete capture coverage"
     );
     ensure!(
@@ -315,9 +315,10 @@ pub(super) fn source_scope(source: &Path) -> Result<attribution::Frozen> {
             .any(|file| { file.path == traffic_recording_store::session::FILE && file.length > 0 }),
         "sealed recording has no session event journal"
     );
+    let partial = !manifest.capture_complete && manifest.coverage.replay_stop_before.is_some();
     let inventory = manifest.semantic_inventory;
     ensure!(
-        inventory.unsupported_by_scope.is_empty(),
+        partial || inventory.unsupported_by_scope.is_empty(),
         "session recording has unsupported mandatory dependencies: {:?}",
         inventory.unsupported_by_scope
     );

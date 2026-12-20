@@ -40,7 +40,7 @@ pub fn visit_case_requests_for_replay<T: serde::de::DeserializeOwned>(
     }
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
-        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
+        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.readable_session(),
         "expected a sealed Source Session"
     );
     let epoch = manifest.run_epoch;
@@ -245,7 +245,7 @@ fn visit_tails(
 fn sealed_session_paths(root: &Path, purpose: recording::ReadPurpose) -> Result<[PathBuf; 2]> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
-        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.capture_complete,
+        manifest.schema == SESSION_RECORDING_SCHEMA && manifest.readable_session(),
         "expected a sealed Source Session"
     );
     if purpose == recording::ReadPurpose::Evidence {
@@ -307,7 +307,7 @@ pub fn find_dependency(root: &Path, sequence: u64) -> Result<Option<Value>> {
 
 fn dependency_with(root: &Path, sequence: u64, purpose: ReadPurpose) -> Result<Option<Value>> {
     let (root, manifest) = recording::manifest(root)?;
-    ensure!(manifest.capture_complete, "Source lead-in is incomplete");
+    ensure!(manifest.readable_session(), "Source lead-in is incomplete");
     if manifest.schema != SESSION_RECORDING_SCHEMA {
         return legacy_dependency(&root, sequence);
     }
@@ -397,7 +397,7 @@ pub fn query_dependency_owners(
         return Ok(BTreeMap::new());
     }
     let (root, manifest) = recording::manifest(root)?;
-    ensure!(manifest.capture_complete, "Source lead-in is incomplete");
+    ensure!(manifest.readable_session(), "Source lead-in is incomplete");
     let owner = |mut row: Value| {
         serde_json::from_value::<traffic_model::observation::RequestObservation>(
             row["observation"].take(),

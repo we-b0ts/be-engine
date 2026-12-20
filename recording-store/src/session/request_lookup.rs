@@ -36,7 +36,7 @@ pub struct PrimaryRoute {
 pub fn primary_completion_offsets(root: &Path) -> Result<BTreeMap<u64, u64>> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
-        manifest.capture_complete,
+        manifest.readable_session(),
         "Source session capture is incomplete"
     );
     read_completion_offsets(BufReader::with_capacity(
@@ -85,7 +85,7 @@ pub fn first_primary_request(
 ) -> Result<Option<PrimaryRequestLocation>> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
-        manifest.capture_complete,
+        manifest.readable_session(),
         "Source session capture is incomplete"
     );
     let mut input = BufReader::with_capacity(
@@ -164,7 +164,7 @@ pub fn referenced_responses(root: &Path, cases: &HashSet<Uuid>) -> Result<BTreeM
         return Ok(bodies);
     }
     let (root, manifest) = recording::manifest(root)?;
-    ensure!(manifest.capture_complete, "incomplete response recording");
+    ensure!(manifest.readable_session(), "incomplete response recording");
     let mut input = BufReader::with_capacity(
         65536,
         session_integrity::events_with(&root, &manifest, recording::ReadPurpose::Replay)?,

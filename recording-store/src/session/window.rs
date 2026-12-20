@@ -65,7 +65,7 @@ pub fn primary_dispatch_window(
 fn open_scanner(root: &Path) -> Result<(WindowScanner, impl BufRead)> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
-        manifest.capture_complete,
+        manifest.readable_session(),
         "Source session capture is incomplete"
     );
     let input = session_integrity::events(&root, &manifest)?;

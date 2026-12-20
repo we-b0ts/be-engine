@@ -539,6 +539,23 @@ flowchart LR
     progress --> complete[Complete]
 ```
 
+## Diagnostic replay of an incomplete session
+
+For a sealed session with a known loss, keep the original recording and
+use a local copy. Leave `capture_complete`, the failure counts, the event
+journal and its checksums unchanged. In the copy's `dependency-manifest.json`,
+set `coverage.replay_stop_before` to the positive sequence number of the
+first unsafe admission. Trace a failed terminal back to its request. A
+missing dependency can precede its failure report by minutes. Check for
+earlier orphaned admissions and do not use a boundary beyond an unexplained gap.
+
+Run the normal session workflow. Earlier failures still need investigation.
+The streaming reader drains the prefix and reports `partial Replay reached
+excluded Source sequence` at the specified event. A missing boundary is an
+error. Inspect the original tail with `be-replay events`. Report the last
+verified sequence, completed Cases, and excluded tail separately. This
+diagnostic stop cannot establish a full pass or advance delivery.
+
 ## Request evidence at a stop
 
 For dependency request failures, `failure.request_context` captures the

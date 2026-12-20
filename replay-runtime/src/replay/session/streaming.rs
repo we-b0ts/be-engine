@@ -573,7 +573,11 @@ impl Source {
                     break;
                 }
                 Err(error) => {
-                    end = Some(Err((self.at, error)));
+                    let at = error
+                        .downcast_ref::<session_timeline::PartialReplayStop>()
+                        .map(|stop| stop.0)
+                        .or(self.at);
+                    end = Some(Err((at, error)));
                     break;
                 }
             }

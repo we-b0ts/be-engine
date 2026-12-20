@@ -144,6 +144,9 @@ pub struct CaptureCoverage {
     pub admitted: u64,
     pub terminal: u64,
     pub capture_failures: u64,
+    /// Diagnostic copies only. Never claim complete coverage past a known gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_stop_before: Option<std::num::NonZeroU64>,
     pub inventory_gaps: bool,
     pub pending: Vec<Uuid>,
 }
@@ -279,6 +282,14 @@ impl<'de> Deserialize<'de> for RecordingManifest {
 }
 
 impl RecordingManifest {
+    /// Partial sessions may be inspected and streamed, but cannot pass final verification.
+    pub fn readable_session(&self) -> bool {
+        self.capture_complete
+            || (self.sealed
+                && self.schema == SESSION_RECORDING_SCHEMA
+                && self.coverage.replay_stop_before.is_some())
+    }
+
     /// Encode physical input IDs with the run epoch already carried by the manifest.
     pub fn archive(self) -> impl Serialize {
         #[derive(Serialize)]

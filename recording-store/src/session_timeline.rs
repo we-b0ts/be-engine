@@ -13,6 +13,20 @@ use traffic_model::{
 
 use crate::{event_format, session, source::recording};
 
+/// A diagnostic stop is reported only after the preceding replay events drain.
+#[derive(Debug)]
+pub struct PartialReplayStop(pub u64);
+impl std::fmt::Display for PartialReplayStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "partial Replay reached excluded Source sequence {} (incomplete recording)",
+            self.0
+        )
+    }
+}
+impl std::error::Error for PartialReplayStop {}
+
 pub enum SessionTimelineEvent {
     Primary(RecordedEvent<session::PrimaryEventKind>),
     Dependency(RecordedEvent<CaptureEvent>),
@@ -55,11 +69,14 @@ pub fn clock_origin_micros(root: &Path) -> Result<Option<i64>> {
 /// Index timer keys before Target starts registering waits. Other rows are
 /// scanned by their prefix without decoding dependency or HTTP payloads.
 pub fn timers_for_replay(root: &Path) -> Result<Vec<RecordedEvent<SourceTimerEvent>>> {
-    let (mut input, _) = timeline_reader(root, recording::ReadPurpose::Replay)?;
+    let (mut input, _, stop) = timeline_reader(root, recording::ReadPurpose::Replay)?;
     let mut row = Vec::new();
     let mut timers = Vec::new();
     while input.read_until(b'\n', &mut row)? != 0 {
         let (sequence, offset_micros, kind, payload) = session::parse_prefix(&row)?;
+        if stop.is_some_and(|s| sequence >= s) {
+            break;
+        }
         if kind == SOURCE_TIMER_KIND.as_bytes() {
             timers.push(timer_event(sequence, offset_micros, payload)?);
         }
@@ -106,7 +123,7 @@ fn read_anchored(
     purpose: recording::ReadPurpose,
     anchors: std::collections::HashSet<u64>,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
-    let (mut input, run_epoch) = timeline_reader(root, purpose)?;
+    let (mut input, run_epoch, stop) = timeline_reader(root, purpose)?;
     let mut row = Vec::new();
     let mut previous = (0, 0);
     let mut saw_primary = false;
@@ -119,6 +136,10 @@ fn read_anchored(
             loop {
                 row.clear();
                 if input.read_until(b'\n', &mut row)? == 0 {
+                    ensure!(
+                        stop.is_none(),
+                        "partial Replay boundary lies beyond the Source timeline"
+                    );
                     ensure!(saw_primary, "Source session has no primary timeline");
                     return Ok(None);
                 }
@@ -127,6 +148,15 @@ fn read_anchored(
                     sequence > previous.0 && offset_micros >= previous.1,
                     "unordered session event {sequence}"
                 );
+                if let Some(limit) = stop
+                    && sequence >= limit
+                {
+                    ensure!(
+                        sequence == limit,
+                        "partial Replay boundary {limit} is not a recorded sequence"
+                    );
+                    return Err(PartialReplayStop(limit).into());
+                }
                 previous = (sequence, offset_micros);
                 if let Some(event) = session::primary_kind(kind) {
                     ensure!(
@@ -164,10 +194,14 @@ fn read_anchored(
 fn timeline_reader(
     root: &Path,
     purpose: recording::ReadPurpose,
-) -> Result<(BufReader<impl std::io::Read + Send + use<>>, uuid::Uuid)> {
+) -> Result<(
+    BufReader<impl std::io::Read + Send + use<>>,
+    uuid::Uuid,
+    Option<u64>,
+)> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
-        manifest.capture_complete,
+        manifest.readable_session(),
         "Source session capture is incomplete"
     );
     ensure!(
@@ -181,6 +215,11 @@ fn timeline_reader(
     Ok((
         BufReader::with_capacity(64 * 1024, input),
         manifest.run_epoch,
+        manifest
+            .coverage
+            .replay_stop_before
+            .filter(|_| purpose == recording::ReadPurpose::Replay)
+            .map(|s| s.get()),
     ))
 }
 
