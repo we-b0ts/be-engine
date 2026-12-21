@@ -25,7 +25,7 @@ mod coordinator_view;
 mod diagnostic_retry;
 mod engine_failure;
 mod input_stamps;
-mod recording_retry;
+pub(super) mod recording_retry;
 mod settled_work;
 use case_gate::{blocked_engine_replay, engine_retry_action};
 pub(super) use coordinator_view::{
@@ -293,6 +293,12 @@ fn workflow_action(
         (Failed, Some(last)) => {
             if let Some(commit) = round.workflow.candidate_commit(last) {
                 registered_candidate_action(repo, commit)?
+            } else if engine_failure::timer_anchor_mismatch(last)
+                && last.target_commit.as_deref() == Some(repo.head.as_str())
+                && !round.workflow.policy_repairs_pending()
+                && timer_plan_changed(repo, round, last)?
+            {
+                run_action("Verify the corrected timer anchor against the recorded events.")
             } else if is_engine_failure(last) {
                 let mut action = match round.engine_retry_blocker(repo, last, 0, setup_failure)? {
                     Some(blocker) => blocked_engine_replay(
@@ -451,7 +457,7 @@ fn wait_for_replay(phase: E2eEventSessionPhase) -> Value {
     json!({"kind":"wait_required", "summary":summary, "query":["status"]})
 }
 
-fn timer_plan_changed(
+pub(super) fn timer_plan_changed(
     repo: &Repository,
     round: &Round,
     attempt: &E2eEventSessionResult,

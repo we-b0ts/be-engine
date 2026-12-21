@@ -20,6 +20,7 @@ pub(super) fn prove(
     steps: &BTreeMap<usize, ReplaySessionStep>,
     exclusions: &BTreeMap<usize, DriverPrelude>,
     sealed_ends: Option<&BTreeSet<usize>>,
+    conflict_ends: &BTreeSet<usize>,
 ) -> BTreeMap<usize, DriverPrelude> {
     let mut wire_order = BTreeMap::<(Uuid, u64), Option<(usize, &ScopeRecord)>>::new();
     for (&position, &record) in records {
@@ -41,7 +42,7 @@ pub(super) fn prove(
             continue;
         };
         if cleanup.exchange.command != "COM_QUERY"
-            || cleanup.exchange.server_status_before != Some(0)
+            || !idle(cleanup.exchange.server_status_before)
             || !cleanup.exchange.sql.as_deref().is_some_and(|sql| {
                 let sql = sql.trim();
                 sql.strip_suffix(';')
@@ -71,15 +72,23 @@ pub(super) fn prove(
         if !proved_end || !end.complete || !cleanup.complete {
             continue;
         }
-        // ERR has no status flags. The read-only proof already verified the
+        // ERR has no status flags. The transaction scanner already verified the
         // uninterrupted transaction through its successful rollback.
         let after_error = end.exchange.server_status_before.is_none()
-            && exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd);
+            && session_control::successful_end(&end.exchange, &["rollback"])
+            && (exclusions.get(&end_position) == Some(&DriverPrelude::MysqlReadOnlyTransactionEnd)
+                || conflict_ends.contains(&end_position));
         if idle_rollback_after(&end.exchange, &cleanup.exchange, after_error) {
             excluded.insert(position, DriverPrelude::MysqlPostTransactionIdleRollback);
         }
     }
     excluded
+}
+
+// A slow COMMIT itself can set SERVER_QUERY_WAS_SLOW on its OK packet.
+// Keep the exact wire continuity check in addition to proving idle state.
+fn idle(status: Option<u16>) -> bool {
+    status.is_some_and(|flags| flags & !QUERY_DIAGNOSTICS == 0)
 }
 
 fn idle_rollback_after(
@@ -94,9 +103,9 @@ fn idle_rollback_after(
         || end
             .server_status_before
             .is_some_and(|flags| flags & !QUERY_DIAGNOSTICS == SERVER_STATUS_IN_TRANS))
-        && end.response.server_status == Some(0)
-        && cleanup.server_status_before == Some(0)
-        && cleanup.response.server_status == Some(0)
+        && idle(end.response.server_status)
+        && cleanup.server_status_before == end.response.server_status
+        && idle(cleanup.response.server_status)
         && identity.is_some()
         && session_identity::identity_from_exchange(cleanup) == identity
         && session_control::successful_end(end, &["commit", "rollback"])

@@ -76,38 +76,126 @@ fn admission_order(records: &BTreeMap<usize, &ScopeRecord>) -> BTreeMap<u64, boo
 }
 
 impl Scope<'_> {
-    pub(super) fn first_lock_after_ordinary_reads(&self, segment: &Segment) -> Option<usize> {
+    // The scanner has proved a contiguous failed DML and its real rollback.
+    // ERR has no status flags. Only the ordinary reads before the first write
+    // can be independent; preserve every subsequent read, write and error.
+    pub(super) fn failed_write_boundary(&self, segment: &Segment) -> Option<usize> {
+        let first = segment.first_write?;
+        let [prior @ .., failed, end] = segment.members.as_slice() else {
+            return None;
+        };
+        let error = &self.records[failed].exchange;
+        if !segment.strict
+            || segment.explicit
+            || first == 0
+            || first > prior.len()
+            || error.response.status != "error"
+            || error.response.server_status.is_some()
+            || !crate::transaction_source::failed_dml(error)
+            || !self.clean_control(*end)
+            || !successful_end(&self.records[end].exchange, &["rollback"])
+            || !segment.members.iter().all(|i| self.records[i].complete)
+        {
+            return None;
+        }
+        prior
+            .iter()
+            .enumerate()
+            .all(|(pos, i)| {
+                let record = &self.records[i].exchange;
+                !requires_source_setup(record)
+                    && (pos >= first
+                        || crate::session_control::complete_read(record)
+                            && record
+                                .sql
+                                .as_deref()
+                                .is_some_and(|sql| read::classify(sql) == read::Effect::ReadOnly))
+            })
+            .then_some(first)
+    }
+
+    pub(super) fn locked_tail_after_ordinary_reads(&self, segment: &Segment) -> Option<usize> {
         // A guarded write may stop after the locks when its predicate fails.
         // The last member is always the transaction end.
         let limit = segment.first_write.unwrap_or(segment.members.len() - 1);
-        if !segment.strict || segment.explicit || limit < 2 {
+        if !segment.strict || segment.explicit || limit == 0 {
             return None;
         }
-        let first_lock = segment.members[..limit].iter().position(|index| {
-            self.records[index]
-                .exchange
-                .sql
-                .as_deref()
-                .is_none_or(|sql| read::classify(sql) != read::Effect::ReadOnly)
-        })?;
-        let lock = &self.records[&segment.members[first_lock]].exchange;
-        // Only the ordinary prefix can be independent. Keep the first lock,
-        // all following SQL, and the actual end on one Target connection.
-        (first_lock > 0
-            && lock
+        // The first write may precede the first lock. Keep the entire tail
+        // from the earlier of the two on one connection, through its end.
+        let boundary = segment.members[..limit]
+            .iter()
+            .position(|index| {
+                let record = &self.records[index].exchange;
+                !crate::session_control::complete_read(record)
+                    || record
+                        .sql
+                        .as_deref()
+                        .is_none_or(|sql| read::classify(sql) != read::Effect::ReadOnly)
+            })
+            .or(segment.first_write)?;
+        let tail = &segment.members[boundary..];
+        (boundary > 0
+            && tail
+                .iter()
+                .all(|index| !requires_source_setup(&self.records[index].exchange))
+            && tail.iter().any(|index| {
+                self.records[index]
+                    .exchange
+                    .sql
+                    .as_deref()
+                    .is_some_and(locking_read::transaction_local)
+            }))
+        .then_some(boundary)
+    }
+
+    // The transaction scanner has checked the full ERR -> ROLLBACK wire
+    // sequence. A missing status packet here cannot loosen a locking read.
+    pub(super) fn project_lock_conflict(
+        &self,
+        segment: &Segment,
+        result: &mut EventSessionPreparation,
+    ) -> bool {
+        let [prefix @ .., failed, end] = segment.members.as_slice() else {
+            return false;
+        };
+        let error = &self.records[failed].exchange;
+        if !segment.strict
+            || segment.explicit
+            || segment.write_count != 0
+            || error.response.error_code != Some(3572)
+            || !error
                 .sql
                 .as_deref()
                 .is_some_and(locking_read::transaction_local)
-            && segment.members[first_lock + 1..]
-                .iter()
-                .all(|index| !requires_source_setup(&self.records[index].exchange)))
-        .then_some(first_lock)
+            || !self.clean_control(*end)
+            || !successful_end(&self.records[end].exchange, &["rollback"])
+            || !segment.members.iter().all(|i| self.records[i].complete)
+        {
+            return false;
+        }
+        let mut boundary = prefix.len();
+        for (pos, index) in prefix.iter().enumerate() {
+            let record = &self.records[index].exchange;
+            if !crate::session_control::complete_read(record) || requires_source_setup(record) {
+                return false;
+            }
+            if record
+                .sql
+                .as_deref()
+                .is_some_and(locking_read::transaction_local)
+            {
+                boundary = boundary.min(pos);
+            }
+        }
+        self.project_transaction_tail(segment, boundary, result);
+        true
     }
 
     /// The ERR packet lacks status bits. The transaction scanner proves the
     /// contiguous connection, ordinary prefix and immediate successful rollback.
     /// Keep the failed SELECT executable and deliver its original error.
-    pub(super) fn project_read_timeout(
+    pub(super) fn project_read_error(
         &self,
         segment: &Segment,
         result: &mut EventSessionPreparation,
@@ -120,7 +208,10 @@ impl Scope<'_> {
             || segment.write_count != 0
             || segment.first_write.is_some()
             || prefix.is_empty()
-            || self.records[failed].exchange.response.error_code != Some(3024)
+            || !matches!(
+                self.records[failed].exchange.response.error_code,
+                Some(1038 | 1146 | 3024)
+            )
             || !self.clean_control(*end)
             || !successful_end(&self.records[end].exchange, &["rollback"])
             || !segment.members.iter().all(|index| {
@@ -206,7 +297,7 @@ impl Scope<'_> {
         true
     }
 
-    fn project_transaction_tail(
+    pub(super) fn project_transaction_tail(
         &self,
         segment: &Segment,
         first_effect: usize,

@@ -386,6 +386,7 @@ impl CaptureRegistry {
             admitted: state.admitted,
             terminal: state.terminal,
             capture_failures: state.failures,
+            replay_stop_before: None,
             inventory_gaps: state.inventory_gaps,
             pending: state
                 .pending

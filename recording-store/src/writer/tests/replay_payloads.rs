@@ -235,3 +235,42 @@ async fn legacy_timeline_checks_its_length_without_authenticating_payload_conten
     assert!(crate::session_timeline::read_for_replay(root).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn incomplete_session_requires_an_explicit_boundary_and_never_returns_success() -> Result<()>
+{
+    use crate::session_timeline::{self, PartialReplayStop};
+    use traffic_model::recording::MANIFEST_FILE;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    sealed_session(root).await?;
+    let (_, mut manifest) = recording::manifest(root)?;
+    manifest.capture_complete = false;
+    let save = |value: &traffic_model::recording::RecordingManifest| {
+        fs::write(root.join(MANIFEST_FILE), serde_json::to_vec(value).unwrap())
+    };
+    save(&manifest)?;
+    assert!(session_timeline::read_for_replay(root).is_err());
+    manifest.coverage.replay_stop_before = std::num::NonZeroU64::new(2);
+    save(&manifest)?;
+    let mut events = session_timeline::read_for_replay(root)?;
+    assert!(events.next().unwrap().is_ok());
+    let err = events.next().unwrap().err().unwrap();
+    assert_eq!(err.downcast_ref::<PartialReplayStop>().unwrap().0, 2);
+    assert!(events.next().is_none());
+    assert_eq!(
+        session_timeline::read(root)?
+            .collect::<Result<Vec<_>>>()?
+            .len(),
+        2
+    );
+    manifest.coverage.replay_stop_before = std::num::NonZeroU64::new(3);
+    save(&manifest)?;
+    assert!(
+        session_timeline::read_for_replay(root)?
+            .collect::<Result<Vec<_>>>()
+            .is_err()
+    );
+    Ok(())
+}

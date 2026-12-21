@@ -51,9 +51,16 @@ pub fn transaction_local(sql: &str) -> bool {
     {
         return false;
     }
-    // Nested queries retain the conservative native session boundary until a
-    // separate complete effect proof covers them; no function whitelist is added.
+    // A scalar projection can read correlated rows without changing the outer
+    // lock lifetime. Require independent read evidence for every nested query.
     visit_expressions(query, |expr| match expr {
+        Expr::Subquery(inner)
+            if !select.from.is_empty()
+                && crate::read_effect::classify(&inner.to_string())
+                    == crate::read_effect::Effect::ReadOnly =>
+        {
+            ControlFlow::Continue(())
+        }
         Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. } => ControlFlow::Break(()),
         _ => ControlFlow::Continue(()),
     })
@@ -67,6 +74,8 @@ mod tests {
     #[test]
     fn row_locks_are_transaction_local_but_persistent_or_unknown_effects_are_not() {
         for sql in [
+            "SELECT (SELECT id FROM users) FROM users FOR UPDATE",
+            "SELECT (SELECT MIN(t.id) FROM t WHERE t.id = CAST(u.id AS SIGNED INTEGER)) FROM u FOR UPDATE",
             "SELECT users.id, users.name FROM users WHERE users.id=7 FOR UPDATE",
             "SELECT id FROM users WHERE id=? LIMIT 1 FOR SHARE",
             "SELECT id FROM users WHERE id=7 LOCK IN SHARE MODE",
@@ -83,11 +92,12 @@ mod tests {
             "SELECT id FROM users LOCK IN SHARE MODE; COMMIT",
             "SELECT id FROM users WHERE id=7",
             "SELECT @session_value FROM users FOR UPDATE",
+            "SELECT (SELECT id FROM users FOR UPDATE) FROM users FOR UPDATE",
+            "SELECT (SELECT GET_LOCK('name',0)) FROM users FOR UPDATE",
             "SELECT GET_LOCK('name',0) FROM users FOR UPDATE",
             "SELECT RELEASE_LOCK('name') FROM users FOR UPDATE",
             "SELECT id INTO @session_value FROM users FOR UPDATE",
             "SELECT id INTO OUTFILE '/tmp/output' FROM users FOR UPDATE",
-            "SELECT (SELECT id FROM users) FROM users FOR UPDATE",
             "WITH selected AS (SELECT id FROM users) SELECT id FROM selected FOR UPDATE",
             "SET @session_value=7",
             "UPDATE users SET active=1 WHERE id=7",

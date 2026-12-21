@@ -292,7 +292,7 @@ fn open(
 ) -> Result<ReplayEvents> {
     let (root, manifest) = recording::manifest(root)?;
     ensure!(
-        manifest.capture_complete,
+        manifest.readable_session(),
         "Source session capture is incomplete"
     );
     ensure!(

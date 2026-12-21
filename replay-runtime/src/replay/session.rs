@@ -2,6 +2,7 @@
 pub(super) mod generated;
 mod http_header_findings;
 mod locations;
+pub(super) mod missing_http;
 pub(super) mod pending_requests;
 pub(super) mod prefetch;
 pub(super) mod streaming;
@@ -33,6 +34,7 @@ pub(super) struct Session {
     pub(super) timer_decisions: Option<timers::InferenceJournal>,
     pub(super) pending_requests: pending_requests::PendingRequests,
     pub(super) generated: generated::Inputs,
+    pub(super) missing_http: missing_http::Gaps,
     pub(super) task_paths: task_paths::TaskPaths,
     first_deferred_response: Option<u64>,
     http_header_findings: Option<http_header_findings::Findings>,
@@ -69,6 +71,8 @@ enum FailureOrigin {
 pub(super) struct Report {
     #[serde(flatten)]
     progress: SequenceProgress,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    derived_http_exchanges: Vec<missing_http::Receipt>,
     failure: Option<Failure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_deferred_response: Option<u64>,
@@ -98,6 +102,7 @@ impl Session {
             timer_decisions: None,
             pending_requests: Default::default(),
             generated: Default::default(),
+            missing_http: Default::default(),
             task_paths: Default::default(),
             first_deferred_response: None,
             http_header_findings: None,
@@ -160,6 +165,7 @@ impl Session {
             }
         }
         Report {
+            derived_http_exchanges: self.missing_http.receipts(),
             progress,
             failure,
             first_deferred_response: self.first_deferred_response,
@@ -299,7 +305,7 @@ pub(super) fn source_scope(source: &Path) -> Result<attribution::Frozen> {
         "session Replay requires the sealed recording root"
     );
     ensure!(
-        manifest.capture_complete,
+        manifest.readable_session(),
         "session recording has incomplete capture coverage"
     );
     ensure!(
@@ -309,9 +315,10 @@ pub(super) fn source_scope(source: &Path) -> Result<attribution::Frozen> {
             .any(|file| { file.path == traffic_recording_store::session::FILE && file.length > 0 }),
         "sealed recording has no session event journal"
     );
+    let partial = !manifest.capture_complete && manifest.coverage.replay_stop_before.is_some();
     let inventory = manifest.semantic_inventory;
     ensure!(
-        inventory.unsupported_by_scope.is_empty(),
+        partial || inventory.unsupported_by_scope.is_empty(),
         "session recording has unsupported mandatory dependencies: {:?}",
         inventory.unsupported_by_scope
     );
@@ -369,6 +376,7 @@ pub(super) fn plan(
                 .contains(&sequence)
                 .then_some(Ok(SessionPlanEvent::Dependency(event)))
         }
+        Ok(SessionTimelineEvent::ClockAnchor { .. }) => None,
         Ok(SessionTimelineEvent::Timer(event)) => Some(Err(anyhow::anyhow!(
             "Source timer at sequence {} requires streaming Session Replay",
             event.sequence
@@ -509,6 +517,7 @@ async fn control_result<P: ReplayProtocolSet>(
             session.runtime.commit_driver_with(sequence, |event| {
                 if event.kind == EventKind::SessionSourceExit {
                     session.generated.verify()?;
+                    session.missing_http.verify()?;
                 }
                 stopping = event.kind == EventKind::SessionStop;
                 if stopping {

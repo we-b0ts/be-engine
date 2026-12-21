@@ -67,6 +67,26 @@ only for one draw per site per Case with a complete JSON response. A missing
 field, cancellation or redaction cannot establish the original input. Do not
 use this to substitute a business result, signature or authorization decision.
 
+### High-entropy values sent in a dependency request
+
+For a one-time generated string in an outbound JSON payload, emit a text
+reference with regex `.+` under the same Case. Use the SHA-256 digest of the
+original UTF-8 string in lowercase hex and the full generator regex. Keep raw
+values out of the reference, logs and handoffs. Avoid low-entropy fields.
+
+- `redis_ref/<site>` carries JSON fields `sha256`, `pattern`, `index` (zero-based
+  command argument) and `pointer` (JSON Pointer to the string in that argument).
+- `http_ref/<site>` carries `sha256`, `pattern`, `pointer`, `encoding` (`text` or
+  `base64`) and `extract` (regex with one capture group). Select the field in
+  the request JSON, decode that field and capture only the generated input.
+  For missing events use the same fields with `kind: http_request` and the
+  dependency admission as `evidence_seq` in the local correction.
+
+Target wraps the native generator once with `brz_replay::generated::text`
+using the original site without the reference prefix. Verify that each
+reference can resolve from a complete request in the same Case. If a failure
+path never sends the value, do not emit an orphan reference.
+
 ### One-time values already present in a protected MySQL request
 
 For a high-entropy random input written as a plain single-quoted MySQL
@@ -266,6 +286,17 @@ delivery has its own ID, even when multiple deliveries share a job name.
 Use the recorded ID only in local corrections. Keep application code independent
 of the recording. Response parts require a Case.
 
+If only some draws are missing, specify `before_observation` beside
+`evidence_seq`. Use the next existing Source observation sequence from
+`source-observations.jsonl` for that exact owner and site. Verify the entire
+ordered stream against dependency evidence first. Each correction inserts one
+draw of the same format without replacing the anchor. Multiple gaps before
+one anchor use ascending evidence sequence. For missing draws at the end,
+use `after_last_observation` with the last recorded observation on the same
+stream. The engine rejects an earlier anchor. Use only one anchor per draw
+and never combine an anchor with `repeat`. Check each site independently,
+even when an ID and timestamp usually occur together.
+
 For a small number of identical clock runs in one Case, set `repeat` next to
 `site` to the exact number of consecutive draws (1–255, including the first).
 Verify each draw from evidence in generation order, which may differ from
@@ -284,3 +315,24 @@ The engine checks Case membership and orders repeated draws by evidence
 sequence. It rejects overrides of recorded sites. Verify each derivation
 and document any uncertainty. If the value cannot be recovered reliably,
 re-record. Keep Target generation and downstream comparisons unchanged.
+
+## Concurrent draws under one owner
+
+If two concurrent requests carry each other's generated values, check whether
+they share a site. Include a stable destination discriminator in the site on
+both sides, derived from the same delivered input. Keep fan-out concurrent.
+
+For an older recording, when a downstream request proves which destination
+used a unique draw, add a row under that recording in local regression.yaml.
+Use the sequence from source-observations.jsonl, not the dependency sequence.
+
+```yaml
+generated_sites:
+  - observation: 413
+    source_site: rpc.request_id
+    target_site: rpc.device_a.request_id
+```
+
+This changes only the site. The original value, format, owner, and consumption
+checks remain in force. Duplicate, missing and wrong-site observations fail
+preparation. Never infer a destination from Target arrival order.

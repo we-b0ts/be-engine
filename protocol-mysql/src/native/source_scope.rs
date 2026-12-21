@@ -43,6 +43,7 @@ fn prepare_session_facts(
         .collect();
     let complete_session = reproof.is_none();
     let semantic = semantic::Scope::new(&mandatory, complete_session);
+    let mut conflict_ends = BTreeSet::new();
     let mut plan = prepare_exchanges(
         DependencyScope::Startup,
         mandatory
@@ -52,6 +53,7 @@ fn prepare_session_facts(
         true,
         Some(&semantic),
         reproof.as_deref_mut(),
+        &mut conflict_ends,
     )?;
     if let Some(proof) = reproof.as_ref() {
         // Older recordings can omit nonsemantic connection setup. Only a
@@ -81,6 +83,7 @@ fn prepare_session_facts(
         &plan.steps,
         &plan.driver_prelude,
         reproof.as_ref().map(|proof| &proof.sealed_ends),
+        &conflict_ends,
     );
     plan.steps
         .retain(|position, _| !cleanup.contains_key(position));
@@ -115,6 +118,7 @@ pub(super) fn prepare(
         event_session,
         None,
         None,
+        &mut BTreeSet::new(),
     )
     .map(|plan| plan.steps)
 }
@@ -133,6 +137,20 @@ impl TransactionReproof<'_> {
             .transaction_starts
             .contains(&(segment.members[0] as u64))
             && self.complete(&segment.members)
+    }
+
+    // A schedule can already have released ordinary reads before its first
+    // lock or write. Only attest the terminal for idle cleanup here; never
+    // move the sealed start or change any of the transaction members.
+    fn has_sealed_tail(&self, segment: &transaction_source::Segment) -> bool {
+        self.starts_at_sealed_boundary(segment)
+            || (self.complete(&segment.members)
+                && segment.members.split_last().is_some_and(|(end, prior)| {
+                    self.anchors.sealed.contains(&(*end as u64))
+                        && prior
+                            .iter()
+                            .any(|i| self.anchors.transaction_starts.contains(&(*i as u64)))
+                }))
     }
 
     fn include(&mut self, members: &[usize]) -> bool {
@@ -162,7 +180,7 @@ impl TransactionReproof<'_> {
                     .exchange
                     .sql
                     .as_deref()
-                    .is_some_and(|sql| crate::sql::without_join_index_hint(sql).is_some())
+                    .is_some_and(|sql| crate::sql::without_read_hint(sql).is_some())
             })
     }
 
@@ -185,6 +203,7 @@ fn prepare_exchanges(
     event_session: bool,
     semantic: Option<&semantic::Scope<'_>>,
     mut reproof: Option<&mut TransactionReproof<'_>>,
+    conflict_ends: &mut BTreeSet<usize>,
 ) -> Result<EventSessionPreparation> {
     let mut snapshot_constraints = BTreeMap::new();
     for record in exchanges.values() {
@@ -240,7 +259,7 @@ fn prepare_exchanges(
             // those steps and retain its proven terminal solely for checking
             // the next wire command for redundant pool cleanup.
             if let Some(proof) = reproof.as_mut()
-                && proof.starts_at_sealed_boundary(&segment)
+                && proof.has_sealed_tail(&segment)
             {
                 proof
                     .sealed_ends
@@ -301,9 +320,11 @@ fn prepare_exchanges(
             let semantic = semantic.filter(|_| {
                 (!has_savepoint || savepoint_boundary.is_some()) && !snapshot_sensitive
             });
+            let failed_write = semantic.and_then(|scope| scope.failed_write_boundary(&segment));
             let boundary = semantic.and_then(|scope| {
                 savepoint_boundary
-                    .or_else(|| scope.first_lock_after_ordinary_reads(&segment))
+                    .or(failed_write)
+                    .or_else(|| scope.locked_tail_after_ordinary_reads(&segment))
                     .or_else(|| {
                         // Older sealed plans pinned the entire wire on schema inspection.
                         // Re-project only complete ordinary prefixes before the first DML.
@@ -335,8 +356,23 @@ fn prepare_exchanges(
             {
                 continue;
             }
+            if let (Some(scope), Some(first)) = (semantic, failed_write) {
+                scope.project_transaction_tail(&segment, first, &mut projection);
+                if let Some(proof) = reproof.as_mut() {
+                    proof.covered.extend(&segment.members);
+                    proof.independent_reads.extend(&segment.members[..first]);
+                }
+                conflict_ends.insert(*segment.members.last().expect("proved rollback"));
+                continue;
+            }
             if let Some(semantic) = semantic
-                && semantic.project_read_timeout(&segment, &mut projection)
+                && semantic.project_lock_conflict(&segment, &mut projection)
+            {
+                conflict_ends.insert(*segment.members.last().expect("proved rollback"));
+                continue;
+            }
+            if let Some(semantic) = semantic
+                && semantic.project_read_error(&segment, &mut projection)
             {
                 if let Some(proof) = reproof.as_mut() {
                     proof.independent_reads.extend(&segment.members);

@@ -303,7 +303,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 });
             }
             Selection::NotFound => {
-                if self.admission == RequestAdmission::CachedObservation
+                if let RequestAdmission::CachedObservation(prior_connection) = self.admission
                     && let Some(session) = self.request_session.as_ref()
                     && (session.after.is_some()
                         || (session.can_start
@@ -315,11 +315,17 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                         observation.case.as_deref(),
                         session,
                     )
+                    // An ordinary read may not anchor a transaction, but another
+                    // concurrent connection cannot prove the SHOW was extra.
+                    && schema_connection_matches(prior_connection, &next.native.reference)
                     && let Some(source) = next.native.request()
                     && check_request_owner(self.session_owner.as_ref(), next).is_ok()
-                    && native
-                        .core
-                        .same_observation_owner(self.message.as_ref(), source)
+                    // Bare transaction ends carry no metadata. Only the delivered
+                    // predecessor on this connection can establish their owner.
+                    && native.core.matches_observation_owner(self.message.as_ref(), source.request_observation().or_else(|| {
+                        if !source.ends_native_transaction() { return None; }
+                        self.session_owner.as_ref()?.predecessor.as_ref()
+                    }))
                     && self.message.same_session_identity(source)
                     && self.message.can_reuse_before(source)
                 {
@@ -682,4 +688,24 @@ fn session_mismatch_reason(step: &ReplaySessionStep, target: &RequestSession) ->
         ),
     };
     format!("native request structure matched, but the transaction did not: {detail}")
+}
+
+fn schema_connection_matches(
+    prior: Option<uuid::Uuid>,
+    next: &traffic_model::recording::ProtocolRef,
+) -> bool {
+    prior.is_none_or(|id| next.connection_id() == Some(id))
+}
+
+#[test]
+fn schema_cache_cannot_use_a_concurrent_connection_as_evidence() {
+    use traffic_model::recording::ProtocolRef;
+    let connection = uuid::Uuid::new_v4();
+    let next = ProtocolRef::connection("mysql", connection, 12);
+    assert!(!schema_connection_matches(
+        Some(uuid::Uuid::new_v4()),
+        &next
+    ));
+    assert!(schema_connection_matches(Some(connection), &next));
+    assert!(schema_connection_matches(None, &next));
 }

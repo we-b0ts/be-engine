@@ -15,19 +15,26 @@ pub fn prove<E>(
     let (end_index, end) = *records.get(position + 1)?;
     let before = error.server_status_before?;
     let after = status_after(end)?;
-    let read_timeout = !explicit
+    let read_error = !explicit
         && active.iter().all(|(_, write, strict)| !write && !strict)
         && before & 2 == 0
-        && error.response.error_code == Some(3024)
+        && matches!(error.response.error_code, Some(1038 | 1146 | 3024))
         && error.sql.as_deref().is_some_and(|sql| {
-            optional_session::read::classify(sql) == optional_session::read::Effect::ReadOnly
-                && crate::sql::tokens(sql).is_some_and(|tokens| {
-                    tokens.first().is_some_and(|first| first.is("select"))
-                        && !optional_session::read::has_session_effect(&tokens)
-                })
+            // The classifier parses the entire query (including CTE bodies)
+            // and rejects locking reads, writes and session effects.
+            sql.split_ascii_whitespace().next().is_some_and(|word| {
+                word.eq_ignore_ascii_case("select") || word.eq_ignore_ascii_case("with")
+            }) && optional_session::read::classify(sql) == optional_session::read::Effect::ReadOnly
         });
+    // ER_LOCK_NOWAIT is a failed locking SELECT, not a free read. Retain
+    // its exact error and rollback on the same transaction as earlier locks.
+    let lock_conflict = error.response.error_code == Some(3572)
+        && error
+            .sql
+            .as_deref()
+            .is_some_and(locking_read::transaction_local);
     if !complete_error(error)
-        || !(read_timeout || failed_dml(error))
+        || !(read_error || lock_conflict || failed_dml(error))
         || before & 0x2009 != 1
         || end.server_status_before.is_some()
         || !optional_session::successful_end(end, &["rollback"])
@@ -72,11 +79,10 @@ pub fn prove<E>(
     if next_sequence != sequence || next_status & 0x200b != before & 0x200b {
         return None;
     }
-    let first_write = active
-        .iter()
-        .position(|(_, write, _)| *write)
-        .unwrap_or(active.len());
-    let write_count = active.iter().filter(|(_, write, _)| *write).count() + 1;
+    let first_write = active.iter().position(|(_, write, _)| *write);
+    let failed_write = !read_error && !lock_conflict;
+    let write_count =
+        active.iter().filter(|(_, write, _)| *write).count() + usize::from(failed_write);
     let mut members = active
         .iter()
         .map(|(index, _, _)| *index)
@@ -84,8 +90,8 @@ pub fn prove<E>(
     members.extend([error_index, end_index]);
     Some(Segment {
         members,
-        first_write: (!read_timeout).then_some(first_write),
-        write_count: if read_timeout { 0 } else { write_count },
+        first_write: first_write.or_else(|| failed_write.then_some(active.len())),
+        write_count,
         explicit,
         // No autocommit equivalence, free reads or end omission. The existing
         // delivery witness must retain the whole ordered physical transaction.
@@ -106,7 +112,7 @@ fn complete_error<E>(record: &RecordedMysqlExchange<E>) -> bool {
         && record.response.no_rows()
 }
 
-fn failed_dml<E>(record: &RecordedMysqlExchange<E>) -> bool {
+pub(crate) fn failed_dml<E>(record: &RecordedMysqlExchange<E>) -> bool {
     if !record.response.columns.is_empty() {
         return false;
     }

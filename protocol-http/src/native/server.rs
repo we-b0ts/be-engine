@@ -80,8 +80,38 @@ impl ServerSession for Server {
                 let _input = host.begin_input().await?;
                 let observation = head.take_observation(host.event_session())?;
                 let http11 = head.http11;
+                let origin_form = head.origin_form;
                 let mut request = reader.request_body(head).await?;
                 request.observation = observation;
+                if let Some(meta) = observation
+                    && let Some(response) =
+                        host.direct_http(traffic_protocol::connection::DirectHttpRequest {
+                            scope: meta.scope,
+                            method: &request.method,
+                            path: &request.uri,
+                            headers: &request.headers,
+                            body: &request.body,
+                        })
+                {
+                    ensure!(
+                        !tls && http11 && origin_form && !reader.has_buffered_input(),
+                        "expected a single plain HTTP/1.1 request for a derived exchange"
+                    );
+                    let response = response.await?;
+                    let status = hyper::StatusCode::from_u16(response.status)?;
+                    let head = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or(""),
+                        response.json.len()
+                    );
+                    reader.io.write_all(head.as_bytes()).await?;
+                    reader.io.write_all(response.json.as_bytes()).await?;
+                    reader.io.flush().await?;
+                    (response.delivered)();
+                    finish_delivered(reader.io.shutdown().await)?;
+                    return Ok(());
+                }
                 let key = if host.event_session() && http11 {
                     websocket_refusal::offer_key(&request)
                 } else {

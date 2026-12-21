@@ -24,6 +24,7 @@ mod recording;
 mod response;
 pub use field_rules::{request_identity_bindings, response_field_bindings};
 pub use response::{RowBatch, RowEdits, unchanged_output};
+mod interrupted;
 mod server;
 pub(crate) mod source_scope;
 #[cfg(test)]
@@ -115,6 +116,12 @@ impl NativeProtocol for Native {
             let response = RecordedMysqlResponse::deserialize(body)?;
             verify_recorded_rows(&response, body)?;
             let before = Option::<u16>::deserialize(&event["server_status_before"])?;
+            if response.status == "client_terminated" {
+                return Ok(Arc::new(response::ResponseMessage {
+                    response: Arc::new(response),
+                    source_status_before: before,
+                }));
+            }
             Ok(Arc::new(response::ResponseMessage::new(response, before)?))
         })
     }
@@ -133,8 +140,9 @@ impl NativeProtocol for Native {
         event["response"] = serde_json::json!({"status": "stored"});
         let record: RecordedMysqlExchange = serde_json::from_value(event)?;
         ensure!(
-            record.outcome == DependencyExchangeOutcome::Response
-                && record.parse_warnings.is_empty(),
+            (record.outcome == DependencyExchangeOutcome::Response
+                && record.parse_warnings.is_empty())
+                || interrupted::request(&record),
             "stored MySQL request has unsafe or incomplete capture evidence"
         );
         recorded_request(record, |_, _| Ok(response))

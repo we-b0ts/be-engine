@@ -14,6 +14,7 @@ mod source_evidence;
 pub use source_evidence::GlobalReads;
 
 mod error_rollback;
+pub(crate) use error_rollback::failed_dml;
 pub mod locking_read;
 
 pub struct Plan {

@@ -582,7 +582,7 @@ impl Recording {
             "recording manifest does not match the selected run ID"
         );
         ensure!(
-            manifest.capture_complete,
+            manifest.readable_session(),
             "Source session capture is incomplete (capture_failures={}, inventory_gaps={}, pending={}); inspect {}",
             manifest.coverage.capture_failures,
             manifest.coverage.inventory_gaps,

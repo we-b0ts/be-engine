@@ -82,6 +82,10 @@ recordings:
     task_paths:
       - path: dingtalk.stream/channel:42
         source_task_id: 40a14b78-58f9-4317-a9ce-3e8eb7ae16eb
+    task_parents:
+      - source_task_id: 6315ef26-35aa-4829-a5ff-f2a67bff1b8c
+        parent_path: service.scan
+        evidence_seq: 210
     task_ownership:
       - source_task_id: 82c4a078-070e-4647-b482-0e24ee8fde76
         case_request_seq: 120
@@ -93,6 +97,10 @@ recordings:
 - **Missing name** → `task_paths` supplies a path for an old Source task.
   Include `case_request_seq` only for a Case-scoped path. Target registers
   its live ID. No `target_task_id` is stored.
+- **Missing process parent** → use `task_parents` only when a child lost its
+  start event. Verify its complete dependency list and identify the existing
+  named parent from the Source call chain. Point to a process dependency of
+  the child. This cannot reassign named children or replace recorded parents.
 - **Whole task lost its parent** → `task_ownership` moves a declared process
   task to one Case. Prove exclusive ownership across the recording.
 - **Shared fallback worker** → `dependency_ownership` assigns individual

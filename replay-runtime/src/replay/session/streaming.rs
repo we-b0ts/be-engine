@@ -22,7 +22,7 @@ const SOURCE_WORKERS: usize = 4;
 
 mod transaction_tail;
 use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
-mod ownership;
+pub(in crate::replay) mod ownership;
 mod preparation;
 mod schedule_continuation;
 mod transaction_reproof;
@@ -43,6 +43,7 @@ pub(in crate::replay) struct Source {
     pending_cancellations: HashMap<u64, u64>,
     unscheduled_admissions: BTreeSet<u64>,
     timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
+    restored_mysql: BTreeMap<u64, String>,
     ownership: BTreeMap<u64, CaseOwner>,
     task_ownership: BTreeMap<Uuid, CaseOwner>,
     mandatory_count: usize,
@@ -63,6 +64,7 @@ struct Admission {
     prelude: Option<DriverPrelude>,
     emission: bool,
     isolated_start: bool,
+    restored_sql: Option<String>,
     owner: Option<CaseOwner>,
 }
 
@@ -99,6 +101,13 @@ impl Admission {
             "Source dependency descriptor at sequence {} is not mandatory",
             self.sequence
         );
+        if let Some(sql) = &self.restored_sql {
+            ensure!(
+                value["event_type"] == "mysql_exchange" && value["command"] == "COM_QUERY",
+                "expected a recorded MySQL query"
+            );
+            value["sql"] = Value::String(sql.clone());
+        }
         let owner = ownership::resolve(
             &value,
             &preparation.task_ownership,
@@ -160,7 +169,10 @@ impl Source {
         timer_anchors: BTreeMap<u64, Vec<timers::TimerAnchor>>,
         reader: Arc<std::sync::Mutex<RecordReader>>,
     ) -> Result<(Self, StreamEvent)> {
-        let mut timeline = Box::new(session_timeline::read_for_replay(root)?) as Tape<_>;
+        let mut timeline = Box::new(session_timeline::read_for_replay_with_anchors(
+            root,
+            timer_anchors.keys().copied().collect(),
+        )?) as Tape<_>;
         let first = match timeline.next().transpose()? {
             Some(SessionTimelineEvent::Primary(event)) => driver_event(event),
             _ => anyhow::bail!("Session timeline does not start with Source launch"),
@@ -192,6 +204,7 @@ impl Source {
             pending_cancellations: Default::default(),
             unscheduled_admissions: summary.unscheduled_admissions.into_iter().collect(),
             timer_anchors,
+            restored_mysql: BTreeMap::new(),
             ownership: BTreeMap::new(),
             task_ownership: BTreeMap::new(),
             mandatory_count,
@@ -279,16 +292,7 @@ impl Source {
             .timer_anchors
             .first_key_value()
             .is_some_and(|(&sequence, _)| sequence == event.sequence);
-        (anchor
-            && matches!(
-                event.event,
-                CaptureEvent::Started { .. }
-                    | CaptureEvent::MessageStarted { .. }
-                    | CaptureEvent::OutputStarted { .. }
-                    | CaptureEvent::Output { .. }
-                    | CaptureEvent::Terminal { .. }
-            ))
-        .then_some(StreamEvent {
+        (anchor && event.event.dependency_sequence().is_some()).then_some(StreamEvent {
             source: SourceEvent {
                 sequence: event.sequence,
                 offset_micros: event.offset_micros,
@@ -334,6 +338,7 @@ impl Source {
                 let reference = self.locate(dependency, runtime)?;
                 self.mandatory_seen += 1;
                 admission = (!self.stopped).then_some(Admission {
+                    restored_sql: self.restored_mysql.remove(&dependency),
                     sequence: dependency,
                     reference,
                     step,
@@ -474,13 +479,21 @@ impl Source {
                     }
                     entry
                 }
-                SessionTimelineEvent::Timer(timer) => {
-                    self.at = Some(timer.sequence);
+                SessionTimelineEvent::Timer(RecordedEvent {
+                    sequence,
+                    offset_micros,
+                    ..
+                })
+                | SessionTimelineEvent::ClockAnchor {
+                    sequence,
+                    offset_micros,
+                } => {
+                    self.at = Some(sequence);
                     Some(Entry {
                         event: Some(StreamEvent {
                             source: SourceEvent {
-                                sequence: timer.sequence,
-                                offset_micros: timer.offset_micros,
+                                sequence,
+                                offset_micros,
                                 dependency_sequence: 0,
                                 kind: EventKind::TimerAnchor,
                             },
@@ -524,7 +537,7 @@ impl Source {
             "Replay timer anchor is outside the Source Session"
         );
         ensure!(
-            self.ownership.is_empty(),
+            self.ownership.is_empty() && self.restored_mysql.is_empty(),
             "ownership corrections have no matching Source request: {:?}",
             self.ownership.keys().collect::<Vec<_>>()
         );
@@ -560,7 +573,11 @@ impl Source {
                     break;
                 }
                 Err(error) => {
-                    end = Some(Err((self.at, error)));
+                    let at = error
+                        .downcast_ref::<session_timeline::PartialReplayStop>()
+                        .map(|stop| stop.0)
+                        .or(self.at);
+                    end = Some(Err((at, error)));
                     break;
                 }
             }
@@ -636,9 +653,10 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     });
     let runtime = SequenceRuntime::streaming_session_with_timers(cap, gates, recorded);
     let providers = state.providers.clone();
-    let (source, first, task_paths, inherited, generated) =
+    let (source, first, task_paths, inherited, generated, gaps) =
         tokio::task::spawn_blocking(move || {
-            let ownership = ownership::load(&root, &report)?;
+            let mut ownership = ownership::load(&root, &report)?;
+            let gaps = super::missing_http::Gaps::load(ownership.as_mut())?;
             let generated = super::generated::Inputs::load(&root, ownership.as_ref())?;
             let retained_requests = anchors
                 .values()
@@ -653,6 +671,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
             let (mut source, first) =
                 Source::open(&root, summary, mandatory_count, anchors, reader)?;
             let (task_paths, inherited) = if let Some(ownership) = ownership {
+                source.restored_mysql = ownership.restored_mysql;
                 source.ownership = ownership.dependencies;
                 source.task_ownership = ownership.task_ownership;
                 (ownership.task_paths, ownership.inherited_tasks)
@@ -661,7 +680,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
             };
             source.supplemental_preludes = supplemental;
             source.reproved_transactions = transaction_reproof::collect(&root, &providers)?;
-            Ok::<_, anyhow::Error>((source, first, task_paths, inherited, generated))
+            Ok::<_, anyhow::Error>((source, first, task_paths, inherited, generated, gaps))
         })
         .await
         .context("Session source opening task failed")??;
@@ -673,6 +692,8 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     );
     let mut session = Session::new(runtime, timeout);
     session.generated = generated;
+    gaps.check_targets(&state.targets)?;
+    session.missing_http = gaps;
     session.task_paths = super::task_paths::TaskPaths::new(&task_paths);
     for task in task_paths {
         state.native.core.protect_task(task.scope, task.task_id);

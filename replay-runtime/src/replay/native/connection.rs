@@ -25,11 +25,22 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
     state: Arc<Mutex<RuntimeState<P>>>,
 ) -> Result<()> {
     let connection_protocol = target.protocol.id();
+    let original = std::net::SocketAddrV4::new(target.fake_ip, target.port);
     let endpoint = Endpoint {
         host: target.host,
         port: target.port,
     };
-    let (protocol, session, event_session, fifo, request_projection, bindings, arrivals, shared) = {
+    let (
+        protocol,
+        session,
+        event_session,
+        fifo,
+        request_projection,
+        bindings,
+        arrivals,
+        shared,
+        direct,
+    ) = {
         let mut state = state.lock().await;
         let shared = state
             .provider_states
@@ -60,9 +71,18 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
             state.native.core.sessions.clone(),
             request::Arrivals::streaming(&state),
             shared,
+            state
+                .session_events
+                .as_ref()
+                .and_then(|s| s.missing_http.target(original))
+                .filter(|target| {
+                    target.protocol.id() == connection_protocol && target.host == endpoint.host
+                })
+                .map(|_| original),
         )
     };
     let host = Arc::new(Host {
+        direct,
         state,
         protocol,
         endpoint,
@@ -119,6 +139,7 @@ struct DeliveredAnchor {
 }
 
 pub(super) struct Host<P: ReplayProtocolSet> {
+    direct: Option<std::net::SocketAddrV4>,
     state: Arc<Mutex<RuntimeState<P>>>,
     session: Uuid,
     bindings: traffic_replay::exchange::SessionBindings,
@@ -146,6 +167,28 @@ impl<P: ReplayProtocolSet> Drop for Host<P> {
 }
 
 impl<P: ReplayProtocolSet> RequestHost for Host<P> {
+    fn direct_http<'a>(
+        &'a self,
+        req: traffic_protocol::connection::DirectHttpRequest<'a>,
+    ) -> Option<NativeFuture<'a, traffic_protocol::connection::DerivedHttpResponse>> {
+        let address = self.direct?;
+        Some(Box::pin(async move {
+            let mut state = self.state.lock().await;
+            let session = state
+                .session_events
+                .as_mut()
+                .context("missing HTTP session")?;
+            let progress = session.runtime.progress();
+            session.missing_http.claim(
+                address,
+                req,
+                progress
+                    .last_sequence
+                    .context("no previous dependency for missing HTTP request")?,
+            )
+        }))
+    }
+
     fn provider_state(&self) -> Option<&traffic_protocol::connection::ProviderState> {
         Some(&self.shared)
     }
@@ -153,12 +196,13 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
         &self,
         message: Arc<dyn ProtocolMessage>,
         session: RequestSession,
+        prior_connection: Option<uuid::Uuid>,
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(self.execute_request(
             message,
             None,
             Some(session),
-            request::RequestAdmission::CachedObservation,
+            request::RequestAdmission::CachedObservation(prior_connection),
             None,
         ))
     }
@@ -792,6 +836,11 @@ impl<P: ReplayProtocolSet> ResponseDelivery for Delivery<P> {
                                             .lane
                                             .clone(),
                                         owner: request::SessionOwner {
+                                            predecessor: state.native.core.exchanges[matched.index]
+                                                .native
+                                                .request()
+                                                .and_then(|m| m.request_observation())
+                                                .copied(),
                                             scope: state.native.core.exchanges[matched.index]
                                                 .source
                                                 .source,

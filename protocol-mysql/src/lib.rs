@@ -322,7 +322,7 @@ fn parse_client_command_body(command: u8, rest: &[u8]) -> ClientCommand {
         },
         0x03 => ClientCommand {
             command_name: "COM_QUERY".to_string(),
-            query: Some(String::from_utf8_lossy(rest).to_string()),
+            query: Some(sql::query_text(rest)),
         },
         0x0e => ClientCommand {
             command_name: "COM_PING".to_string(),

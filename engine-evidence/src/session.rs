@@ -87,7 +87,13 @@ pub fn events(root: &Path, query: SessionEventQuery) -> Result<SessionEventPage>
     };
     let mut primary = session::query_events_from(root, first_sequence)?;
     let (root, manifest) = recording::manifest(root)?;
-    let mut dependency = recording::events_for_replay(&root)?;
+    // A diagnostic boundary limits dispatch, not inspection of the damaged exchange.
+    let mut dependency: Box<dyn Iterator<Item = Result<RecordedEvent<CaptureEvent>>>> =
+        if manifest.coverage.replay_stop_before.is_some() {
+            Box::new(recording::events(&root)?)
+        } else {
+            Box::new(recording::events_for_replay(&root)?)
+        };
     let includes = |sequence| {
         sequence >= first_sequence
             && sequence > after_sequence

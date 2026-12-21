@@ -118,7 +118,29 @@ pub trait ServerSession: Send {
     ) -> NativeFuture<'static, ()>;
 }
 
+/// Only for an explicitly routed, recording-local gap on a direct endpoint.
+pub struct DirectHttpRequest<'a> {
+    pub scope: traffic_model::observation::RequestScope,
+    pub method: &'a str,
+    pub path: &'a str,
+    pub headers: &'a std::collections::BTreeMap<String, Vec<String>>,
+    pub body: &'a [u8],
+}
+
+pub struct DerivedHttpResponse {
+    pub status: u16,
+    pub json: String,
+    pub delivered: Box<dyn FnOnce() + Send>,
+}
+
 pub trait RequestHost: Send + Sync {
+    fn direct_http<'a>(
+        &'a self,
+        _request: DirectHttpRequest<'a>,
+    ) -> Option<NativeFuture<'a, DerivedHttpResponse>> {
+        None
+    }
+
     fn provider_state(&self) -> Option<&ProviderState> {
         None
     }
@@ -129,6 +151,7 @@ pub trait RequestHost: Send + Sync {
         &self,
         request: Arc<dyn ProtocolMessage>,
         session: RequestSession,
+        _prior_connection: Option<uuid::Uuid>,
     ) -> NativeFuture<'_, Option<Box<dyn ResponseDelivery>>> {
         Box::pin(async move { self.execute_in_session(request, session).await.map(Some) })
     }

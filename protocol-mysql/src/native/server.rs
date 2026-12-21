@@ -98,6 +98,7 @@ impl ServerSession for Server {
             let mut read_only = true;
             let mut snapshot_sensitive = false;
             let mut predecessor: Option<ProtocolRef> = None;
+            let mut last_read = None;
             let mut names = Arc::new(crate::savepoint_binding::Bindings::default());
             let mut implicit_start_pending = false;
             let mut statements = Statements::default();
@@ -288,7 +289,9 @@ impl ServerSession for Server {
                         (Arc::new(request), None, None)
                     };
                 let sql = prepared_sql.as_deref().unwrap_or(sql);
+                let (mut reader, mut writer) = tokio::io::split(&mut io);
                 let mut framer = Framer {
+                    reader: Some(&mut reader),
                     projection: schema.and_then(|cache| settings.projection(cache, &identity, sql)),
                     streamed: false,
                     status,
@@ -331,7 +334,11 @@ impl ServerSession for Server {
                     && request.request_observation().is_some()
                 {
                     if let Some(delivery) = host
-                        .try_execute_cached_observation(request, target_session)
+                        .try_execute_cached_observation(
+                            request,
+                            target_session,
+                            last_read.filter(|_| status & IN_TRANSACTION != 0),
+                        )
                         .await?
                     {
                         delivery
@@ -370,9 +377,9 @@ impl ServerSession for Server {
                         host.try_execute_proven_session_control(request, target_session)
                             .await?
                     } else {
-                        // A safe ROLLBACK must release this connection before the
-                        // application can issue its next dependency request.
-                        let wait_for_later_match = !is_plain(sql, &["rollback"]);
+                        // An unbound read-only end must not wait on a later
+                        // transaction whose queries follow it on this client.
+                        let wait_for_later_match = controls::wait_for_later_match(sql);
                         host.try_execute_session_control(
                             request,
                             target_session,
@@ -396,6 +403,7 @@ impl ServerSession for Server {
                             )
                             .await?;
                             status = next_status;
+                            last_read = None;
                             read_only = true;
                             implicit_start_pending = defer_begin;
                             continue;
@@ -439,7 +447,13 @@ impl ServerSession for Server {
                 } else {
                     None
                 };
-                delivery.write(&mut io, &mut framer).await?;
+                // Ordinary reads provide evidence for cached SHOW only, never a transaction anchor.
+                last_read = if status & IN_TRANSACTION != 0 && next.is_none() {
+                    delivery.reference().and_then(|r| r.connection_id())
+                } else {
+                    None
+                };
+                delivery.write(&mut writer, &mut framer).await?;
                 if framer.successful
                     && let Some((source, target)) = binding
                 {
@@ -554,6 +568,7 @@ fn session_response(
 }
 
 struct Framer<'a> {
+    reader: Option<&'a mut (dyn tokio::io::AsyncRead + Send + Unpin)>,
     projection: Option<schema::Projection<'a>>,
     streamed: bool,
     status: u16,
@@ -565,6 +580,9 @@ struct Framer<'a> {
     schema_response: Option<Arc<crate::recorded::RecordedMysqlResponse>>,
 }
 impl ResponseFramer for Framer<'_> {
+    fn wait_for_client_close(&mut self) -> NativeFuture<'_, ()> {
+        super::interrupted::wait_close(&mut self.reader)
+    }
     fn prepare_streamed_output(
         &mut self,
         output: Box<dyn OutputStream>,
@@ -577,6 +595,13 @@ impl ResponseFramer for Framer<'_> {
         mut output: Box<dyn OutputStream>,
     ) -> Result<Box<dyn OutputStream>> {
         let mut envelope = ResponseMessage::read_output(output.as_mut())?;
+        if envelope.response.status == "client_terminated" {
+            ensure!(
+                self.prepared_columns.is_none(),
+                "cannot translate interrupted text response to binary"
+            );
+            return super::interrupted::output(&envelope.response);
+        }
         if self.streamed
             && envelope.response.status == "error"
             && envelope.response.columns.is_empty()
@@ -941,6 +966,7 @@ mod tests {
             .map(|(path, value)| (path, value.bytes))
             .collect();
         let mut framer = Framer {
+            reader: None,
             projection: None,
             streamed: false,
             status: SERVER_STATUS_AUTOCOMMIT,

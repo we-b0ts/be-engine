@@ -80,7 +80,7 @@ fn route_exists(cidr: &str) -> Result<bool> {
     }))
 }
 
-fn rule(operation: &str, protocol: &str, port: u16, cidr: &str) -> Vec<OsString> {
+pub(super) fn rule(operation: &str, protocol: &str, port: u16, cidr: &str) -> Vec<OsString> {
     [
         OsString::from("-t"),
         OsString::from("nat"),

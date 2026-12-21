@@ -1,5 +1,6 @@
 //! Consume non-deterministic inputs once in recording order within each owner/site.
 mod evidence;
+mod protected;
 mod sql;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -75,10 +76,21 @@ impl Inputs {
         enum Reference {
             Response(Input),
             Sql(sql::Reference),
+            RequestField(usize),
         }
         let mut references = Vec::new();
         let mut response_cases = std::collections::HashSet::new();
+        let mut requests = protected::Requests::default();
         let mut literals = sql::Literals::default();
+        let mut sites = HashMap::new();
+        for site in ownership.into_iter().flat_map(|o| &o.generated_sites) {
+            validate_site(&site.target_site)?;
+            ensure!(
+                site.observation > 0 && sites.insert(site.observation, site).is_none(),
+                "invalid or duplicate generated observation {}",
+                site.observation
+            );
+        }
         traffic_recording_store::observations::visit(root, |row| {
             let event = row.event;
             ensure!(
@@ -86,7 +98,7 @@ impl Inputs {
                 "invalid generated input observation {}",
                 row.sequence
             );
-            if let Some(sample) = event.generated_value {
+            if let Some(mut sample) = event.generated_value {
                 ensure!(
                     event.phase == Some("complete"),
                     "incomplete generated input observation {}",
@@ -106,14 +118,22 @@ impl Inputs {
                     row.sequence
                 );
                 inputs.source_owners.insert((scope, task), (scope, owner));
-                if let Some((kind @ ("response_ref" | "sql_ref"), site)) =
-                    sample.site.split_once('/')
+                if let Some((
+                    kind @ ("response_ref" | "sql_ref" | "http_ref" | "redis_ref"),
+                    site,
+                )) = sample.site.split_once('/')
                 {
                     let RequestScope::Case { case_id } = scope else {
                         anyhow::bail!("generated reference requires Case scope")
                     };
                     validate_site(site)?;
-                    let reference = if kind == "sql_ref" {
+                    let reference = if kind == "http_ref" || kind == "redis_ref" {
+                        Reference::RequestField(requests.register(
+                            case_id,
+                            sample.input,
+                            kind == "redis_ref",
+                        )?)
+                    } else if kind == "sql_ref" {
                         Reference::Sql(literals.register(case_id, sample.input).with_context(
                             || format!("SQL reference at observation {}", row.sequence),
                         )?)
@@ -131,6 +151,14 @@ impl Inputs {
                     ));
                     return Ok(());
                 }
+                if let Some(site) = sites.remove(&row.sequence) {
+                    ensure!(
+                        sample.site == site.source_site,
+                        "wrong generated source site at observation {}",
+                        row.sequence
+                    );
+                    sample.site.clone_from(&site.target_site);
+                }
                 inputs.push(
                     (scope, owner),
                     row.sequence,
@@ -140,8 +168,13 @@ impl Inputs {
             }
             Ok(())
         })?;
+        ensure!(
+            sites.is_empty(),
+            "missing generated observation for site correction"
+        );
         let bodies = traffic_recording_store::session::referenced_responses(root, &response_cases)?;
         literals.load(root)?;
+        requests.load(root)?;
         for (case_id, owner, sequence, offset, site, reference) in references {
             let scope = RequestScope::Case { case_id };
             let sample = match reference {
@@ -152,6 +185,7 @@ impl Inputs {
                     evidence::resolve_response(site, input, body)
                         .with_context(|| format!("response reference at observation {sequence}"))?
                 }
+                Reference::RequestField(index) => requests.resolve(index, site)?,
                 Reference::Sql(reference) => literals
                     .resolve(case_id, site, reference)
                     .with_context(|| format!("SQL reference at observation {sequence}"))?,
@@ -188,6 +222,28 @@ impl Inputs {
                     reference.site, reference.evidence_seq
                 )
             })?;
+            if let Some(anchor) = reference
+                .before_observation
+                .or(reference.after_last_observation)
+            {
+                ensure!(
+                    reference.before_observation.is_none()
+                        || reference.after_last_observation.is_none(),
+                    "choose only one observation anchor"
+                );
+                ensure!(
+                    reference.repeat.is_none(),
+                    "anchored evidence requires one draw"
+                );
+                inputs.insert_anchored(
+                    owner,
+                    anchor,
+                    reference.evidence_seq,
+                    sample,
+                    reference.after_last_observation.is_some(),
+                )?;
+                continue;
+            }
             ensure!(
                 !inputs.streams.keys().any(|((s, task), site)| *s == owner.0
                     && (owner.1.is_none() || *task == owner.1)
@@ -201,6 +257,45 @@ impl Inputs {
             inputs.supplement(owner, seq, sample, repeat)?;
         }
         Ok(inputs)
+    }
+
+    fn insert_anchored(
+        &mut self,
+        owner: Owner,
+        anchor: u64,
+        seq: u64,
+        sample: Sample,
+        append: bool,
+    ) -> Result<()> {
+        sample.validate()?;
+        let stream = self
+            .streams
+            .get_mut(&(owner, sample.site.clone()))
+            .context("missing recorded stream for anchored input")?;
+        let index = stream
+            .queue
+            .iter()
+            .position(|(id, _, offset)| *id == anchor && offset.is_some())
+            .context("anchor must be a recorded observation on the same owner and site")?;
+        ensure!(
+            stream.queue[index].1.input.format() == sample.input.format(),
+            "generated input format differs from anchor"
+        );
+        if append {
+            ensure!(
+                stream
+                    .queue
+                    .iter()
+                    .skip(index + 1)
+                    .all(|(_, _, offset)| offset.is_none()),
+                "tail anchor must be the last recorded observation"
+            );
+            stream.queue.push_back((seq, sample, None));
+        } else {
+            stream.queue.insert(index, (seq, sample, None));
+        }
+        self.pending += 1;
+        Ok(())
     }
 
     fn supplement(
@@ -398,6 +493,58 @@ mod tests {
         ));
         inputs.verify()
     }
+    #[test]
+    fn anchored_draws_preserve_the_original_sample() -> Result<()> {
+        let mut inputs = Inputs::default();
+        let owner = (
+            RequestScope::Case {
+                case_id: Uuid::new_v4(),
+            },
+            None,
+        );
+        let sample = |input| Sample {
+            site: "jobs.sample".into(),
+            input,
+            constraint: None,
+        };
+        inputs.push(owner, 20, sample(Input::UnixSeconds(3)), Some(45))?;
+        assert!(
+            inputs
+                .insert_anchored(owner, 20, 10, sample(Input::Integer(1)), false)
+                .is_err()
+        );
+        for i in 1..=2 {
+            inputs.insert_anchored(owner, 20, i, sample(Input::UnixSeconds(i as i64)), false)?;
+        }
+        assert!(
+            inputs
+                .insert_anchored(owner, 1, 2, sample(Input::UnixSeconds(1)), false)
+                .is_err()
+        );
+        inputs.push(owner, 30, sample(Input::UnixSeconds(4)), Some(60))?;
+        assert!(
+            inputs
+                .insert_anchored(owner, 20, 31, sample(Input::UnixSeconds(5)), true)
+                .is_err()
+        );
+        for i in 5..=6 {
+            inputs.insert_anchored(
+                owner,
+                30,
+                30 + i as u64,
+                sample(Input::UnixSeconds(i)),
+                true,
+            )?;
+        }
+        let task = Uuid::new_v4();
+        for i in 1..=6 {
+            assert!(
+                matches!(inputs.take(request(owner.0, task, Format::UnixSeconds))?, Input::UnixSeconds(n) if n == i)
+            );
+        }
+        inputs.verify()
+    }
+
     #[test]
     fn repeated_clock_evidence_has_an_exact_budget() -> Result<()> {
         let mut inputs = Inputs::default();

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 pub use traffic_engine::*;
 pub use traffic_replay_runtime::ReplayTimerConfig;
-pub use traffic_replay_runtime::run_session_replay;
+pub use traffic_replay_runtime::{direct_http_addresses, run_session_replay};
 pub use traffic_rewrite::*;
 
 pub fn initialize_application() {

@@ -47,6 +47,46 @@ fn repository_with_dispatch(target_root: &Path, dispatch: Option<&[u8]>) -> Resu
     runtime_inputs_fingerprint(target_root, hash)
 }
 
+pub use crate::event_session::ownership::{
+    added_http_exchange, added_mysql_literal, added_task_parent,
+};
+
+/// Permit a fresh verification after adding evidence for the missing draw.
+pub fn added_generated_input(
+    target: &Path,
+    report: &Path,
+    recording: &str,
+    reason: &str,
+    seq: u64,
+    case_request: Option<u64>,
+) -> Result<bool> {
+    if crate::event_session::ownership::added_sample_at(
+        target,
+        report,
+        recording,
+        seq,
+        case_request,
+    )? {
+        return Ok(true);
+    }
+    if let Some((site, _)) = reason
+        .strip_prefix("extra generated input ")
+        .and_then(|s| s.split_once(" for "))
+    {
+        return crate::event_session::ownership::added_sample(target, report, recording, site);
+    }
+    let Some((site, rest)) = reason
+        .strip_prefix("generated input ")
+        .and_then(|s| s.split_once(' '))
+    else {
+        return Ok(false);
+    };
+    if !rest.contains("has no Source event for") {
+        return Ok(false);
+    }
+    crate::event_session::ownership::added_sample(target, report, recording, site)
+}
+
 pub fn only_session_dispatch_changed(
     target_root: &Path,
     report: &Path,

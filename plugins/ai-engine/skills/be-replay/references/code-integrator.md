@@ -6,7 +6,9 @@ Start from `task.guide.candidate`. Verify the included sets, fill the handle
 and merged commit, and keep `task.attempt_id`. Before the first run it identifies
 the initial review batch and the outer Replay attempt is empty. Check that
 all delivered commits are present, including any recording-local binding
-edits. Preserve other recording IDs when merging `regression.yaml`.
+edits. Preserve other recording IDs when merging tracked `regression.yaml`
+entries. Keep private corrections in the canonical Target with the
+coordinator. Never copy them into a release branch.
 
 1. Merge the exact delivery commits in the assigned worktree. Apply any
    selected rule plans using the registered task identity and commit the

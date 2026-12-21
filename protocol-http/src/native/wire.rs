@@ -15,6 +15,7 @@ pub(super) struct RequestHead {
     uri: String,
     headers: HeaderSnapshot,
     pub http11: bool,
+    pub origin_form: bool,
 }
 
 impl RequestHead {
@@ -173,6 +174,7 @@ impl Reader {
             .path
             .context("HTTP request target missing")?
             .parse()?;
+        let origin_form = uri.scheme().is_none() && uri.authority().is_none();
         let uri = uri
             .path_and_query()
             .map_or("/", |path| path.as_str())
@@ -187,6 +189,7 @@ impl Reader {
             uri,
             headers,
             http11: request.version == Some(1),
+            origin_form,
         }))
     }
 

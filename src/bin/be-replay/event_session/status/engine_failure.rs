@@ -36,3 +36,11 @@ fn skipped_timer_anchor(reason: &str, reported_sequence: Option<u64>) -> bool {
         .zip(reported_sequence)
         .is_some_and(|(anchor, reported)| anchor < reported)
 }
+
+pub(super) fn timer_anchor_mismatch(attempt: &E2eEventSessionResult) -> bool {
+    attempt.events.failure.as_ref().is_some_and(|failure| {
+        failure["reason"].as_str().is_some_and(|reason| {
+            skipped_timer_anchor(reason, failure["reported_sequence"].as_u64())
+        })
+    })
+}

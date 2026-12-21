@@ -178,6 +178,19 @@ recordings:
         dependency_seqs: [128, 131]
 ```
 
+For a missing generated input on a named child of a Case, supply both
+`case_request_seq` and `source_task_id`. A task ID alone selects process scope.
+
+If an older recording lacks all observations for a cache key, use
+`missing_cache_operations` only when the Case evidence establishes the
+operations. Each row includes `case_request_seq`, a distinct `evidence_seq`
+in that Case, the cache `name`, the `key_sha256` digest of the canonical JSON
+key, and an `operation` such as `{kind: miss, joined_inflight: false}` or
+`{kind: write, ttl_ms: 30000}`. Supply the whole key history in evidence
+order. Replay refuses overrides for keys with native observations. The
+application still computes cached values. Document inferred operations
+and record native events for future sessions.
+
 Use `task_paths` when Source captured the task ID before named tasks were
 available. For an already attributed Case task, include `case_request_seq`.
 Use `task_ownership` when a declared process task's dependencies all belong to
@@ -187,6 +200,39 @@ Each correction uses one selector and preserves the recorded task ID.
 Replay freezes the resolved ownership in
 `reports/replay-dependency-ownership.json` and applies it before indexing the
 requests. The Source recording stays read-only.
+
+For a sealed recording that missed one direct IPv4 HTTP call, use
+`missing_http_exchanges` only when other Source evidence establishes the
+request and a minimal JSON reply. Keep the plan local with mode 0600. Correct
+the recording path separately for future batches. For example, under the
+recording ID in the same file add
+
+```yaml
+    missing_http_exchanges:
+      - case_request_seq: 120
+        after_response_seq: 134
+        before_request_seq: 145
+        provenance: derived
+        request:
+          authority: "192.0.2.7:8080"
+          method: POST
+          path: /probe
+          headers: {content-type: application/json}
+          body: '{"key":"example"}'
+        response:
+          status: 200
+          body: '{"exists":true}'
+```
+
+Use the previous HTTP dependency result seq and the next HTTP admission seq.
+Replay checks both are consecutive for the same Case. Only the Replay UID's
+TCP traffic to that address and port is redirected. A recorded destination
+takes precedence and a conflicting correction fails. The engine checks the
+Case ID, sequence interval, method, Host including port, path including query,
+configured headers and exact body bytes. This supports one plain HTTP/1.1
+exchange per gap. Missing or repeated delivery fails verification. The session
+report lists `derived_http_exchanges` separately with both anchors and the
+claim and delivery state. Disclose these derived responses in the handoff.
 
 Before the first attempt, select the earliest request for each HTTP method
 and resolved catalog pattern. Check the complete Case, including the primary
@@ -492,6 +538,23 @@ flowchart LR
     replay -->|checked candidate passes| progress
     progress --> complete[Complete]
 ```
+
+## Diagnostic replay of an incomplete session
+
+For a sealed session with a known loss, keep the original recording and
+use a local copy. Leave `capture_complete`, the failure counts, the event
+journal and its checksums unchanged. In the copy's `dependency-manifest.json`,
+set `coverage.replay_stop_before` to the positive sequence number of the
+first unsafe admission. Trace a failed terminal back to its request. A
+missing dependency can precede its failure report by minutes. Check for
+earlier orphaned admissions and do not use a boundary beyond an unexplained gap.
+
+Run the normal session workflow. Earlier failures still need investigation.
+The streaming reader drains the prefix and reports `partial Replay reached
+excluded Source sequence` at the specified event. A missing boundary is an
+error. Inspect the original tail with `be-replay events`. Report the last
+verified sequence, completed Cases, and excluded tail separately. This
+diagnostic stop cannot establish a full pass or advance delivery.
 
 ## Request evidence at a stop
 

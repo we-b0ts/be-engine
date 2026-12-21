@@ -242,6 +242,22 @@ fn failed_read_and_rollback_restore_checkout_proof_without_hiding_the_error() {
     };
     assert_eq!(recovered([50, 60].into()), [100, 110]);
     assert!(recovered([50].into()).is_empty());
+    let mut busy = rows.clone();
+    busy[7]["sql"] = json!("SELECT id FROM projects LIMIT 1 FOR SHARE NOWAIT");
+    busy[7]["response"]["error_code"] = json!(3572);
+    let proof = proven(&busy);
+    assert!(!proof.contains_key(&7) && !proof.contains_key(&8));
+    assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    let mut timeout = rows.clone();
+    timeout[7]["sql"] = json!("UPDATE items SET seen=1 WHERE id=7");
+    timeout[7]["response"]["error_code"] = json!(1205);
+    let proof = proven(&timeout);
+    assert!(!proof.contains_key(&7) && !proof.contains_key(&8));
+    assert!(proof.contains_key(&9) && proof.contains_key(&10));
+    timeout[8]["sql"] = json!("COMMIT");
+    assert!(!proven(&timeout).contains_key(&9));
+    busy[8]["sql"] = json!("COMMIT");
+    assert!(!proven(&busy).contains_key(&9));
     for (index, sql) in [(7, "UPDATE users SET id=9"), (8, "COMMIT")] {
         let mut invalid = rows.clone();
         invalid[index]["sql"] = json!(sql);
@@ -758,4 +774,66 @@ fn interrupted_scan_preserves_protected_boundaries_and_corruption() {
             .unwrap_or_else(|| panic!("{field}")) = invalid;
         assert!(recover_pool_reads(&changed, true).is_empty(), "{field}");
     }
+}
+
+#[test]
+fn interrupted_scan_after_a_prior_pool_user_requires_continuous_read_committed_evidence() {
+    let mut rows = interrupted_scan();
+    let mut previous = rows[6].clone();
+    previous["observation"]["task_id"] = json!(Uuid::new_v4());
+    let mut end = rows[5].clone();
+    end["sql"] = json!("ROLLBACK");
+    end["server_status_before"] = json!(1);
+    rows.splice(6..6, [previous, end]);
+    for (i, row) in rows.iter_mut().enumerate().skip(6) {
+        let seq = (i + 1) as u64;
+        row["query_sequence"] = json!(seq);
+        row["capture"]["sequence"] = json!(4998 + i * 2);
+        row["capture"]["protocol_ref"] = json!(ProtocolRef::connection("mysql", Uuid::nil(), seq));
+    }
+    assert!(recover_pool_reads(&rows, true).contains(&5016));
+    for (index, sql) in [
+        (6, "SELECT id FROM users FOR UPDATE"),
+        (7, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[index]["sql"] = json!(sql);
+        assert!(!recover_pool_reads(&invalid, true).contains(&5016));
+    }
+    rows.remove(6);
+    assert!(!recover_pool_reads(&rows, true).contains(&5016));
+}
+
+#[test]
+fn diagnostic_prefix_ends_before_the_unverified_terminal() {
+    use crate::native::source_scope::ScopeFacts;
+    use traffic_protocol::evidence::{SessionScopeFacts, TransactionReproofAnchors};
+    let cleared = |rows: &[Value], prefix_end| {
+        let anchors = TransactionReproofAnchors {
+            prefix_end,
+            sealed: [4982, 4998, 5016, 5018].into(),
+            pool_setup: [4982, 4998].into(),
+            in_transaction: [5016].into(),
+            unverified: [5018].into(),
+            ..Default::default()
+        };
+        let mut facts = Box::new(ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            anchors,
+        )));
+        for row in &rows[4..] {
+            facts.observe(row).unwrap();
+        }
+        facts
+            .finish()
+            .unwrap()
+            .into_iter()
+            .any(|d| d.sequence == 5016 && d.step.is_none() && d.driver_prelude.is_none())
+    };
+    let mut rows = read_scan();
+    rows[8]["sql"] = json!("ROLLBACK");
+    rows[8]["response"]["server_status"] = Value::Null;
+    assert!(cleared(&rows, Some(5018)));
+    assert!(!cleared(&rows, None));
+    rows[7]["sql"] = json!("SELECT id FROM users FOR UPDATE");
+    assert!(!cleared(&rows, Some(5018)));
 }

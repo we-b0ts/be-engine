@@ -14,10 +14,18 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         target: &dyn ProtocolMessage,
         source: &dyn ProtocolMessage,
     ) -> bool {
+        self.matches_observation_owner(target, source.request_observation())
+    }
+
+    pub fn matches_observation_owner(
+        &self,
+        target: &dyn ProtocolMessage,
+        source: Option<&traffic_model::observation::RequestObservation>,
+    ) -> bool {
         let Some(target) = target.request_observation() else {
             return false;
         };
-        let Some(source) = source.request_observation() else {
+        let Some(source) = source else {
             return false;
         };
         target.scope == source.scope

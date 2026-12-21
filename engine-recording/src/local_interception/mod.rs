@@ -11,6 +11,8 @@ use clap::{Args, Subcommand};
 
 use crate::command_output::{stderr_line, stdout_line};
 
+mod direct;
+pub use direct::DirectGuard;
 mod dns;
 mod egress;
 mod egress_counters;
@@ -26,6 +28,8 @@ pub struct InterceptionArgs {
 
 #[derive(Debug, Subcommand)]
 enum InterceptionCommand {
+    /// Replay-only TCP redirect for one direct HTTP endpoint.
+    Direct(direct::DirectArgs),
     /// Manage fixed-user local DNS capture rules.
     Dns(DnsArgs),
     /// Manage fixed-user fake-IP redirect rules.
@@ -260,6 +264,10 @@ impl RuleAction {
 
 pub fn run(args: InterceptionArgs) -> Result<()> {
     match args.command {
+        InterceptionCommand::Direct(args) => {
+            require_root()?;
+            direct::apply(args)
+        }
         InterceptionCommand::Dns(args) => {
             require_root()?;
             run_dns(

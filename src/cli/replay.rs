@@ -178,6 +178,14 @@ pub(super) async fn run(args: ReplayArgs) -> Result<()> {
     } else {
         None
     };
+    let direct = if resolved.intercept && resolved.session_events {
+        Some(super::interception::DirectGuard::install(
+            traffic_e2e::direct_http_addresses(&resolved.case, &resolved.report)?,
+            resolved.tcp_listen.port(),
+        )?)
+    } else {
+        None
+    };
     let lifecycle = ReplayLifecycleConfig {
         pre_match: resolved.pre_match,
         stream_timing: resolved.stream_timing,
@@ -226,6 +234,7 @@ pub(super) async fn run(args: ReplayArgs) -> Result<()> {
             Ok(())
         }
     };
+    drop(direct);
     if let Some(guard) = interception.as_mut() {
         guard.disable();
     }

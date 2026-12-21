@@ -141,6 +141,7 @@ impl PendingRequests {
             queue: self.queue.clone(),
             key,
             read_slot: None,
+            started: Instant::now(),
         }
     }
 
@@ -268,6 +269,7 @@ impl Drop for ArrivingRequest {
 }
 
 pub(in crate::replay) struct PendingObservation {
+    started: Instant,
     queue: Arc<Mutex<Queue>>,
     key: (usize, Uuid),
     read_slot: Option<(usize, Weak<SequenceRuntime>)>,
@@ -318,7 +320,7 @@ impl std::fmt::Debug for PendingObservation {
 impl Drop for PendingObservation {
     fn drop(&mut self) {
         let mut queue = self.queue.lock().expect("pending requests");
-        queue.entries.remove(&self.key);
+        let entry = queue.entries.remove(&self.key);
         let mut wake = None;
         if let Some((slot, runtime)) = self.read_slot.take()
             && queue
@@ -332,6 +334,10 @@ impl Drop for PendingObservation {
         // A parked winner may be cancelled without advancing the Source.
         let wake = queue.grace_runtime().or(wake);
         drop(queue);
+        let elapsed = self.started.elapsed();
+        if elapsed >= std::time::Duration::from_secs(1) && entry.is_some_and(|e| e.retained) {
+            tracing::info!(target_observation_id = %self.key.1, elapsed_ms = elapsed.as_millis(), "slow Target observation left the pending queue");
+        }
         if let Some(runtime) = wake {
             runtime.wake_requests();
         }

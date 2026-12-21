@@ -74,6 +74,27 @@ enum Owner {
     Compatible,
 }
 
+// Evidence only. Never use this ordering to admit a dependency.
+fn evidence_rank(
+    witness: bool,
+    stage: Stage,
+    same_endpoint: bool,
+    owner: Owner,
+) -> (bool, bool, bool, u8) {
+    let priority = match owner {
+        Owner::Compatible => 0,
+        Owner::MissingMetadata | Owner::TaskBindingMismatch => 1,
+        Owner::TransactionControl | Owner::Unknown => 2,
+        Owner::DifferentScope => 3,
+    };
+    (
+        !witness,
+        !matches!(stage, Stage::Rejected),
+        !same_endpoint,
+        priority,
+    )
+}
+
 fn owner(
     native: &Inventory,
     source: Option<&dyn ProtocolMessage>,
@@ -142,11 +163,8 @@ impl PendingRequests {
             result.total += 1;
             result.same_endpoint += usize::from(same == Some(true));
             // Keep the primary witness and rejecting request even with many unrelated waiters.
-            let rank = (
-                Some(id) != witness,
-                !matches!(stage, Stage::Rejected),
-                same != Some(true),
-            );
+            let ownership = owner(native, source, message);
+            let rank = evidence_rank(Some(id) == witness, stage, same == Some(true), ownership);
             let index = samples.partition_point(|(priority, _)| *priority <= rank);
             if index < LIMIT {
                 samples.insert(
@@ -157,7 +175,7 @@ impl PendingRequests {
                             request: RequestInfo::new(protocol, message),
                             stage,
                             same_endpoint: same,
-                            owner: owner(native, source, message),
+                            owner: ownership,
                             target_observation_id: retained.then_some(id),
                         },
                     ),
@@ -203,4 +221,22 @@ impl PendingRequests {
         result.arrivals = samples.into_iter().map(|(_, arrival)| arrival).collect();
         result
     }
+}
+
+#[test]
+fn failure_evidence_keeps_witness_and_rejection_then_prefers_relevant_waiters() {
+    use Owner::*;
+    let ranks = [
+        evidence_rank(true, Stage::Waiting, false, DifferentScope),
+        evidence_rank(false, Stage::Rejected, false, DifferentScope),
+        evidence_rank(false, Stage::Waiting, true, Compatible),
+        evidence_rank(false, Stage::Waiting, true, MissingMetadata),
+        evidence_rank(false, Stage::Waiting, true, DifferentScope),
+        evidence_rank(false, Stage::Waiting, false, Compatible),
+    ];
+    assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(
+        ranks[3],
+        evidence_rank(false, Stage::Waiting, true, TaskBindingMismatch)
+    );
 }

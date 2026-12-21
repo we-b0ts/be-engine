@@ -152,7 +152,7 @@ pub(super) fn result_stamp(failed: &E2eEventSessionResult) -> Result<Option<Snap
     SnapshotStamp::read(&failed.progress.with_file_name("event-result.json"))
 }
 
-pub(super) fn action(
+pub(in crate::event_session) fn action(
     repo: &Repository,
     round: &Round,
     failed: &E2eEventSessionResult,
@@ -188,6 +188,54 @@ pub(super) fn action(
         (
             "timer_plan_changed",
             "Verify the current failure with the changed recording timer plan.",
+        )
+    } else if execution_identity::added_http_exchange(
+        &repo.root,
+        &failed.report,
+        &round.recording_id,
+        seq,
+    )? {
+        (
+            "http_exchange_added",
+            "Verify the new derived HTTP exchange before the stalled request.",
+        )
+    } else if execution_identity::added_mysql_literal(
+        &repo.root,
+        &failed.report,
+        &round.recording_id,
+        seq,
+    )? {
+        (
+            "mysql_literal_added",
+            "Verify restored binary evidence for the failed MySQL request.",
+        )
+    } else if execution_identity::added_task_parent(
+        &repo.root,
+        &failed.report,
+        &round.recording_id,
+        seq,
+    )? {
+        (
+            "task_parent_added",
+            "Verify the restored parent for the failed dependency.",
+        )
+    } else if let Some(reason) = failed
+        .events
+        .failure
+        .as_ref()
+        .and_then(|f| f["reason"].as_str())
+        && execution_identity::added_generated_input(
+            &repo.root,
+            &failed.report,
+            &round.recording_id,
+            reason,
+            seq,
+            workflow.case_for_sequence(seq).map(|c| c.request_seq),
+        )?
+    {
+        (
+            "generated_input_added",
+            "Verify new or reassigned evidence for the missing generated input.",
         )
     } else if let Some(inputs) = failed.target_inputs.as_deref()
         && execution_identity::only_session_dispatch_changed(&repo.root, &failed.report, inputs)?

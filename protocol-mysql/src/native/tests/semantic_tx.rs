@@ -98,6 +98,11 @@ fn reproof_clears_only_a_complete_hinted_ordinary_read_span() {
         && decision.driver_prelude == Some(DriverPrelude::MysqlReadOnlyTransactionEnd)));
     assert!(reprove(plain, false).is_empty());
     assert!(reprove(&format!("{plain} FOR UPDATE"), true).is_empty());
+    let timed = "SELECT /*+ MAX_EXECUTION_TIME(10000) */ count(*) FROM (SELECT id FROM items UNION ALL SELECT id FROM other_items LIMIT 10001) AS ids";
+    assert_eq!(reprove(timed, true).len(), 3);
+    assert!(reprove(timed, false).is_empty());
+    assert!(reprove(&format!("{timed} FOR UPDATE"), true).is_empty());
+    assert!(reprove(&timed.replace("10000", "1) SET_VAR(a=1"), true).is_empty());
     assert!(reprove(READ, true).is_empty());
 }
 
@@ -311,6 +316,79 @@ fn only_a_proven_ordinary_prefix_can_move_before_a_locking_write_tail() {
 }
 
 #[test]
+fn out_of_sort_memory_preserves_the_failed_read_and_requires_immediate_rollback() {
+    let mut rows = [
+        record(1, 40, READ, 0, 1),
+        record(2, 41, "SELECT id FROM items ORDER BY id DESC", 1, 1),
+        record(3, 42, "ROLLBACK", 1, 0),
+        record(4, 43, "ROLLBACK", 0, 0),
+    ];
+    rows[1]["response"] =
+        json!({"status":"error","error_code":1038,"error_message":"Out of sort memory"});
+    rows[2]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(prepared.steps.is_empty());
+    assert_eq!(
+        prepared.driver_prelude[&2],
+        DriverPrelude::MysqlReadOnlyTransactionEnd
+    );
+    assert_eq!(
+        prepared.driver_prelude[&3],
+        DriverPrelude::MysqlPostTransactionIdleRollback
+    );
+    rows[2]["sql"] = json!("COMMIT");
+    assert!(!plan(&rows).steps.is_empty());
+}
+
+#[test]
+fn missing_table_in_read_only_cte_preserves_error_and_closes_the_pool_span() {
+    let mut rows = [
+        record(1, 40, READ, 0, 1),
+        record(
+            2,
+            41,
+            "WITH c AS (SELECT id FROM items) SELECT id FROM c",
+            1,
+            1,
+        ),
+        record(3, 42, "ROLLBACK", 1, 0),
+        record(4, 43, "ROLLBACK", 0, 0),
+    ];
+    rows[1]["response"] =
+        json!({"status":"error","error_code":1146,"error_message":"missing table"});
+    rows[2]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(prepared.steps.is_empty(), "{:?}", prepared.steps);
+    assert_eq!(
+        prepared.driver_prelude,
+        [
+            (2, DriverPrelude::MysqlReadOnlyTransactionEnd),
+            (3, DriverPrelude::MysqlPostTransactionIdleRollback),
+        ]
+        .into()
+    );
+    for (index, field, value) in [
+        (
+            1,
+            "sql",
+            json!("WITH c AS (SELECT id FROM items) SELECT id FROM c FOR UPDATE"),
+        ),
+        (
+            1,
+            "sql",
+            json!("WITH c AS (SELECT id FROM items) DELETE FROM items"),
+        ),
+        (2, "query_sequence", json!(45)),
+        (2, "sql", json!("COMMIT")),
+        (0, "sql", json!(WRITE)),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[index][field] = value;
+        assert!(plan(&invalid).driver_prelude.is_empty(), "{field}");
+    }
+}
+
+#[test]
 fn timed_out_read_requires_a_contiguous_ordinary_span_and_rollback() {
     let mut rows = [
         record(1, 40, READ, 0, 1),
@@ -389,6 +467,20 @@ fn reproof_keeps_an_already_sealed_transaction_and_excludes_its_idle_cleanup() {
         proved[0].driver_prelude,
         Some(DriverPrelude::MysqlPostTransactionIdleRollback)
     );
+    let mut slow = rows.clone();
+    slow[2]["response"]["server_status"] = json!(0x800);
+    slow[3]["server_status_before"] = json!(0x800);
+    let recovered = decisions(&slow, 1);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].driver_prelude, proved[0].driver_prelude);
+    assert_eq!(
+        plan(&slow).driver_prelude[&3],
+        DriverPrelude::MysqlPostTransactionIdleRollback
+    );
+    slow[3]["server_status_before"] = json!(0);
+    assert!(decisions(&slow, 1).is_empty());
+    slow[3]["server_status_before"] = json!(0x801);
+    assert!(decisions(&slow, 1).is_empty());
     assert!(decisions(&rows, 2).is_empty());
     let mut incomplete = rows.clone();
     incomplete[1]["capture_complete"] = json!(false);
@@ -577,7 +669,153 @@ fn mixed_row_locks_keep_the_entire_write_tail_on_fresh_and_sealed_sessions() {
         assert_eq!(decision.step.as_ref(), prepared.steps.get(&index));
         assert!(decision.driver_prelude.is_none());
     }
+    // A write followed by a lock has the same connection boundary.
+    rows[1] = record(20, 2, WRITE, 1, 1);
+    assert_eq!(plan(&rows).steps, prepared.steps);
+    assert_eq!(
+        recover(&rows).iter().map(|d| &d.step).collect::<Vec<_>>(),
+        recovered.iter().map(|d| &d.step).collect::<Vec<_>>()
+    );
     rows[2]["capture_complete"] = json!(false);
     assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
     assert!(recover(&rows).is_empty());
+}
+
+#[test]
+fn nowait_conflict_preserves_the_first_lock_and_real_rollback() {
+    let mut rows = [
+        record(1, 40, READ, 0, 1),
+        record(2, 41, "SELECT id FROM items WHERE id=7 FOR UPDATE", 1, 1),
+        record(
+            3,
+            42,
+            "SELECT id FROM projects LIMIT 1 FOR SHARE NOWAIT",
+            1,
+            1,
+        ),
+        record(4, 43, "ROLLBACK", 1, 0),
+        record(5, 44, "ROLLBACK", 0, 0),
+    ];
+    rows[2]["response"] = json!({"status":"error","error_code":3572,"error_message":"busy"});
+    rows[3]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(!prepared.steps.contains_key(&0));
+    assert_eq!(prepared.steps[&1], ReplaySessionStep::Start);
+    for i in [2, 3] {
+        assert_eq!(
+            prepared.steps[&i],
+            ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", Uuid::nil(), 39 + i as u64),
+                end: i == 3,
+            }
+        );
+    }
+    assert_eq!(
+        prepared.driver_prelude[&4],
+        DriverPrelude::MysqlPostTransactionIdleRollback
+    );
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                unverified: [2, 3, 4].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let decisions = facts.finish().unwrap();
+    assert!(
+        decisions
+            .iter()
+            .any(|d| d.sequence == 2 && d.step == Some(ReplaySessionStep::Start))
+    );
+    for (i, key, value) in [
+        (2, "sql", json!(READ)),
+        (3, "sql", json!("COMMIT")),
+        (3, "query_sequence", json!(47)),
+    ] {
+        let mut invalid = rows.clone();
+        invalid[i][key] = value;
+        assert_eq!(plan(&invalid).steps[&1], ReplaySessionStep::Unverified);
+    }
+}
+
+#[test]
+fn failed_write_keeps_the_write_tail_and_rollback_after_ordinary_reads() {
+    let mut rows = [
+        record(10, 1, READ, 0, 1),
+        record(20, 2, WRITE, 1, 1),
+        record(30, 3, READ, 1, 1),
+        record(40, 4, WRITE, 1, 1),
+        record(50, 5, "ROLLBACK", 1, 0),
+    ];
+    rows[3]["response"] = json!({"status":"error","error_code":1205,"error_message":"timeout"});
+    rows[4]["server_status_before"] = Value::Null;
+    let prepared = plan(&rows);
+    assert!(!prepared.steps.contains_key(&0));
+    assert_eq!(prepared.steps[&1], ReplaySessionStep::Start);
+    for i in 2..5 {
+        assert_eq!(
+            prepared.steps[&i],
+            ReplaySessionStep::Continue {
+                after: ProtocolRef::connection("mysql", Uuid::nil(), i as u64),
+                end: i == 4
+            }
+        );
+    }
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                sealed: [10, 20, 30, 40, 50].into(),
+                transaction_starts: [10].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let decisions = facts.finish().unwrap();
+    assert_eq!(
+        decisions.iter().find(|d| d.sequence == 10).unwrap().step,
+        None
+    );
+    assert_eq!(
+        decisions.iter().find(|d| d.sequence == 20).unwrap().step,
+        Some(ReplaySessionStep::Start)
+    );
+    rows[0]["sql"] = json!("SELECT id FROM items FOR UPDATE");
+    assert_eq!(plan(&rows).steps[&0], ReplaySessionStep::Start);
+}
+
+#[test]
+fn sealed_write_after_independent_reads_preserves_only_the_idle_cleanup_exclusion() {
+    let rows = [
+        record(1, 40, READ, 0, 1),
+        record(2, 41, READ, 1, 1),
+        record(3, 42, WRITE, 1, 1),
+        record(4, 43, "COMMIT", 1, 0x800),
+        record(5, 44, "ROLLBACK", 0x800, 0),
+    ];
+    let mut facts = Box::new(
+        crate::native::source_scope::ScopeFacts::reprove_transactions(std::sync::Arc::new(
+            TransactionReproofAnchors {
+                sealed: [3, 4].into(),
+                transaction_starts: [3].into(),
+                ..Default::default()
+            },
+        )),
+    );
+    for row in &rows {
+        facts.observe(row).unwrap();
+    }
+    let recovered = facts.finish().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].sequence, 5);
+    assert_eq!(
+        recovered[0].driver_prelude,
+        Some(DriverPrelude::MysqlPostTransactionIdleRollback)
+    );
 }

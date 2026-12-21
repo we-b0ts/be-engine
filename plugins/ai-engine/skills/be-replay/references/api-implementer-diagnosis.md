@@ -16,6 +16,8 @@ match your assigned findings to `failure.seq`, `response_repairs` or
    to eight. `total` counts live and rejected requests at first failure.
    `same_endpoint` counts protocol and destination matches. Use `target` and
    `other_targets` for retained payloads. A pending witness can be unrelated.
+   Samples prioritize the primary witness and rejected request, then the
+   same endpoint and compatible owner. Sample order is not execution order.
    A `later` query identifies a later exact Source match when available.
 3. **Where did behavior first diverge?** Pick one row below. For JSON,
    Replay stops at the first blocking difference. Use the reported pointer

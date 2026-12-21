@@ -58,6 +58,9 @@ pub(super) fn recover(root: &Path, r: &GeneratedEvidence, scope: RequestScope) -
                 None,
             )?
         }
+        EvidenceSource::HttpRequest(reference) => {
+            return super::protected::recover(root, r.evidence_seq, r.site.clone(), reference);
+        }
         EvidenceSource::MysqlLiteral { sha256, pattern } => {
             let record: MysqlLiteralEvidence =
                 serde_json::from_value(query_dependency(root, r.evidence_seq)?)
