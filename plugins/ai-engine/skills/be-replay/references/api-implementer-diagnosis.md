@@ -33,7 +33,7 @@ match your assigned findings to `failure.seq`, `response_repairs` or
 | `different_scope` or `task_binding_mismatch` | Compare Case vs process scope and full worker path. Identical commands can belong to concurrent workers. | Check spawn and reconnect registration. Correct proven old Source attribution separately. |
 | No pending request for this service | Check the last successful dependency and the branch that should issue the next call. Look for an earlier rejection, cache hit, cancelled timer or missing background job. | Implement the branch or restore the missing observation. An empty snapshot alone cannot prove a request was never sent. |
 | Same endpoint, compatible owner | Compare method or command, transaction predecessor and payload. A Redis SET waiting for a GET can be a later operation. | Trace the skipped read first. For ORM refresh, compare the full commit → reread → next write sequence before adding a rollback. |
-| Same structure, different values | Trace an ID from its producer to Redis JSON and HTTP form, or trace an expiry to its original write. | Preserve ID consistency across fields. Use evidence for a time or TTL policy. Keep business results exact. |
+| Same structure, different values | Trace an ID from its producer to Redis JSON and HTTP form, or trace an expiry to its original write. | Check the generated input and reuse. Recompute TTL from the original clock and expiry. Keep business results exact. |
 | Timeout, response difference or deferred finding | Check the last advancing seq, earlier waits, response headers, body and work after response. | Repair the earliest causal difference. Keep the original deadline while tracing the wait. |
 
 `compatible` covers owner checks only. `unknown` and absent evidence leave
@@ -51,6 +51,31 @@ For a status mismatch, start with authentication, preconditions and error
 mapping. For a body mismatch, distinguish JSON null, absent fields, missing
 payloads and non-JSON responses. Trace the value to the dependency or cache
 that supplied it. Report missing evidence with the Source call site.
+
+## Choose the repair and verification scope
+
+Establish the last shared effect, first expected seq, actual arrival or
+missing terminal, owner and first divergent producer. Follow the same
+operation through the remaining Case or task before requesting a retry.
+
+| Evidence | Repair | Verification |
+| --- | --- | --- |
+| Source has META, Target has none | Bind the actual client at ingress or worker handoff. Check fallback clients, thread pools and retries. | Reuse the batch. Exercise concurrent owners and confirm the arriving metadata. |
+| Target consumes the right input but computes a different result | Fix its branch, serialization, reuse, transaction or cancellation. | Reuse the batch. Check every consumer and related deferred finding. |
+| Source omitted a draw or lost a parent | Fix Source for future recordings. Estimate affected occurrences before editing a plan. | [Recover isolated proven inputs](generated-inputs.md#recover-an-omitted-case-input-in-a-sealed-recording) or [correct old ownership](source-target-integration.md#repair-old-ownership-only-with-proof). Otherwise re-record. |
+| Both sides agree but delivery stalls | Trace admission, connection predecessors, receipt, timer and cancellation. Prove the missing engine behavior. | Supply a minimal reproducer for `engine_gap`. Reuse intact evidence after the fix. |
+| Capture is incomplete or the deployed revision is wrong | [Return to recording](coordinator-recording.md#choose-coverage). | Report diagnostic prefixes or sample checks separately. |
+
+A recording correction restores a proven historical fact. It cannot attach
+META to a live Target request. A matching URL or payload alone cannot prove
+ownership. For two concurrent uploads, verify which Case initiated each
+upload before attributing its parts. For two generated IDs in reverse order,
+check the child path, site and occurrence before changing any values.
+
+Return the failing and affected seqs, owner, proof, repair location, tests,
+and whether fresh traffic is required. Verify the next run consumes the
+corrected event and completes the owner. If the same seq blocks again,
+compare the new evidence and effective inputs before repeating a repair.
 
 ## Set and map iteration
 

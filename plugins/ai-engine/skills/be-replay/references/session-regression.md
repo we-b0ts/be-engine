@@ -141,10 +141,14 @@ the effective policy, and `.traffic-e2e/policy-reviewed.yaml` are committed
 before `run`, `plan`, and candidate publication. Paths in
 `action.details.files` are relative to the Target root.
 
-A new committed Target code change or recording-local timer or primary
-dispatch plan gives the current failed Source sequence one retry. Use
-`advance_required` with `target_code_changed`, `timer_plan_changed`, or
-`primary_dispatch_plan_changed`. The retry compares inputs with the failed
+For a failed sequence, follow `advance_required` and inspect its reason.
+Eligible changes include `target_code_changed`, `timer_plan_changed` and
+`primary_dispatch_plan_changed`. The engine can also recognize evidence
+at the failed boundary as `generated_input_added`, `task_parent_added`,
+`mysql_literal_added` or `http_exchange_added`. These restore a draw,
+parent edge, verified binary literal or explicitly derived HTTP exchange.
+Disclose derived responses. Editing an unrelated recording or sequence
+does not establish a repair. Finish pending integration as directed. The retry compares inputs with the failed
 attempt. Reusing those inputs after another failure does not earn another
 retry, and outstanding sequence confirmations stay pending.
 

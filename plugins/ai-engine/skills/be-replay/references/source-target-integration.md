@@ -108,8 +108,9 @@ recordings:
   request. Leave unrelated parts on the shared worker untouched.
 
 Keep selectors disjoint. Use primary request seqs for Cases and admission
-seqs for dependencies. Leave sealed data untouched. Deliver the config commit,
-recording ID, proof and tests as a fix. Check membership with `sequences` after
+seqs for dependencies. Leave sealed data untouched. Return the recording ID, proof and
+tests with the [appropriate handoff](api-implementer-delivery.md). Keep
+private corrections local. Check membership with `sequences` after
 integration. Replay freezes the bindings for the attempt. Fix propagation in
 Source for future recordings when possible.
 

@@ -1,40 +1,52 @@
 ---
 name: be-replay
-description: "Coordinate and verify backend rewrites against sealed Source traffic. Use for cross-language ports, API migrations, and compatibility replacements that need managed Replay and delegated analysis, implementation, and integration."
+description: "Instrument Source before traffic recording, diagnose capture failures, and coordinate managed Replay of backend migrations. Use for missing events or META, blocked sequences, recording corrections, and Target verification."
 ---
 
 # Backend Replay
 
-Start in the canonical Target with `be-replay status`. If assigned a task,
-skip to [your role](#work-in-your-assigned-role). For a new project use
-[initialization](references/project-init.md).
+For a new project use [initialization](references/project-init.md). If assigned
+a task, go to [your role](#work-in-your-assigned-role). Choose the phase from
+the evidence you have.
 
-## Observe inputs once, compare their uses exactly
+## 1. Recording
 
-Trace IDs, tokens, signatures, expiry checks and branch decisions back to
-their producer. When authorized to instrument Source, observe the original
-draw once with its owner, stable site and format or time unit. On Target
-wrap just the native expression, e.g.
-`brz_replay::now!("jobs.due.now", Utc::now()).await?`. Keep formatting,
-hashing, reuse and business decisions in application code. Never replace
-the global clock or learn an ID mapping from downstream differences.
-[Generated inputs](references/generated-inputs.md)
+- Before the first capture, follow the [Source instrumentation checklist](references/source-recording.md).
+  Trace entrypoints to transports and effects back to independent inputs.
+  Include startup, scheduled work, asynchronous children and cancellation.
+  Probe ownership and event coverage before a long run.
+- If capture stopped, [find the first cause](references/coordinator-recording.md#recorder-exited-early)
+  before replacing the container. For missing data, [choose coverage](references/coordinator-recording.md#choose-coverage)
+  and fix the recording path for future batches. Verify the new image with
+  the original failing trigger. Keep incomplete and sampled results separate.
+- For both phases, [observe independent inputs once](references/generated-inputs.md).
+  Wrap the native Target expression once. Compare downstream uses exactly.
+  Keep protocol encoding in adapters and SDKs.
 
-| Observable behavior | Check before capture and at the first failure |
-| --- | --- |
-| HTTP, SQL, Redis, spawned work | [Propagate Case context or a stable process task path](references/source-target-integration.md#choose-task-ownership) through clients, workers and cleanup. |
-| Queued or periodic work | [Match scheduler delivery](references/scheduler.md) and handler dependencies separately from broker traffic. |
-| A cache changes I/O | [Record cache decisions](references/coordinator-recording.md#local-cache) and [compute values locally](references/api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state). |
-| A wait changes I/O | [Trace registration, wake or cancel](references/target-timers.md) separately from business time. |
-| Capture exited or missed evidence | [Classify the recording](references/coordinator-recording.md#choose-coverage) before backfilling. |
+## 2. Replay
 
-## Start or resume as coordinator
+Start with `be-replay status` in the canonical Target. Use the
+[coordinator guide](references/coordinator.md) for commands and gates.
 
-Follow the [coordinator guide](references/coordinator.md). Execute the single
-action shown. For `dispatch_agent`, launch the named role with its query and
-this skill. Submit the supplied receipt immediately on obtaining the handle,
-then read status again without waiting for that worker. When action is null,
-use `be-replay status --after CURSOR --wait 30s` alongside worker notifications.
+1. **Initial review.** Group uncatalogued routes. Check one complete Case per
+   method and resolved pattern against the registered handler and dependencies.
+   Implement missing branches together. Check recorded background job kinds.
+2. **Running.** Monitor progress. Deferred differences accumulate until stop.
+   When action is null, use `be-replay status --after CURSOR --wait 30s`
+   alongside worker notifications.
+3. **Blocked.** Use `case_review.owner` and `failure.queries` to
+   [diagnose the first divergence](references/api-implementer-diagnosis.md).
+   Route the failed Case or task and retained findings to their implementers.
+   Check through cleanup, including work after the response. Escalate
+   unresolved ownership or requested strategy reviews to the analyst.
+4. **Dispatch and retry.** At any phase execute the current action. For
+   `dispatch_agent`, send the named role the exact `action.query` and this
+   skill. Submit the receipt when the handle arrives and refresh status
+   immediately. Integrate accepted changes together. Follow `advance_required`
+   for retries. [Case dispatch and receipts](references/session-regression.md#confirm-assigned-cases)
+5. **Report.** Distinguish `pre_final` from completed delivery. Report
+   recording, verified scope, corrections, exclusions and candidate commit.
+   [Separate verification hooks from production](references/source-target-integration.md#separate-verification-hooks-from-a-production-release)
 
 ## Work in your assigned role
 
@@ -51,32 +63,3 @@ invocation tool.
 Use the exact recording, attempt, revision, and worktree supplied with the
 assignment. Preserve sealed recordings, private evidence, and
 engine-generated `progress.yaml`. [Source Session commands and receipt formats](references/session-regression.md)
-
-## Decide what needs work
-
-1. Before the first Replay, group uncatalogued paths. For each HTTP method
-   and resolved Case pattern, check the first complete recorded Case against
-   the Target route, handler and dependencies. Implement missing branches now.
-2. During Replay, monitor progress. Deferred differences accumulate until the
-   attempt stops. Then dispatch only the failed Case or task and retained
-   findings. Known owners go directly to implementers. Ask the analyst for
-   unresolved ownership and pending strategy reviews.
-3. Read `case_review` for counts and the failure owner. Give each worker the
-   exact `action.query`. Its `task.guide` and `failure.queries` lead to the
-   evidence and delivery. Replay reports the first blocking JSON difference.
-   The Target implementer checks the remaining fields and related uses of
-   the same input. Finish the Case through its response, cancellation
-   and any linked work after the response. Confirm unchanged sequences,
-   test and commit repairs, and supply evidence for policy or binding changes.
-4. Integrate accepted changes together. Start a normal run only on `advance_required`.
-   An eligible engine upgrade gets one retry with pending work preserved.
-
-[Case dispatch and receipts](references/session-regression.md#confirm-assigned-cases)
-· [Source events, Target SDK and recording corrections](references/source-target-integration.md)
-· [Separate verification hooks from a production release](references/source-target-integration.md#separate-verification-hooks-from-a-production-release)
-
-Use [rule evidence](references/rule-policy.md) only for a distinct protocol
-contract. Follow status for a retry after a repair or engine upgrade. Report
-`engine_gap` with evidence when the engine cannot express the contract.
-Distinguish `pre_final` from completed delivery. At `complete`, report the
-recording, verified scope, corrections and delivery commit.

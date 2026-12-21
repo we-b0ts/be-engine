@@ -1,7 +1,9 @@
 # Coordinator Rule Actions
 
 Use the `traffic-policy/v3` file named by `project.policy`, normally
-`.traffic-e2e/policy.yaml`, for time, ID, and token rules. When preparing a
+`.traffic-e2e/policy.yaml`, for [proven protocol contracts](rule-policy.md).
+For local time, IDs and tokens, first [trace the draw](generated-inputs.md)
+and check the Target computation. When preparing a
 rule change, require Source code proof, exact selectors, and the smallest
 supported declaration. See
 [rule diagnosis](api-implementer-rule-diagnosis.md).
