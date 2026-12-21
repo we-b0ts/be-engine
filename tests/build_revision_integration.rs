@@ -72,14 +72,16 @@ fn cached_build_script_uses_runtime_checkout_for_revision_and_git_watches() {
         .args(["--edition=2024", "-o"])
         .arg(&binary)
         .env("CARGO_MANIFEST_DIR", &compiled)
-        .env("CARGO_PKG_VERSION", env!("CARGO_PKG_VERSION"))
         .status()
         .unwrap();
     assert!(status.success());
+    let release = include_str!("../docker/engine/VERSION").trim();
     let mut cli = build_script(&binary, &current, &compiled, "traffic-e2e");
     let output = run_build_script(&mut cli);
     assert!(
-        output.contains(&format!("revision {expected};")),
+        output.contains(&format!(
+            "TRAFFIC_E2E_BUILD_VERSION={release} (revision {expected};"
+        )),
         "{output}"
     );
     assert!(
@@ -99,7 +101,9 @@ fn cached_build_script_uses_runtime_checkout_for_revision_and_git_watches() {
     std::fs::write(current.join("tracked.txt"), "modified").unwrap();
     let output = run_build_script(&mut cli);
     assert!(
-        output.contains(&format!("revision {expected}-dirty;")),
+        output.contains(&format!(
+            "TRAFFIC_E2E_BUILD_VERSION={release}-dev (revision {expected}-dirty;"
+        )),
         "{output}"
     );
     assert!(
@@ -109,7 +113,9 @@ fn cached_build_script_uses_runtime_checkout_for_revision_and_git_watches() {
     git(&current, &["checkout", "--", "tracked.txt"]);
     let output = run_build_script(&mut cli);
     assert!(
-        output.contains(&format!("revision {expected};")),
+        output.contains(&format!(
+            "TRAFFIC_E2E_BUILD_VERSION={release} (revision {expected};"
+        )),
         "{output}"
     );
 
@@ -139,7 +145,9 @@ fn cached_build_script_uses_runtime_checkout_for_revision_and_git_watches() {
     let output = run_build_script(&mut runner);
     assert_eq!(watched_workspace_paths(&output, &current), ["build.rs"]);
     assert!(
-        output.contains(&format!("revision {expected};")),
+        output.contains(&format!(
+            "TRAFFIC_E2E_BUILD_VERSION={release} (revision {expected};"
+        )),
         "{output}"
     );
     assert!(
