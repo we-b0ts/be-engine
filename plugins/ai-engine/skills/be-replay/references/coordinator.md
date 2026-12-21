@@ -1,5 +1,8 @@
 # Rewrite Coordinator
 
+Check the [engine notification route](engine-notification.md) before launch.
+Ask the user if none is established.
+
 Own the canonical Target, orchestration, candidate publication, and Replay.
 Route known API Cases and named process tasks directly to their implementers.
 Delegate new route grouping, unresolved ownership, and automatic strategy
@@ -41,6 +44,8 @@ Replay progress alone leaves the cursor unchanged.
   `restore_candidate` to restore the registered commit and refresh `status`.
   For unresolved event ownership, give the issue analyst the supplied task
   query and submit their supplemental findings with `be-replay plan --findings`.
+- After submitting an engine gap, [notify the maintainer](engine-notification.md#report-a-capability-gap)
+  separately. Keep the issue reference for follow-up.
 - For `engine_update_required`, follow up with the engine owner and use the new
   engine to inspect `status`. A reported gap gives its sequence and the
   Replay revision that produced the evidence. If needed, expand `handoff.engine_gap` with

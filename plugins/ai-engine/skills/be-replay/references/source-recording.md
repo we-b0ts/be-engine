@@ -1,5 +1,8 @@
 # Source instrumentation before the first recording
 
+Check the [engine notification route](engine-notification.md) before launch.
+Ask the user if none is established.
+
 Start with the workload and Source revision. A successful capture only proves
 that the observed traffic was recordable. It cannot detect a client that
 bypassed interception or a clock read no one instrumented.

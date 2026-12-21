@@ -9,6 +9,11 @@ For a new project use [initialization](references/project-init.md). If assigned
 a task, go to [your role](#work-in-your-assigned-role). Choose the phase from
 the evidence you have.
 
+Before starting either phase, check the [engine notification route](references/engine-notification.md).
+If none is defined, ask the user how to notify the maintainer. Target collects
+evidence, reports the gap and verifies the supplied fix. Engine source access
+is not assumed.
+
 ## 1. Recording
 
 - Before the first capture, follow the [Source instrumentation checklist](references/source-recording.md).
