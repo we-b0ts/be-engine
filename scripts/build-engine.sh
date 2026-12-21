@@ -9,7 +9,7 @@ Build the three release binaries, package them, and optionally push the image.
 Run from any directory. Docker receives only the staged executables.
 
   --publish     Push after a successful image build; requires a clean checkout.
-  --skip-build  Package existing release binaries after checking their revision.
+  --skip-build  Package existing release binaries after checking their release and revision.
   --tag IMAGE   Override the default registry/repository:<version> tag.
 
 Image versions come from docker/engine/VERSION. Increment its 0.0.x patch
@@ -86,8 +86,8 @@ for binary in traffic-e2e be-replay backend-rewrite-admin; do
   executable="$binary_dir/$binary"
   [[ -x "$executable" ]] || fail "Release executable not found: $executable"
   version="$("$executable" --version)"
-  [[ "$version" == *"revision $revision;"* ]] ||
-    fail "$binary revision differs from $revision; rebuild before packaging."
+  [[ "$version" == "$binary $image_version (revision $revision;"* ]] ||
+    fail "$binary version differs from $image_version at $revision; rebuild before packaging."
   install --mode=0755 "$executable" "$staging_dir/$binary"
 done
 

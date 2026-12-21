@@ -1,4 +1,4 @@
-/// Library version with the committed revision or the explicit revision override.
+/// Engine release with the committed revision or the explicit revision override.
 pub const BINARY_VERSION: &str = env!("TRAFFIC_E2E_BUILD_VERSION");
 
 /// Committed engine revision shared by sibling binaries; no runtime Git or file reads.
@@ -10,7 +10,7 @@ mod tests {
 
     #[test]
     fn binary_version_identifies_the_build_and_template_runtime_default() {
-        assert!(BINARY_VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+        assert!(BINARY_VERSION.starts_with(include_str!("../../docker/engine/VERSION").trim()));
         assert!(BINARY_VERSION.contains("revision "));
         assert!(BINARY_VERSION.contains(env!("TRAFFIC_E2E_TARGET_RUNTIME_IMAGE")));
         let revision = ENGINE_FINGERPRINT

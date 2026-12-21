@@ -45,10 +45,14 @@ fn main() {
             git_revision(cli)
         }
     };
-    let version = format!(
-        "{} (revision {revision}; target-runtime {target_runtime_image})",
-        env!("CARGO_PKG_VERSION")
-    );
+    let release = include_str!("docker/engine/VERSION").trim();
+    let suffix = if revision.ends_with("-dirty") {
+        "-dev"
+    } else {
+        ""
+    };
+    let version =
+        format!("{release}{suffix} (revision {revision}; target-runtime {target_runtime_image})");
     println!("cargo:rustc-env=TRAFFIC_E2E_BUILD_VERSION={version}");
     let fingerprint = format!("engine-revision-v1:{}", revision.trim_end_matches("-dirty"));
     println!("cargo:rustc-env=TRAFFIC_E2E_ENGINE_FINGERPRINT={fingerprint}");
