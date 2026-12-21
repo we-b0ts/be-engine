@@ -27,9 +27,12 @@ supply evidence for `rule plan`. [Confirmation format](session-regression.md#con
 
 Use a `kind: sequence_ownership` receipt only for an unassigned dependency
 whose owner cannot be recovered from the recording or a frozen correction.
-For a recording-local ownership or task binding adjustment, deliver the
-`.traffic-e2e/regression.yaml` change as a fix, with the recording ID and
-proof for the affected sequences.
+For a recording-local adjustment, give the coordinator the recording ID,
+affected sequences, evidence and a private path to the proposed change.
+Keep ignored `.traffic-e2e/regression.yaml` files local. Never commit raw
+tokens or private payloads. Only use a fix receipt for a committed change.
+Separate Source instrumentation for future recordings from Target business
+fixes so the release can take just the latter.
 For work added after a reservation ended, use the new assignment ID for delivery. Use a rule
 plan when evidence establishes that Replay needs an explicit policy change.
 [Claim format](session-regression.md#claim-unassigned-dependencies)

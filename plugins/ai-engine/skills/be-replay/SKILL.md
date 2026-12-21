@@ -5,48 +5,36 @@ description: "Coordinate and verify backend rewrites against sealed Source traff
 
 # Backend Replay
 
-Use `be-replay` to verify a Target against a sealed Source recording.
-The recording owner supplies the sealed directory under
-`.traffic-e2e/local/artifacts/recordings/<run-id>/`. [Recording handoff](references/coordinator-recording.md)
+Start in the canonical Target with `be-replay status`. If assigned a task,
+skip to [your role](#work-in-your-assigned-role). For a new project use
+[initialization](references/project-init.md).
 
-If the recorder exits early, [diagnose capture before Replay](references/coordinator-recording.md#recorder-exited-early).
+## Observe inputs once, compare their uses exactly
 
-Before recording, trace observable values and branch decisions back to their
-inputs. Use [generated inputs](references/generated-inputs.md) for local IDs,
-randomness and business clock reads. Declare ID format and timestamp unit at
-Source. Target validates a local ID candidate through the SDK and uses the
-recorded input for all derived values. Wrap the native expression once at
-its call site, e.g. `brz_replay::now!("jobs.due.now", Utc::now()).await?`.
-Keep formatting and business helpers free of Replay. Removing the wrapper
-must leave the native operation intact. Check the same guide at a failed seq.
+Trace IDs, tokens, signatures, expiry checks and branch decisions back to
+their producer. When authorized to instrument Source, observe the original
+draw once with its owner, stable site and format or time unit. On Target
+wrap just the native expression, e.g.
+`brz_replay::now!("jobs.due.now", Utc::now()).await?`. Keep formatting,
+hashing, reuse and business decisions in application code. Never replace
+the global clock or learn an ID mapping from downstream differences.
+[Generated inputs](references/generated-inputs.md)
 
-Estimate missing events across the recording before backfilling a failed seq.
-A small fixed set (roughly ten) can use [local corrections](references/generated-inputs.md#recover-an-omitted-case-input-in-a-sealed-recording).
-If corrections grow with requests, fix Source and use the old recording to
-check one complete Case per API. Reserve full Replay for a fresh recording.
-Report sample coverage separately from a full PASS.
-
-When an in-process cache can change which dependencies a request reaches or
-what it returns, evaluate Source instrumentation before recording and plan the
-Target cache integration. [Source recording](references/coordinator-recording.md#local-cache)
-· [Target cache use](references/api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state)
-
-Choose [task ownership](references/source-target-integration.md#choose-task-ownership)
-before adding workers or diagnosing concurrent dependencies.
-For queued work, check recorded job kinds before the first run. Follow the
-[scheduler guide](references/scheduler.md) for submission, delivery and handler binding.
+| Observable behavior | Check before capture and at the first failure |
+| --- | --- |
+| HTTP, SQL, Redis, spawned work | [Propagate Case context or a stable process task path](references/source-target-integration.md#choose-task-ownership) through clients, workers and cleanup. |
+| Queued or periodic work | [Match scheduler delivery](references/scheduler.md) and handler dependencies separately from broker traffic. |
+| A cache changes I/O | [Record cache decisions](references/coordinator-recording.md#local-cache) and [compute values locally](references/api-implementer-runtime-diagnosis.md#local-cache-and-runtime-state). |
+| A wait changes I/O | [Trace registration, wake or cancel](references/target-timers.md) separately from business time. |
+| Capture exited or missed evidence | [Classify the recording](references/coordinator-recording.md#choose-coverage) before backfilling. |
 
 ## Start or resume as coordinator
 
-For an explicit Target initialization, use [Project initialization](references/project-init.md).
-When coordinating a managed round, read the coordinator entrypoint and start with
-`be-replay status` in the canonical Target. Execute the single action shown.
-For `dispatch_agent`, launch the named role with its task query and this skill.
-As soon as the runtime returns the handle, send the supplied receipt and read
-`status` again. Workers continue independently. When `action` is null, watch
-with `status --after CURSOR --wait 30s` and listen for agent deliveries. At
-`complete`, report the delivery result.
-[Coordinator](references/coordinator.md)
+Follow the [coordinator guide](references/coordinator.md). Execute the single
+action shown. For `dispatch_agent`, launch the named role with its query and
+this skill. Submit the supplied receipt immediately on obtaining the handle,
+then read status again without waiting for that worker. When action is null,
+use `be-replay status --after CURSOR --wait 30s` alongside worker notifications.
 
 ## Work in your assigned role
 
@@ -80,24 +68,15 @@ engine-generated `progress.yaml`. [Source Session commands and receipt formats](
    the same input. Finish the Case through its response, cancellation
    and any linked work after the response. Confirm unchanged sequences,
    test and commit repairs, and supply evidence for policy or binding changes.
-4. Register each worker immediately and keep dispatching. Integrate all
-   accepted changes together. Start a normal run only on `advance_required`.
+4. Integrate accepted changes together. Start a normal run only on `advance_required`.
    An eligible engine upgrade gets one retry with pending work preserved.
 
 [Case dispatch and receipts](references/session-regression.md#confirm-assigned-cases)
 · [Source events, Target SDK and recording corrections](references/source-target-integration.md)
 · [Separate verification hooks from a production release](references/source-target-integration.md#separate-verification-hooks-from-a-production-release)
 
-Compare ordinary values exactly after protocol decoding. Fix a divergent
-generation site or computation first. For a separate protocol contract see
-[rule evidence](references/rule-policy.md).
-
-For waits that affect observable I/O or a task with `timer_review`, use the
-[Target timers guide](references/target-timers.md).
-
-After a failure, a new committed Target code change or recording-local Replay
-plan can earn one fresh run after pending deliveries at the same Source sequence. For concurrency that an
-existing wait or dispatch checkpoint can correct, publish the plan and follow
-`status` to `advance_required`. Submit `engine_gap` only after actionable
-repairs and plan adjustments for that failure are exhausted and the evidence
-requires an engine change.
+Use [rule evidence](references/rule-policy.md) only for a distinct protocol
+contract. Follow status for a retry after a repair or engine upgrade. Report
+`engine_gap` with evidence when the engine cannot express the contract.
+Distinguish `pre_final` from completed delivery. At `complete`, report the
+recording, verified scope, corrections and delivery commit.

@@ -153,8 +153,8 @@ pub(super) fn worker_guide(id: &str, group: &Value) -> Value {
         "sequences":["sequences","--assignment-id",id],
         "verify":"Use failure.queries to inspect the evidence. Check request_context scope and task binding before values. JSON comparison stops at the first blocking difference. Check the rest of the payload and follow the assigned Case or task through its last dependency, including post-response work. Fix related branches together.",
         "diagnosis":"references/api-implementer-diagnosis.md",
-        "generated_inputs":"See references/generated-inputs.md. Trace the first differing field back to its producer. Check request_context.generated_inputs for recent Source observation numbers and counts by site, then verify the matching SDK draw and derived output.",
-        "deliver":"Return receipt files to the coordinator. Use confirmed for unchanged sequences, fixes for tested commits including recording-local ownership corrections, or a rule plan for proven value semantics. Cover every member before or with its Case request.",
+        "generated_inputs":"See references/generated-inputs.md. Trace the first differing field back to its producer. Check request_context.generated_inputs for recent Source observation numbers and counts by site, then compare owner, site and draw order. Instrument omitted Source inputs for future captures. Compare derived values exactly.",
+        "deliver":"Return receipt files to the coordinator. Use confirmed for unchanged sequences, fixes for tested commits, or a rule plan for proven value semantics. Keep private recording corrections local. Cover every member before or with its Case request.",
         "confirmed":{"kind":"confirmed","assignment_id":id,"group":group,"format":"matches","sequences_file":"<matched-seqs.txt>"},
         "fixes":{"kind":"fixes","fixes":[{"group":group,"assignment_id":id,"sequences_file":"<repaired-seqs.txt>","commit":"<full-commit>","checks":["<focused test and result>"]}]},
         "reference":"references/api-implementer-delivery.md"

@@ -54,6 +54,33 @@ stream chunk at the reported part (1-based), its direction, opcode, payload
 and first close. See the engine repository’s `docs/session-regression.md`
 for wire encoding and limits.
 
+## Choose coverage
+
+1. Check readiness, seal, capture failures and the deployed Source revision.
+   After adding observations, rebuild and recreate the recorder container.
+   Check the first affected Case or job for the new events before collecting
+   more batches. A new image tag alone leaves an existing container unchanged.
+2. For a complete recording, run full Replay. If a site is missing, estimate
+   affected owners and occurrences across the batch first. Use the
+   [correction guide](generated-inputs.md#recover-an-omitted-case-input-in-a-sealed-recording)
+   for isolated proven gaps. For recurring omissions, inspect one full Case per
+   method and pattern and re-record unless the caller requests recovery.
+3. If capture failed before readiness, diagnose startup. For a readable
+   incomplete session with a proven first unsafe admission, use a private
+   copy and set `coverage.replay_stop_before` in its dependency manifest to
+   that admission seq. Trace a late error back to the request and check for
+   earlier gaps. Preserve completeness flags, events and checksums. Resolve
+   earlier failures normally. Only `partial Replay reached excluded Source
+   sequence` confirms the diagnostic boundary. Report the verified prefix,
+   completed Cases and excluded tail separately. Never count it as a PASS.
+
+Keep recording-specific evidence local. For an omitted cache key, recover
+the entire proven operation history with `missing_cache_operations`. For a
+missing direct HTTP exchange, require explicit approval and independent
+Source evidence of the request and minimal reply between consecutive HTTP
+anchors in the same Case. Mark `missing_http_exchanges` as derived and disclose
+it separately. Never infer success from what Target needs to proceed.
+
 ## Recorder exited early
 
 1. Preserve the failed run and container logs before replacing anything. Check
