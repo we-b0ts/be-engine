@@ -12,7 +12,8 @@ the evidence you have.
 Before starting either phase, check the [engine notification route](references/engine-notification.md).
 If none is defined, ask the user how to notify the maintainer. Target collects
 evidence, reports the gap and verifies the supplied fix. Engine source access
-is not assumed.
+is not assumed. Notify promptly, [finish independent work, then wait](references/engine-notification.md#finish-independent-work-then-wait)
+for the engine upgrade. Leave affected work blocked.
 
 ## 1. Recording
 

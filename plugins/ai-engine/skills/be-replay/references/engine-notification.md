@@ -43,6 +43,22 @@ and user data. Keep original evidence local. Record the ticket or delivery
 reference and append new evidence to the same issue. Distinguish submitted,
 acknowledged, fix available and verified.
 
+## Finish independent work, then wait
+
+Notify as soon as evidence identifies the engine gap. Do not delay notification
+until other work or formal receipt submission finishes. Target must not patch
+the engine, change business behavior to accommodate it or retry unchanged inputs.
+
+1. Mark the affected operation blocked. Preserve its evidence and outstanding
+   assignment. Continue independent API and job reviews, deferred findings,
+   Source instrumentation, Target fixes, tests and permitted integration.
+2. When only engine-dependent work remains, report the blocker, notification
+   status, finished work, pending sequences and resume condition to the user.
+   Stop there and wait for the engine upgrade. Do not poll unchanged status,
+   force a new attempt, close the affected assignment or claim completion.
+3. Resume when the maintainer provides an updated build. Recheck the original
+   trigger before marking the gap resolved.
+
 ## After the maintainer supplies a fix
 
 Check the deployed revision. For capture, recreate the affected container,
