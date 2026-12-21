@@ -42,8 +42,10 @@ or dispatch checkpoint, return the recording-local plan and the verified
 Source boundaries to the coordinator. The changed plan earns one retry
 through `status`. [Target timers](target-timers.md)
 
-Submit a confirmed engine gap only when actionable Target repairs, plan
+Alert the coordinator immediately when the evidence identifies an engine gap.
+Do not wait for the formal receipt to notify them. Submit a confirmed engine gap only when actionable Target repairs, plan
 adjustments, and verification for the failure are exhausted and the evidence
 requires a change to the engine. Include the group, assignment ID, Source
 sequence file, observed result, and specific missing engine capability. The
-coordinator routes the escalation to the engine owner. [Engine gap report](session-regression.md#plan-implement-and-verify)
+coordinator handles [maintainer notification](engine-notification.md).
+[Engine gap report](session-regression.md#plan-implement-and-verify)

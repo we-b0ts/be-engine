@@ -1,4 +1,9 @@
-# External Recording Evidence
+# Recording operations and recovery
+
+Check the [engine notification route](engine-notification.md) before launch.
+Ask the user if none is established.
+
+Before starting, [audit Source and plan probes](source-recording.md).
 
 Trace [generated inputs](generated-inputs.md) before capture or when an ID,
 time, signature or derived value differs.
@@ -108,6 +113,24 @@ it separately. Never infer success from what Target needs to proceed.
      body limit cannot extend the transcript budget. Check duration and bytes.
    - **Startup or infrastructure failure**. Check readiness, port conflicts,
      Redis registration, resource limits and the first Source exception.
+   - **HTTP timeout or late response**. Correlate the Source exception, its
+     connection close, the upstream result and the recorded terminal on the
+     same operation. A late upstream 200 cannot prove Source received it.
+     Check direct IP clients, proxy bypass and cancellation propagation.
+     If the adapter skipped a send, fix Source. If Recorder saw the close
+     and attributed a later response to Source incorrectly, preserve the
+     timeline for an engine fix. Do not add retries to generate evidence.
+   - **Incomplete MySQL result**. Locate the request on its connection,
+     row prefix, last packet, any server error and the first close. Check
+     whether Source cancelled a streaming read or the recorder lost data.
+     Preserve genuine interrupted reads and original errors. Never append
+     a success terminator. For unexplained loss bound coverage before the
+     unsafe admission or re-record after repairing capture.
+   - **Unexpected Redis volume**. Trace the issuing connection and job.
+     Check [scheduler tagging](scheduler.md#record-source-events) for
+     transport traffic. Keep the handler's business reads and writes visible.
+   - **Recorder capability gap**. [Notify the engine maintainer](engine-notification.md#report-a-capability-gap)
+     with the first failure and reproducible trigger. Verify the supplied build.
 4. Fix the responsible component. Rebuild, verify the running image and admission
    policy, then reproduce the trigger alongside an independent timer. Check timer
    progress, ownership and successful sealing before using the new batch for Replay.
