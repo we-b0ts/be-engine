@@ -252,3 +252,90 @@ fn registering_and_replacing_a_provider_installs_its_report_owner_atomically() {
     assert!(registry.report_codec("vendor").is_none());
     assert!(original.report_codec("vendor").is_some());
 }
+
+#[test]
+fn generic_report_ownership_suspends_then_releases_historical_bindings() {
+    for historical_first in [true, false] {
+        let mut registry = ProviderRegistry::default();
+        let historical = |r: &mut ProviderRegistry<u8>| {
+            for name in ["native", "old"] {
+                r.register_historical_report(
+                    ProtocolId::new(name),
+                    Arc::new(ReportingProvider(name)),
+                )
+                .unwrap();
+            }
+        };
+        if historical_first {
+            historical(&mut registry);
+        }
+        registry
+            .register(
+                1,
+                Arc::new(AliasedProvider {
+                    name: "native",
+                    aliases: &["old"],
+                }),
+            )
+            .unwrap();
+        if !historical_first {
+            historical(&mut registry);
+        }
+        assert_eq!(registry.report_codecs().iter().count(), 0);
+        assert!(registry.report_codec("old").is_none());
+        let installed = registry.clone();
+        registry
+            .replace(1, Arc::new(ReportingProvider("other")))
+            .unwrap();
+        assert_eq!(registry.report_codecs().iter().count(), 3);
+        for name in ["native", "old"] {
+            assert!(registry.by_name(name).is_none());
+            assert!(registry.report_codec(name).is_some());
+            assert!(installed.by_name(name).is_some());
+            assert!(installed.report_codec(name).is_none());
+        }
+    }
+}
+
+#[test]
+fn rejected_alias_leaves_no_partial_names_or_report_bindings() {
+    let mut registry = ProviderRegistry::default();
+    registry
+        .register(1, Arc::new(ReportingProvider("original")))
+        .unwrap();
+    registry
+        .register_report_codec(
+            ProtocolId::new("owned"),
+            Arc::new(ReportingProvider("owned")),
+        )
+        .unwrap();
+    let original = registry.report_codec("original").unwrap();
+    for aliases in [
+        &["alias", "owned"],
+        &["alias", "raw"],
+        &["alias", "auto"],
+        &["alias", "invalid name"],
+    ] {
+        assert!(
+            registry
+                .replace(
+                    1,
+                    Arc::new(AliasedProvider {
+                        name: "next",
+                        aliases
+                    })
+                )
+                .is_err()
+        );
+        assert!(registry.protocol_id("alias").is_none());
+        assert!(registry.by_name("next").is_none());
+        assert!(registry.by_name("original").is_some());
+        assert!(Arc::ptr_eq(
+            &registry.report_codec("original").unwrap(),
+            &original
+        ));
+    }
+    registry
+        .register(2, Arc::new(ReportingProvider("alias")))
+        .unwrap();
+}

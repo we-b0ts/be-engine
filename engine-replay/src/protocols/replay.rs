@@ -83,24 +83,15 @@ impl ReplayProtocol {
     pub const Redis: Self = Self::new(traffic_protocol::ProtocolId::new("redis"));
 
     pub fn resolve(value: &str, providers: &crate::protocols::DependencyProviders) -> Result<Self> {
-        let known = [
-            Self::Auto,
-            Self::Mysql,
-            Self::Http,
-            Self::Https,
-            Self::Redis,
-        ];
-        known
-            .into_iter()
-            .find(|protocol| protocol.id().as_str() == value)
-            .or_else(|| {
-                providers
-                    .registrations()
-                    .iter()
-                    .find(|entry| entry.kind.as_str() == value)
-                    .map(|entry| Self::registered(entry.kind))
+        if value == Self::Auto.id().as_str() {
+            return Ok(Self::Auto);
+        }
+        providers
+            .protocol_id(value)
+            .map(Self::new)
+            .with_context(|| {
+                format!("dependency protocol {value:?} has no registered implementation")
             })
-            .context("dependency protocol has no registered implementation")
     }
 }
 

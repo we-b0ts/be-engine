@@ -102,3 +102,95 @@ fn capture_errors_cannot_leave_an_empty_replay_inventory() {
         assert!(error.to_string().contains(protocol), "{error}");
     }
 }
+
+struct RestoredWithReport;
+struct RestoredCodec;
+impl traffic_protocol::report::ReportCodec for RestoredCodec {}
+
+impl DependencyProvider for RestoredWithReport {
+    fn name(&self) -> &'static str {
+        "memcached"
+    }
+    fn aliases(&self) -> &'static [&'static str] {
+        &["memcache-text"]
+    }
+    fn recognize(&self, probe: Probe<'_>) -> Recognition {
+        RestoredProvider.recognize(probe)
+    }
+    fn create_session(&self) -> Result<Session> {
+        RestoredProvider.create_session()
+    }
+    fn evidence(&self) -> Option<Arc<dyn EvidenceAdapter>> {
+        RestoredProvider.evidence()
+    }
+    fn report_codec(&self) -> Option<Arc<dyn traffic_protocol::report::ReportCodec>> {
+        Some(Arc::new(RestoredCodec))
+    }
+}
+
+#[test]
+fn installed_memcached_owns_reports_and_aliases_only_in_its_instance() -> Result<()> {
+    use crate::replay::ReplayProtocol;
+    let before = crate::protocols::default_providers();
+    let mut installed = before.as_ref().clone();
+    let protocol = DependencyProtocol::new("memcached");
+    assert!(ReplayProtocol::resolve("memcached", &before).is_err());
+    assert!(
+        !before
+            .report_codec("memcached")
+            .unwrap()
+            .supports_source_occurrences()
+    );
+    installed.register(protocol, Arc::new(RestoredWithReport))?;
+    let codec = installed.report_codec("memcached").unwrap();
+    assert!(codec.supports_source_occurrences());
+    let alias = installed.report_codec("memcache-text").unwrap();
+    assert!(Arc::ptr_eq(&alias, &codec));
+    assert_eq!(
+        installed
+            .report_codecs()
+            .iter()
+            .filter(|(id, _)| id.as_str().starts_with("memcache"))
+            .count(),
+        1
+    );
+    for name in ["memcached", "memcache-text"] {
+        let id = ReplayProtocol::resolve(name, &installed)?.id();
+        assert_eq!(installed.connection_provider(id)?.kind, protocol);
+    }
+    let exchange = json!({"event_type":"memcached_exchange"});
+    assert!(installed.evidence().supports_replay(&exchange));
+    assert!(!before.evidence().supports_replay(&exchange));
+    assert!(before.by_name("memcache-text").is_none());
+    assert!(
+        !before
+            .report_codec("memcached")
+            .unwrap()
+            .supports_source_occurrences()
+    );
+    installed.replace(protocol, Arc::new(RestoredProvider))?;
+    assert!(installed.report_codec("memcached").is_none());
+    assert!(installed.report_codec("memcache-text").is_none());
+    assert!(ReplayProtocol::resolve("memcache-text", &installed).is_err());
+    Ok(())
+}
+
+#[test]
+fn replay_resolution_requires_the_selected_installation_even_for_builtin_names() {
+    use crate::replay::ReplayProtocol;
+    let empty = DependencyProviders::default();
+    assert_eq!(
+        ReplayProtocol::resolve("auto", &empty).unwrap(),
+        ReplayProtocol::Auto
+    );
+    let defaults = crate::protocols::default_providers();
+    for (name, expected) in [
+        ("http", ReplayProtocol::Http),
+        ("https", ReplayProtocol::Https),
+        ("mysql", ReplayProtocol::Mysql),
+        ("redis", ReplayProtocol::Redis),
+    ] {
+        assert!(ReplayProtocol::resolve(name, &empty).is_err(), "{name}");
+        assert_eq!(ReplayProtocol::resolve(name, &defaults).unwrap(), expected);
+    }
+}

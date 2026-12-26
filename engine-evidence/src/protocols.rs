@@ -70,12 +70,9 @@ impl DependencyProviders {
         &self,
         protocol: traffic_protocol::ProtocolId,
     ) -> Result<&traffic_protocol::RegisteredProtocol<DependencyProtocol>> {
-        self.registrations()
-            .iter()
-            .find(|entry| {
-                entry.kind.id() == protocol || entry.provider.aliases().contains(&protocol.as_str())
-            })
-            .ok_or_else(|| anyhow::anyhow!("native connection provider is not registered"))
+        self.by_name(protocol.as_str()).ok_or_else(|| {
+            anyhow::anyhow!("native connection provider {protocol} is not registered")
+        })
     }
     pub fn generated_fields(
         &self,
@@ -128,7 +125,7 @@ pub fn default_providers() -> Arc<DependencyProviders> {
             .expect("unique historical index adapter");
         for protocol in replay::report::codecs::HISTORICAL_PROTOCOLS {
             providers
-                .register_report_codec(
+                .register_historical_report(
                     traffic_protocol::ProtocolId::new(protocol),
                     Arc::new(replay::report::codecs::Builtin),
                 )

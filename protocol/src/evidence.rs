@@ -505,6 +505,13 @@ impl EvidenceRegistry {
             })
     }
 
+    pub(crate) fn has_owner(&self, name: &str) -> bool {
+        self.registrations
+            .iter()
+            .chain(&self.index_fallbacks)
+            .any(|entry| entry.name == name)
+    }
+
     pub fn register(&mut self, name: &str, adapter: Arc<dyn EvidenceAdapter>) -> Result<()> {
         ensure!(!name.is_empty(), "evidence adapter name is empty");
         ensure!(
