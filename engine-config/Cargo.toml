@@ -33,7 +33,6 @@ clap = { workspace = true, features = ["derive", "env"] }
 flate2 = { workspace = true }
 sha2 = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
-redis-protocol = { workspace = true, features = ["bytes"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }

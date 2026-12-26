@@ -5,7 +5,14 @@ edition.workspace = true
 build = "../build.rs"
 
 [features]
-test-support = ["traffic-engine-verification/test-support", "traffic-engine-replay/test-support", "traffic-engine-evidence/test-support", "traffic-engine-config/test-support", "traffic-engine-policy/test-support", "traffic-engine-environment/test-support", "dep:tempfile", "traffic-recording-store/test-support", "traffic-contract/test-support", "traffic-policy-execution/test-support", "traffic-protocol-mysql/test-support"]
+test-support = [
+    "traffic-engine-verification/test-support",
+    "traffic-engine-environment/test-support",
+    "dep:tempfile",
+    "traffic-contract/test-support",
+    "traffic-policy-execution/test-support",
+    "traffic-protocol-mysql/test-support",
+]
 
 [dependencies]
 traffic-engine-e2e-contract = { workspace = true }
@@ -13,14 +20,11 @@ traffic-engine-verification = { workspace = true }
 traffic-engine-replay = { workspace = true }
 traffic-engine-evidence = { workspace = true }
 traffic-engine-config = { workspace = true }
-traffic-engine-policy = { workspace = true }
 traffic-engine-environment = { workspace = true }
 traffic-recording-model = { workspace = true }
 traffic-model = { workspace = true }
-traffic-policy-execution = { workspace = true }
+traffic-policy-execution = { workspace = true, optional = true }
 traffic-contract = { workspace = true }
-traffic-policy = { workspace = true }
-traffic-protocol = { workspace = true }
 traffic-protocol-http = { workspace = true }
 traffic-recording-store = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
@@ -29,7 +33,6 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 futures-util = { workspace = true, features = ["sink"] }
-jsonwebtoken = { workspace = true }
 sha2 = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
@@ -46,6 +49,7 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
+jsonwebtoken = { workspace = true }
 traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-engine-verification = { workspace = true, features = ["test-support"] }
 traffic-engine-replay = { workspace = true, features = ["test-support"] }
