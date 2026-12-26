@@ -1,41 +1,37 @@
 //! Application extension catalog. Framework crates depend on the contracts.
 use anyhow::Result;
-#[allow(unused_imports)] // An empty feature selection has no concrete installations.
 use std::sync::Arc;
 use std::sync::OnceLock;
 use traffic_policy::PolicyRegistry;
+use traffic_protocol::{DependencyProvider, ProtocolId, ProviderRegistry};
 use traffic_value::codec::CodecRegistry;
 
 #[cfg(test)]
 mod tests;
 
-/// Install native implementations using the application's open identity representation.
-#[allow(unused_variables)] // An empty protocol catalog is a supported installation.
-pub fn install_protocols<Kind: Copy + PartialEq>(
-    registry: &mut traffic_protocol::ProviderRegistry<Kind>,
-    identity: impl Fn(&'static str) -> Kind,
-) -> Result<()> {
-    #[cfg(feature = "protocol-http")]
-    registry.register(
-        identity("http"),
-        Arc::new(traffic_protocol_http::HttpProvider),
-    )?;
-    #[cfg(feature = "protocol-mysql")]
-    registry.register(
-        identity("mysql"),
-        Arc::new(traffic_protocol_mysql::MysqlProvider),
-    )?;
-    #[cfg(feature = "protocol-redis")]
-    registry.register(
-        identity("redis"),
-        Arc::new(traffic_protocol_redis::RedisProvider),
-    )?;
-    #[cfg(feature = "protocol-fixture")]
-    registry.register(
-        identity(traffic_protocol_fixture::NAME),
-        Arc::new(traffic_protocol_fixture::Provider),
-    )?;
-    Ok(())
+/// Default installation shared by authoring and application assembly.
+/// Runtime instances may independently replace or extend these providers.
+pub fn protocols() -> &'static ProviderRegistry<ProtocolId> {
+    static REGISTRY: OnceLock<ProviderRegistry<ProtocolId>> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let providers: &[Arc<dyn DependencyProvider>] = &[
+            #[cfg(feature = "protocol-http")]
+            Arc::new(traffic_protocol_http::HttpProvider),
+            #[cfg(feature = "protocol-mysql")]
+            Arc::new(traffic_protocol_mysql::MysqlProvider),
+            #[cfg(feature = "protocol-redis")]
+            Arc::new(traffic_protocol_redis::RedisProvider),
+            #[cfg(feature = "protocol-fixture")]
+            Arc::new(traffic_protocol_fixture::Provider),
+        ];
+        let mut registry = ProviderRegistry::default();
+        for provider in providers {
+            registry
+                .register(ProtocolId::new(provider.name()), provider.clone())
+                .expect("extension catalog has unique protocol identities");
+        }
+        registry
+    })
 }
 
 pub fn codecs() -> &'static CodecRegistry {

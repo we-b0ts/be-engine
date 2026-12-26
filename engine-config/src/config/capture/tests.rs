@@ -231,3 +231,49 @@ fn direct_nested_decode_and_static_project_loading_compile_the_same_capture() {
         serde_yaml::to_value(&direct.recorder).unwrap()
     );
 }
+
+#[test]
+fn declarations_are_resolved_against_the_supplied_installation() {
+    use traffic_protocol::{ProtocolId, ProviderRegistry};
+    let empty = ProviderRegistry::<ProtocolId>::default();
+    for raw in [
+        "capture: {ingress: [http]}",
+        "capture: {dependencies: [https]}",
+        "tcp_gateway: {protocol_detection: {port_hints: {redis: [6379]}}}",
+        "tcp_gateway: {protocol_detection: {overrides: [{host: cache, port: 6380, protocol: redis}]}}",
+    ] {
+        let error = AppConfig::from_yaml_with_providers(raw, &empty).unwrap_err();
+        assert!(error.to_string().contains("installed"), "{error}");
+        AppConfig::from_yaml_with_providers(raw, traffic_extensions::protocols()).unwrap();
+    }
+    let raw = "tcp_gateway: {protocol_detection: {overrides: [{host: cache, port: 6380, protocol: raw}]}}";
+    AppConfig::from_yaml_with_providers(raw, &empty).unwrap();
+}
+
+#[test]
+fn aliases_select_one_canonical_capture_and_duplicates_fail() {
+    let config = parse("capture: {dependencies: [https]}");
+    assert!(config.tcp_gateway.record_http && config.tcp_gateway.mitm_https);
+    let encoded = serde_yaml::to_value(&config).unwrap();
+    assert_eq!(encoded["capture"]["dependencies"][0], "http");
+    let error =
+        serde_yaml::from_str::<AppConfig>("capture: {dependencies: [http, https]}").unwrap_err();
+    assert!(error.to_string().contains("duplicate http"), "{error}");
+}
+
+#[test]
+fn retired_protocol_keys_and_unknown_protocol_names_are_rejected() {
+    for (raw, key) in [
+        ("redis_port_hints: [6379]", "redis_port_hints"),
+        ("port_hints: {unknown: [80]}", "unknown"),
+        ("port_hints: {raw: [80]}", "raw"),
+        (
+            "overrides: [{host: cache, port: 6380, protocol: unknown}]",
+            "unknown",
+        ),
+    ] {
+        let raw = format!("tcp_gateway:\n  protocol_detection:\n    {raw}");
+        let error = serde_yaml::from_str::<AppConfig>(&raw).unwrap_err();
+        assert!(error.to_string().contains(key), "{error}");
+    }
+}

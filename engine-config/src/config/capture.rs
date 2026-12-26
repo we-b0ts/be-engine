@@ -7,68 +7,66 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 
-pub use crate::protocol_contract::ProtocolKind as CaptureProtocol;
+use super::ProtocolName;
+use traffic_protocol::ProviderRegistry;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CaptureConfig {
-    pub ingress: Vec<CaptureProtocol>,
-    pub dependencies: Vec<CaptureProtocol>,
+    pub ingress: Vec<ProtocolName>,
+    pub dependencies: Vec<ProtocolName>,
+}
+
+impl CaptureConfig {
+    /// Resolve declarations against the installation that will record them.
+    /// Persist canonical names so serialization never needs a global catalog.
+    pub fn resolve<K: Copy + PartialEq>(&mut self, providers: &ProviderRegistry<K>) -> Result<()> {
+        for (role, protocols) in [
+            ("ingress", &mut self.ingress),
+            ("dependencies", &mut self.dependencies),
+        ] {
+            let mut seen = BTreeSet::new();
+            for protocol in protocols {
+                let name = protocol.as_str();
+                ensure!(
+                    role != "ingress" || name == "http",
+                    "recorder.capture.ingress does not support {name}"
+                );
+                let entry = providers.by_name(name).with_context(|| format!(
+                    "recorder.capture.{role} requires an installed {name} protocol implementation"
+                ))?;
+                let canonical = entry.provider.name();
+                ensure!(
+                    canonical == "http" || entry.provider.native_protocol().is_some(),
+                    "recorder.capture.{role} requires {name} to support native recording"
+                );
+                ensure!(
+                    seen.insert(canonical),
+                    "duplicate {canonical} in recorder.capture.{role} (declared as {name})"
+                );
+                if name != canonical {
+                    *protocol = canonical.into();
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Select required facilities, without discarding undeclared observed traffic.
 /// This runs only at the authoring boundary; runtime overrides stay authoritative.
 pub(super) fn compile(document: &mut Mapping, capture: &CaptureConfig) -> Result<()> {
-    validate_protocols("ingress", &capture.ingress)?;
-    validate_protocols("dependencies", &capture.dependencies)?;
     for protocol in &capture.ingress {
-        let gateway = match protocol {
-            CaptureProtocol::Http => "http_gateway",
-            _ => anyhow::bail!(
-                "recorder.capture.ingress does not support {}",
-                protocol.as_str()
-            ),
-        };
-        require(document, gateway, "enabled", "ingress", *protocol)?;
+        require(document, "http_gateway", "enabled", "ingress", protocol)?;
     }
     for protocol in &capture.dependencies {
-        ensure!(
-            crate::installed_protocols()
-                .iter()
-                .any(|name| *name == protocol.as_str()),
-            "recorder.capture.dependencies requires an installed {} protocol implementation",
-            protocol.as_str()
-        );
-        require(document, "dns_mock", "enabled", "dependencies", *protocol)?;
-        require(
-            document,
-            "tcp_gateway",
-            "enabled",
-            "dependencies",
-            *protocol,
-        )?;
-        require(
-            document,
-            "tcp_gateway.protocol_detection",
-            "enabled",
-            "dependencies",
-            *protocol,
-        )?;
-        if *protocol == CaptureProtocol::Http {
-            require(
-                document,
-                "tcp_gateway",
-                "record_http",
-                "dependencies",
-                *protocol,
-            )?;
-            require(
-                document,
-                "tcp_gateway",
-                "mitm_https",
-                "dependencies",
-                *protocol,
-            )?;
+        for section in ["dns_mock", "tcp_gateway", "tcp_gateway.protocol_detection"] {
+            require(document, section, "enabled", "dependencies", protocol)?;
+        }
+        if protocol.as_str() == "http" {
+            for field in ["record_http", "mitm_https"] {
+                require(document, "tcp_gateway", field, "dependencies", protocol)?;
+            }
         }
     }
 
@@ -96,18 +94,6 @@ pub(super) fn compile(document: &mut Mapping, capture: &CaptureConfig) -> Result
     Ok(())
 }
 
-fn validate_protocols(role: &str, protocols: &[CaptureProtocol]) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    for protocol in protocols {
-        ensure!(
-            seen.insert(*protocol),
-            "duplicate {} in recorder.capture.{role}",
-            protocol.as_str()
-        );
-    }
-    Ok(())
-}
-
 fn section<'a>(document: &'a mut Mapping, name: &str) -> Result<&'a mut Mapping> {
     let mut section = document;
     for component in name.split('.') {
@@ -125,7 +111,7 @@ fn require(
     name: &str,
     field: &str,
     role: &str,
-    protocol: CaptureProtocol,
+    protocol: &ProtocolName,
 ) -> Result<()> {
     let settings = section(document, name)?;
     if let Some(explicit) = settings.get(field) {

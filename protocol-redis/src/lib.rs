@@ -111,6 +111,12 @@ impl traffic_protocol::DependencyProvider for RedisProvider {
         Some(std::sync::Arc::new(evidence::NativeEvidence))
     }
 
+    fn tcp_detection(&self) -> traffic_protocol::TcpDetection {
+        traffic_protocol::TcpDetection {
+            default_ports: &[6379],
+            reject_initial_tls: true,
+        }
+    }
     fn recognize(&self, probe: traffic_protocol::Probe<'_>) -> traffic_protocol::Recognition {
         recognize(probe)
     }

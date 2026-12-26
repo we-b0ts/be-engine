@@ -16,12 +16,23 @@ pub mod output;
 pub mod transport;
 pub use identity::ProtocolId;
 
+/// Connection hints that belong to the protocol, applied when recognition
+/// is inconclusive. In-band upgrades such as MySQL SSL remain provider-owned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcpDetection {
+    pub default_ports: &'static [u16],
+    pub reject_initial_tls: bool,
+}
+
 /// A process-local provider factory. Connection ownership, scheduling and
 /// persistence belong to the framework.
 pub trait DependencyProvider: Send + Sync {
     fn name(&self) -> &'static str;
     fn aliases(&self) -> &'static [&'static str] {
         &[]
+    }
+    fn tcp_detection(&self) -> TcpDetection {
+        TcpDetection::default()
     }
     fn recognize(&self, probe: Probe<'_>) -> Recognition;
     fn create_session(&self) -> Result<Session>;
@@ -128,23 +139,27 @@ pub fn recognize<Kind: Copy>(
     providers: &[RegisteredProtocol<Kind>],
     probe: Probe<'_>,
 ) -> Result<Detection<Kind>> {
-    let mut matched = None;
+    let mut matched: Option<&RegisteredProtocol<Kind>> = None;
     let mut incomplete = false;
     for provider in providers {
         match provider.provider.recognize(probe) {
             Recognition::Match => {
-                ensure!(
-                    matched.is_none(),
-                    "multiple dependency protocols match the connection prefix"
-                );
-                matched = Some(provider.kind);
+                if let Some(first) = matched {
+                    anyhow::bail!(
+                        "multiple dependency protocols match the {:?} prefix: {} and {}",
+                        probe.peer,
+                        first.provider.name(),
+                        provider.provider.name()
+                    );
+                }
+                matched = Some(provider);
             }
             Recognition::NeedMore => incomplete = true,
             Recognition::Reject => (),
         }
     }
     Ok(match matched {
-        Some(kind) => Detection::Match(kind),
+        Some(entry) => Detection::Match(entry.kind),
         None if incomplete => Detection::NeedMore,
         None => Detection::Reject,
     })

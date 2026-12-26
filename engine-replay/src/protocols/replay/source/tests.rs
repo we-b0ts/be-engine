@@ -59,12 +59,7 @@ fn retired_native_evidence_requires_its_actual_provider() {
 #[test]
 fn installing_a_provider_reuses_the_open_native_record_path() {
     let mut providers = (*crate::protocols::default_providers()).clone();
-    providers
-        .register(
-            DependencyProtocol::new("memcached"),
-            Arc::new(RestoredProvider),
-        )
-        .unwrap();
+    providers.register(Arc::new(RestoredProvider)).unwrap();
     for kind in ["memcached_connection", "memcached_exchange"] {
         let event = json!({"event_type":kind});
         validate_installed_provider(&event, &providers).unwrap();
@@ -141,7 +136,7 @@ fn installed_memcached_owns_reports_and_aliases_only_in_its_instance() -> Result
             .unwrap()
             .supports_source_occurrences()
     );
-    installed.register(protocol, Arc::new(RestoredWithReport))?;
+    assert_eq!(installed.register(Arc::new(RestoredWithReport))?, protocol);
     let codec = installed.report_codec("memcached").unwrap();
     assert!(codec.supports_source_occurrences());
     let alias = installed.report_codec("memcache-text").unwrap();
@@ -168,7 +163,7 @@ fn installed_memcached_owns_reports_and_aliases_only_in_its_instance() -> Result
             .unwrap()
             .supports_source_occurrences()
     );
-    installed.replace(protocol, Arc::new(RestoredProvider))?;
+    installed.replace(Arc::new(RestoredProvider))?;
     assert!(installed.report_codec("memcached").is_none());
     assert!(installed.report_codec("memcache-text").is_none());
     assert!(ReplayProtocol::resolve("memcache-text", &installed).is_err());

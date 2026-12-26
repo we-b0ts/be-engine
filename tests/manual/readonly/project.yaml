@@ -36,12 +36,8 @@ recorder:
     https_ports: []
     protocol_detection:
       enabled: true
-      redis_port_hints:
-      - 6379
-      memcached_port_hints:
-      - 11211
-      kafka_port_hints:
-      - 9092
+      port_hints:
+        redis: [6379]
       overrides: []
   udp_gateway:
     enabled: false

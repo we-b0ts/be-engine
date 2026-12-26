@@ -7,8 +7,9 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use tokio::io;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::Duration;
 use tracing::{debug, info, warn};
+use traffic_protocol::Peer;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -17,19 +18,19 @@ use crate::dns_mock::FakeDnsEntry;
 use crate::recording_control::RecordingListener;
 
 use super::{
-    RawTcpOptions, TcpConnectionRecord, detection::DetectedProtocol, detection::Detection,
-    detection::detect_client_protocol_with, detection::detect_server_protocol_with,
-    detection::protocol_override, record_proxy_error, record_tcp_connection, serve_http_connection,
-    serve_https_mitm_connection,
+    RawTcpOptions, TcpConnectionRecord,
+    detection::DetectedProtocol,
+    detection::Detection,
+    detection::{peek_protocol, peek_tls},
+    record_proxy_error, record_tcp_connection, serve_http_connection, serve_https_mitm_connection,
 };
 
 const SO_ORIGINAL_DST: libc::c_int = 80;
 const INITIAL_PEEK_TIMEOUT: Duration = Duration::from_millis(100);
 const PARTIAL_PEEK_TIMEOUT: Duration = Duration::from_secs(1);
-const MAX_SNIFF_BYTES: usize = 4096;
 
 pub async fn run(state: AppState) -> Result<()> {
-    let config = state.config().tcp_gateway.clone();
+    let config = &state.config().tcp_gateway;
     let listener = bind_listener(config.listen, config.backlog)?;
     state.mark_recording_listener_ready(RecordingListener::TcpGateway);
     info!(
@@ -159,15 +160,20 @@ pub async fn handle_connection(
         .await;
     }
 
-    let config = state.config().tcp_gateway.clone();
-    let override_protocol =
-        protocol_override(&config.protocol_detection, &entry.domain, fake_addr.port());
+    let config = &state.config().tcp_gateway;
+    let routes = &state.inner.tcp_routes;
+    let override_protocol = routes.exact(&entry.domain, fake_addr.port());
     let detection = if let Some(protocol) = override_protocol {
         Detection::Match(protocol)
     } else if config.protocol_detection.enabled || config.record_http {
-        peek_client_protocol(&client, state.dependency_providers())
-            .await
-            .unwrap_or(Detection::NeedMore)
+        checked_detection(
+            peek_client_protocol(&client, state.dependency_providers()).await,
+            &state,
+            &entry.domain,
+            fake_addr.port(),
+            client_addr.as_deref(),
+        )
+        .await?
     } else {
         Detection::NoMatch
     };
@@ -175,18 +181,19 @@ pub async fn handle_connection(
     if config.record_http && detection == Detection::Match(DetectedProtocol::Http) {
         return serve_http_connection(client, fake_addr, entry, client_addr, state).await;
     }
-    if detection == Detection::Match(DetectedProtocol::Tls)
-        && let Some(protocol) = plaintext_protocol_port_hint(&state, fake_addr.port())
+    if override_protocol.is_none()
+        && detection == Detection::Match(DetectedProtocol::Tls)
+        && let Some(protocol) = routes.hint(fake_addr.port())
+        && routes.rejects_tls(protocol)
     {
-        reject_protocol_tls_if_needed(
-            &client,
+        return reject_tls(
             &state,
             &entry.domain,
             fake_addr,
-            client_addr.clone(),
-            protocol,
+            client_addr,
+            protocol.as_str(),
         )
-        .await?;
+        .await;
     }
     if config.record_http
         && config.mitm_https
@@ -242,11 +249,13 @@ async fn proxy_raw_tcp(
     let started = Instant::now();
     let upstream_addr = routed_upstream_addr(&state, &entry, fake_addr.port())?;
     let mut upstream = if options.record_connection {
-        let protocol = match options
-            .detected_protocol
-            .or_else(|| protocol_hint(&state, fake_addr.port()))
-        {
-            Some(DetectedProtocol::Redis) => "redis",
+        let protocol = match options.detected_protocol.or_else(|| {
+            state
+                .inner
+                .tcp_routes
+                .hint(fake_addr.port())
+                .map(DetectedProtocol::Registered)
+        }) {
             Some(DetectedProtocol::Registered(protocol)) => protocol.as_str(),
             _ => "tcp",
         };
@@ -274,36 +283,40 @@ async fn proxy_raw_tcp(
         .set_nodelay(true)
         .context("failed to enable TCP_NODELAY for TCP gateway upstream")?;
 
-    let mut protocol = options.detected_protocol;
-    if protocol.is_none()
-        && options.sniff_server_first_protocols
-        && let Detection::Match(server) =
-            peek_server_protocol(&upstream, state.dependency_providers()).await?
-    {
-        protocol = Some(server);
-    }
-    if protocol.is_none() && state.config().tcp_gateway.protocol_detection.enabled {
-        let hint = protocol_hint(&state, fake_addr.port());
-        protocol = if options.sniff_server_first_protocols && hint.is_none() {
-            Some(
-                detect_protocol_when_data_arrives(&client, &upstream, state.dependency_providers())
-                    .await?,
-            )
-        } else {
-            match peek_client_protocol_with_timeout(
-                &client,
-                PARTIAL_PEEK_TIMEOUT,
-                state.dependency_providers(),
+    let protocol = match options.detected_protocol {
+        Some(protocol) => protocol,
+        None => {
+            checked_detection(
+                identify_connected(
+                    &client,
+                    &upstream,
+                    &state,
+                    fake_addr.port(),
+                    options.sniff_server_first_protocols,
+                )
+                .await,
+                &state,
+                &entry.domain,
+                fake_addr.port(),
+                client_addr.as_deref(),
             )
             .await?
-            {
-                Detection::Match(protocol) => Some(protocol),
-                Detection::NeedMore | Detection::NoMatch => hint,
-            }
-        };
-    }
-    match protocol.unwrap_or(DetectedProtocol::Raw) {
+        }
+    };
+    match protocol {
         DetectedProtocol::Registered(protocol) => {
+            if state.inner.tcp_routes.rejects_tls(protocol)
+                && peek_tls(&client, INITIAL_PEEK_TIMEOUT).await?
+            {
+                return reject_tls(
+                    &state,
+                    &entry.domain,
+                    fake_addr,
+                    client_addr,
+                    protocol.as_str(),
+                )
+                .await;
+            }
             let info = traffic_protocol::connection::ConnectionInfo {
                 endpoint: traffic_protocol::connection::Endpoint {
                     host: entry.domain,
@@ -314,34 +327,6 @@ async fn proxy_raw_tcp(
                 max_frame_bytes: state.config().recording.max_body_bytes,
             };
             crate::recorder::native::handle_connected(protocol, client, upstream, state, info).await
-        }
-        DetectedProtocol::Redis => {
-            reject_protocol_tls_if_needed(
-                &client,
-                &state,
-                &entry.domain,
-                fake_addr,
-                client_addr.clone(),
-                "redis",
-            )
-            .await?;
-            let info = traffic_protocol::connection::ConnectionInfo {
-                endpoint: traffic_protocol::connection::Endpoint {
-                    host: entry.domain,
-                    port: fake_addr.port(),
-                },
-                client_addr,
-                upstream_addr: Some(upstream_addr.to_string()),
-                max_frame_bytes: state.config().recording.max_body_bytes,
-            };
-            crate::recorder::native::handle_connected(
-                crate::protocols::DependencyProtocol::Redis,
-                client,
-                upstream,
-                state,
-                info,
-            )
-            .await
         }
         DetectedProtocol::Tls
             if state.config().tcp_gateway.record_http
@@ -415,61 +400,99 @@ async fn proxy_raw_tcp(
     }
 }
 
-async fn reject_protocol_tls_if_needed(
-    client: &TcpStream,
+async fn checked_detection<T>(
+    result: Result<T>,
+    state: &AppState,
+    domain: &str,
+    port: u16,
+    client_addr: Option<&str>,
+) -> Result<T> {
+    if let Err(error) = &result {
+        record_proxy_error(
+            state,
+            "tcp_gateway",
+            client_addr.map(str::to_owned),
+            Some(format!("{domain}:{port}")),
+            error.to_string(),
+        )
+        .await;
+    }
+    result
+}
+
+async fn reject_tls(
     state: &AppState,
     domain: &str,
     fake_addr: SocketAddr,
     client_addr: Option<String>,
     protocol: &str,
 ) -> Result<()> {
-    let mut prefix = [0_u8; 3];
-    let len = timeout(INITIAL_PEEK_TIMEOUT, client.peek(&mut prefix))
-        .await
-        .ok()
-        .transpose()?
-        .unwrap_or(0);
-    if len >= 3 && prefix[0] == 0x16 && prefix[1] == 0x03 && prefix[2] <= 0x04 {
-        let error = format!("{protocol} TLS is unsupported for recording");
-        record_proxy_error(
-            state,
-            protocol,
-            client_addr,
-            Some(format!("{domain}:{}", fake_addr.port())),
-            error.clone(),
-        )
-        .await;
-        return Err(anyhow!(error));
-    }
-    Ok(())
-}
-
-fn protocol_hint(state: &AppState, port: u16) -> Option<DetectedProtocol> {
-    let detection = &state.config().tcp_gateway.protocol_detection;
-    if detection.redis_port_hints.contains(&port) {
-        Some(DetectedProtocol::Redis)
-    } else {
-        None
-    }
-}
-
-fn plaintext_protocol_port_hint(state: &AppState, port: u16) -> Option<&'static str> {
-    let detection = &state.config().tcp_gateway.protocol_detection;
-    if !detection.enabled {
-        return None;
-    }
-    if detection.redis_port_hints.contains(&port) {
-        Some("redis")
-    } else {
-        None
-    }
+    let error = format!("{protocol} TLS is unsupported for recording");
+    record_proxy_error(
+        state,
+        protocol,
+        client_addr,
+        Some(format!("{domain}:{}", fake_addr.port())),
+        error.clone(),
+    )
+    .await;
+    Err(anyhow!(error))
 }
 
 async fn peek_client_protocol(
     stream: &TcpStream,
     providers: &crate::protocols::DependencyProviders,
 ) -> Result<Detection> {
-    peek_client_protocol_with_timeout(stream, INITIAL_PEEK_TIMEOUT, providers).await
+    Ok(
+        peek_protocol(stream, Peer::Client, providers, Some(INITIAL_PEEK_TIMEOUT))
+            .await?
+            .unwrap_or(Detection::NoMatch),
+    )
+}
+
+async fn identify_connected(
+    client: &TcpStream,
+    upstream: &TcpStream,
+    state: &AppState,
+    port: u16,
+    server_first: bool,
+) -> Result<DetectedProtocol> {
+    let providers = state.dependency_providers();
+    if server_first
+        && let Some(Detection::Match(server)) = peek_protocol(
+            upstream,
+            Peer::Server,
+            providers,
+            Some(INITIAL_PEEK_TIMEOUT),
+        )
+        .await?
+    {
+        return Ok(server);
+    }
+    if !state.config().tcp_gateway.protocol_detection.enabled {
+        return Ok(DetectedProtocol::Raw);
+    }
+    let hint = state.inner.tcp_routes.hint(port);
+    if server_first && hint.is_none() {
+        return detect_protocol_when_data_arrives(client, upstream, providers).await;
+    }
+    Ok(
+        match peek_protocol(client, Peer::Client, providers, Some(PARTIAL_PEEK_TIMEOUT)).await? {
+            Some(Detection::Match(DetectedProtocol::Tls))
+                if hint.is_some_and(|p| state.inner.tcp_routes.rejects_tls(p)) =>
+            {
+                anyhow::bail!(
+                    "{} TLS is unsupported for recording",
+                    hint.unwrap().as_str()
+                )
+            }
+            Some(Detection::Match(protocol)) => protocol,
+            Some(Detection::NeedMore) => hint
+                .map(DetectedProtocol::Registered)
+                .unwrap_or(DetectedProtocol::Raw),
+            Some(Detection::NoMatch) | None => DetectedProtocol::Raw,
+        },
+    )
 }
 
 async fn detect_protocol_when_data_arrives(
@@ -477,95 +500,14 @@ async fn detect_protocol_when_data_arrives(
     upstream: &TcpStream,
     providers: &crate::protocols::DependencyProviders,
 ) -> Result<DetectedProtocol> {
-    tokio::select! {
-        detection = peek_client_protocol_after_data(client, providers) => {
-            Ok(match detection? {
-                Detection::Match(protocol) => protocol,
-                Detection::NeedMore | Detection::NoMatch => DetectedProtocol::Raw,
-            })
-        }
-        server = peek_server_protocol_after_data(upstream, providers) => {
-            Ok(match server? {
-                Detection::Match(protocol) => protocol,
-                Detection::NeedMore | Detection::NoMatch => DetectedProtocol::Raw,
-            })
-        }
-    }
-}
-
-async fn peek_client_protocol_after_data(
-    stream: &TcpStream,
-    providers: &crate::protocols::DependencyProviders,
-) -> Result<Detection> {
-    let mut first = [0_u8; 1];
-    if stream.peek(&mut first).await? == 0 {
-        return Ok(Detection::NoMatch);
-    }
-    peek_client_protocol_with_timeout(stream, PARTIAL_PEEK_TIMEOUT, providers).await
-}
-
-async fn peek_client_protocol_with_timeout(
-    stream: &TcpStream,
-    wait: Duration,
-    providers: &crate::protocols::DependencyProviders,
-) -> Result<Detection> {
-    let mut buf = vec![0_u8; MAX_SNIFF_BYTES];
-    let len = match timeout(wait, stream.peek(&mut buf)).await {
-        Ok(result) => result?,
-        Err(_) => return Ok(Detection::NeedMore),
+    let detected = tokio::select! {
+        client = peek_protocol(client, Peer::Client, providers, None) => client?,
+        server = peek_protocol(upstream, Peer::Server, providers, None) => server?,
     };
-    let mut detection = detect_client_protocol_with(&buf[..len], providers);
-    if detection == Detection::NeedMore && len > 0 && len < MAX_SNIFF_BYTES {
-        let deadline = tokio::time::Instant::now() + PARTIAL_PEEK_TIMEOUT;
-        let mut observed_len = len;
-        while detection == Detection::NeedMore
-            && observed_len < MAX_SNIFF_BYTES
-            && tokio::time::Instant::now() < deadline
-        {
-            sleep(Duration::from_millis(5)).await;
-            let len = stream.peek(&mut buf).await?;
-            if len == observed_len {
-                continue;
-            }
-            observed_len = len;
-            detection = detect_client_protocol_with(&buf[..len], providers);
-        }
-    }
-    Ok(detection)
-}
-
-async fn peek_server_protocol(
-    stream: &TcpStream,
-    providers: &crate::protocols::DependencyProviders,
-) -> Result<Detection> {
-    let mut buf = vec![0_u8; MAX_SNIFF_BYTES];
-    let mut len = match timeout(INITIAL_PEEK_TIMEOUT, stream.peek(&mut buf)).await {
-        Ok(result) => result?,
-        Err(_) => return Ok(Detection::NeedMore),
-    };
-    let deadline = tokio::time::Instant::now() + PARTIAL_PEEK_TIMEOUT;
-    let mut detection = detect_server_protocol_with(&buf[..len], providers);
-    while detection == Detection::NeedMore
-        && len > 0
-        && len < buf.len()
-        && tokio::time::Instant::now() < deadline
-    {
-        sleep(Duration::from_millis(5)).await;
-        len = stream.peek(&mut buf).await?;
-        detection = detect_server_protocol_with(&buf[..len], providers);
-    }
-    Ok(detection)
-}
-
-async fn peek_server_protocol_after_data(
-    stream: &TcpStream,
-    providers: &crate::protocols::DependencyProviders,
-) -> Result<Detection> {
-    let mut first = [0_u8; 1];
-    if stream.peek(&mut first).await? == 0 {
-        return Ok(Detection::NoMatch);
-    }
-    peek_server_protocol(stream, providers).await
+    Ok(match detected {
+        Some(Detection::Match(protocol)) => protocol,
+        _ => DetectedProtocol::Raw,
+    })
 }
 
 pub(super) fn routed_upstream_addr(

@@ -62,6 +62,7 @@ use rustls::{ClientConfig, RootCertStore};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{info, warn};
+use traffic_engine_transport::detection::TcpRoutes;
 use uuid::Uuid;
 
 type ProxyClient = Client<http::client::ObservedConnector, http_body_util::Full<bytes::Bytes>>;
@@ -73,6 +74,7 @@ pub struct AppState {
 
 struct AppStateInner {
     config: AppConfig,
+    tcp_routes: TcpRoutes,
     providers: Arc<protocols::DependencyProviders>,
     recording_apis: Vec<RecordingApi>,
     recorder: Recorder,
@@ -163,7 +165,7 @@ impl AppState {
     }
 
     pub async fn new_with_recording_options_and_providers(
-        config: AppConfig,
+        mut config: AppConfig,
         run_id: Option<String>,
         recording_apis: Vec<RecordingApi>,
         artifact_owner: Option<ArtifactOwner>,
@@ -173,6 +175,11 @@ impl AppState {
         config
             .validate()
             .context("invalid recorder configuration")?;
+        if let Some(capture) = &mut config.capture {
+            capture.resolve(&providers)?;
+        }
+        let tcp_routes = TcpRoutes::compile(&config.tcp_gateway, &providers)
+            .context("invalid recorder TCP protocol detection configuration")?;
         recording_api::validate_selection(&recording_apis, &config.http_gateway.rules)
             .context("invalid recording API selection")?;
         let background_rules = config.process_owned_dependencies.clone();
@@ -230,6 +237,7 @@ impl AppState {
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
+                tcp_routes,
                 providers,
                 recording_apis,
                 recorder,

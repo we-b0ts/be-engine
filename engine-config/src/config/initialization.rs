@@ -220,10 +220,7 @@ mod tests {
         assert_eq!(config.dns_mock.upstream_dns.to_string(), "10.10.10.11:53");
         assert_eq!(config.tcp_gateway.listen.port(), DEFAULT_TCP_GATEWAY_PORT);
         assert!(config.tcp_gateway.protocol_detection.enabled);
-        assert_eq!(
-            config.tcp_gateway.protocol_detection.redis_port_hints,
-            [6379]
-        );
+        assert!(config.tcp_gateway.protocol_detection.port_hints.is_empty());
         assert_eq!(config.udp_gateway.listen.port(), DEFAULT_UDP_GATEWAY_PORT);
         assert_eq!(config.recording.encrypt_request_headers, ["authorization"]);
         assert!(config.dns_mock.hosts.is_empty());

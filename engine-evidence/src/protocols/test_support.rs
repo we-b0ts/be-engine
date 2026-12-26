@@ -26,6 +26,13 @@ impl DependencyProvider for TrackedProvider {
         self.inner.name()
     }
 
+    fn aliases(&self) -> &'static [&'static str] {
+        self.inner.aliases()
+    }
+
+    fn tcp_detection(&self) -> traffic_protocol::TcpDetection {
+        self.inner.tcp_detection()
+    }
     fn recognize(&self, probe: Probe<'_>) -> Recognition {
         self.inner.recognize(probe)
     }
@@ -126,15 +133,12 @@ pub fn counted_providers_with_probe(
         (DependencyProtocol::Redis, counts.redis.clone()),
     ] {
         registry
-            .register(
+            .register(Arc::new(TrackedProvider {
                 kind,
-                Arc::new(TrackedProvider {
-                    kind,
-                    inner: defaults.provider(kind).unwrap().clone(),
-                    stats,
-                    probe: probe.clone(),
-                }),
-            )
+                inner: defaults.provider(kind).unwrap().clone(),
+                stats,
+                probe: probe.clone(),
+            }))
             .unwrap();
     }
     (Arc::new(registry), counts)

@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{TcpApplicationProtocol, TcpProtocolOverrideConfig};
+use crate::config::TcpProtocolOverrideConfig;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
@@ -12,18 +12,27 @@ use rustls::{ClientConfig, RootCertStore};
 use std::convert::Infallible;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::sleep;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 #[test]
 fn exact_override_wins_over_port_hints() {
-    let mut config = crate::TcpProtocolDetectionConfig::default();
-    config.overrides.push(TcpProtocolOverrideConfig {
-        host: "cache.internal".to_string(),
-        port: 6379,
-        protocol: TcpApplicationProtocol::Raw,
-    });
+    let mut config = crate::TcpGatewayConfig::default();
+    config
+        .protocol_detection
+        .overrides
+        .push(TcpProtocolOverrideConfig {
+            host: "cache.internal".to_string(),
+            port: 6379,
+            protocol: "raw".into(),
+        });
     assert_eq!(
-        protocol_override(&config, "CACHE.INTERNAL.", 6379),
+        traffic_engine_transport::detection::TcpRoutes::compile(
+            &config,
+            &crate::protocols::default_providers()
+        )
+        .unwrap()
+        .exact("CACHE.INTERNAL.", 6379),
         Some(DetectedProtocol::Raw)
     );
 }
@@ -59,7 +68,9 @@ async fn fragmented_sniff_waits_for_a_complete_command_without_consuming_it() {
         peek_client_protocol(&server, &crate::protocols::default_providers())
             .await
             .unwrap(),
-        Detection::Match(DetectedProtocol::Redis)
+        Detection::Match(DetectedProtocol::Registered(
+            crate::protocols::DependencyProtocol::Redis
+        ))
     );
     let mut actual = vec![0_u8; command.len()];
     server.read_exact(&mut actual).await.unwrap();
@@ -326,4 +337,25 @@ fn direct_cache_snapshot_entry_forwards_to_the_original_ip() {
         upstream_addr(&entry, 6379).unwrap(),
         "10.20.30.40:6379".parse().unwrap()
     );
+}
+
+#[tokio::test]
+async fn missing_capture_provider_fails_before_artifact_creation() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config: crate::AppConfig =
+        serde_yaml::from_str("capture: {dependencies: [redis]}").unwrap();
+    config.artifacts = None;
+    config.recording.output_dir = directory.path().join("recordings");
+    config.dns_mock.registry_path = directory.path().join("dns.json");
+    config.tls.ca_cert_path = directory.path().join("ca.pem");
+    config.tls.ca_key_path = directory.path().join("key.pem");
+    let error = AppState::new_with_providers(
+        config,
+        Arc::new(crate::protocols::DependencyProviders::default()),
+    )
+    .await
+    .err()
+    .expect("an empty installation cannot record Redis");
+    assert!(error.to_string().contains("installed redis"), "{error:#}");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
 }

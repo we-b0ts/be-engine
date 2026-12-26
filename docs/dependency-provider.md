@@ -29,6 +29,44 @@ HTTP 的增量解析采用 Hyper，Redis 与 MySQL 采用类型化帧解码器�
 同一条请求可供多个字段使用，响应载荷保持未加载。引擎核对摘要、完整格式、所属任务和消费次数。
 [事件及纠正项示例](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#referencing-protected-inputs)
 
+## 安装与录制路由
+
+协议库实现 `traffic_protocol::DependencyProvider`，给出 `name`、可选的 `aliases`、
+`tcp_detection`、`recognize`、`create_session`、`native_protocol` 和 `evidence`。
+按需实现 `generated_fields` 和 `report_codec`。在 `traffic-extensions` 声明可选依赖、
+feature 和一次安装即可。嵌入端可克隆 `default_providers()` 对应的实例，调用
+`register(Arc::new(Provider))`，将同一实例交给 `AppConfig::from_yaml_with_providers`、
+`AppState::new_with_providers` 与 `run_replay_with_providers`。用 `replace` 替换同名实现。
+配置不会把外部字符串提升为静态标识。`auto` 和 `raw` 留给传输选择。
+
+独立测试协议通过 `protocol-fixture` 安装。以下录制配置中的两个名称来自同一实现。
+
+```yaml
+capture:
+  ingress: [http]
+  dependencies: [fixture-rpc]
+tcp_gateway:
+  protocol_detection:
+    port_hints:
+      fixture-rpc: [7400]
+    overrides:
+      - host: fixture.test
+        port: 7401
+        protocol: fixture-wire
+```
+
+- `capture.dependencies` 接受已安装实现的主名和别名，同一实现只能声明一次。
+  入口使用 HTTP 网关。`https` 是 HTTP 的 TLS 传输别名，依赖声明按 HTTP 归并。
+- 主机名忽略 ASCII 大小写和末尾的点。精确覆盖优先于识别，即使关闭自动识别仍生效。
+  `raw` 强制透传。端口提示只用于信息不足的前缀，明确不匹配的字节不会被强行解码。
+- `port_hints` 按实现替换默认列表，`[]` 只关闭该实现的端口提示。
+  旧的单协议 `*_port_hints` 键会被拒绝。默认 Redis 端口 6379 和初始 TLS 拒绝策略由 Redis 声明。
+  MySQL 的握手后 TLS 升级仍由 MySQL 会话处理。
+- 重复主机和端口、冲突的端口提示、未安装的协议须在创建录制目录和 CA 前失败。
+  多个实现同时识别同一前缀时，错误包含方向和实现名，不带载荷。
+- 历史报告解码器仅用于未安装的协议。注册、替换及别名变更在同一实例上原子生效，
+  别名共享报告所有者，不能重复计入报告或承担第二份消费义务。
+
 ## 连接与执行流
 
 录制时框架持有应用侧连接与真实依赖侧连接。Replay 时框架持有应用侧连接，协议编码器生成模拟依赖的响应。

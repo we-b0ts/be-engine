@@ -60,12 +60,30 @@ impl std::ops::Deref for DependencyProviders {
         &self.providers
     }
 }
-impl std::ops::DerefMut for DependencyProviders {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.providers
-    }
-}
 impl DependencyProviders {
+    /// A provider is the single authority for its connection identity.
+    pub fn register(
+        &mut self,
+        provider: Arc<dyn DependencyProvider>,
+    ) -> Result<DependencyProtocol> {
+        let protocol = DependencyProtocol::new(provider.name());
+        self.providers.register(protocol, provider)?;
+        Ok(protocol)
+    }
+
+    pub fn replace(&mut self, provider: Arc<dyn DependencyProvider>) -> Result<()> {
+        self.providers
+            .replace(DependencyProtocol::new(provider.name()), provider)
+    }
+
+    pub fn register_evidence(
+        &mut self,
+        name: &str,
+        adapter: Arc<dyn traffic_protocol::evidence::EvidenceAdapter>,
+    ) -> Result<()> {
+        self.providers.register_evidence(name, adapter)
+    }
+
     pub fn connection_provider(
         &self,
         protocol: traffic_protocol::ProtocolId,
@@ -112,12 +130,16 @@ pub fn default_providers() -> Arc<DependencyProviders> {
     static PROVIDERS: OnceLock<Arc<DependencyProviders>> = OnceLock::new();
     Arc::clone(PROVIDERS.get_or_init(|| {
         let mut providers = DependencyProviders::default();
-        traffic_extensions::install_protocols(&mut providers.providers, DependencyProtocol::new)
-            .expect("extension catalog has unique protocol identities");
+        for entry in traffic_extensions::protocols().registrations() {
+            providers
+                .register(entry.provider.clone())
+                .expect("extension catalog has unique protocol identities");
+        }
         providers
             .register_evidence("transport", Arc::new(evidence::TransportEvidence))
             .expect("unique transport evidence adapter");
         providers
+            .providers
             .register_evidence_index_fallback(
                 "historical",
                 Arc::new(evidence::historical::Historical),
@@ -125,6 +147,7 @@ pub fn default_providers() -> Arc<DependencyProviders> {
             .expect("unique historical index adapter");
         for protocol in replay::report::codecs::HISTORICAL_PROTOCOLS {
             providers
+                .providers
                 .register_historical_report(
                     traffic_protocol::ProtocolId::new(protocol),
                     Arc::new(replay::report::codecs::Builtin),

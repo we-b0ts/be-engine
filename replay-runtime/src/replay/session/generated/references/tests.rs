@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocols::{DependencyProtocol, default_providers};
+use crate::protocols::default_providers;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -39,10 +39,9 @@ fn reference(protocol: &str, text: &str) -> RequestReference {
 
 fn providers() -> Result<DependencyProviders> {
     let mut providers = default_providers().as_ref().clone();
-    providers.register(
-        DependencyProtocol::new(FIXTURE),
-        Arc::new(traffic_protocol_fixture::Provider),
-    )?;
+    if providers.by_name(FIXTURE).is_none() {
+        providers.register(Arc::new(traffic_protocol_fixture::Provider))?;
+    }
     Ok(providers)
 }
 

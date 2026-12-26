@@ -50,10 +50,9 @@ fn instance_recognition_uses_replaced_providers_for_complete_and_partial_request
     let mut customized = original.as_ref().clone();
     for kind in [DependencyProtocol::Http, DependencyProtocol::Redis] {
         customized
-            .replace(
-                kind,
-                Arc::new(RejectingProvider(original.provider(kind).unwrap().clone())),
-            )
+            .replace(Arc::new(RejectingProvider(
+                original.provider(kind).unwrap().clone(),
+            )))
             .unwrap();
     }
     for wire in [
@@ -62,7 +61,8 @@ fn instance_recognition_uses_replaced_providers_for_complete_and_partial_request
         b"*1\r\n$4\r\nPING\r\n",
     ] {
         assert_eq!(
-            traffic_engine_recording::tcp_gateway::detect_client_protocol_with(wire, &customized),
+            traffic_engine_recording::tcp_gateway::detect_client_protocol_with(wire, &customized)
+                .unwrap(),
             traffic_engine_recording::tcp_gateway::ClientProtocolDetection::NoMatch,
         );
     }
@@ -70,7 +70,8 @@ fn instance_recognition_uses_replaced_providers_for_complete_and_partial_request
         traffic_engine_recording::tcp_gateway::detect_client_protocol_with(
             b"GET / HTTP/1.1\r\n",
             &original
-        ),
+        )
+        .unwrap(),
         traffic_engine_recording::tcp_gateway::ClientProtocolDetection::Match(_),
     ));
 }

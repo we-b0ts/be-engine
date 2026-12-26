@@ -4,8 +4,7 @@ use super::*;
 fn catalog_features_control_the_complete_installation_set() {
     let codecs = build_codecs().unwrap();
     let policies = build_policies().unwrap();
-    let mut protocols = traffic_protocol::ProviderRegistry::default();
-    install_protocols(&mut protocols, traffic_protocol::ProtocolId::new).unwrap();
+    let protocols = protocols();
     for (name, installed) in [
         ("http", cfg!(feature = "protocol-http")),
         ("mysql", cfg!(feature = "protocol-mysql")),

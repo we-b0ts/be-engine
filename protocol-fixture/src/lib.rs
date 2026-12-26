@@ -32,6 +32,9 @@ impl DependencyProvider for Provider {
     fn name(&self) -> &'static str {
         NAME
     }
+    fn aliases(&self) -> &'static [&'static str] {
+        &["fixture-wire"]
+    }
     fn recognize(&self, probe: Probe<'_>) -> Recognition {
         if probe.peer != Peer::Client {
             return Recognition::Reject;

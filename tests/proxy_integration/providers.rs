@@ -52,13 +52,10 @@ pub(super) fn counted_http_provider() -> (Arc<DependencyProviders>, Arc<AtomicUs
     let configured = Arc::new(AtomicUsize::new(0));
     let mut providers = defaults.as_ref().clone();
     providers
-        .replace(
-            DependencyProtocol::Http,
-            Arc::new(CountedProvider {
-                inner: defaults.provider(DependencyProtocol::Http).unwrap().clone(),
-                configured: configured.clone(),
-            }),
-        )
+        .replace(Arc::new(CountedProvider {
+            inner: defaults.provider(DependencyProtocol::Http).unwrap().clone(),
+            configured: configured.clone(),
+        }))
         .unwrap();
     (Arc::new(providers), configured)
 }

@@ -38,16 +38,46 @@ struct RecorderFields {
 
 impl<'de> Deserialize<'de> for AppConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let mut document = Value::deserialize(deserializer)?;
+        Self::from_document_with_providers(
+            Value::deserialize(deserializer)?,
+            traffic_extensions::protocols(),
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+impl AppConfig {
+    /// Load a standalone recorder document against a caller-owned installation.
+    pub fn from_yaml_with_providers<K: Copy + PartialEq>(
+        raw: &str,
+        providers: &traffic_protocol::ProviderRegistry<K>,
+    ) -> Result<Self> {
+        Self::from_document_with_providers(serde_yaml::from_str(raw)?, providers)
+    }
+
+    fn from_document_with_providers<K: Copy + PartialEq>(
+        mut document: Value,
+        providers: &traffic_protocol::ProviderRegistry<K>,
+    ) -> Result<Self> {
         let mapping = document
             .as_mapping_mut()
-            .ok_or_else(|| serde::de::Error::custom("recorder must be a mapping"))?;
-        if let Some(capture) = mapping.get("capture").filter(|value| !value.is_null()) {
-            let capture = serde_yaml::from_value::<CaptureConfig>(capture.clone())
-                .map_err(serde::de::Error::custom)?;
-            capture::compile(mapping, &capture).map_err(serde::de::Error::custom)?;
+            .context("recorder must be a mapping")?;
+        let mut capture = mapping
+            .remove("capture")
+            .filter(|v| !v.is_null())
+            .map(serde_yaml::from_value::<CaptureConfig>)
+            .transpose()?;
+        if let Some(declarations) = &mut capture {
+            declarations.resolve(providers)?;
+            capture::compile(mapping, declarations)?;
         }
-        RecorderFields::deserialize(document).map_err(serde::de::Error::custom)
+        let mut config = RecorderFields::deserialize(document)?;
+        config.capture = capture;
+        config
+            .tcp_gateway
+            .protocol_detection
+            .validate_names(providers)?;
+        Ok(config)
     }
 }
 

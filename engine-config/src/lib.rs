@@ -25,17 +25,6 @@ pub fn fingerprint(bytes: &[u8]) -> String {
     }
     format!("fnv1a64:{hash:016x}")
 }
-fn installed_protocols() -> Vec<&'static str> {
-    let mut providers =
-        traffic_protocol::ProviderRegistry::<traffic_protocol::ProtocolId>::default();
-    traffic_extensions::install_protocols(&mut providers, traffic_protocol::ProtocolId::new)
-        .expect("unique installed protocols");
-    providers
-        .registrations()
-        .iter()
-        .map(|p| p.provider.name())
-        .collect()
-}
 pub mod dependency;
 mod recorder;
 pub mod replay;
