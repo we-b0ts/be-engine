@@ -520,3 +520,52 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     assert!(runtime.complete());
     Ok(())
 }
+
+#[tokio::test]
+async fn persistent_driver_gets_small_acknowledgements_until_a_failure() -> Result<()> {
+    use super::{ReplayControlRequest, SequencePlan, Session, SourceEvent, control};
+
+    let dir = tempfile::tempdir()?;
+    let runtime = empty_runtime(dir.path()).await?;
+    let timeline =
+        SequenceRuntime::new(SequencePlan::compile([1, 2].map(|sequence| SourceEvent {
+            sequence,
+            dependency_sequence: 0,
+            offset_micros: 0,
+            kind: EventKind::PrimaryResponseEnd,
+        }))?);
+    runtime.state.lock().await.session_events =
+        Some(Session::new(timeline, Duration::from_secs(1)));
+    let send = |frame| {
+        let state = runtime.state.clone();
+        async move {
+            let command: ReplayControlRequest = serde_json::from_value(frame)?;
+            Ok::<_, anyhow::Error>(control(&command, state).await)
+        }
+    };
+    for frame in [
+        json!({"command":"session_wait","sequence":1,"keep_alive":true}),
+        json!({"command":"session_commit","sequence":1,"keep_alive":true,"deferred_response":true}),
+        json!({"command":"session_wait","sequence":2,"keep_alive":true}),
+    ] {
+        assert_eq!(send(frame).await?, json!({"ok":true}));
+    }
+    let status = send(json!({"command":"session_status"})).await?;
+    assert_eq!(status["session_events"]["first_deferred_response"], 1);
+    assert_eq!(status["session_events"]["matched"], 1);
+    assert_eq!(status["session_events"]["expected"]["sequence"], 2);
+    let rejected = send(json!({"command":"session_commit","sequence":1,"keep_alive":true})).await?;
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["session_events"]["matched"], 1);
+    assert_eq!(
+        rejected["session_events"]["failure"]["expected"]["sequence"],
+        2
+    );
+    let after = send(json!({"command":"session_wait","sequence":2,"keep_alive":true})).await?;
+    assert_eq!(after["ok"], false);
+    assert_eq!(
+        after["session_events"]["failure"],
+        rejected["session_events"]["failure"]
+    );
+    Ok(())
+}

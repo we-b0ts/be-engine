@@ -818,6 +818,12 @@ A candidate already verified by Replay proceeds to its progress commit.
 Committing `.traffic-e2e/progress.yaml` keeps the verification for that candidate.
 [Pre-final validation and Replay](../plugins/ai-engine/skills/be-replay/references/coordinator.md#pre-final-validation-and-replay)
 
+On the persistent driver connection a successful wait or commit returns
+an acknowledgement. The driver requests Session progress separately.
+Progress includes blocking evidence and the current position. The final
+report retains all derived HTTP exchange receipts. Receipts stay out of
+per-event acknowledgements and progress reads, even on a failed attempt.
+
 Session Replay advances recorded I/O on the shared timeline as soon as its
 matching request, delivery receipt, or timer gate allows it. Fast mode dispatches
 primary HTTP requests as soon as their Source seq is ready. Target execution and

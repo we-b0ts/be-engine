@@ -163,6 +163,14 @@ impl Session {
     }
 
     pub(super) fn report(&self) -> Report {
+        let mut report = self.progress_report();
+        report.derived_http_exchanges = self.missing_http.receipts();
+        report
+    }
+
+    // The driver consumes the current position and failure. Derived exchange
+    // receipts can outgrow a control frame and belong to the full report.
+    fn progress_report(&self) -> Report {
         let progress = self.runtime.progress();
         let mut failure = self.first_failure.clone().or_else(|| {
             progress.failed.then(|| Failure {
@@ -191,7 +199,7 @@ impl Session {
             }
         }
         Report {
-            derived_http_exchanges: self.missing_http.receipts(),
+            derived_http_exchanges: Vec::new(),
             progress,
             failure,
             first_deferred_response: self.first_deferred_response,
@@ -322,7 +330,7 @@ impl Session {
     }
 
     fn response(&self, error: Option<&str>) -> Value {
-        let report = self.report();
+        let report = self.progress_report();
         let error = error.or_else(|| {
             report
                 .failure
@@ -451,13 +459,23 @@ pub(super) async fn control<P: ReplayProtocolSet>(
     state: Arc<Mutex<RuntimeState<P>>>,
 ) -> Value {
     match control_result(request, &state).await {
-        Ok(()) => state
-            .lock()
-            .await
-            .session_events
-            .as_ref()
-            .expect("session mode")
-            .response(None),
+        Ok(()) => {
+            let locked = state.lock().await;
+            let session = locked.session_events.as_ref().expect("session mode");
+            // The persistent driver stream consumes only an acknowledgement.
+            // Still surface an intervening failure before returning success.
+            if matches!(request.command.as_str(), "session_wait" | "session_commit")
+                && matches!(
+                    request.parameters.get("keep_alive"),
+                    Some(traffic_value::Value::Bool(true))
+                )
+                && session.first_failure.is_none()
+                && !session.runtime.failed()
+            {
+                return serde_json::json!({"ok":true});
+            }
+            session.response(None)
+        }
         Err(error) => {
             let error = error.to_string();
             let state = state.lock().await;
