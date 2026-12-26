@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::DriverPrelude;
 use traffic_protocol::evidence::{
-    EvidenceAdapter, SessionScopeFacts, SourceTiming, TransactionReproofAnchors,
+    EvidenceAdapter, SessionScopeFacts, SessionSetup, SourceTiming, TransactionReproofAnchors,
 };
 use traffic_protocol::observation::{TrafficInteraction, optional_endpoint};
 
@@ -15,6 +15,14 @@ pub struct NativeEvidence;
 impl EvidenceAdapter for NativeEvidence {
     fn session_scope_facts(&self) -> Option<Box<dyn SessionScopeFacts>> {
         Some(Box::new(crate::native::source_scope::ScopeFacts::default()))
+    }
+
+    fn session_setup(&self) -> Option<SessionSetup> {
+        Some(SessionSetup {
+            proof: DriverPrelude::MysqlSqlalchemyPymysql,
+            prefix_records: crate::native::source_scope::SETUP_PREFIX_RECORDS,
+            facts: self.session_scope_facts()?,
+        })
     }
 
     fn session_transaction_reproof(

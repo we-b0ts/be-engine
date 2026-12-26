@@ -14,6 +14,7 @@ mod driver_prelude;
 mod facts;
 mod idle_cleanup;
 mod semantic;
+pub(crate) use driver_prelude::SETUP_PREFIX_RECORDS;
 pub(crate) use facts::ScopeFacts;
 use facts::ScopeRecord;
 pub(super) use semantic::proves_legacy_autocommit_pair;

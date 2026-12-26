@@ -2,12 +2,10 @@
 use super::{Session, TIMER_SCOPE, driver_event, locations::Locations};
 use crate::replay::*;
 use std::collections::{HashMap, VecDeque};
-use std::iter::Peekable;
 use traffic_model::trace::{CaptureEvent, OutputKind, RecordedEvent};
 use traffic_protocol::connection::{DriverPrelude, ReplaySessionStep};
 use traffic_recording_store::{
     session::ownership::CaseOwner,
-    session_schedule::{self, SessionDecision},
     session_summary::SessionSummary,
     session_timeline::{self, SessionTimelineEvent},
     source::{FileStamp, RecordReader, RecordRef, RecordSource, RecordStream},
@@ -24,16 +22,13 @@ mod transaction_tail;
 use transaction_tail::{MAX_TAIL_EVENTS, TransactionTail};
 pub(in crate::replay) mod ownership;
 mod preparation;
-mod schedule_continuation;
-mod transaction_reproof;
+mod schedule;
 
 type Tape<T> = Box<dyn Iterator<Item = Result<T>> + Send>;
 
 pub(in crate::replay) struct Source {
     timeline: Tape<SessionTimelineEvent>,
-    decisions: Peekable<Tape<SessionDecision>>,
-    supplemental_preludes: BTreeMap<u64, DriverPrelude>,
-    reproved_transactions: BTreeMap<u64, SessionDecision>,
+    schedule: schedule::Schedule,
     descriptor_tape: RecordStream,
     descriptors: Arc<RecordSource>,
     parallel_descriptors: Vec<Arc<RecordSource>>,
@@ -190,12 +185,9 @@ impl Source {
         let parallel_descriptors = (1..workers)
             .map(|_| descriptors.independent_reader())
             .collect::<Result<Vec<_>>>()?;
-        let decisions = Box::new(session_schedule::read_for_replay(root)?) as Tape<_>;
         let mut source = Self {
             timeline,
-            decisions: decisions.peekable(),
-            supplemental_preludes: BTreeMap::new(),
-            reproved_transactions: BTreeMap::new(),
+            schedule: schedule::Schedule::open(root)?,
             descriptor_tape,
             descriptors,
             parallel_descriptors,
@@ -240,32 +232,6 @@ impl Source {
             );
         }
         anyhow::bail!("Source dependency {sequence} has no compact descriptor")
-    }
-
-    fn decision(&mut self, sequence: u64) -> Result<Option<SessionDecision>> {
-        let recorded = match self.decisions.peek() {
-            Some(Ok(decision)) if decision.sequence > sequence => Ok(None),
-            Some(Ok(decision)) if decision.sequence < sequence => {
-                anyhow::bail!(
-                    "Source scope decision {} has no matching admission",
-                    decision.sequence
-                )
-            }
-            Some(_) => self.decisions.next().transpose(),
-            None => Ok(None),
-        }?;
-        let supplemental = self.supplemental_preludes.remove(&sequence);
-        Ok(self
-            .reproved_transactions
-            .remove(&sequence)
-            .or(recorded)
-            .or_else(|| {
-                supplemental.map(|proof| SessionDecision {
-                    sequence,
-                    step: None,
-                    driver_prelude: Some(proof),
-                })
-            }))
     }
 
     fn validate_anchor(&mut self, event: SourceEvent) -> Result<()> {
@@ -319,7 +285,7 @@ impl Source {
                     dependency == event.sequence,
                     "Source dependency admission is out of order"
                 );
-                let decision = self.decision(dependency)?;
+                let decision = self.schedule.decision(dependency)?;
                 if self.unscheduled_admissions.remove(&dependency) {
                     ensure!(
                         decision.is_none(),
@@ -527,12 +493,7 @@ impl Source {
                 && self.unscheduled_admissions.is_empty(),
             "Source Session disposition has no matching lifecycle row"
         );
-        ensure!(
-            self.decisions.next().transpose()?.is_none()
-                && self.supplemental_preludes.is_empty()
-                && self.reproved_transactions.is_empty(),
-            "Source scope decision has no matching admission"
-        );
+        self.schedule.finish()?;
         ensure!(
             self.timer_anchors.is_empty(),
             "Replay timer anchor is outside the Source Session"
@@ -670,8 +631,6 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
                     _ => None,
                 })
                 .collect();
-            let supplemental =
-                schedule_continuation::collect(&root, &providers, retained_requests)?;
             let (mut source, first) =
                 Source::open(&root, summary, mandatory_count, anchors, reader)?;
             let (task_paths, inherited) = if let Some(ownership) = ownership {
@@ -682,8 +641,9 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
             } else {
                 (Vec::new(), Vec::new())
             };
-            source.supplemental_preludes = supplemental;
-            source.reproved_transactions = transaction_reproof::collect(&root, &providers)?;
+            source
+                .schedule
+                .prepare(&root, providers.evidence(), retained_requests, BATCH_BYTES)?;
             Ok::<_, anyhow::Error>((source, first, task_paths, inherited, generated, gaps))
         })
         .await

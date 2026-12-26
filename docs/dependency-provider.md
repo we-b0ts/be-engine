@@ -309,6 +309,17 @@ http:
 规则变化通过现有 Source proof、plan/apply 和新录制义务进入验证。
 Replay 的值规则复用现有类型化值 contract，并独立保留 native 会话与有限消费约束。
 
+## Session 调度与连接初始化
+
+录制时，协议通过 `EvidenceAdapter::session_scope_facts` 从同一执行范围的事实生成调度项。
+Replay 读取封存的调度表，一次收集驱动初始化和事务复核所需的锚点。调度表在一个读取批次的字节预算内时，
+Replay 直接复用解析结果。更大的表在推进时重新打开并顺序读取，避免保留整份调度项。
+
+需要核对连接前缀的协议通过 `session_setup` 声明每条连接在两份记录中各自的读取上限、可证明的
+`DriverPrelude` 和验证逻辑。MySQL 在这里声明 SQLAlchemy/PyMySQL 初始化命令与后续第一条操作。
+驱动补充证明不得占用定时器保留的请求。事务复核结果优先，其次使用封存的调度项，最后使用补充证明。
+缺少对应准入事件的调度项会使 Replay 失败。
+
 ## Workspace 与迭代拆分
 
 | lib | 主要职责 |

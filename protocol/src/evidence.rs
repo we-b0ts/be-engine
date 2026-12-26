@@ -57,6 +57,14 @@ pub trait SessionScopeFacts: Send + Sync {
     fn finish(self: Box<Self>) -> Result<Vec<crate::connection::SessionDecision>>;
 }
 
+/// Native proof available from a bounded prefix of each connection. The
+/// provider selects its own window and validates the complete wire sequence.
+pub struct SessionSetup {
+    pub proof: crate::connection::DriverPrelude,
+    pub prefix_records: usize,
+    pub facts: Box<dyn SessionScopeFacts>,
+}
+
 /// Sealed admissions selected for transaction reproof on their native connections.
 #[derive(Default)]
 pub struct TransactionReproofAnchors {
@@ -72,6 +80,9 @@ pub struct TransactionReproofAnchors {
 pub trait EvidenceAdapter: Send + Sync {
     fn schema(&self) -> &'static str;
     fn session_scope_facts(&self) -> Option<Box<dyn SessionScopeFacts>> {
+        None
+    }
+    fn session_setup(&self) -> Option<SessionSetup> {
         None
     }
     /// Reprove selected transactions from sealed native connection evidence.
@@ -226,6 +237,13 @@ impl EvidenceRegistry {
         self.registrations
             .iter()
             .filter_map(|entry| Some((entry.name.clone(), entry.adapter.session_scope_facts()?)))
+            .collect()
+    }
+
+    pub fn session_setups(&self) -> BTreeMap<&str, SessionSetup> {
+        self.registrations
+            .iter()
+            .filter_map(|entry| Some((entry.name.as_str(), entry.adapter.session_setup()?)))
             .collect()
     }
 
