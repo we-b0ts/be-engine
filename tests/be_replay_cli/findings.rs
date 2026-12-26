@@ -18,14 +18,14 @@ fn publish_findings(attempt: &mut Value) {
     fs::write(
         &evidence,
         concat!(
-            "{\"sequence\":11,\"pointer\":\"/a\",\"source\":\"null\",\"target\":\"missing\"}\n",
-            "{\"sequence\":11,\"pointer\":\"/b\",\"source\":\"missing\",\"target\":\"empty_string\"}\n"
+            "{\"sequence\":11,\"kind\":\"response_optional\",\"pointer\":\"/a\",\"source\":\"null\",\"target\":\"missing\"}\n",
+            "{\"sequence\":11,\"kind\":\"response_optional\",\"pointer\":\"/b\",\"source\":\"missing\",\"target\":\"empty_string\"}\n"
         ),
     )
     .unwrap();
     attempt["events"] = json!({
         "total":13, "matched":13, "last_sequence":13, "complete":true,
-        "deferred_findings":{"first_sequence":11, "count":2, "retained":2, "evidence":evidence}
+        "deferred_findings":{"first_sequence":11, "count":2, "retained":2, "bytes":fs::metadata(&evidence).unwrap().len(), "evidence":evidence}
     });
     attempt["phase"] = json!("finalizing");
     attempt["error"] = json!("Replay found 2 deferred differences starting at sequence 11");

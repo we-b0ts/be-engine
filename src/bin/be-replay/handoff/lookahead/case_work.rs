@@ -2,14 +2,14 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read},
+    io::Read,
 };
 
 use super::*;
 use crate::round::{ArtifactStamp, SnapshotStamp, persist_serialized};
 use serde::{Deserialize, Serialize};
 use traffic_e2e::{
-    E2eEventSessionDeferredFindings, policy_evidence,
+    policy_evidence,
     session::{self, CaseAssignment, case_dispatch},
 };
 
@@ -147,7 +147,7 @@ impl Workflow {
         .into_iter()
         .flatten()
         {
-            observed.extend(deferred_sequences(summary)?);
+            observed.extend(summary.sequences()?);
         }
         let mut findings = self.pending_case_deliveries();
         findings.extend(&observed);
@@ -472,35 +472,6 @@ fn catalog_fingerprint(target: &Path) -> Result<Option<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).context("read the API catalog for Case dispatch"),
     }
-}
-
-#[derive(Deserialize)]
-struct DeferredEvent {
-    sequence: u64,
-}
-
-fn deferred_sequences(summary: &E2eEventSessionDeferredFindings) -> Result<BTreeSet<u64>> {
-    let reader = BufReader::new(
-        File::open(&summary.evidence)
-            .with_context(|| format!("open deferred evidence {}", summary.evidence.display()))?,
-    );
-    let mut captured = 0;
-    let mut sequences = BTreeSet::from([summary.first_sequence]);
-    for row in reader.lines().take(summary.retained) {
-        let event: DeferredEvent = serde_json::from_str(&row?)?;
-        ensure!(
-            event.sequence > 0,
-            "deferred evidence has an invalid Source sequence"
-        );
-        sequences.insert(event.sequence);
-        captured += 1;
-    }
-    ensure!(
-        captured == summary.retained,
-        "deferred evidence {} is incomplete",
-        summary.evidence.display()
-    );
-    Ok(sequences)
 }
 
 #[cfg(test)]

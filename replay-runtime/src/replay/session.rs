@@ -1,6 +1,5 @@
 //! One frozen timeline for dependency providers and the primary input driver.
 pub(super) mod generated;
-mod http_header_findings;
 mod locations;
 pub(super) mod missing_http;
 pub(super) mod pending_requests;
@@ -20,6 +19,7 @@ use traffic_recording_store::{
 use traffic_replay::{
     EventKind, SequencePlan, SequenceProgress, SequenceRuntime, SessionPlanEvent, SourceEvent,
 };
+use traffic_session_findings::{Finding, Journal, Summary};
 
 pub(super) const TIMER_SCOPE: &str = "session";
 
@@ -37,7 +37,7 @@ pub(super) struct Session {
     pub(super) missing_http: missing_http::Gaps,
     pub(super) task_paths: task_paths::TaskPaths,
     first_deferred_response: Option<u64>,
-    http_header_findings: Option<http_header_findings::Findings>,
+    http_header_findings: Option<Journal>,
     pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
 }
 
@@ -77,7 +77,7 @@ pub(super) struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     first_deferred_response: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    deferred_http_header_findings: Option<http_header_findings::Summary>,
+    deferred_http_header_findings: Option<Summary>,
 }
 
 impl Report {
@@ -111,7 +111,17 @@ impl Session {
     }
 
     pub(super) async fn prepare_evidence(&mut self, report: &Path) -> Result<()> {
-        self.http_header_findings = Some(http_header_findings::Findings::prepare(report).await?);
+        let stem = report
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("replay-report");
+        let evidence = report.with_file_name(format!("{stem}-deferred-http-header-findings.jsonl"));
+        match tokio::fs::remove_file(&evidence).await {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error).context("clear stale HTTP header repair evidence"),
+        }
+        self.http_header_findings = Some(Journal::new(evidence));
         self.timer_decisions = Some(timers::InferenceJournal::prepare(report).await?);
         Ok(())
     }
@@ -125,11 +135,18 @@ impl Session {
         self.http_header_findings
             .as_mut()
             .context("HTTP header repair evidence is not initialized")?
-            .record(sequence, headers, target_observation_id)
+            .record(
+                sequence,
+                headers.iter().map(|header| Finding::DependencyHeader {
+                    header: header.clone(),
+                    target_observation_id,
+                }),
+            )?;
+        Ok(())
     }
 
-    fn http_header_summary(&self) -> Option<&http_header_findings::Summary> {
-        self.http_header_findings.as_ref()?.summary.as_ref()
+    fn http_header_summary(&self) -> Option<&Summary> {
+        self.http_header_findings.as_ref()?.summary()
     }
 
     pub(super) fn has_deferred_findings(&self) -> bool {

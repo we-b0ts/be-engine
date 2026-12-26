@@ -2,7 +2,6 @@
 
 mod api_progress;
 mod control;
-mod deferred_findings;
 mod http;
 pub(crate) mod ownership;
 pub(crate) mod primary_dispatch;
@@ -32,12 +31,10 @@ use traffic_model::{
     trace::RecordedEvent,
 };
 use traffic_recording_store::session::{self, ReplayEvent, ReplayEvents};
+use traffic_session_findings::{Finding, Journal};
 use uuid::Uuid;
 
-use self::{
-    api_progress::ApiProgress, control::SessionControl, deferred_findings::DeferredFindings,
-    http::Http, target::Target,
-};
+use self::{api_progress::ApiProgress, control::SessionControl, http::Http, target::Target};
 use super::{
     E2eEventSessionOptions, E2eEventSessionProgress, E2eEventSessionResult, E2eEventSessionState,
     E2eEventSessionStatus,
@@ -298,7 +295,7 @@ async fn run(
     let live = Mutex::new(DriverProgress {
         phase: E2eEventSessionPhase::StartingTarget,
         apis,
-        deferred: DeferredFindings::new(&layout.run_root),
+        deferred: Journal::new(layout.run_root.join("deferred-response-findings.jsonl")),
     });
     let mut outcome = drive(config, layout, &control, &mut target, tape, result, &live).await;
     let DriverProgress {
@@ -307,7 +304,7 @@ async fn run(
         deferred,
     } = live.into_inner().expect("Replay driver progress");
     if let Ok(mut progress) = control.status().await {
-        progress.deferred_findings = deferred.summary;
+        progress.deferred_findings = deferred.into_summary();
         preview_http_header_findings(&control, &result.events, &progress).await;
         outcome = outcome.and(publish_result_progress(
             progress,
@@ -317,7 +314,7 @@ async fn run(
             result,
         ));
     } else {
-        result.events.deferred_findings = deferred.summary;
+        result.events.deferred_findings = deferred.into_summary();
         result.phase = phase;
         result.apis = apis.status();
         result.cases = apis.case_status();
@@ -476,7 +473,7 @@ async fn drive(
                 let failed = progress.failure.is_some();
                 let (phase, apis, cases) = {
                     let live = live.lock().expect("Replay driver progress");
-                    progress.deferred_findings = live.deferred.summary.clone();
+                    progress.deferred_findings = live.deferred.summary().cloned();
                     (live.phase, live.apis.status(), live.apis.case_status())
                 };
                 preview_http_header_findings(control, &result.events, &progress).await;
@@ -503,7 +500,7 @@ async fn preview_http_header_findings(
 struct DriverProgress<'a> {
     phase: E2eEventSessionPhase,
     apis: &'a mut ApiProgress,
-    deferred: DeferredFindings,
+    deferred: Journal,
 }
 
 #[derive(Debug)]
@@ -732,17 +729,17 @@ async fn apply(
             live.apis
                 .finish(exchange, !response_values.has_deferred_findings())?;
         }
-        let headers = if completed.is_none() {
-            response_values.deferred_header_differences.as_slice()
-        } else {
-            // Response headers were already recorded at the response head.
-            &[]
-        };
-        live.deferred.record(
-            sequence,
-            &response_values.deferred_optional_differences,
-            headers,
-        )?
+        // Headers are published exactly once, at the response head.
+        let headers = response_values
+            .deferred_header_differences
+            .into_iter()
+            .filter(|_| completed.is_none())
+            .map(|header| Finding::ResponseHeader { header });
+        let optional = response_values
+            .deferred_optional_differences
+            .into_iter()
+            .map(Finding::ResponseOptional);
+        live.deferred.record(sequence, optional.chain(headers))?
     } else {
         false
     };

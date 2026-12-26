@@ -98,6 +98,11 @@ build/start/stop, runtime preflight assets, and execution input identities.
 Modules live directly under `engine-e2e-run/src/`. The `e2e_run` module
 exposes public managed-run services. `traffic-engine-e2e-contract` supplies
 run inputs and published result types to execution and their consumers.
+`traffic-session-findings` owns the bounded, value-free failure journal shared
+by primary response assertions and dependency request verification. Each
+writer publishes the count and byte boundary of complete rows. The CLI reads
+only that prefix for Case dispatch and explicit diagnosis. The journal does not
+link any protocol, runtime, coordinator or application implementation.
 Project configuration comes from `traffic-engine-config`. The `execution`
 module owns lifecycle ordering and
 interruption dispatch through `ExecutionDriver`. The E2E application driver binds

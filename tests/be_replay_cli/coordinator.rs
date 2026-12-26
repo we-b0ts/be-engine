@@ -746,9 +746,9 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
         ]
     });
     let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
-    fs::write(&evidence, "{\"sequence\":13,\"pointer\":\"/optional\"}\n").unwrap();
+    fs::write(&evidence, "{\"sequence\":13,\"kind\":\"response_optional\",\"pointer\":\"/optional\",\"source\":\"null\",\"target\":\"missing\"}\n").unwrap();
     failure["events"]["deferred_findings"] = json!({
-        "first_sequence": 13, "count": 1, "retained": 1, "evidence": evidence
+        "first_sequence": 13, "count": 1, "retained": 1, "bytes": fs::metadata(&evidence).unwrap().len(), "evidence": evidence
     });
     persist_attempt(&failure);
 

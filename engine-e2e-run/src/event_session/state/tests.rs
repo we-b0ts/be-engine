@@ -54,6 +54,7 @@ fn status_tracks_the_registered_attempt_and_selects_history() -> Result<()> {
             first_sequence: 4,
             count: 2,
             retained: 1,
+            bytes: 64,
             evidence: first_dir.join("deferred-response-findings.jsonl"),
         }),
         ..Default::default()

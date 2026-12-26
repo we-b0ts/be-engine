@@ -45,14 +45,7 @@ impl E2eEventSessionProgress {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct E2eEventSessionDeferredFindings {
-    pub first_sequence: u64,
-    pub count: usize,
-    /// Number of complete JSONL records published in `evidence`.
-    pub retained: usize,
-    pub evidence: PathBuf,
-}
+pub use traffic_session_findings::Summary as E2eEventSessionDeferredFindings;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

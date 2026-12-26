@@ -1,25 +1,9 @@
 //! Normalize optional JSON leaves on the Target comparison copy.
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt::Write;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OptionalDifference {
-    pub pointer: String,
-    pub source: OptionalState,
-    pub target: OptionalState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OptionalState {
-    Missing,
-    Null,
-    EmptyString,
-    EmptyArray,
-}
+pub use traffic_session_findings::{OptionalDifference, OptionalState};
 
 pub(super) fn normalize(
     source: &Value,

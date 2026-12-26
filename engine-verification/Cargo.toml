@@ -14,6 +14,7 @@ test-support = [
 ]
 
 [dependencies]
+traffic-session-findings = { workspace = true }
 traffic-engine-replay = { workspace = true }
 traffic-engine-evidence = { workspace = true }
 traffic-engine-config = { workspace = true }

@@ -3178,6 +3178,7 @@ dependencies = [
  "traffic-engine-environment",
  "traffic-policy-content",
  "traffic-policy-schema",
+ "traffic-session-findings",
 ]
 
 [[package]]
@@ -3217,6 +3218,7 @@ dependencies = [
  "traffic-protocol-mysql",
  "traffic-recording-model",
  "traffic-recording-store",
+ "traffic-session-findings",
  "url",
  "uuid",
 ]
@@ -3467,6 +3469,7 @@ dependencies = [
  "traffic-protocol-mysql",
  "traffic-protocol-redis",
  "traffic-recording-model",
+ "traffic-session-findings",
  "traffic-value",
  "url",
  "uuid",
@@ -3953,6 +3956,7 @@ dependencies = [
  "traffic-recording-model",
  "traffic-recording-store",
  "traffic-replay",
+ "traffic-session-findings",
  "traffic-value",
  "uuid",
 ]
@@ -4182,6 +4186,17 @@ dependencies = [
  "serde_json",
  "traffic-engine-environment",
  "traffic-rewrite-model",
+ "uuid",
+]
+
+[[package]]
+name = "traffic-session-findings"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

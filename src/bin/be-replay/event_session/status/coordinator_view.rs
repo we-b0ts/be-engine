@@ -530,7 +530,7 @@ mod tests {
             status.state = E2eEventSessionState::Running;
             status.attempt.as_mut().unwrap().events.deferred_findings = Some(
                 serde_json::from_value(json!({
-                    "first_sequence":4, "count":1, "retained":1, "evidence":"findings.jsonl"
+                    "first_sequence":4, "count":1, "retained":1, "bytes":96, "evidence":"findings.jsonl"
                 }))
                 .unwrap(),
             );

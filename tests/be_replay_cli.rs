@@ -338,11 +338,14 @@ fn add_deferred(attempt: &Value, sequences: &[u64]) {
     let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
     let rows: String = sequences
         .iter()
-        .map(|seq| format!("{{\"sequence\":{seq}}}\n"))
+        .map(|seq| {
+            format!("{{\"sequence\":{seq},\"kind\":\"response_header\",\"header\":\"date\"}}\n")
+        })
         .collect();
     fs::write(&evidence, rows).unwrap();
     attempt["events"]["deferred_findings"] = json!({
         "first_sequence": sequences[0], "count": sequences.len(), "retained": sequences.len(),
+        "bytes": fs::metadata(&evidence).unwrap().len(),
         "evidence": evidence
     });
     persist_attempt(&attempt);

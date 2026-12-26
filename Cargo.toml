@@ -54,6 +54,7 @@ members = [
     "rewrite-review",
     "rewrite-rules",
     "rewrite-runtime",
+    "session-findings",
     "time",
     "value",
 ]
@@ -112,6 +113,7 @@ default-members = [
     "rewrite-review",
     "rewrite-rules",
     "rewrite-runtime",
+    "session-findings",
     "time",
     "value",
 ]
@@ -175,6 +177,7 @@ traffic-rewrite-model = { path = "rewrite-model" }
 traffic-rewrite-review = { path = "rewrite-review" }
 traffic-rewrite-rules = { path = "rewrite-rules" }
 traffic-rewrite-runtime = { path = "rewrite-runtime" }
+traffic-session-findings = { path = "session-findings" }
 traffic-time = { path = "time" }
 traffic-value = { path = "value" }
 

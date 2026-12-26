@@ -15,6 +15,7 @@ test-support = [
 ]
 
 [dependencies]
+traffic-session-findings = { workspace = true }
 traffic-engine-e2e-contract = { workspace = true }
 traffic-engine-verification = { workspace = true }
 traffic-engine-replay = { workspace = true }
