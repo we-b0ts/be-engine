@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
+use traffic_protocol::{ProviderRegistry, connection::Endpoint, observation::CaseTarget};
 
 use super::model::RewriteCommandSpec;
 
@@ -32,22 +33,40 @@ const MAX_PREVIEW_BYTES: usize = 256;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct TargetIdentity {
     protocol: String,
-    host: String,
-    port: u64,
+    endpoint: Endpoint,
+}
+
+#[derive(Clone, Copy)]
+enum Layout {
+    Http,
+    Mysql,
+    Redis,
+    HistoricalMemcached,
+    Generic,
 }
 
 impl TargetIdentity {
+    fn layout(&self, providers: &ProviderRegistry) -> Layout {
+        match self.protocol.as_str() {
+            "http" => Layout::Http,
+            "mysql" => Layout::Mysql,
+            "redis" => Layout::Redis,
+            "memcached" if providers.by_name("memcached").is_none() => Layout::HistoricalMemcached,
+            _ => Layout::Generic,
+        }
+    }
+
     fn target(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        traffic_protocol::observation::format_endpoint(&self.endpoint.host, self.endpoint.port)
     }
 
     fn id(&self) -> String {
         let mut hash = Fnv1a::default();
         hash.update(self.protocol.as_bytes());
         hash.update(&[0]);
-        hash.update(self.host.as_bytes());
+        hash.update(self.endpoint.host.as_bytes());
         hash.update(&[0]);
-        hash.update(&self.port.to_be_bytes());
+        hash.update(&u64::from(self.endpoint.port).to_be_bytes());
         format!("dependency-target-{:016x}", hash.finish())
     }
 }
@@ -167,7 +186,7 @@ impl RepresentativeMemcachedExchanges {
 }
 
 pub fn query(options: RewriteCaseDependenciesOptions) -> Result<RewriteCaseDependenciesReport> {
-    query_selected(options, None)
+    query_with_providers(options, None, &crate::protocols::default_providers())
 }
 
 pub fn query_exchange(
@@ -175,23 +194,27 @@ pub fn query_exchange(
     connection_id: uuid::Uuid,
     sequence: u64,
 ) -> Result<RewriteCaseDependenciesReport> {
-    ensure!(
-        options.target_id.is_some(),
-        "an exact Source exchange requires a dependency target id"
-    );
-    query_selected(
+    query_with_providers(
         options,
         Some(RewriteCaseDependencySourceReference {
             connection_id,
             sequence,
         }),
+        &crate::protocols::default_providers(),
     )
 }
 
-fn query_selected(
+/// Query the same evidence registry as the recording, including providers
+/// installed for only one embedded engine instance.
+pub fn query_with_providers(
     options: RewriteCaseDependenciesOptions,
     source_reference: Option<RewriteCaseDependencySourceReference>,
+    providers: &ProviderRegistry,
 ) -> Result<RewriteCaseDependenciesReport> {
+    ensure!(
+        source_reference.is_none() || options.target_id.is_some(),
+        "an exact Source exchange requires a dependency target id"
+    );
     let target_root = std::fs::canonicalize(&options.target_root).with_context(|| {
         format!(
             "failed to resolve target root {}",
@@ -207,8 +230,9 @@ fn query_selected(
             &dependencies,
             &target_id,
             source_reference,
+            providers,
         ),
-        None => summary(&target_root, &case_dir, &dependencies),
+        None => summary(&target_root, &case_dir, &dependencies, providers),
     }
 }
 
@@ -216,23 +240,31 @@ fn summary(
     target_root: &Path,
     case_dir: &Path,
     dependencies: &Path,
+    providers: &ProviderRegistry,
 ) -> Result<RewriteCaseDependenciesReport> {
     let mut total_events = 0_usize;
     let mut ungrouped_events = 0_usize;
     let mut targets = BTreeMap::<TargetIdentity, TargetSummaryBuilder>::new();
     read_events(dependencies, |event| {
         total_events += 1;
-        let Some(identity) = target_identity(event) else {
+        let Some(CaseTarget {
+            protocol,
+            endpoint,
+            operation,
+            ..
+        }) = providers.evidence().case_target(event)?
+        else {
             ungrouped_events += 1;
             return Ok(());
         };
+        let identity = TargetIdentity { protocol, endpoint };
         ensure!(
             targets.len() < MAX_TARGETS || targets.contains_key(&identity),
             "case dependency target count exceeds the supported bound of {MAX_TARGETS}"
         );
         let target = targets.entry(identity).or_default();
         target.event_count += 1;
-        if let Some(command) = operation_name(event) {
+        if let Some(command) = operation.as_deref() {
             ensure!(
                 target.commands.len() < MAX_COMMANDS_PER_TARGET
                     || target.commands.contains_key(command),
@@ -276,6 +308,7 @@ fn detail(
     dependencies: &Path,
     requested_target_id: &str,
     source_reference: Option<RewriteCaseDependencySourceReference>,
+    providers: &ProviderRegistry,
 ) -> Result<RewriteCaseDependenciesReport> {
     ensure!(
         !requested_target_id.trim().is_empty(),
@@ -283,10 +316,18 @@ fn detail(
     );
     let mut selected_identity = None::<TargetIdentity>;
     let mut builder = DetailBuilder::default();
+    let mut has_positions = false;
     read_events(dependencies, |event| {
-        let Some(identity) = target_identity(event) else {
+        let Some(CaseTarget {
+            protocol,
+            endpoint,
+            operation,
+            position,
+        }) = providers.evidence().case_target(event)?
+        else {
             return Ok(());
         };
+        let identity = TargetIdentity { protocol, endpoint };
         if identity.id() != requested_target_id {
             return Ok(());
         }
@@ -298,25 +339,11 @@ fn detail(
         } else {
             selected_identity = Some(identity.clone());
         }
-        if let Some(reference) = &source_reference {
-            ensure!(
-                matches!(identity.protocol.as_str(), "mysql" | "redis"),
-                "exact Source references support MySQL and Redis dependency targets"
-            );
-            let sequence_field = if identity.protocol == "mysql" {
-                "query_sequence"
-            } else {
-                "sequence"
-            };
-            let connection =
-                json_str(event, "connection_id").and_then(|id| id.parse::<uuid::Uuid>().ok());
-            if connection != Some(reference.connection_id)
-                || event.get(sequence_field).and_then(Value::as_u64) != Some(reference.sequence)
-            {
-                return Ok(());
-            }
+        has_positions |= position.is_some();
+        if source_reference.is_some() && position != source_reference {
+            return Ok(());
         }
-        builder.record(event, &identity.protocol)
+        builder.record(event, identity.layout(providers), operation.as_deref())
     })?;
     let identity = selected_identity.with_context(|| {
         format!("case has no dependency target with id {requested_target_id:?}")
@@ -330,7 +357,7 @@ fn detail(
             builder.event_count
         );
     }
-    let exchange_query = matches!(identity.protocol.as_str(), "mysql" | "redis").then(|| {
+    let exchange_query = has_positions.then(|| {
         let mut command = detail_command(target_root, case_dir, requested_target_id);
         command.argv.extend([
             "--connection-id".into(),
@@ -340,8 +367,8 @@ fn detail(
         ]);
         Box::new(command)
     });
-    let protocol_detail = match identity.protocol.as_str() {
-        "http" => {
+    let protocol_detail = match identity.layout(providers) {
+        Layout::Http => {
             let request: Value =
                 serde_json::from_slice(&std::fs::read(case_dir.join("request.json"))?)?;
             let route = request["api_pattern"]
@@ -368,16 +395,16 @@ fn detail(
                 ),
             }
         }
-        "mysql" => RewriteCaseDependencyProtocolDetail::Mysql {
+        Layout::Mysql => RewriteCaseDependencyProtocolDetail::Mysql {
             operations: mysql::finish(builder.mysql),
         },
-        "redis" => RewriteCaseDependencyProtocolDetail::Redis {
+        Layout::Redis => RewriteCaseDependencyProtocolDetail::Redis {
             operations: finish_redis(builder.redis),
         },
-        "memcached" => RewriteCaseDependencyProtocolDetail::Memcached {
+        Layout::HistoricalMemcached => RewriteCaseDependencyProtocolDetail::Memcached {
             operations: finish_memcached(builder.memcached),
         },
-        _ => RewriteCaseDependencyProtocolDetail::Generic,
+        Layout::Generic => RewriteCaseDependencyProtocolDetail::Generic,
     };
     let target = identity.target();
     Ok(RewriteCaseDependenciesReport::Detail {
@@ -397,13 +424,13 @@ fn detail(
 }
 
 impl DetailBuilder {
-    fn record(&mut self, event: &Value, protocol: &str) -> Result<()> {
+    fn record(&mut self, event: &Value, layout: Layout, operation: Option<&str>) -> Result<()> {
         self.event_count += 1;
         increment(
             &mut self.event_types,
             json_str(event, "event_type").unwrap_or("unknown"),
         );
-        let Some(command) = operation_name(event) else {
+        let Some(command) = operation else {
             return Ok(());
         };
         ensure!(
@@ -411,25 +438,27 @@ impl DetailBuilder {
             "case dependency command count exceeds the supported per-target bound of {MAX_COMMANDS_PER_TARGET}"
         );
         increment(&mut self.commands, command);
-        match protocol {
-            "http" if self.http.len() < MAX_REPRESENTATIVES => {
+        match layout {
+            Layout::Http if self.http.len() < MAX_REPRESENTATIVES => {
                 if let Some(summary) = crate::evidence::http_requests::source_summary(event)? {
                     self.http.push(summary);
                 }
             }
-            "mysql" if json_str(event, "event_type") == Some("mysql_exchange") => {
+            Layout::Mysql if json_str(event, "event_type") == Some("mysql_exchange") => {
                 self.mysql
                     .entry(command.to_string())
                     .or_default()
                     .record(event)?;
             }
-            "redis" if json_str(event, "event_type") == Some("redis_exchange") => {
+            Layout::Redis if json_str(event, "event_type") == Some("redis_exchange") => {
                 self.redis
                     .entry(command.to_string())
                     .or_default()
                     .record(event)?;
             }
-            "memcached" if json_str(event, "event_type") == Some("memcached_exchange") => {
+            Layout::HistoricalMemcached
+                if json_str(event, "event_type") == Some("memcached_exchange") =>
+            {
                 self.memcached
                     .entry(command.to_string())
                     .or_default()
@@ -615,45 +644,6 @@ pub fn read_events(path: &Path, mut visit: impl FnMut(&Value) -> Result<()>) -> 
         visit(&event)?;
     }
     Ok(())
-}
-
-fn target_identity(event: &Value) -> Option<TargetIdentity> {
-    if event["event_type"] == "http_exchange" {
-        let summary = crate::evidence::http_requests::source_summary(event).ok()??;
-        return Some(TargetIdentity {
-            protocol: "http".into(),
-            host: summary["host"].as_str()?.into(),
-            port: summary["port"].as_u64()?,
-        });
-    }
-    let protocol = event_protocol(json_str(event, "event_type")?)?;
-    let host = json_str(event, "target_host")?.to_string();
-    let port = json_u64(event, "target_port")?;
-    Some(TargetIdentity {
-        protocol: protocol.to_string(),
-        host,
-        port,
-    })
-}
-
-fn event_protocol(event_type: &str) -> Option<&'static str> {
-    if event_type.starts_with("redis_") {
-        Some("redis")
-    } else if event_type.starts_with("memcached_") {
-        Some("memcached")
-    } else if event_type.starts_with("mysql_") {
-        Some("mysql")
-    } else if event_type.starts_with("motan_") {
-        Some("motan")
-    } else if event_type.starts_with("kafka_") {
-        Some("kafka")
-    } else {
-        None
-    }
-}
-
-fn operation_name(event: &Value) -> Option<&str> {
-    json_str(event, "command").or_else(|| json_str(event, "method"))
 }
 
 pub fn summary_command(target_root: &Path, case_dir: &Path) -> RewriteCommandSpec {

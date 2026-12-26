@@ -1,5 +1,6 @@
 use super::*;
 
+mod providers;
 mod recording;
 mod source_reference;
 

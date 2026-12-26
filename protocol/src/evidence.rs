@@ -184,6 +184,11 @@ pub trait EvidenceAdapter: Send + Sync {
     fn supports_interaction_inventory(&self) -> bool {
         true
     }
+    fn case_target(&self, event: &Value) -> Result<Option<crate::observation::CaseTarget>> {
+        Ok(self
+            .interaction(event)
+            .and_then(crate::observation::CaseTarget::from_interaction))
+    }
     fn interaction(&self, _event: &Value) -> Option<TrafficInteraction> {
         None
     }
@@ -221,6 +226,13 @@ fn capture_reference(event: &Value) -> Result<Option<ProtocolRef>> {
 struct Registration {
     name: String,
     adapter: Arc<dyn EvidenceAdapter>,
+}
+
+/// An installed adapter owns one protocol. Historical readers can cover
+/// several protocols but never acquire an active identity.
+struct IndexBinding<'a> {
+    owner: Option<&'a str>,
+    adapter: &'a dyn EvidenceAdapter,
 }
 
 /// Connect failures are replayable only with explicit Case ownership.
@@ -350,17 +362,26 @@ impl EvidenceRegistry {
         Ok(())
     }
 
-    fn index_adapter(&self, event: &Value) -> Option<&dyn EvidenceAdapter> {
+    fn index_binding(&self, event: &Value) -> Option<IndexBinding<'_>> {
         let kind = event["event_type"].as_str()?;
-        self.events
-            .get(kind)
-            .map(|index| &self.registrations[*index])
-            .or_else(|| {
-                self.index_fallbacks
-                    .iter()
-                    .find(|entry| entry.adapter.event_types().contains(&kind))
+        if let Some(index) = self.events.get(kind) {
+            let entry = &self.registrations[*index];
+            return Some(IndexBinding {
+                owner: Some(&entry.name),
+                adapter: entry.adapter.as_ref(),
+            });
+        }
+        self.index_fallbacks
+            .iter()
+            .find(|entry| entry.adapter.event_types().contains(&kind))
+            .map(|entry| IndexBinding {
+                owner: None,
+                adapter: entry.adapter.as_ref(),
             })
-            .map(|entry| entry.adapter.as_ref())
+    }
+
+    fn index_adapter(&self, event: &Value) -> Option<&dyn EvidenceAdapter> {
+        self.index_binding(event).map(|binding| binding.adapter)
     }
 
     pub fn capture_complete(&self, event: &Value) -> bool {
@@ -640,6 +661,24 @@ impl EvidenceRegistry {
     /// Compare cache identity without allocating a map per Case or event.
     pub fn revisions(&self) -> &EvidenceRevisions {
         &self.revisions
+    }
+
+    /// Diagnostic projections may also read known historical event types.
+    /// As with evidence indexes, any active owner takes precedence.
+    pub fn case_target(&self, event: &Value) -> Result<Option<crate::observation::CaseTarget>> {
+        let Some(binding) = self.index_binding(event) else {
+            return Ok(None);
+        };
+        let Some(target) = binding.adapter.case_target(event)? else {
+            return Ok(None);
+        };
+        if let Some(owner) = binding.owner {
+            ensure!(
+                target.protocol == owner,
+                "Case target protocol differs from registered evidence owner {owner}"
+            );
+        }
+        Ok(Some(target))
     }
 
     pub fn interaction(&self, event: &Value) -> Option<TrafficInteraction> {

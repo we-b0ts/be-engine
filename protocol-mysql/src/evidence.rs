@@ -182,6 +182,16 @@ impl EvidenceAdapter for NativeEvidence {
             completed_at: clock("timestamp"),
         }
     }
+    fn case_target(
+        &self,
+        event: &Value,
+    ) -> Result<Option<traffic_protocol::observation::CaseTarget>> {
+        Ok(traffic_protocol::observation::CaseTarget::from_command(
+            "mysql",
+            event,
+            (event["event_type"] == "mysql_exchange").then_some("query_sequence"),
+        ))
+    }
     fn interaction(&self, event: &Value) -> Option<TrafficInteraction> {
         if event["event_type"] != "mysql_exchange" {
             return None;

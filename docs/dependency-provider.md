@@ -67,6 +67,15 @@ tcp_gateway:
 - 历史报告解码器仅用于未安装的协议。注册、替换及别名变更在同一实例上原子生效，
   别名共享报告所有者，不能重复计入报告或承担第二份消费义务。
 
+Case 依赖清单根据注册的事件类型读取 `EvidenceAdapter::case_target`。
+默认实现使用 `interaction` 中的端点和操作名。需要展示握手等非业务事件或
+支持按连接精确查询时，返回 `CaseTarget` 和可选的 `CasePosition`。
+操作名应是无敏感值的命令类别，避免将请求参数拼入名称。协议名使用注册主名，
+只提供别名或其他协议名会报错。查询只读，位置不授予匹配或消费权限。
+`traffic_rewrite_evidence::case_dependencies::query_with_providers` 接受实例自己的
+注册表。[测试实现](../rewrite-evidence/src/case_dependencies/tests/providers.rs) 展示了
+与历史记录同名的协议如何使用另一种事件结构定位请求。
+
 原生报告的 `dependency_protocols.<name>.unmatched` 自动参与归属排查。
 若 provider 另有存储布局，使用 `ReportCodec::diagnostics` 声明 `section` 和
 `fields`，用 `Field::unmatched("请求数组名")` 标明未匹配请求。归属查询只取指定

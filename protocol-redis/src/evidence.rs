@@ -192,6 +192,16 @@ impl EvidenceAdapter for NativeEvidence {
         )))
     }
 
+    fn case_target(
+        &self,
+        event: &Value,
+    ) -> Result<Option<traffic_protocol::observation::CaseTarget>> {
+        Ok(traffic_protocol::observation::CaseTarget::from_command(
+            "redis",
+            event,
+            (event["event_type"] == "redis_exchange").then_some("sequence"),
+        ))
+    }
     fn interaction(&self, event: &Value) -> Option<TrafficInteraction> {
         let command = event["command"].as_str().unwrap_or("unknown");
         if event["event_type"] != "redis_exchange"
