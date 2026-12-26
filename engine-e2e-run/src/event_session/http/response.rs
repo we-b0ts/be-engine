@@ -13,6 +13,7 @@ use hyper::{
     header,
 };
 use serde_json::{Value, json};
+use traffic_session_findings::Finding;
 use uuid::Uuid;
 
 use crate::primary_protocol::assertion::{ResponseAssertionOptions, ResponseAssertionRuntime};
@@ -297,9 +298,12 @@ impl Response {
         Ok(())
     }
 
-    pub(super) fn verify_headers(&mut self, verification: Verification<'_>) -> Result<Vec<String>> {
-        let checked = self.assert(verification, true)?;
-        let findings = checked.deferred_header_differences.clone();
+    pub(super) fn verify_headers(
+        &mut self,
+        verification: Verification<'_>,
+    ) -> Result<Vec<Finding>> {
+        let mut checked = self.assert(verification, true)?;
+        let findings = std::mem::take(&mut checked.findings);
         self.checked_headers = Some(checked);
         Ok(findings)
     }
@@ -326,14 +330,16 @@ impl Response {
             {
                 self.actual_body = bytes::Bytes::from(decoded).into();
             }
-            if let Some(mut checked) = self.checked_headers.take()
-                && let Some(findings) = verification
-                    .assertions
-                    .verify_session_json(&self.source_body, &self.actual_body)
+            if self.checked_headers.as_ref().is_some_and(|checked| {
+                checked.identities.is_empty() && checked.inferences.is_empty()
+            }) && let Some(findings) = verification
+                .assertions
+                .verify_session_json(&self.source_body, &self.actual_body)
             {
-                checked.deferred_optional_differences = findings?;
-                references.observe(&self.source_body, &self.actual_body, &checked.identities);
-                return Ok(checked);
+                return Ok(ResponseValues {
+                    findings: findings?,
+                    ..Default::default()
+                });
             }
         }
         self.expected["body"] = capture_body(&self.source_body);
@@ -399,11 +405,27 @@ impl Response {
             );
         }
         ensure!(proof.passed, "Target primary HTTP response differs");
+        // The response head has its own Source sequence. Do not publish
+        // its differences again when the body requires the full assertion.
+        let mut findings = Vec::new();
+        if headers_only || self.checked_headers.is_none() {
+            findings.extend(
+                proof
+                    .deferred_header_differences
+                    .into_iter()
+                    .map(|header| Finding::ResponseHeader { header }),
+            );
+        }
+        findings.extend(
+            proof
+                .deferred_optional_differences
+                .into_iter()
+                .map(Finding::ResponseOptional),
+        );
         Ok(ResponseValues {
             identities: proof.identity_pairs,
             inferences: proof.inferences,
-            deferred_optional_differences: proof.deferred_optional_differences,
-            deferred_header_differences: proof.deferred_header_differences,
+            findings,
         })
     }
 }

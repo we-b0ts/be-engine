@@ -124,7 +124,7 @@ pub(crate) fn guide(view: &mut Value, progress: Option<&CaseProgress>) {
 pub(super) fn worker_guide(id: &str, group: &Value) -> Value {
     json!({
         "sequences":["sequences","--assignment-id",id],
-        "verify":"Use failure.queries to inspect the evidence. Check request_context scope and task binding before values. JSON comparison stops at the first blocking difference. Check the rest of the payload and follow the assigned Case or task through its last dependency, including post-response work. Fix related branches together.",
+        "verify":"Use task.guide.findings when present. Follow next and group assigned locations by producer. Check failure.queries for the blocker and request_context scope and task binding before values. Inspect the rest of each limited response and follow the Case or task through post-response work. Fix related branches together.",
         "diagnosis":"references/api-implementer-diagnosis.md",
         "generated_inputs":"See references/generated-inputs.md. Trace the first differing field back to its producer. Check request_context.generated_inputs for recent Source observation numbers and counts by site, then compare owner, site and draw order. Instrument omitted Source inputs for future captures. Compare derived values exactly.",
         "deliver":"Return receipt files to the coordinator. Use confirmed for unchanged sequences, fixes for tested commits, or a rule plan for proven value semantics. Keep private recording corrections local. Cover every member before or with its Case request.",

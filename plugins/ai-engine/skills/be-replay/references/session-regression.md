@@ -217,7 +217,10 @@ rejected. A duplicate submission of the same conditional receipt is safe.
    together. Keep post-response work in scope. Page order reflects publication.
 3. `attempt_findings` counts the whole attempt even on filtered pages.
    `omitted` counts unretained rows. A `location_omitted` row still gives the
-   owning sequence. Recheck after stop and name any evidence gaps. An empty
+   owning sequence. A `response_limit` row marks another difference after
+   64 locations in one plain JSON response. When `limited_responses` is
+   positive, `count` is a lower bound. Inspect the entire response in the
+   assigned Case. Recheck after stop and name any evidence gaps. An empty
    page cannot confirm unexecuted work. The next managed Replay verifies fixes.
 
 If `failure.seq_role` is `first_finding`, the failed assertion was already
@@ -527,16 +530,21 @@ Managed outbound HTTP checks the normalized host and port, method, path,
 query parameters and decoded body. Trace changing application values to
 [generated inputs](generated-inputs.md).
 
-A JSON comparison stops at the first blocking difference. Use the reported
-pointer to start diagnosis. Compare the remaining fields of the same payload
-during the repair, including any other uses of a generated value.
+A completed plain JSON response can expose multiple `response_body` rows
+and let later Cases run in the same attempt. These are failed assertions.
+Trace `pointer` and `change` to their producer. For `array_length` or
+`array_order`, compare membership and sorting before matching indices.
+Review sibling fields and other consumers of the same input together.
+A status mismatch, invalid payload, explicit contract or identity binding
+can still block at its own sequence. Inspect the blocker as well as earlier
+findings. Never infer a pass from reaching the end.
 
 For managed JSON responses, differences among a missing field, `null` and
 an empty string are deferred. An empty array in an object can also be
 deferred against a missing field or `null`, in either direction.
 The evidence retains the JSON Pointer and the two states, including
 `empty_array`. Preserve explicit field rules, array contents and order.
-An empty value paired with a meaningful value still blocks Replay. Ordinary
+A meaningful value paired with an empty value fails the body contract. Ordinary
 HTTP response headers and outgoing dependency request headers also defer to
 repair. The [findings query](#read-failed-assertions) lists sequences,
 affected header names or JSON pointers and optional-value states.

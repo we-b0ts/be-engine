@@ -133,7 +133,10 @@ fn may_normalize(source: &Value, target: &Value) -> bool {
 
 // An absent collection can be rendered as [] only on an object member.
 // Array elements and the top-level payload retain their original shape.
-fn collection_transition(source: &Value, target: &Value) -> Option<(OptionalState, OptionalState)> {
+pub(super) fn collection_transition(
+    source: &Value,
+    target: &Value,
+) -> Option<(OptionalState, OptionalState)> {
     use OptionalState::{EmptyArray, Null};
     match (source, target) {
         (Value::Null, Value::Array(items)) if items.is_empty() => Some((Null, EmptyArray)),
@@ -142,14 +145,14 @@ fn collection_transition(source: &Value, target: &Value) -> Option<(OptionalStat
     }
 }
 
-fn member_state(value: &Value) -> Option<OptionalState> {
+pub(super) fn member_state(value: &Value) -> Option<OptionalState> {
     match value {
         Value::Array(items) if items.is_empty() => Some(OptionalState::EmptyArray),
         _ => present_state(value),
     }
 }
 
-fn present_state(value: &Value) -> Option<OptionalState> {
+pub(super) fn present_state(value: &Value) -> Option<OptionalState> {
     match value {
         Value::Null => Some(OptionalState::Null),
         Value::String(text) if text.is_empty() => Some(OptionalState::EmptyString),

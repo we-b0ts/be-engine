@@ -23,10 +23,11 @@ already reached. Trace the reported assertion there.
    same endpoint and compatible owner. Sample order is not execution order.
    A `later` query identifies a later exact Source match when available.
 3. **Where did behavior first diverge?** Pick one row below. For JSON,
-   Replay stops at the first blocking difference. Use the reported pointer
-   to trace the value back to its producer. Compare the rest of the payload
-   yourself. Check sibling fields, consumers of the same input and deferred
-   findings across the assigned Case or task, including post-response work.
+   collect every reported pointer per response. Group related differences
+   across the assignment before editing. A missing filter can explain the
+   array length, count and pagination fields together. Check order before
+   comparing array indices. Trace shared producers, sibling fields and any
+   work after the response. At a `response_limit` inspect the rest manually.
    Fix related branches together. Distinguish code review and focused tests
    from a subsequent verified Replay.
 

@@ -191,7 +191,11 @@ impl<'a> Http<'a> {
         Ok(())
     }
 
-    pub(super) async fn headers(&mut self, id: Uuid, expected: Value) -> Result<Vec<String>> {
+    pub(super) async fn headers(
+        &mut self,
+        id: Uuid,
+        expected: Value,
+    ) -> Result<Vec<traffic_session_findings::Finding>> {
         let exchange = self
             .exchanges
             .get_mut(&id)

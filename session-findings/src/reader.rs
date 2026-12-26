@@ -43,6 +43,7 @@ impl Summary {
     pub fn rows(&self, position: u64) -> Result<Rows> {
         ensure!(
             self.first_sequence > 0
+                && self.limited_responses <= self.count
                 && self.retained > 0
                 && self.retained <= self.count
                 && self.retained <= MAX_ROWS

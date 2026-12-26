@@ -324,6 +324,25 @@ can carry `failure.seq_role` set to `first_finding`. The referenced position
 was reached and needs repair. A blocking failure can coexist with earlier
 findings and has its own evidence in `failure.queries`.
 
+For a fully received primary response, plain JSON comparison can report
+multiple `response_body` findings. Each has a JSON Pointer and a change such
+as `value`, `type`, `missing`, `unexpected`, `array_length` or `array_order`.
+Length and order differences are recorded at the array. Optional-state
+differences keep their two states. At most 64 locations are retained for
+one plain JSON response. A further difference emits `response_limit`.
+A nonzero `limited_responses` makes the observed count a lower bound.
+Oversized paths can produce `location_omitted`. These limits are independent
+of the overall journal budget.
+
+Only a completed, stateless comparison can take this path. The driver
+checks HTTP status and delivery, respects declared rules and rejects
+incomplete or invalid evidence. It never derives identity bindings from
+these differences. A header finding stays attached to its exchange through
+cancellation. The driver records findings at their Source position before
+committing that event and increments completed Cases after acknowledgement.
+Any retained or omitted difference fails the attempt, including when later
+Cases passed. A blocked dependency still needs its own delivery proof.
+
 Current status gives one action and an opaque `action_cursor`. Execute the
 action, send its conditional receipt, then read bare `status`. A change of
 action or waiting reason advances the cursor. Ordinary sequence progress

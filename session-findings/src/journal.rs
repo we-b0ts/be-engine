@@ -48,6 +48,7 @@ impl Journal {
         let mut summary = self.summary.clone().unwrap_or_else(|| Summary {
             first_sequence: sequence,
             count: 0,
+            limited_responses: 0,
             retained: 0,
             bytes: 0,
             evidence: self.path.clone(),
@@ -59,6 +60,7 @@ impl Journal {
         for finding in findings {
             let retain = summary.count == summary.retained && summary.retained < MAX_ROWS;
             summary.count += 1;
+            summary.limited_responses += usize::from(finding == Finding::ResponseLimit);
             if !retain {
                 continue;
             }

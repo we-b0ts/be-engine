@@ -38,6 +38,7 @@ struct Counts {
     count: usize,
     retained: usize,
     omitted: usize,
+    limited_responses: usize,
 }
 
 type Command = Vec<String>;
@@ -73,6 +74,7 @@ fn counts(attempt: &E2eEventSessionResult) -> Counts {
         count,
         retained,
         omitted: count.saturating_sub(retained),
+        limited_responses: events.deferred_repairs().map(|s| s.limited_responses).sum(),
     }
 }
 

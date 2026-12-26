@@ -387,13 +387,10 @@ async fn live_json_reuses_checked_headers_and_keeps_difference_evidence() -> Res
     .into_iter()
     .enumerate()
     {
-        assert_eq!(
-            assertions
-                .verify_session_json(source.as_bytes(), target.as_bytes())
-                .expect("plain JSON is conclusive")
-                .is_ok(),
-            index < 3
-        );
+        let direct = assertions
+            .verify_session_json(source.as_bytes(), target.as_bytes())
+            .expect("plain JSON is conclusive")?;
+        assert_eq!(direct.len(), usize::from(index >= 2));
         let length = target.len();
         let wire = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{target}"
@@ -406,18 +403,41 @@ async fn live_json_reuses_checked_headers_and_keeps_difference_evidence() -> Res
             response.part(part as u64, bytes).await?;
         }
         response.end().await?;
-        let result = response.verify(verification(), &mut ResponseReferences::default());
-        if index == 3 {
-            assert!(result.err().unwrap().to_string().contains("/id"));
-        } else {
-            let values = result?;
-            assert_eq!(values.deferred_header_differences, headers);
-            assert_eq!(
-                values.deferred_optional_differences.len(),
-                usize::from(index == 2)
-            );
-        }
+        let values = response.verify(verification(), &mut ResponseReferences::default())?;
+        assert!(headers.is_empty());
+        assert_eq!(values.findings, direct);
+        assert!(values.identities.is_empty());
+        assert!(values.inferences.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn completed_json_exposes_independent_sibling_and_optional_differences() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let policy = dir.path().join("policy.yaml");
+    std::fs::write(&policy, "format: traffic-policy/v3\n")?;
+    let assertions = ResponseAssertionRuntime::load_for_session(&policy)?;
+    let source =
+        br#"{"a/b~":23,"items":[{"valid":true},{"price":56}],"note":null,"tag":"private"}"#;
+    let target = br#"{"a/b~":42,"items":[{"valid":false},{"price":"USD"}],"extra":2}"#;
+    let differences = assertions
+        .verify_session_json(source, target)
+        .expect("plain JSON")?;
+    assert_eq!(differences.len(), 6);
+    let evidence = serde_json::to_string(&differences)?;
+    for pointer in [
+        "/a~1b~0",
+        "/items/0/valid",
+        "/items/1/price",
+        "/note",
+        "/tag",
+        "/extra",
+    ] {
+        assert!(evidence.contains(pointer), "{evidence}");
+    }
+    assert!(!evidence.contains("private"));
+    assert!(!evidence.contains("USD"));
     Ok(())
 }
 

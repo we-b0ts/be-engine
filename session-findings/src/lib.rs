@@ -21,7 +21,11 @@ const MAX_ROW_BYTES: usize = 4096;
 #[serde(deny_unknown_fields)]
 pub struct Summary {
     pub first_sequence: u64,
+    /// Confirmed observations. A response limit records one additional
+    /// difference and stops enumerating that response.
     pub count: usize,
+    #[serde(default)]
+    pub limited_responses: usize,
     /// Complete JSONL records covered by this progress publication.
     pub retained: usize,
     pub bytes: u64,
@@ -39,6 +43,12 @@ pub struct Row {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Finding {
     ResponseOptional(OptionalDifference),
+    ResponseBody {
+        pointer: String,
+        change: BodyChange,
+    },
+    /// At least one more difference occurred beyond this response's budget.
+    ResponseLimit,
     ResponseHeader {
         header: String,
     },
@@ -57,6 +67,17 @@ pub struct OptionalDifference {
     pub pointer: String,
     pub source: OptionalState,
     pub target: OptionalState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyChange {
+    Value,
+    Type,
+    Missing,
+    Unexpected,
+    ArrayLength,
+    ArrayOrder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

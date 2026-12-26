@@ -1685,7 +1685,13 @@ files follow the same responsibility and 1000-line requirements as the root
 - `src/bin/be-replay/` adapts Source event regression, evidence queries,
   finding planning and project startup inputs to the CLI.
   `engine-e2e-run/src/event_session.rs` owns managed attempt execution.
-  Its `state` child registers attempts and reads status from attempt locks
+  Its `primary` child owns request dispatch, ordered response commits,
+  diagnostics and Case completion. `api_progress` retains header failures per
+  exchange until its completion or cancellation. Verification's
+  `primary_protocol/assertion/session_json` enumerates value-free locations
+  for a completed managed response without authority to infer bindings.
+  The JSON codec enforces the node budget while decoding.
+  The `state` child registers attempts and reads status from attempt locks
   and snapshots. `engine-evidence::session` owns sealed Source evidence,
   protected Target observations, the sealed HTTP API inventory, and
   timeline push filtering for display. Its `events` child projects private

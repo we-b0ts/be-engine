@@ -176,3 +176,27 @@ fn page_resume_keeps_same_sequence_rows_and_published_additions_in_both_streams(
     assert!(filtered.next.is_none());
     Ok(())
 }
+
+#[test]
+fn a_per_response_limit_does_not_discard_the_following_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut journal = Journal::new(dir.path().join("repairs.jsonl"));
+    journal.record(
+        9,
+        [
+            Finding::ResponseBody {
+                pointer: "/nested/key".into(),
+                change: BodyChange::Missing,
+            },
+            Finding::ResponseLimit,
+        ],
+    )?;
+    journal.record(13, [header("cache-control")])?;
+    let summary = journal.into_summary().unwrap();
+    assert_eq!(
+        (summary.count, summary.retained, summary.limited_responses),
+        (3, 3, 1)
+    );
+    assert_eq!(summary.sequences()?, [9, 13].into());
+    Ok(())
+}
