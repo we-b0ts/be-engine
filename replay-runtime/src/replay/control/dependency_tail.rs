@@ -208,7 +208,7 @@ pub(crate) async fn prepare<P: ReplayProtocolSet>(
             state.providers.evidence().clone(),
         )
     };
-    let metadata = metadata::load_effective(
+    let (metadata, completion_requirements) = metadata::load_effective(
         &case_dir,
         &dependencies,
         &async_rules,
@@ -216,8 +216,6 @@ pub(crate) async fn prepare<P: ReplayProtocolSet>(
         &evidence,
     )
     .await?;
-    let completion_requirements =
-        metadata::completion_requirements(&case_dir, &async_rules).await?;
     let mut state = state.lock().await;
     if state.dependency_tails.cases.contains_key(case_id) {
         return Ok(());

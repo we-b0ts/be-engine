@@ -69,10 +69,19 @@ impl CompletionEvent for CapturedCompletion<'_> {
     }
 }
 
+/// The recorded rule selection is independent of the (potentially very
+/// large) exchange inventory in the same observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompletionSelection<'a> {
+    pub api: &'a str,
+    pub scenario_index: usize,
+}
+
 pub trait CompletionSource: std::fmt::Debug + Send + Sync {
     fn is_empty(&self) -> bool;
     fn select(&self, request: &Value, response: &Value) -> Result<Option<AsyncScope>>;
-    fn requirements(&self, captured: Option<&Value>) -> Arc<dyn Any + Send + Sync>;
+    fn requirements(&self, captured: Option<CompletionSelection<'_>>)
+    -> Arc<dyn Any + Send + Sync>;
 }
 
 use std::sync::Arc;
@@ -103,7 +112,10 @@ impl CompletionPolicy {
             .as_ref()
             .map_or(Ok(None), |source| source.select(request, response))
     }
-    pub fn requirements(&self, captured: Option<&Value>) -> CompletionRequirements {
+    pub fn requirements(
+        &self,
+        captured: Option<CompletionSelection<'_>>,
+    ) -> CompletionRequirements {
         CompletionRequirements(self.0.as_ref().map(|source| source.requirements(captured)))
     }
 }

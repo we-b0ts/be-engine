@@ -123,12 +123,10 @@ impl crate::CompletionSource for BTreeMap<String, traffic_engine_policy::policy:
     }
     fn requirements(
         &self,
-        captured: Option<&serde_json::Value>,
+        captured: Option<crate::CompletionSelection<'_>>,
     ) -> Arc<dyn std::any::Any + Send + Sync> {
-        let selected = captured.and_then(|capture| {
-            self.get(capture["api"].as_str()?)?
-                .get(usize::try_from(capture["scenario_index"].as_u64()?).ok()?)
-        });
+        let selected =
+            captured.and_then(|capture| self.get(capture.api)?.get(capture.scenario_index));
         let scenarios = selected.map_or_else(
             || {
                 self.values()
