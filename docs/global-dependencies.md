@@ -96,8 +96,11 @@ traffic-e2e diagnose global-dependencies \
   --report /absolute/replay-report.json --protocol redis --offset 0 --limit 100
 ```
 
-Supported protocol names are `mysql`, `redis`, `memcached`, `http`, `kafka` and
-`motan`; limits are 1–1000. `next_offset` identifies another page. Redis Global
+Use the exact key from the finalized report's `global_evidence`, including
+names supplied by additional providers. Recording aliases may differ from
+these keys. Shared pages work without the original provider. A provider-specific
+extension requires its report codec. Page limits are 1–1000.
+`next_offset` identifies another page. Redis Global
 push detail indexes refer to zero-based source JSONL lines; connection and
 subscription sequence remain part of each witness.
 

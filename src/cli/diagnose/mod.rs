@@ -57,7 +57,8 @@ struct DependencyIndexArgs {
 struct GlobalDependenciesArgs {
     #[arg(long)]
     report: PathBuf,
-    #[arg(long, value_parser = ["mysql", "redis", "memcached", "http", "kafka"])]
+    /// Exact section name from the finalized report's global_evidence.
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     protocol: String,
     #[arg(long, default_value_t = 0)]
     offset: usize,

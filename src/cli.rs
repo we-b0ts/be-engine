@@ -228,6 +228,26 @@ mod tests {
     }
 
     #[test]
+    fn global_evidence_defers_protocol_selection_to_the_report() {
+        let parse = |name| {
+            Cli::try_parse_from([
+                "traffic-e2e",
+                "diagnose",
+                "global-dependencies",
+                "--report",
+                "report.json",
+                "--protocol",
+                name,
+                "--limit",
+                "5",
+            ])
+        };
+        assert!(parse("fixture-rpc").is_ok());
+        assert!(parse("private-queue").is_ok());
+        assert!(parse("").is_err());
+    }
+
+    #[test]
     fn accepts_a_global_log_filter() {
         let parsed = Cli::try_parse_from([
             "traffic-e2e",
