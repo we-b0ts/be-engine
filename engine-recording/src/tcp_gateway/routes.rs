@@ -9,6 +9,7 @@ use super::DetectedProtocol;
 
 #[derive(Default, Debug)]
 pub(crate) struct TcpRoutes {
+    pub(super) candidates: Vec<traffic_protocol::RegisteredProtocol>,
     overrides: BTreeMap<u16, BTreeMap<String, DetectedProtocol>>,
     hints: BTreeMap<u16, DependencyProtocol>,
     plaintext: HashSet<DependencyProtocol>,
@@ -33,6 +34,9 @@ impl TcpRoutes {
         }
         for entry in providers.registrations() {
             let protocol = entry.kind;
+            if (protocol == HTTP && gateway.record_http) || (protocol != HTTP && config.enabled) {
+                routes.candidates.push(entry.clone());
+            }
             let detection = entry.provider.tcp_detection();
             if detection.reject_initial_tls {
                 routes.plaintext.insert(protocol);
@@ -224,5 +228,33 @@ mod tests {
             gateway.protocol_detection.overrides.push(invalid);
             assert!(TcpRoutes::compile(&gateway, &providers).is_err());
         }
+    }
+
+    #[test]
+    fn sniffing_is_limited_to_enabled_capture_facilities() -> Result<()> {
+        let providers = default_providers();
+        for (enabled, record_http) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut gateway = TcpGatewayConfig {
+                record_http,
+                ..Default::default()
+            };
+            gateway.protocol_detection.enabled = enabled;
+            let routes = TcpRoutes::compile(&gateway, &providers)?;
+            for (bytes, expected, active) in [
+                (b"*1\r\n$4\r\nPING\r\n".as_slice(), REDIS, enabled),
+                (b"GET / HTTP/1.1\r\n".as_slice(), HTTP, record_http),
+            ] {
+                let probe = traffic_protocol::Probe {
+                    peer: traffic_protocol::Peer::Client,
+                    bytes,
+                };
+                let detected = traffic_protocol::recognize(&routes.candidates, probe)?;
+                assert_eq!(
+                    detected == traffic_protocol::Detection::Match(expected),
+                    active
+                );
+            }
+        }
+        Ok(())
     }
 }

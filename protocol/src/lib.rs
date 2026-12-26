@@ -127,6 +127,12 @@ pub struct RegisteredProtocol {
     pub provider: Arc<dyn DependencyProvider>,
 }
 
+impl std::fmt::Debug for RegisteredProtocol {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.kind.fmt(fmt)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detection {
     Match(ProtocolId),
@@ -135,7 +141,7 @@ pub enum Detection {
 }
 
 /// Inspect the same bounded prefix for every candidate without consuming I/O.
-fn recognize(providers: &[RegisteredProtocol], probe: Probe<'_>) -> Result<Detection> {
+pub fn recognize(providers: &[RegisteredProtocol], probe: Probe<'_>) -> Result<Detection> {
     let mut matched: Option<&RegisteredProtocol> = None;
     let mut incomplete = false;
     for provider in providers {

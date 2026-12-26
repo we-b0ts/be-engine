@@ -14,7 +14,9 @@ pub async fn detect_with_providers(
     stream: &TcpStream,
     providers: &crate::protocols::DependencyProviders,
 ) -> Result<Option<ReplayProtocol>> {
-    let Some(detection) = peek_protocol(stream, Peer::Client, providers, None).await? else {
+    let Some(detection) =
+        peek_protocol(stream, Peer::Client, providers.registrations(), None).await?
+    else {
         return Ok(None);
     };
     let protocol = match detection {

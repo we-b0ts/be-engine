@@ -19,13 +19,11 @@ impl Inventory {
             .collect();
     }
     pub fn owns_global_report(&self, protocol: &str) -> bool {
-        self.global_usage.keys().any(|id| id.as_str() == protocol)
+        self.global_usage.contains_key(protocol)
     }
     fn report_usage(&self, protocol: &str) -> Result<&Usage> {
         self.global_usage
-            .iter()
-            .find(|(id, _)| id.as_str() == protocol)
-            .map(|(_, usage)| usage)
+            .get(protocol)
             .context("registered Global report inventory is absent")
     }
     pub fn refresh_global_report(&mut self, index: usize) {
@@ -87,9 +85,8 @@ impl GlobalReportProjection for Inventory {
     fn global_report_semantics(&self, protocol: &str) -> Option<String> {
         let provider = self
             .providers
-            .registrations()
-            .iter()
-            .find(|entry| entry.kind.as_str() == protocol)?;
+            .by_name(protocol)
+            .filter(|entry| entry.kind.as_str() == protocol)?;
         Some(format!(
             "registered-native-global/v2:{}",
             provider.provider.native_protocol()?.report_semantics()
@@ -130,9 +127,7 @@ impl GlobalReportRuntime for Inventory {
     fn initialize_global_report(&mut self, protocol: &str, visible: usize) -> Result<()> {
         let usage = self
             .global_usage
-            .iter_mut()
-            .find(|(id, _)| id.as_str() == protocol)
-            .map(|(_, usage)| usage)
+            .get_mut(protocol)
             .context("registered Global report inventory is absent")?;
         usage.initialize(visible);
         Ok(())

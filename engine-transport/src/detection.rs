@@ -1,5 +1,4 @@
-use traffic_protocol::{Peer, Probe};
-use traffic_protocol::{ProtocolId, ProviderRegistry};
+use traffic_protocol::{Peer, Probe, ProtocolId, ProviderRegistry, RegisteredProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectedProtocol {
@@ -27,7 +26,7 @@ pub fn detect_client_protocol_with(
             peer: Peer::Client,
             bytes,
         },
-        providers,
+        providers.registrations(),
     )
 }
 
@@ -40,13 +39,13 @@ pub fn detect_server_protocol_with(
             peer: Peer::Server,
             bytes,
         },
-        providers,
+        providers.registrations(),
     )
 }
 
-fn detect(probe: Probe<'_>, providers: &ProviderRegistry) -> anyhow::Result<Detection> {
+fn detect(probe: Probe<'_>, providers: &[RegisteredProtocol]) -> anyhow::Result<Detection> {
     use traffic_protocol::Detection as Native;
-    let recognition = providers.recognize(probe)?;
+    let recognition = traffic_protocol::recognize(providers, probe)?;
     if let Native::Match(protocol) = recognition {
         return Ok(Detection::Match(DetectedProtocol::Registered(protocol)));
     }
@@ -103,7 +102,7 @@ mod tests {
                     peer,
                     bytes: b"private-data",
                 },
-                &providers,
+                providers.registrations(),
             )
             .unwrap_err()
             .to_string();
