@@ -8,7 +8,6 @@ description = "Native recording event schemas"
 anyhow = { workspace = true }
 traffic-protocol = { workspace = true }
 traffic-model = { workspace = true }
-traffic-recorder = { workspace = true }
 traffic-protocol-http = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 traffic-protocol-redis = { workspace = true }

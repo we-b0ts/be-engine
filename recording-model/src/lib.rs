@@ -4,7 +4,7 @@ pub mod recording_network;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-pub use traffic_recorder::{DependencyConnectFailureEvent, ProxyErrorEvent};
+pub use traffic_protocol::capture::{DependencyConnectFailureEvent, ProxyErrorEvent};
 use uuid::Uuid;
 
 use traffic_model::DependencyExchangeOutcome;

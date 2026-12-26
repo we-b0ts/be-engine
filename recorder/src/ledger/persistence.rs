@@ -424,7 +424,11 @@ impl LedgerWriter {
         };
         let staged_notification = self.session.is_some() && matches!(kind, RecordKind::Message);
         if metadata.semantic_required {
-            let supported = crate::supports_replay(&value, &metadata.attribution, &self.evidence);
+            let supported = traffic_protocol::evidence::supports_recorded_dependency(
+                &value,
+                &metadata.attribution,
+                &self.evidence,
+            );
             if staged_notification {
                 let previous = self.pending_notifications.insert(
                     metadata.sequence,

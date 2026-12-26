@@ -152,11 +152,27 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
             "traffic-engine-recording",
             &["traffic-engine-verification"][..],
         ),
-        ("traffic-engine-e2e-run", &["traffic-engine-recording"]),
-        ("traffic-engine", &["traffic-engine-recording"]),
+        (
+            "traffic-recording-model",
+            &["traffic-recorder", "traffic-recording-store"],
+        ),
+        ("traffic-engine-config", &["traffic-recorder"]),
+        ("traffic-engine-evidence", &["traffic-recorder"]),
+        (
+            "traffic-engine-e2e-run",
+            &["traffic-engine-recording", "traffic-recorder"],
+        ),
+        (
+            "traffic-engine",
+            &["traffic-engine-recording", "traffic-recorder"],
+        ),
         (
             "traffic-rewrite",
-            &["traffic-engine-recording", "traffic-replay-runtime"],
+            &[
+                "traffic-engine-recording",
+                "traffic-replay-runtime",
+                "traffic-recorder",
+            ],
         ),
         (
             "traffic-replay-runtime",

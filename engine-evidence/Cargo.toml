@@ -12,7 +12,6 @@ traffic-engine-config = { workspace = true }
 traffic-recording-model = { workspace = true }
 traffic-engine-policy = { workspace = true }
 traffic-engine-environment = { workspace = true }
-traffic-recorder = { workspace = true }
 traffic-contract = { workspace = true }
 traffic-policy-value = { workspace = true }
 traffic-extensions = { workspace = true, default-features = true }
@@ -45,6 +44,7 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+traffic-recorder = { workspace = true }
 traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-engine-replay = { workspace = true, features = ["test-support"] }
 traffic-engine-verification = { workspace = true, features = ["test-support"] }

@@ -14,6 +14,32 @@ pub const PYTHON_HASH_SEED_ENV: &str = "PYTHONHASHSEED";
 
 pub mod identity;
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CaseContext {
+    pub id: Uuid,
+    pub rule_name: String,
+    pub uri_group: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficJsonlMode {
+    #[default]
+    Full,
+    Errors,
+    Off,
+}
+
+impl TrafficJsonlMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Errors => "errors",
+            Self::Off => "off",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapturePhase {

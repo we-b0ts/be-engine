@@ -1,11 +1,10 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::*;
 use crate::DependencyExchangeOutcome;
 use crate::protocols::recording::events::{RecorderEvent, RedisExchangeEvent};
 use crate::recorder::capture_body;
-use traffic_recorder::CapturedEvent;
+use traffic_recorder::{CapturedEvent, source_process::SourceProcessTrafficSummaryBuilder};
 
 #[test]
 fn separates_bootstrap_and_background_and_counts_snapshot_reuse() {

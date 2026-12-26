@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 use traffic_model::{DependencyExchangeOutcome, recording::ProtocolRef};
 
+mod failure;
+pub use failure::{DependencyConnectFailureEvent, ProxyErrorEvent};
 mod snapshot;
 pub use snapshot::CaptureSnapshot;
 

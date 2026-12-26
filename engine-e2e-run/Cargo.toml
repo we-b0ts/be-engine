@@ -5,7 +5,7 @@ edition.workspace = true
 build = "../build.rs"
 
 [features]
-test-support = ["traffic-engine-verification/test-support", "traffic-engine-replay/test-support", "traffic-engine-evidence/test-support", "traffic-engine-config/test-support", "traffic-engine-policy/test-support", "traffic-engine-environment/test-support", "dep:tempfile", "traffic-recorder/test-support", "traffic-recording-store/test-support", "traffic-contract/test-support", "traffic-policy-execution/test-support", "traffic-protocol-mysql/test-support"]
+test-support = ["traffic-engine-verification/test-support", "traffic-engine-replay/test-support", "traffic-engine-evidence/test-support", "traffic-engine-config/test-support", "traffic-engine-policy/test-support", "traffic-engine-environment/test-support", "dep:tempfile", "traffic-recording-store/test-support", "traffic-contract/test-support", "traffic-policy-execution/test-support", "traffic-protocol-mysql/test-support"]
 
 [dependencies]
 traffic-engine-e2e-contract = { workspace = true }
@@ -17,7 +17,6 @@ traffic-engine-policy = { workspace = true }
 traffic-engine-environment = { workspace = true }
 traffic-recording-model = { workspace = true }
 traffic-model = { workspace = true }
-traffic-recorder = { workspace = true }
 traffic-policy-execution = { workspace = true }
 traffic-contract = { workspace = true }
 traffic-policy = { workspace = true }
@@ -54,7 +53,6 @@ traffic-engine-evidence = { workspace = true, features = ["test-support"] }
 traffic-engine-config = { workspace = true, features = ["test-support"] }
 traffic-engine-policy = { workspace = true, features = ["test-support"] }
 traffic-engine-environment = { workspace = true, features = ["test-support"] }
-traffic-recorder = { workspace = true, features = ["test-support"] }
 traffic-policy-execution = { workspace = true, features = ["test-support"] }
 traffic-recording-store = { workspace = true, features = ["test-support"] }
 traffic-contract = { workspace = true, features = ["test-support"] }

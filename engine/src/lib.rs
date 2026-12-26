@@ -20,6 +20,7 @@ pub use api_trigger::plan::{
 pub use dependency_index::DependencyIndexReport;
 pub use traffic_engine_evidence::dependency;
 pub use traffic_engine_evidence::dependency_index;
+pub use traffic_engine_evidence::interaction;
 pub use traffic_engine_evidence::session;
 pub use traffic_engine_verification::dependency_provider;
 

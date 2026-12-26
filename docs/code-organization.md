@@ -129,8 +129,14 @@ Shared engine responsibilities are assigned to the following packages.
 - `traffic-engine-recording` owns recording supervision, capture adapters,
   gateways and local interception.
 
-`traffic-engine` composes these services for E2E execution and Target process
-isolation. Compatibility exports retain existing engine module paths.
+`traffic-engine` composes E2E execution and Target process isolation.
+`traffic-e2e-app` binds the live recording service. Reading sealed evidence
+in the engine or rewrite coordinator must not pull in a recording gateway
+or the Recorder writer. Shared Case context and JSONL mode belong to
+`traffic-model::recording`. Protocol-independent failure events and replay
+eligibility belong to `traffic-protocol`. The serialized Source process summary
+and its reader live in `traffic-recording-store::source_process`. Recorder
+aggregates the observations while writing.
 
 `traffic-recorder` owns recording clocks, captured events, recording-local
 extensions, capture admission, the bounded writer queue, central ledger,

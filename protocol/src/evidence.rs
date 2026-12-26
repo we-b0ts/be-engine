@@ -7,7 +7,7 @@ use std::{
 use crate::observation::{NativeSummaries, NativeSummary, RecordingSummary, TrafficInteraction};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use traffic_model::recording::ProtocolRef;
+use traffic_model::{attribution::DependencyOwner, recording::ProtocolRef};
 pub mod index;
 mod payload;
 #[cfg(test)]
@@ -214,6 +214,22 @@ fn capture_reference(event: &Value) -> Result<Option<ProtocolRef>> {
 struct Registration {
     name: String,
     adapter: Arc<dyn EvidenceAdapter>,
+}
+
+/// Connect failures are replayable only with explicit Case ownership.
+/// Other events delegate completeness and support to their native provider.
+pub fn supports_recorded_dependency(
+    event: &Value,
+    owner: &DependencyOwner,
+    registry: &EvidenceRegistry,
+) -> bool {
+    if event["event_type"] == "dependency_connect_failure" {
+        return matches!(owner, DependencyOwner::Case { .. })
+            && event["replay_safe"] != false
+            && event["capture_complete"] != false
+            && event["_capture_complete"] != false;
+    }
+    registry.supports_replay(event)
 }
 
 /// Frozen with the connection providers. Unknown events retain an unsupported

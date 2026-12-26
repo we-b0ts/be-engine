@@ -15,6 +15,7 @@ pub mod session_schedule;
 pub mod session_summary;
 pub mod session_timeline;
 pub mod source;
+pub mod source_process;
 pub mod storage;
 mod task_owners;
 pub mod writer;

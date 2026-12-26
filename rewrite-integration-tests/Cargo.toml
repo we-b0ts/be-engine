@@ -24,6 +24,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
+traffic-protocol-http = { workspace = true }
 traffic-protocol-mysql = { workspace = true, features = ["test-support"] }
 md-5 = { workspace = true }
 traffic-rewrite = { workspace = true, features = ["test-support"] }

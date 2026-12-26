@@ -10,6 +10,7 @@ use std::{
 use crate::CapturedEvent;
 use tokio::sync::Mutex;
 use traffic_model::trace::{CaptureEvent, OutputKind};
+use traffic_protocol::evidence::EvidenceRegistry;
 
 use super::*;
 

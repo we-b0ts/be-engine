@@ -1,15 +1,10 @@
-//! Protocol-independent recording case identity.
+//! Protocol-independent transport failures shared by capture and evidence readers.
+use super::{CaptureEvidence, CaptureFacts};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
+use traffic_model::recording::ProtocolRef;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct CaseContext {
-    pub id: Uuid,
-    pub rule_name: String,
-    pub uri_group: Option<String>,
-}
-
-use chrono::{DateTime, Utc};
 #[derive(Debug, Clone, Serialize)]
 pub struct DependencyConnectFailureEvent {
     pub id: Uuid,
@@ -35,30 +30,25 @@ pub struct ProxyErrorEvent {
     pub error: String,
 }
 
-impl traffic_protocol::capture::CaptureEvidence for ProxyErrorEvent {
+impl CaptureEvidence for ProxyErrorEvent {
     fn event_type(&self) -> &'static str {
         "proxy_error"
     }
-    fn capture_facts(&self) -> traffic_protocol::capture::CaptureFacts {
-        let mut facts = traffic_protocol::capture::CaptureFacts::observation(
-            traffic_model::recording::ProtocolRef::observation(self.id, "proxy_error"),
-        );
+    fn capture_facts(&self) -> CaptureFacts {
+        let mut facts = CaptureFacts::observation(ProtocolRef::observation(self.id, "proxy_error"));
         facts.terminal = "capture_failed".into();
         facts.complete = false;
         facts.traffic_error = true;
         facts
     }
 }
-impl traffic_protocol::capture::CaptureEvidence for DependencyConnectFailureEvent {
+impl CaptureEvidence for DependencyConnectFailureEvent {
     fn event_type(&self) -> &'static str {
         "dependency_connect_failure"
     }
-    fn capture_facts(&self) -> traffic_protocol::capture::CaptureFacts {
-        let mut facts = traffic_protocol::capture::CaptureFacts::dependency(
-            traffic_model::recording::ProtocolRef::observation(
-                self.id,
-                "dependency_connect_failure",
-            ),
+    fn capture_facts(&self) -> CaptureFacts {
+        let mut facts = CaptureFacts::dependency(
+            ProtocolRef::observation(self.id, "dependency_connect_failure"),
             "connect_failed",
             true,
         );
