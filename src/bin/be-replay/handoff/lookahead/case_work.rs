@@ -58,17 +58,12 @@ impl Workflow {
             ..Window::default()
         };
         self.groups.retain_lookahead(|_| false);
-        for case in &cases {
-            self.groups.reopen(
-                &case.group,
-                WorkItem {
-                    scope: case.scope.clone(),
-                    sequences: [case.request_seq].into(),
-                    apis: Vec::new(),
-                },
-                base,
-            );
-        }
+        self.groups.reopen_scopes(
+            base,
+            cases
+                .iter()
+                .map(|case| (case.group.as_str(), case.scope.as_str(), case.request_seq)),
+        );
         window.case_assignments = Some(cases);
         self.window = Some(window);
         self.preflight = Some(super::super::Preflight {
@@ -214,6 +209,7 @@ impl Workflow {
                 coverage.reopen(finding);
             }
         }
+        let mut pending = Vec::new();
         for case in window.case_assignments.iter().flatten() {
             if !same_failure && !case.findings.is_disjoint(&observed) {
                 coverage.reopen(case.request_seq);
@@ -230,15 +226,7 @@ impl Workflow {
                 window.exchanges.entry(finding).or_insert(case.request_seq);
             }
             if !coverage.acknowledged(case.request_seq) {
-                self.groups.reopen(
-                    &case.group,
-                    WorkItem {
-                        scope: case.scope.clone(),
-                        sequences: [case.request_seq].into(),
-                        apis: Vec::new(),
-                    },
-                    base,
-                );
+                pending.push((case.group.as_str(), case.scope.as_str(), case.request_seq));
             }
         }
         for (finding, owner) in &batch.findings {
@@ -249,15 +237,7 @@ impl Workflow {
             if let Some(owner) = owner
                 && let Some(group) = &owner.group
             {
-                self.groups.reopen(
-                    group,
-                    WorkItem {
-                        scope: owner.scope.clone(),
-                        sequences: [*finding].into(),
-                        apis: Vec::new(),
-                    },
-                    base,
-                );
+                pending.push((group.as_str(), owner.scope.as_str(), *finding));
             } else if *finding != seq {
                 // Individual evidence with no known owner remains a review item.
                 window
@@ -265,6 +245,7 @@ impl Workflow {
                     .insert(*finding, WindowMatchKind::DependencyRequest);
             }
         }
+        self.groups.reopen_scopes(base, pending);
         let owner = batch.findings.get(&seq).cloned().flatten();
         let repeated = self
             .failure

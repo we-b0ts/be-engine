@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::{ApiBacklog, api_backlog, api_grouping, is_ancestor, validate_checks, validate_commit};
 
 mod gap;
+mod queue;
 mod worker_status;
 pub(super) use gap::Gap;
 pub(crate) use worker_status::RunningWorkers;
@@ -224,52 +225,6 @@ impl Groups {
                 );
             }
         }
-    }
-
-    pub(super) fn enqueue(&mut self, group: &str, item: WorkItem, base: &str) {
-        self.queue(group, item, base, false);
-    }
-
-    pub(super) fn reopen(&mut self, group: &str, item: WorkItem, base: &str) {
-        self.queue(group, item, base, true);
-    }
-
-    fn queue(&mut self, group: &str, mut item: WorkItem, base: &str, reopen: bool) {
-        let work = self.work.entry(group.to_owned()).or_insert_with(|| Group {
-            base_commit: base.to_owned(),
-            assignment: None,
-            items: Vec::new(),
-            reviewed: BTreeMap::new(),
-            reviews: Vec::new(),
-        });
-        if let Some(reviewed) = work.reviewed.get_mut(&item.scope) {
-            if reopen {
-                reviewed.retain(|seq| !item.sequences.contains(seq));
-            } else if item.apis.is_empty() {
-                item.sequences.retain(|seq| !reviewed.contains(seq));
-            }
-        }
-        if item.sequences.is_empty() {
-            return;
-        }
-        if work.items.is_empty() {
-            base.clone_into(&mut work.base_commit);
-        }
-        if let Some(existing) = work
-            .items
-            .iter_mut()
-            .find(|existing| existing.scope == item.scope && existing.apis == item.apis)
-        {
-            // A reopened sequence can carry new policy findings even when
-            // it was already queued for this implementer.
-            if !reopen && item.sequences.is_subset(&existing.sequences) {
-                return;
-            }
-            existing.sequences.extend(item.sequences);
-        } else {
-            work.items.push(item);
-        }
-        work.changed_assignment();
     }
 
     pub(super) fn retain_lookahead(&mut self, keep: impl Fn(u64) -> bool) {
