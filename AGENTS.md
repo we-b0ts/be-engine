@@ -21,9 +21,10 @@ adapters live in the corresponding `traffic-engine-*` packages. `traffic-replay`
 implementation-independent kernels and contracts. `traffic-e2e` exposes
 recording, replay, configuration, and diagnostics. Standalone Case workflows
 retain `prepare`, `run-api`, `run`, `status`, `recover`, and `abort`.
-`be-replay` owns the managed Source session commands `run`, `status`, `apis`,
-`events`, `dependency`, `target`, `inputs`, `findings`, `sequences`, `plan`, `rule`, and `report`
-alongside `init` and `startup`.
+`be-replay` manages Source sessions through `init`, `startup`, `run`,
+`switch-recording-id`, `status` and `task`. Inspect evidence with `apis`, `events`,
+`dependency`, `target`, `inputs`, `findings` and `sequences`. Coordinate delivery
+with `plan`, `rule`, `review`, `publish-progress` and `report`.
 `backend-rewrite-admin` owns explicit administrator repair. Recorder
 configuration starts from `config/project.example.yaml`. Repository scripts are
 development or manual host-trust tools only.

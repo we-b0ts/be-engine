@@ -1,8 +1,35 @@
-# Replay 引擎设计审查与验收计划
+# Replay 引擎设计审查与验收结果
 
-审查起点为 `4580f87fa641`。下面记录的是首批修复之后、第二轮重构之前
-（`497a7123`）的发现和验收条件。用例以一次录制、一次或多次 Replay、
-多个并发 Case 为单位。最终判定仍要求同一候选版本完整通过 Replay。
+审查从 `4580f87fa641` 开始。用例以一次录制、一次或多次 Replay、多个并发
+Case 为单位。最终判定仍要求同一候选版本完整通过 Replay。
+
+## 结果与使用入口
+
+| 目标 | 本轮结果 | 复查入口 |
+| --- | --- | --- |
+| 一次发现更多问题 | 一次尝试同时保留实际阻塞、先前已观察的差异和相关归属。错误密集时优先覆盖更多失败 seq | [状态机验证](#状态机和录制改动的验证)、[be-replay 操作指引](../plugins/ai-engine/skills/be-replay/SKILL.md) |
+| 降低 Replay 成本 | 按签名位置复查证据，复用已验证的输入和已解码的行，减少索引扫描、签名和重复解析 | [分项测量](#replay-分项实测)、[完整 Case 回环](#完整-case-回环) |
+| 独立接入协议和 codec | 依赖协议在 `traffic-protocol-catalog` 安装，codec 和策略在 `traffic-extensions` 安装。测试协议和私有 codec 通过真实 TCP 回环 | [接入说明](dependency-provider.md)、[验证范围](#协议和-codec-的验证) |
+| 降低改动后的编译成本 | 分离规则声明、运行期实现、发送客户端与安装层。HTTP 录制客户端单文件改动触发的包从 29 个减至 4 个 | [编译条件和结果](#模块拆分的实测)、[模块职责](code-organization.md) |
+
+排查从 `be-replay status` 开始。先读 `failure.queries` 对应的实际阻塞，再沿
+`findings.query` 读完本次尝试已观察到的其他问题。若 `failure.seq_role` 为
+`first_finding`，该事件已经执行。收到分派后用 `task.guide.findings` 限定
+范围，沿 `task.next_cases` 读完同组请求。发现生成值问题时按
+`failure.queries.inputs` 核对归属和出现次数。修复后仍需完整验证。
+
+### 升级注意
+
+- 使用了旧版应用观察混合日志的录制需要重录。生成值独立封存在
+  `source-generated-inputs.jsonl`。原来在 site 前缀中编码选择器的 SDK 改用
+  [类型化引用](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#referencing-protected-inputs)。
+- 使用旧 `*_port_hints` 的配置改用按 provider 名称组织的
+  [`tcp_gateway.protocol_detection.port_hints`](dependency-provider.md#安装与录制路由)。
+- Case 和 Global 本地索引分别升级到 v7 和 v9。更换已安装的协议实现时应维护
+  schema 标识。旧投影失效后从录制重建，不修改封存证据。
+
+以下设计部分保留首批修复后、第二轮重构前（`497a7123`）的发现与验收条件。
+实际结果从[状态机和录制改动的验证](#状态机和录制改动的验证)开始。
 
 ## 第一优先级 · 让一次失败暴露更多可修复的问题
 
