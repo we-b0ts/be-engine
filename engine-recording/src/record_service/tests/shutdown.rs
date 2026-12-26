@@ -228,7 +228,9 @@ async fn exercise(mode: &'static str) {
     }
     if mode == "shutdown_dependency" {
         let case_id = shutdown["cases"][0]["case_id"].as_str().unwrap();
-        let ledger = std::fs::read_to_string(run.join("dependencies.jsonl")).unwrap();
+        let ledger = crate::recorder::test_io::read_to_string(run.join("dependencies.jsonl"))
+            .await
+            .unwrap();
         let event = ledger
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
@@ -243,13 +245,20 @@ async fn exercise(mode: &'static str) {
         assert_eq!(event["capture"]["attribution"]["origin_case_id"], case_id);
         assert_eq!(event["capture"]["admitted_case"], serde_json::Value::Null);
         let failed = run.join(report["errors"][0]["detail_path"].as_str().unwrap());
-        let scope = read_json(&failed.parent().unwrap().join("dependency-scope.json"));
+        let exchange_id = event["capture"]["exchange_id"]
+            .as_str()
+            .unwrap()
+            .parse::<uuid::Uuid>()
+            .unwrap();
+        let scope = crate::dependency_index::scoped::read_index(
+            &failed.parent().unwrap().join("dependency-scope.json"),
+        )
+        .unwrap();
         assert!(
-            !scope["locations"]
-                .as_array()
-                .unwrap()
+            !scope
+                .locations
                 .iter()
-                .any(|location| { location["exchange_id"] == event["capture"]["exchange_id"] })
+                .any(|location| location.exchange_id == exchange_id)
         );
         let post =
             crate::dependency_index::scoped::read_index(&run.join("indexes/shutdown-scope.json"))
@@ -258,11 +267,6 @@ async fn exercise(mode: &'static str) {
             post.scope,
             crate::dependency::observation::ScopeKind::Shutdown
         ));
-        let exchange_id = event["capture"]["exchange_id"]
-            .as_str()
-            .unwrap()
-            .parse::<uuid::Uuid>()
-            .unwrap();
         assert!(
             post.locations
                 .iter()
