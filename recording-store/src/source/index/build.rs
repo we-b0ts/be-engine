@@ -118,7 +118,7 @@ impl Builder {
             self.scoped || self.offset == self.index.stamp.size,
             "dependency file changed while building index"
         );
-        self.index.sha256 = format!("{:x}", self.hash.finalize());
+        self.index.sha256 = crate::source::digest_hex(&self.hash.finalize());
         self.index.endpoints = self.endpoints.into_iter().collect();
         Ok(self.index)
     }

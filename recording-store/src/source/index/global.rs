@@ -157,7 +157,7 @@ impl GlobalBuilder {
         Ok(GlobalIndex {
             version: VERSION,
             stamp: self.stamp,
-            sha256: format!("{:x}", self.hash.finalize()),
+            sha256: crate::source::digest_hex(&self.hash.finalize()),
             records: self.records.finish()?.persist().relative_to(&self.root)?,
             notifications,
             providers: self

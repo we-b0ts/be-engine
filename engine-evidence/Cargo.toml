@@ -19,7 +19,7 @@ traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
 traffic-protocol-catalog = { workspace = true, default-features = true }
 traffic-protocol-http = { workspace = true }
-traffic-recording-store = { workspace = true }
+traffic-recording-store = { workspace = true, features = ["accelerated-sha256"] }
 traffic-protocol-mysql = { workspace = true }
 traffic-protocol-redis = { workspace = true }
 aes-gcm = { workspace = true }

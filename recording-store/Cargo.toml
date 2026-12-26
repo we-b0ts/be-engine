@@ -5,6 +5,7 @@ edition.workspace = true
 
 [features]
 test-support = []
+accelerated-sha256 = ["dep:ring"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -18,6 +19,7 @@ traffic-protocol = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
+ring = { workspace = true, optional = true }
 libc = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 tokio = { workspace = true, features = ["fs", "io-util", "rt"] }

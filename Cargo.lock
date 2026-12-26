@@ -3372,6 +3372,7 @@ dependencies = [
  "chrono",
  "http",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

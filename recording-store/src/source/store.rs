@@ -53,7 +53,33 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     decode_json(&fs::read(path)?).map(|(value, _)| value)
 }
 
+// Keep the writer and its one-pass reader on the same byte framing. Values
+// outside this exact envelope still go through the general JSON parser.
+const PREFIX: &str = r#"{"format":"dependency-index/v2","sha256":""#;
+const PAYLOAD: &str = r#"","payload":"#;
+
+fn canonical_parts(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let body = bytes.strip_prefix(PREFIX.as_bytes())?;
+    let (checksum, tail) = body.split_at_checked(64)?;
+    let payload = tail.strip_prefix(PAYLOAD.as_bytes())?.strip_suffix(b"}")?;
+    // RawValue excludes surrounding JSON whitespace. Leave such envelopes to
+    // the general reader to ensure exactly the same bytes enter the checksum.
+    if payload.first()?.is_ascii_whitespace() || payload.last()?.is_ascii_whitespace() {
+        return None;
+    }
+    Some((checksum, payload))
+}
+
 pub fn decode_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(T, String)> {
+    if let Some((expected, payload)) = canonical_parts(bytes) {
+        let actual = digest(payload);
+        ensure!(
+            expected == actual.as_bytes(),
+            "dependency index checksum mismatch"
+        );
+        // from_slice also requires EOF: siblings cannot masquerade as payload.
+        return Ok((serde_json::from_slice(payload)?, actual));
+    }
     #[derive(serde::Deserialize)]
     struct Document<'a> {
         #[serde(default)]
@@ -93,10 +119,7 @@ pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
             .write(true)
             .mode(0o600)
             .open(&temporary)?;
-        write!(
-            file,
-            "{{\"format\":\"dependency-index/v2\",\"sha256\":\"{sha256}\",\"payload\":"
-        )?;
+        write!(file, "{PREFIX}{sha256}{PAYLOAD}")?;
         file.write_all(&payload)?;
         file.write_all(b"}")?;
         drop(file);
@@ -151,3 +174,6 @@ pub fn check_cancelled(cancelled: &std::sync::atomic::AtomicBool) -> Result<()> 
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
