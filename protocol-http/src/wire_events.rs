@@ -1,4 +1,4 @@
-//! Framework response boundaries are committed by the actual HTTP writer's flush.
+//! Recording commits response boundaries on the HTTP writer's actual flush.
 use super::termination::{ClientTermination, DeliveryProgress, FlushReceipt};
 use crate::stream_capture::RecordedStream;
 use std::sync::Arc;
@@ -13,144 +13,62 @@ use http_body::{Body, Frame, SizeHint};
 use http_body_util::{BodyExt, combinators::BoxBody};
 use hyper::Response;
 use std::{
-    future::Future,
     pin::Pin,
     task::{Context, Poll},
 };
 use traffic_model::trace::OutputKind;
 
 type WireBody = BoxBody<Bytes, std::io::Error>;
-type Gate = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + Sync>>;
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone)]
-enum Observer {
-    Record(Arc<dyn CaptureWire>, ClientTermination),
-    #[allow(dead_code)]
-    Replay(traffic_replay::SequenceClaim),
-}
-
-impl Observer {
-    fn receipt(&self, kind: OutputKind) -> FlushReceipt {
-        match self {
-            Self::Record(capture, _) => capture.reserve(kind),
-            Self::Replay(claim) => {
-                let delivered = claim.clone();
-                let failed = claim.clone();
-                FlushReceipt::new(
-                    move || {
-                        if delivered.publish().is_err() {
-                            delivered.fail();
-                        }
-                    },
-                    move || failed.fail(),
-                )
-            }
-        }
-    }
-
-    fn failed(&self) {
-        match self {
-            Self::Record(capture, termination) => {
-                if capture.wire_terminal() {
-                    return;
-                }
-                capture.failed(
-                    termination
-                        .connection_observation()
-                        .peer_snapshot()
-                        .map(|ended| ended.termination),
-                );
-            }
-            Self::Replay(claim) => {
-                let termination = claim.reserved_kind().is_some_and(|kind| {
-                    matches!(
-                        kind,
-                        traffic_replay::EventKind::ClientTermination
-                            | traffic_replay::EventKind::ServerTermination
-                            | traffic_replay::EventKind::TargetStop
-                    )
-                });
-                if !termination {
-                    claim.fail();
-                }
-            }
-        }
-    }
-
-    fn gate(&self, after: Option<u64>) -> Option<Gate> {
-        match self {
-            Self::Record(..) => None,
-            Self::Replay(claim) => {
-                let claim = claim.clone();
-                Some(Box::pin(async move {
-                    claim.wait_next_body_delivery(after).await
-                }))
-            }
-        }
-    }
-}
-
 struct ObservedBody {
-    last_event: Option<u64>,
     inner: Option<WireBody>,
     recorded_stream: Option<RecordedStream>,
-    observer: Observer,
+    capture: Arc<dyn CaptureWire>,
+    termination: ClientTermination,
     progress: DeliveryProgress,
-    gate: Option<Gate>,
     finished: bool,
-    queued: bool,
-    granular: bool,
 }
 
 impl ObservedBody {
     fn new(
         inner: WireBody,
-        observer: Observer,
-        progress: DeliveryProgress,
+        capture: Arc<dyn CaptureWire>,
+        termination: ClientTermination,
         recorded_stream: Option<RecordedStream>,
     ) -> Self {
-        let empty = inner.is_end_stream();
-        let granular = match &observer {
-            Observer::Record(..) => true,
-            Observer::Replay(claim) => matches!(
-                claim.reserved_kind(),
-                Some(
-                    traffic_replay::EventKind::ResponseHeaders
-                        | traffic_replay::EventKind::ResponsePart
-                )
-            ),
-        };
-        let headers = match &observer {
-            Observer::Record(..) => !empty,
-            Observer::Replay(claim) => {
-                claim.reserved_kind() == Some(traffic_replay::EventKind::ResponseHeaders)
-            }
-        };
+        let finished = inner.is_end_stream();
         let body = Self {
-            last_event: None,
             inner: Some(inner),
             recorded_stream,
-            observer,
-            progress,
-            gate: None,
-            finished: empty,
-            queued: empty,
-            granular,
+            capture,
+            progress: termination.delivery(),
+            termination,
+            finished,
         };
-        if headers {
-            body.observe_flush(OutputKind::Headers);
-        }
-        if empty {
-            body.observe_flush(OutputKind::End);
-        }
+        body.observe_flush(if finished {
+            OutputKind::End
+        } else {
+            OutputKind::Headers
+        });
         body
     }
 
+    fn failed(&self) {
+        if !self.capture.wire_terminal() {
+            self.capture.failed(
+                self.termination
+                    .connection_observation()
+                    .peer_snapshot()
+                    .map(|ended| ended.termination),
+            );
+        }
+    }
+
     fn observe_flush(&self, kind: OutputKind) {
-        let mut receipt = self.observer.receipt(kind);
+        let mut receipt = self.capture.reserve(kind);
         if matches!(kind, OutputKind::Headers | OutputKind::Part)
             && let Some(stream) = &self.recorded_stream
         {
@@ -172,24 +90,6 @@ impl Body for ObservedBody {
         if this.finished {
             return Poll::Ready(None);
         }
-        if !this.queued {
-            this.gate = this
-                .granular
-                .then(|| this.observer.gate(this.last_event))
-                .flatten();
-            this.queued = true;
-        }
-        if let Some(gate) = &mut this.gate {
-            match gate.as_mut().poll(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => {
-                    this.observer.failed();
-                    this.finished = true;
-                    return Poll::Ready(Some(Err(std::io::Error::other(error))));
-                }
-                Poll::Ready(Ok(())) => this.gate = None,
-            }
-        }
         let inner = this.inner.as_mut().expect("live response body");
         let frame = match Pin::new(&mut *inner).poll_frame(cx) {
             Poll::Pending => return Poll::Pending,
@@ -197,13 +97,10 @@ impl Body for ObservedBody {
         };
         match &frame {
             Some(Err(_)) => {
-                this.observer.failed();
+                this.failed();
                 this.finished = true;
             }
             _ => {
-                if let Observer::Replay(claim) = &this.observer {
-                    this.last_event = claim.reserved_event().map(|event| event.sequence);
-                }
                 this.finished = frame.is_none() || inner.is_end_stream();
                 let kind = if this.finished {
                     OutputKind::End
@@ -212,12 +109,11 @@ impl Body for ObservedBody {
                 };
                 let empty_part = matches!(&frame, Some(Ok(frame)) if frame.data_ref().is_some_and(Bytes::is_empty))
                     && !this.finished;
-                if (this.granular || this.finished) && !empty_part {
+                if !empty_part {
                     this.observe_flush(kind);
                 }
             }
         }
-        this.queued = this.finished;
         Poll::Ready(frame)
     }
 
@@ -244,7 +140,7 @@ impl Drop for ObservedBody {
             // stream evidence before reporting generic delivery failure.
             drop(self.inner.take());
         }
-        self.observer.failed();
+        self.failed();
     }
 }
 
@@ -259,27 +155,6 @@ pub fn record(
     if capture.wire_terminal() {
         return response;
     }
-    let progress = termination.delivery();
     let recorded_stream = response.extensions_mut().remove::<RecordedStream>();
-    response.map(|body| {
-        ObservedBody::new(
-            body,
-            Observer::Record(capture, termination),
-            progress,
-            recorded_stream,
-        )
-        .boxed()
-    })
-}
-
-#[allow(dead_code)]
-pub fn replay(
-    response: Response<WireBody>,
-    claim: Option<traffic_replay::SequenceClaim>,
-    progress: DeliveryProgress,
-) -> Response<WireBody> {
-    let Some(claim) = claim else {
-        return response;
-    };
-    response.map(|body| ObservedBody::new(body, Observer::Replay(claim), progress, None).boxed())
+    response.map(|body| ObservedBody::new(body, capture, termination, recorded_stream).boxed())
 }

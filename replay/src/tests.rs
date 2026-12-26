@@ -259,10 +259,10 @@ async fn headers_and_body_started_before_one_source_flush_keep_separate_receipts
     let claim = runtime.admit(1).unwrap();
     claim.wait_delivery(deadline).await.unwrap();
     claim.publish().unwrap();
-    claim.wait_body_delivery(deadline).await.unwrap();
+    claim.wait_delivery(deadline).await.unwrap();
     assert_eq!(claim.consecutive_parts(8), 1);
     claim.publish().unwrap();
-    claim.wait_body_delivery(deadline).await.unwrap();
+    claim.wait_delivery(deadline).await.unwrap();
     claim.publish().unwrap();
     assert!(runtime.complete());
 }

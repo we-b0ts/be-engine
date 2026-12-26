@@ -728,11 +728,10 @@ impl SequenceClaim {
         }
     }
     pub async fn wait_delivery(&self, deadline: Instant) -> Result<()> {
-        self.wait_output(Some(deadline), false, None).await
+        self.wait_output(Some(deadline)).await
     }
     pub(crate) async fn wait_ordered_delivery(&self) -> Result<()> {
-        self.wait_output(self.case_output_deadline(), false, None)
-            .await
+        self.wait_output(self.case_output_deadline()).await
     }
     pub(crate) async fn wait_target_stop(&self) -> Result<()> {
         ensure!(
@@ -741,7 +740,7 @@ impl SequenceClaim {
         );
         // This stream may stay open for the rest of the session. Its terminal
         // wait ends with the driver-controlled Target exit or a Replay failure.
-        self.wait_output(None, false, None).await?;
+        self.wait_output(None).await?;
         let Delivery::Reserved {
             source:
                 SourceEvent {
@@ -761,42 +760,20 @@ impl SequenceClaim {
         Ok(())
     }
     pub(crate) async fn wait_client_termination(&self) -> Result<()> {
-        self.wait_output(None, false, None).await?;
+        self.wait_output(None).await?;
         ensure!(
             self.reserved_kind() == Some(EventKind::ClientTermination),
             "native output differs from its recorded Client-termination boundary"
         );
         Ok(())
     }
-    pub async fn wait_body_delivery(&self, deadline: Instant) -> Result<()> {
-        self.wait_body_delivery_after(deadline, None).await
-    }
-    pub async fn wait_body_delivery_after(
-        &self,
-        deadline: Instant,
-        after: Option<u64>,
-    ) -> Result<()> {
-        self.wait_output(Some(deadline), true, after).await
-    }
-
-    /// Wait for the next body boundary under the configured Replay mode.
-    pub async fn wait_next_body_delivery(&self, after: Option<u64>) -> Result<()> {
-        self.wait_output(self.case_output_deadline(), true, after)
-            .await
-    }
-
     fn case_output_deadline(&self) -> Option<Instant> {
         // The managed Session driver owns the progress deadline across all
         // connections. A body can wait while other recorded events proceed.
         (!self.0.runtime.is_session_trace()).then(|| Instant::now() + Duration::from_secs(30))
     }
 
-    async fn wait_output(
-        &self,
-        deadline: Option<Instant>,
-        after_headers: bool,
-        after: Option<u64>,
-    ) -> Result<()> {
+    async fn wait_output(&self, deadline: Option<Instant>) -> Result<()> {
         let mut changes = None;
         loop {
             let mut due = None;
@@ -818,23 +795,13 @@ impl SequenceClaim {
                         && !matches!(*delivery, Delivery::Finished | Delivery::Failed),
                     "sequence delivery is already finished or failed"
                 );
-                if let Delivery::Reserved {
-                    source, not_before, ..
-                } = *delivery
-                    && !(after_headers && source.kind == EventKind::ResponseHeaders)
-                    && Some(source.sequence) != after
-                {
+                if let Delivery::Reserved { not_before, .. } = *delivery {
                     due = not_before.filter(|due| *due > Instant::now());
                     if due.is_none() {
                         return Ok(());
                     }
                 }
-                let waiting_for_headers = after_headers
-                    && state
-                        .scheduler
-                        .expected()
-                        .is_some_and(|event| event.kind.delivered() == EventKind::ResponseHeaders);
-                if matches!(*delivery, Delivery::Waiting) && !waiting_for_headers {
+                if matches!(*delivery, Delivery::Waiting) {
                     due = self
                         .0
                         .runtime

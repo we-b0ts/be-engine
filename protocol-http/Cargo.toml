@@ -15,7 +15,6 @@ chrono = { workspace = true, features = ["serde"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
 sha2 = { workspace = true }
 traffic-protocol = { workspace = true }
-traffic-replay = { workspace = true }
 traffic-codec-json = { workspace = true }
 anyhow = { workspace = true }
 httparse = { workspace = true }
@@ -36,4 +35,5 @@ futures-util = { workspace = true, features = ["sink"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
+traffic-replay = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

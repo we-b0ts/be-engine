@@ -43,4 +43,3 @@ pub fn record(
         termination,
     )
 }
-pub use traffic_protocol_http::wire_events::replay;

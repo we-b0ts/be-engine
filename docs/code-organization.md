@@ -424,8 +424,9 @@ termination through the `accept_tls` port. Protocols
 select upgrade timing and ALPN. HTTPS upstream certificate verification uses the
 system trust roots in the HTTP connector.
 HTTP's `client`, `termination`, `wire_events` and `stream_capture` own native
-connection and streaming mechanics. Recording adapters supply capture receipts,
-ownership, invalidation and publication through focused ports. Evidence providers
+connection and streaming mechanics. `wire_events` attaches recording receipts to
+the HTTP flush. Native Replay uses the shared finite output driver. Recording
+adapters supply ownership, invalidation and publication through focused ports. Evidence providers
 own compact Source projections, lookup keys and notification identities; shared
 index builders own authenticated locations and paging. MySQL's `index` and
 `source_intervals` own SQL metadata and native status continuity. Historical

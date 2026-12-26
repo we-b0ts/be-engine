@@ -1,4 +1,5 @@
 mod client_cancellation;
+mod interleaved_output;
 mod websocket;
 
 use super::*;
@@ -507,18 +508,23 @@ fn native_replay_rejects_sse_without_complete_consistent_stream_evidence() {
     }
 }
 
-fn stopped_sse_event() -> Value {
+fn session_sse_event() -> Value {
     let mut event = sse_event();
     event["scheme"] = "http".into();
     event["authority"] = "api.test:80".into();
     event["duration_ms"] = 30.into();
-    event["response_stream"]["complete"] = false.into();
-    event["response_stream"]["stopped_at_source_exit"] = true.into();
     event["observation"] = serde_json::json!({
         "scope": {"kind": "process"},
         "task_id": "1e475a20-fa43-40b8-8c00-d42039054322",
         "operation_id": "2c528a04-4f04-402e-872c-e60a9868ca6b"
     });
+    event
+}
+
+fn stopped_sse_event() -> Value {
+    let mut event = session_sse_event();
+    event["response_stream"]["complete"] = false.into();
+    event["response_stream"]["stopped_at_source_exit"] = true.into();
     event
 }
 

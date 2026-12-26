@@ -106,16 +106,16 @@ async fn fast_stream_caps_gaps_without_advancing_past_an_interleaved_request() {
     assert_eq!(first.reserved_kind(), Some(EventKind::ResponseHeaders));
     assert!(started.elapsed() >= cap);
     first.publish().unwrap();
-    first.wait_body_delivery(deadline).await.unwrap();
+    first.wait_delivery(deadline).await.unwrap();
     assert_eq!(first.consecutive_parts(8), 1);
     first.publish().unwrap();
     assert_eq!(runtime.expected().unwrap().dependency_sequence, 2);
     assert!(first.reserved_kind().is_none());
     let second = runtime.admit(2).unwrap();
-    first.wait_body_delivery(deadline).await.unwrap();
+    first.wait_delivery(deadline).await.unwrap();
     assert_eq!(first.reserved_kind(), Some(EventKind::ResponsePart));
     first.publish().unwrap();
-    first.wait_body_delivery(deadline).await.unwrap();
+    first.wait_delivery(deadline).await.unwrap();
     assert_eq!(first.reserved_kind(), Some(EventKind::ResponseEnd));
     first.publish().unwrap();
     second.wait_delivery(deadline).await.unwrap();
@@ -424,4 +424,51 @@ async fn server_eof_before_headers_closes_writer_without_an_http_response() -> R
     claim.publish()?;
     assert!(runtime.complete());
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_body_wait_preserves_progress_past_the_case_output_deadline() {
+    let plan = SequencePlan::compile(
+        [
+            (1, 1, EventKind::Request),
+            (2, 1, EventKind::ResponseHeaders),
+            (3, 3, EventKind::Request),
+            (4, 3, EventKind::ResponseEnd),
+            (5, 5, EventKind::Request),
+            (6, 5, EventKind::ResponseEnd),
+            (7, 7, EventKind::Request),
+            (8, 7, EventKind::ResponseEnd),
+            (9, 9, EventKind::Request),
+            (10, 9, EventKind::ResponseEnd),
+            (11, 1, EventKind::ResponseEnd),
+        ]
+        .into_iter()
+        .map(|(sequence, dependency_sequence, kind)| SourceEvent {
+            sequence,
+            dependency_sequence,
+            kind,
+            offset_micros: sequence,
+        }),
+    )
+    .unwrap();
+    let runtime = SequenceRuntime::with_session_timing(plan, Some(Duration::ZERO), []);
+    let stream = runtime.admit(1).unwrap();
+    stream.wait_delivery(Instant::now()).await.unwrap();
+    stream.publish().unwrap();
+    let mut body = std::pin::pin!(stream.wait_ordered_delivery());
+
+    for dependency in [3, 5, 7, 9] {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), &mut body)
+                .await
+                .is_err()
+        );
+        let interleaved = runtime.admit(dependency).unwrap();
+        interleaved.wait_delivery(Instant::now()).await.unwrap();
+        interleaved.publish().unwrap();
+    }
+
+    body.await.unwrap();
+    stream.publish().unwrap();
+    assert!(runtime.complete());
 }
