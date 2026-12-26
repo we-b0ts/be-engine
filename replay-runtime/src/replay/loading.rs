@@ -289,7 +289,12 @@ async fn load_state<P: ReplayProtocolSet>(
                     let mut cache = cache
                         .lock()
                         .map_err(|_| anyhow!("dependency cache lock poisoned"))?;
-                    let records = P::SourceLoader::startup_records(&path, &index, &mut cache)?;
+                    let records = P::SourceLoader::startup_records(
+                        &path,
+                        &index,
+                        &mut cache,
+                        index_providers.evidence(),
+                    )?;
                     native::extend_index(&index_providers, &path, &mut index, &mut cache)?;
                     let shared_lines =
                         P::SourceLoader::shared_source_lines(&path, &index, &mut cache, &selector)?;

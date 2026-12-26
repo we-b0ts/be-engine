@@ -13,20 +13,26 @@ impl<'de> Deserialize<'de> for DependencyRecord {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
+        Self::try_from(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl TryFrom<Value> for DependencyRecord {
+    type Error = anyhow::Error;
+
+    fn try_from(value: Value) -> Result<Self> {
         let kind = value
             .get("event_type")
             .and_then(Value::as_str)
-            .ok_or_else(|| serde::de::Error::custom("dependency record has no event_type"))?;
-        let parsed = match kind {
+            .ok_or_else(|| anyhow::anyhow!("dependency record has no event_type"))?;
+        match kind {
             "dependency_connect_failure" => {
-                serde_json::from_value::<replay::connect_failure::RecordedFailure>(value)
-                    .and_then(|failure| failure.validate().map_err(serde::de::Error::custom))
-                    .map(|()| Self::ConnectFailure)
+                serde_json::from_value::<replay::connect_failure::RecordedFailure>(value)?
+                    .validate()?;
+                Ok(Self::ConnectFailure)
             }
-            "proxy_error" => serde_json::from_value(value).map(Self::ProxyError),
+            "proxy_error" => Ok(Self::ProxyError(serde_json::from_value(value)?)),
             _ => Ok(Self::Native(Box::new(value))),
-        };
-        parsed.map_err(serde::de::Error::custom)
+        }
     }
 }

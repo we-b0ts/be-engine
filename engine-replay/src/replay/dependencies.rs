@@ -1,14 +1,18 @@
 //! Authenticated source traversal and shared transport outcome validation.
 use super::*;
-use serde::de::DeserializeOwned;
+/// A Source record takes ownership of the already parsed envelope after
+/// transport validation. Native payloads do not need a second Serde traversal.
+pub trait SourceRecord: TryFrom<Value, Error = anyhow::Error> + Send + 'static {}
+
+impl<R: TryFrom<Value, Error = anyhow::Error> + Send + 'static> SourceRecord for R {}
 
 pub fn validate_outcome(value: &Value) -> Result<()> {
     if value["event_type"] == "dependency_connect_failure" {
-        let failure: connect_failure::RecordedFailure = serde_json::from_value(value.clone())?;
+        let failure = connect_failure::RecordedFailure::deserialize(value)?;
         failure.validate()?;
     }
     if let Some(outcome) = value.get("outcome") {
-        let outcome = serde_json::from_value::<crate::DependencyExchangeOutcome>(outcome.clone())?;
+        let outcome = crate::DependencyExchangeOutcome::deserialize(outcome)?;
         outcome.validate()?;
         if outcome.termination().is_some() {
             anyhow::ensure!(
@@ -35,9 +39,7 @@ pub struct SourceRecords<R> {
     pub facts: Vec<report::unused_source::CaptureFact>,
 }
 
-pub async fn read_dependency_file<R: DeserializeOwned + Send + 'static>(
-    path: &Path,
-) -> Result<SourceRecords<R>> {
+pub async fn read_dependency_file<R: SourceRecord>(path: &Path) -> Result<SourceRecords<R>> {
     let original = path.to_owned();
     let (records, scope, facts) = tokio::task::spawn_blocking(move || -> Result<_> {
         use sha2::Digest;
@@ -57,7 +59,7 @@ pub async fn read_dependency_file<R: DeserializeOwned + Send + 'static>(
             if let Some(fact) = report::unused_source::CaptureFact::from_record(&value) {
                 facts.push(fact);
             }
-            records.push((location.line, serde_json::from_value::<R>(value)?));
+            records.push((location.line, R::try_from(value)?));
         }
         Ok((
             records,
@@ -77,7 +79,7 @@ pub async fn read_dependency_file<R: DeserializeOwned + Send + 'static>(
     })
 }
 
-pub fn parse_dependency_records<R: DeserializeOwned>(
+pub fn parse_dependency_records<R: SourceRecord>(
     path: &Path,
     raw: &str,
 ) -> Result<Vec<(usize, R)>> {
@@ -95,7 +97,7 @@ pub fn parse_dependency_records<R: DeserializeOwned>(
                 path.display()
             )
         })?;
-        let record: R = serde_json::from_value(value).with_context(|| {
+        let record = R::try_from(value).with_context(|| {
             format!(
                 "failed to parse dependency replay line {} in {}",
                 line_index + 1,

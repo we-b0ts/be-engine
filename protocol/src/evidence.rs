@@ -108,6 +108,12 @@ pub trait EvidenceAdapter: Send + Sync {
     fn capture_complete(&self, _event: &Value) -> bool {
         true
     }
+    /// Case lookup groups that establish connection or subscription state
+    /// before the Case opens. Ordinary records can remain deferred.
+    fn startup_indexes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn lookup_projection(&self, event: &Value) -> Result<index::IndexProjection> {
         self.index_projection(event)
     }
@@ -249,6 +255,12 @@ impl std::fmt::Debug for EvidenceRegistry {
 }
 
 impl EvidenceRegistry {
+    pub fn startup_indexes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.registrations
+            .iter()
+            .flat_map(|entry| entry.adapter.startup_indexes().iter().copied())
+    }
+
     pub fn session_scope_facts(&self) -> BTreeMap<String, Box<dyn SessionScopeFacts>> {
         self.registrations
             .iter()

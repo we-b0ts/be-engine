@@ -198,6 +198,8 @@ Session Replay 对 MySQL 多行结果按连续行分批。进程内所有连接�
 
 注册标识 `ProtocolId` 接受协议库声明的名称。应用注册表同时保存原生能力和协议无关的值规则绑定。
 `NativeProtocol` 提供录制会话、服务会话、Source 交换投影及原生 endpoint 提取。
+延迟加载时，`EvidenceAdapter::startup_indexes` 声明建连或订阅状态需要预读的索引组，默认不预读。多个组指向同一行时只读取一次，位置冲突会中止加载。
+只有协议能从 `proof_selector` 还原准确目标时才实现 `NativeProtocol::indexed_endpoint`。当主机、端口和协议均与已有索引一致时，监听器发现可跳过读取整行。缺失、冲突或未实现时仍由 `recorded_endpoint` 读取完整证据。这个捷径不用于认领或交付响应。
 `CaptureSession` 通过 `CaptureHost` 申请录制许可，并在实际输出 flush 后提交输出回执。
 `ServerSession` 持有传输，可处理握手、TLS 升级与原生会话控制。
 它把业务请求交给 `RequestHost`，通过框架提供的 `ResponseDelivery` 执行实际响应交付。

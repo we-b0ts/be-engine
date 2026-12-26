@@ -42,7 +42,7 @@ fn validate_installed_provider(
 
 pub fn validate_index_record(value: &Value) -> Result<()> {
     replay::dependencies::validate_outcome(value)?;
-    let _: DependencyRecord = serde_json::from_value(value.clone())?;
+    DependencyRecord::try_from(value.clone())?;
     Ok(())
 }
 
@@ -158,16 +158,28 @@ pub fn startup_records(
     path: &Path,
     index: &crate::dependency_index::FileIndex,
     reader: &mut crate::dependency_index::RecordReader,
+    evidence: &traffic_protocol::evidence::EvidenceRegistry,
 ) -> Result<Vec<(usize, DependencyRecord)>> {
     let mut records = BTreeMap::new();
     for (line, value) in &index.metadata {
         if value["event_type"] != "indexed_advertised_target" {
-            records.insert(*line, serde_json::from_value(value.clone())?);
+            records.insert(*line, DependencyRecord::try_from(value.clone())?);
         }
     }
-    for entry in index.records("redis") {
-        let raw = reader.read(path, &index.stamp, &entry.location)?;
-        records.insert(entry.location.line, serde_json::from_slice(&raw)?);
+    let mut startup = BTreeMap::new();
+    for name in evidence.startup_indexes() {
+        for entry in index.records(name) {
+            if let Some(other) = startup.insert(entry.location.line, &entry.location) {
+                ensure!(
+                    other == &entry.location,
+                    "conflicting startup locations for a Source row"
+                );
+            }
+        }
+    }
+    for (line, location) in startup {
+        let event = reader.read_value(path, &index.stamp, location)?;
+        records.insert(line, DependencyRecord::try_from(event)?);
     }
     Ok(records.into_iter().collect())
 }

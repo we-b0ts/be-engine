@@ -148,6 +148,12 @@ impl NativeProtocol for Native {
         recorded_request(record, |_, _| Ok(response))
     }
 
+    fn indexed_endpoint(
+        &self,
+        selector: &Value,
+    ) -> Option<traffic_protocol::evidence::index::IndexEndpoint> {
+        crate::index::endpoint(selector)
+    }
     fn recorded_endpoint(&self, event: &Value) -> Result<Option<Endpoint>> {
         match event["event_type"].as_str() {
             Some("mysql_exchange") => {

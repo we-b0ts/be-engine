@@ -675,7 +675,18 @@ pub fn extend_index(
     index: &mut crate::dependency_index::FileIndex,
     reader: &mut crate::dependency_index::RecordReader,
 ) -> Result<()> {
-    let mut endpoints = Vec::new();
+    let known: BTreeSet<_> = index
+        .endpoints
+        .iter()
+        .map(|endpoint| {
+            (
+                endpoint.host.as_str(),
+                endpoint.port,
+                endpoint.protocol.as_str(),
+            )
+        })
+        .collect();
+    let mut endpoints = BTreeSet::new();
     for record in index.proof_records.iter().flatten() {
         let Some(entry) = providers.event_provider(&record.selector) else {
             continue;
@@ -683,10 +694,20 @@ pub fn extend_index(
         let Some(native) = entry.provider.native_protocol() else {
             continue;
         };
-        let raw = reader.read(path, &index.stamp, &record.location)?;
-        let event = serde_json::from_slice(&raw)?;
+        // A partial proof can confirm an existing destination. It cannot
+        // independently add a listener or infer an unregistered protocol.
+        if let Some(endpoint) = native.indexed_endpoint(&record.selector)
+            && known.contains(&(
+                endpoint.host.as_str(),
+                endpoint.port,
+                endpoint.protocol.as_str(),
+            ))
+        {
+            continue;
+        }
+        let event = reader.read_value(path, &index.stamp, &record.location)?;
         if let Some(endpoint) = native.recorded_endpoint(&event)? {
-            endpoints.push((
+            endpoints.insert((
                 normalize_host(&endpoint.host),
                 endpoint.port,
                 native

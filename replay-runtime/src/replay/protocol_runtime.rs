@@ -91,10 +91,10 @@ pub(crate) trait ReplayProtocolSet:
         report: &Path,
         pages: crate::dependency_index::PageManifest,
     ) -> Result<Value>;
-    type SourceRecord: serde::de::DeserializeOwned + Send + 'static;
+    type SourceRecord: dependencies::SourceRecord;
     fn validate_source_record(value: &Value) -> Result<()> {
         dependencies::validate_outcome(value)?;
-        let _: Self::SourceRecord = serde_json::from_value(value.clone())?;
+        Self::SourceRecord::try_from(value.clone())?;
         Ok(())
     }
 

@@ -69,6 +69,12 @@ impl NativeProtocol for Native {
             recorded::HttpScheme::Https => "https",
         })))
     }
+    fn indexed_endpoint(
+        &self,
+        selector: &Value,
+    ) -> Option<traffic_protocol::evidence::index::IndexEndpoint> {
+        crate::index::endpoint(selector).ok()
+    }
     fn recorded_endpoint(&self, event: &Value) -> Result<Option<Endpoint>> {
         if event["event_type"] != "http_exchange" {
             return Ok(None);

@@ -15,6 +15,9 @@ impl EvidenceAdapter for NativeEvidence {
     fn capture_complete(&self, event: &Value) -> bool {
         index::complete(event)
     }
+    fn startup_indexes(&self) -> &'static [&'static str] {
+        &["redis"]
+    }
     fn lookup_projection(
         &self,
         event: &Value,
