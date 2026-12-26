@@ -1,9 +1,7 @@
 //! HTTP wire recognition and native message adaptation.
 pub mod body_capture;
-pub mod client;
 pub mod content_encoding;
 pub mod form;
-pub mod forward;
 mod generated;
 pub mod headers;
 pub mod index;
@@ -19,9 +17,6 @@ pub mod request_sigv4;
 pub mod response_headers;
 pub mod session_websocket;
 pub mod sse;
-pub mod stream_capture;
-pub mod termination;
-pub mod wire_events;
 use traffic_protocol::{Peer, Probe, Recognition};
 
 pub fn recognize(probe: Probe<'_>) -> Recognition {

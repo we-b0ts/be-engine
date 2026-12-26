@@ -1,13 +1,12 @@
 //! Incremental HTTP dependency capture with body-lifetime ownership.
 
-use crate::body_capture::redact_headers;
 use crate::forward::{HostHeaderPolicy, append_end_to_end_headers};
 use bytes::Bytes;
 use chrono::Utc;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{HeaderMap, Method, Response, StatusCode, body::Incoming};
+use traffic_protocol_http::body_capture::redact_headers;
 type ProxyBody = BoxBody<Bytes, std::io::Error>;
-use crate::stream::{ResponseChunk, ResponseStream};
 use crate::termination::PrefixDelivery;
 use http_body::{Body, Frame};
 use std::{
@@ -18,6 +17,7 @@ use std::{
     time::Instant,
 };
 use traffic_protocol::io::delivery::FlushTimestamp;
+use traffic_protocol_http::stream::{ResponseChunk, ResponseStream};
 
 mod end;
 pub(crate) use end::{StreamEndObserver, StreamEndWriter};
@@ -31,7 +31,7 @@ pub trait StreamHost: Send + Sync {
         false
     }
     fn output(&self, output: traffic_model::trace::OutputKind);
-    fn finish(&self, event: crate::events::HttpExchangeEvent);
+    fn finish(&self, event: traffic_protocol_http::events::HttpExchangeEvent);
     fn invalidate(
         &self,
         reason: &str,
@@ -46,7 +46,7 @@ pub(crate) struct RecordedStream(pub(crate) FlushTimestamp);
 
 pub struct CaptureContext {
     pub host: Arc<dyn StreamHost>,
-    pub event: crate::events::HttpExchangeEvent,
+    pub event: traffic_protocol_http::events::HttpExchangeEvent,
     pub started: std::time::Instant,
     pub termination: crate::termination::ClientTermination,
     pub redact_headers: Vec<String>,
@@ -67,7 +67,7 @@ pub fn is_stream(method: &Method, status: StatusCode, headers: &HeaderMap) -> bo
     method != Method::HEAD
         && !status.is_informational()
         && !matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
-        && crate::interaction::stream::response_protocol(headers).is_some()
+        && traffic_protocol_http::interaction::stream::response_protocol(headers).is_some()
 }
 
 pub fn response(upstream: Response<Incoming>, mut context: CaptureContext) -> Response<ProxyBody> {

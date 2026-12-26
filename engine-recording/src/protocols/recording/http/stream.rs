@@ -5,7 +5,7 @@ use crate::protocols::recording::events::RecorderEvent;
 use crate::recorder::{CaseInvalidation, CaseInvalidationContext};
 pub use stream_capture::is_stream;
 use traffic_model::trace::OutputKind;
-use traffic_protocol_http::stream_capture::{self, StreamHost};
+use traffic_protocol_http_recording::stream_capture::{self, StreamHost};
 
 #[cfg(test)]
 mod tests;

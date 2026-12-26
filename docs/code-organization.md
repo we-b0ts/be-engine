@@ -180,7 +180,10 @@ Lower libraries must not depend on the root application, its configuration, `App
 event contract; the application owns capture and Replay execution.
 
 `traffic-protocol` owns registration and bounded frame I/O, and the HTTP provider
-owns its native Hyper driver and response stream model. `traffic-recording-store`
+owns its native Hyper driver, response stream model and media selection.
+`traffic-protocol-http-recording` owns the upstream proxy client, HTTP forwarding,
+downstream disconnect observation, incremental capture and actual write receipts.
+Only the recording service links that client. `traffic-recording-store`
 owns the physical dependency ledger, event and payload encoding, authenticated
 Source access, portable lookup indexes and canonical frozen-attribution
 identities. The Recorder supplies capture ownership and the application supplies

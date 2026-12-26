@@ -17,7 +17,7 @@ fn bodyless_responses_do_not_enter_incremental_capture() {
 
 #[derive(Default)]
 struct Host {
-    record: Mutex<Option<crate::events::HttpExchangeEvent>>,
+    record: Mutex<Option<traffic_protocol_http::events::HttpExchangeEvent>>,
     outputs: Mutex<Vec<OutputKind>>,
 }
 
@@ -32,7 +32,7 @@ impl StreamHost for Host {
     fn output(&self, output: OutputKind) {
         self.outputs.lock().unwrap().push(output);
     }
-    fn finish(&self, event: crate::events::HttpExchangeEvent) {
+    fn finish(&self, event: traffic_protocol_http::events::HttpExchangeEvent) {
         *self.record.lock().unwrap() = Some(event);
     }
     fn invalidate(&self, _: &str, _: u128, _: serde_json::Value, _: bool) {}
@@ -66,7 +66,7 @@ fn test_capture(termination: &ClientTermination) -> (Arc<Host>, Capture) {
         redact_headers: Vec::new(),
         drain_timeout: std::time::Duration::from_secs(1),
         requires_complete_body_rewrite: false,
-        event: crate::events::HttpExchangeEvent {
+        event: traffic_protocol_http::events::HttpExchangeEvent {
             observation: None,
             outcome: DependencyExchangeOutcome::Response,
             id: uuid::Uuid::new_v4(),

@@ -19,6 +19,7 @@ traffic-recorder = { workspace = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
 traffic-protocol-http = { workspace = true }
+traffic-protocol-http-recording = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }

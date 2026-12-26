@@ -20,8 +20,6 @@ traffic-protocol = { workspace = true }
 traffic-codec-json = { workspace = true }
 anyhow = { workspace = true }
 httparse = { workspace = true }
-hyper-rustls = { workspace = true, features = ["http1", "webpki-roots"] }
-tower-service = { workspace = true }
 hyper = { workspace = true, features = ["server", "client", "http1"] }
 hyper-util = { workspace = true, features = ["client-legacy", "client", "http1", "tokio"] }
 http-body = { workspace = true }

@@ -307,3 +307,22 @@ fn assert_dependency_tree_excludes(package: &str, edges: &str, excluded: &[&str]
         );
     }
 }
+
+#[test]
+fn replay_and_source_readers_build_without_recording_http_clients() {
+    for package in [
+        "traffic-protocol-http",
+        "traffic-engine-config",
+        "traffic-engine-evidence",
+        "traffic-engine-replay",
+        "traffic-engine-verification",
+        "traffic-engine-e2e-run",
+        "traffic-replay-runtime",
+    ] {
+        assert_dependency_tree_excludes(
+            package,
+            "normal,build",
+            &["traffic-protocol-http-recording", "hyper-rustls"],
+        );
+    }
+}

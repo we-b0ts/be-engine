@@ -3349,6 +3349,7 @@ dependencies = [
  "traffic-model",
  "traffic-protocol",
  "traffic-protocol-http",
+ "traffic-protocol-http-recording",
  "traffic-protocol-mysql",
  "traffic-recorder",
  "traffic-recording-model",
@@ -3762,7 +3763,6 @@ dependencies = [
  "http-body-util",
  "httparse",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "regex-automata",
  "rustls-native-certs",
@@ -3772,7 +3772,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "tower-service",
  "traffic-codec-json",
  "traffic-contract",
  "traffic-model",
@@ -3781,6 +3780,29 @@ dependencies = [
  "traffic-protocol-http-rules",
  "traffic-replay",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "traffic-protocol-http-recording"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "chrono",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tower-service",
+ "traffic-model",
+ "traffic-protocol",
+ "traffic-protocol-http",
  "uuid",
 ]
 
