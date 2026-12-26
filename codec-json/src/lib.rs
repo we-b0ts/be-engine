@@ -42,10 +42,6 @@ impl CodecProvider for JsonScalarCodec {
         false
     }
 
-    fn field_schema(&self, _: &Value, _: &str) -> Result<traffic_value::codec::FieldSchema> {
-        Ok(traffic_value::codec::FieldSchema::Scalar)
-    }
-
     fn descriptor(&self) -> CodecDescriptor {
         CodecDescriptor {
             id: "scalar",
@@ -67,6 +63,13 @@ impl CodecProvider for JsonScalarCodec {
 }
 
 impl ValueCodec for JsonScalarCodec {
+    fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
+        Ok(traffic_value::codec::FieldBinding {
+            schema: traffic_value::codec::FieldSchema::Scalar,
+            position: path.into(),
+        })
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
         Ok(json_document(bytes, self.decode_value(bytes)?))
     }

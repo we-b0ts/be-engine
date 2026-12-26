@@ -72,30 +72,10 @@ impl NativeOwnedSlot {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OwnedLocation {
     Scalar,
-    HeaderParameter {
-        name: String,
-    },
-    JsonPointer {
-        pointer: String,
-    },
-    Protobuf {
-        field_path: Vec<u32>,
-        element: Option<OwnedElement>,
-    },
-    Hessian2 {
-        value_path: Vec<String>,
-    },
-    Docx {
-        part: String,
-        element: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", content = "index", rename_all = "snake_case")]
-pub enum OwnedElement {
-    Any,
-    Index(usize),
+    HeaderParameter { name: String },
+    JsonPointer { pointer: String },
+    Encoded { codec: String, pointer: String },
+    Docx { part: String, element: String },
 }
 
 mod contracts;

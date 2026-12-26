@@ -9,6 +9,42 @@ pub struct ProtobufCodec {
 }
 
 impl ProtobufCodec {
+    pub(crate) fn bind_field(
+        &self,
+        path: &str,
+    ) -> anyhow::Result<traffic_value::codec::FieldBinding> {
+        use std::fmt::Write;
+        use traffic_value::codec::{FieldBinding, FieldSchema, ValueType};
+
+        let field = self.field(path).ok_or_else(|| {
+            anyhow::anyhow!("Protobuf contract {path:?} requires an explicit typed field binding")
+        })?;
+        let scalar = FieldSchema::Typed(match field.field_type {
+            ProtobufType::String => ValueType::String,
+            ProtobufType::Message => ValueType::Object,
+            ProtobufType::Bytes => ValueType::Bytes,
+            ProtobufType::Bool => ValueType::Boolean,
+            ProtobufType::Enum => ValueType::Enumeration,
+            _ => ValueType::Number,
+        });
+        let schema = if field.repeated {
+            FieldSchema::Sequence(Box::new(scalar))
+        } else {
+            scalar
+        };
+        let mut position = String::new();
+        for number in &field.field_path {
+            write!(position, "/{number}")?;
+        }
+        // Elements of repeated scalars are addressable even without their
+        // own declaration. Keep the element separate from nested field numbers.
+        if !self.fields.contains_key(path) {
+            let (_, index) = path.rsplit_once('/').expect("validated repeated element");
+            write!(position, "/{index}")?;
+        }
+        Ok(FieldBinding { schema, position })
+    }
+
     /// Immediate elements of repeated scalars retain their declared wire type.
     /// Message descendants require their own declared aliases.
     pub fn field(&self, path: &str) -> Option<ProtobufField> {

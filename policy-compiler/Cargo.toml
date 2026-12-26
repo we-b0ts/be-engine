@@ -15,7 +15,6 @@ traffic-contract = { workspace = true }
 traffic-policy-schema = { workspace = true }
 traffic-protocol-mysql-sql = { workspace = true }
 traffic-protocol-http = { workspace = true }
-traffic-codec-protobuf = { workspace = true }
 
 [dev-dependencies]
 traffic-codec-string = { workspace = true }

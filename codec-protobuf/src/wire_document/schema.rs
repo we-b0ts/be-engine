@@ -12,13 +12,14 @@ const MAX_SCHEMAS: usize = 32;
 
 #[derive(Debug)]
 pub(crate) struct Schema {
+    codec: ProtobufCodec,
     binding: Binding,
 }
 
 // Decode is synchronous. Each runtime thread reuses its own small immutable
 // schema set without contending with other active protocol clients.
 thread_local! {
-    static SCHEMAS: RefCell<VecDeque<(ProtobufCodec, Arc<Schema>)>> = const {
+    static SCHEMAS: RefCell<VecDeque<Arc<Schema>>> = const {
         RefCell::new(VecDeque::new())
     };
 }
@@ -28,25 +29,30 @@ pub(crate) fn schema(codec: &ProtobufCodec) -> Result<Arc<Schema>> {
         schemas
             .borrow()
             .iter()
-            .find(|(key, _)| key == codec)
-            .map(|(_, schema)| schema.clone())
+            .find(|schema| &schema.codec == codec)
+            .cloned()
     }) {
         return Ok(schema);
     }
     let schema = Arc::new(Schema {
         binding: bindings(codec)?,
+        codec: codec.clone(),
     });
     SCHEMAS.with(|schemas| {
         let mut schemas = schemas.borrow_mut();
         if schemas.len() == MAX_SCHEMAS {
             schemas.pop_front();
         }
-        schemas.push_back((codec.clone(), schema.clone()));
+        schemas.push_back(schema.clone());
     });
     Ok(schema)
 }
 
 impl Schema {
+    pub(crate) fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
+        self.codec.bind_field(path)
+    }
+
     pub(crate) fn decode(&self, bytes: &[u8]) -> Result<(Document, Value)> {
         let (message, logical) = decode_message(
             bytes,

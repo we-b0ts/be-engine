@@ -7,7 +7,6 @@ use serde::Serialize;
 use super::{Proof, Protocol, SourceCondition, TimestampFormat, compiler};
 use traffic_policy_schema::native::*;
 
-pub mod codec_binding;
 mod http_request;
 pub mod ownership;
 mod response;

@@ -418,7 +418,7 @@ pub(super) fn evaluate_response(
             let codec = context.payload_codec(&[])?;
             ensure!(
                 body_rules.is_empty()
-                    || crate::value_codec::protobuf_schema(&codec).is_some()
+                    || codec.id() == "protobuf"
                         && body_rules
                             .iter()
                             .all(|rule| rule.codec == ResponseBodyCodec::Protobuf),
@@ -432,7 +432,7 @@ pub(super) fn evaluate_response(
                 clocks,
             )?;
             applicable_ids.extend(context.rule_ids());
-            report.body_codec = if crate::value_codec::protobuf_schema(&codec).is_some() {
+            report.body_codec = if codec.id() == "protobuf" {
                 ResponseBodyCodec::Protobuf
             } else {
                 ResponseBodyCodec::Json

@@ -1,8 +1,9 @@
 //! Capability requirements are semantic and typed, never protocol-specific lists.
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 pub mod coverage;
+pub(crate) mod fields;
 pub use coverage::{validate_actual_protocol, validate_native_coverage, validate_rule_coverage};
 
 use super::{Codec, FieldContract};
@@ -140,33 +141,8 @@ pub fn validate_contract_binding(
     contract: &FieldContract,
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
-    let configuration = serde_json::from_value(codec.configuration().clone())?;
-    if let FieldContract::Conditional { when, contract } = contract {
-        let pointer = when
-            .peer_pointer(path)
-            .ok_or_else(|| anyhow::anyhow!("conditional field has no parent"))?;
-        let sibling = context
-            .codecs
-            .field_schema(codec.id(), &configuration, &pointer)?;
-        for expected in when.values() {
-            let expected = serde_json::from_value(serde_json::to_value(expected)?)?;
-            ensure!(
-                sibling.accepts_literal(&expected),
-                "Source condition and declared sibling types disagree"
-            );
-        }
-        return validate_contract_binding(codec, path, contract, context);
-    }
-    let schema = context
-        .codecs
-        .field_schema(codec.id(), &configuration, path)?;
-    if let Some(definition) = contract.registered_definition(false) {
-        context
-            .policies
-            .prepare_definition(&definition)?
-            .validate_schema(&schema)?;
-    }
-    Ok(())
+    let plan = crate::compiler::compile_codec(codec, context)?;
+    fields::FieldBindings::new(plan.prepared()).validate(path, contract, context)
 }
 
 pub use coverage::{ValueCoordinate, value_capability_support};

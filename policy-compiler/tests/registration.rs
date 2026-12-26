@@ -8,8 +8,8 @@ use traffic_policy_compiler::{CompilationContext, FieldContract, Rule, compiler}
 use traffic_value::{
     Value,
     codec::{
-        CodecDescriptor, CodecProvider, CodecRegistry, FieldSchema, Recognition, ValueCodec,
-        ValueType,
+        CodecDescriptor, CodecProvider, CodecRegistry, FieldBinding, FieldSchema, Recognition,
+        ValueCodec, ValueDocument, ValueType,
     },
 };
 
@@ -60,10 +60,20 @@ impl CodecProvider for TypedCodec {
         Ok(Recognition::Unrecognized)
     }
     fn prepare(&self, configuration: &Value) -> Result<Arc<dyn ValueCodec>> {
-        traffic_codec_string::StringCodec.prepare(configuration)
+        traffic_codec_string::StringCodec.prepare(configuration)?;
+        Ok(Arc::new(Self(self.0)))
     }
-    fn field_schema(&self, _: &Value, _: &str) -> Result<FieldSchema> {
-        Ok(FieldSchema::Typed(self.0))
+}
+
+impl ValueCodec for TypedCodec {
+    fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
+        traffic_codec_string::StringCodec.decode(bytes)
+    }
+    fn bind_field(&self, path: &str) -> Result<FieldBinding> {
+        Ok(FieldBinding {
+            schema: FieldSchema::Typed(self.0),
+            position: path.into(),
+        })
     }
 }
 

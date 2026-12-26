@@ -68,8 +68,45 @@ pub fn matches(pattern: &str, pointer: &str) -> bool {
 }
 
 pub fn overlaps(left: &str, right: &str) -> bool {
+    // Most comparisons are literal addresses. Check a segment boundary to
+    // keep /1 disjoint from /10, including provider-projected positions.
+    if !left.contains('*') && !right.contains('*') {
+        let (short, long) = if left.len() <= right.len() {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        return long
+            .strip_prefix(short)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'));
+    }
     left.split('/')
         .skip(1)
         .zip(right.split('/').skip(1))
         .all(|(left, right)| left == right || left == "*" || right == "*")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn literal_positions_and_wildcards_match_the_same_segment_prefix_contract() {
+        let paths = [
+            "", "/", "/1", "/10", "/1/", "/1/23", "/1/2", "/*", "/*/23", "/1/*", "/a~1b", "/a",
+            "/a/b", "/雪", "/雪/1", "/雪山", "/x*y",
+        ];
+        for left in paths {
+            for right in paths {
+                let expected = left
+                    .split('/')
+                    .skip(1)
+                    .zip(right.split('/').skip(1))
+                    .all(|(a, b)| a == b || a == "*" || b == "*");
+                assert_eq!(
+                    super::overlaps(left, right),
+                    expected,
+                    "{left:?} vs {right:?}"
+                );
+            }
+        }
+    }
 }

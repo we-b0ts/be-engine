@@ -9,7 +9,7 @@ use crate::{
     protocol_contract::{CapabilitySupport, ProtocolKind, ProtocolRole},
     resource::{DependencyProvider, NativeResource, ResourcePreparationRequest, ResourceProvider},
 };
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
@@ -89,6 +89,16 @@ pub fn validate_rule_coverage(
     rule: &Rule,
     context: &crate::CompilationContext<'_>,
 ) -> Result<RuleExecutionPlan> {
+    let plan = crate::compiler::compile_codec(&rule.codec, context)?;
+    let mut fields = fields::FieldBindings::new(plan.prepared());
+    for (pointer, contract) in &rule.contract {
+        fields.validate(pointer, contract, context)?;
+    }
+    execution_plan(rule)
+}
+
+/// The compile path has already validated every field against its prepared codec.
+pub(crate) fn execution_plan(rule: &Rule) -> Result<RuleExecutionPlan> {
     let protocol = rule
         .selector
         .resource
@@ -126,9 +136,6 @@ pub fn validate_rule_coverage(
                 "rule {:?} has unsupported value binding: protocol={}, role={role:?}, surface={:?}, slot={:?}, codec={:?}, capability={capability:?}",
                 rule.id, protocol.as_str(), coordinate.surface, coordinate.slot, coordinate.codec
             ))?;
-    }
-    for (pointer, contract) in &rule.contract {
-        validate_contract_binding(&rule.codec, pointer, contract, context)?;
     }
     let semantic_links = capabilities.contains(&CapabilityId::Identity)
         || capabilities.contains(&CapabilityId::RebaseTime);

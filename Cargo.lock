@@ -3546,7 +3546,6 @@ dependencies = [
  "hyper",
  "serde",
  "serde_json",
- "traffic-codec-protobuf",
  "traffic-codec-string",
  "traffic-contract",
  "traffic-policy",

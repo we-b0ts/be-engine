@@ -9,15 +9,22 @@ pub fn validate_field_claims(
     native: &[CompiledNativeRule],
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
+    crate::compiler::validate_rule_overlaps(value, context)?;
+    if native.is_empty() {
+        return Ok(());
+    }
     validate_body_codecs(value, native, context)?;
     let mut claims = vec![];
     for compiled in value {
         claims.extend(value_claims(compiled, context)?);
     }
+    // Ordinary rule pairs have already gone through their installed codec.
+    // Only cross-carrier and native pairs still need physical slot checks.
+    let first_native = claims.len();
     for compiled in native {
         claims.extend(native_field_claims(&compiled.rule));
     }
-    for (index, claim) in claims.iter().enumerate() {
+    for (index, claim) in claims.iter().enumerate().skip(first_native) {
         for other in &claims[..index] {
             if claim.surface != other.surface
                 || !claim.slot.overlaps(&other.slot)
@@ -111,6 +118,7 @@ fn validate_body_codecs(
             )
         })
         .collect::<Vec<_>>();
+    let first_native = codecs.len();
     for compiled in native {
         let codec = match &compiled.rule.effect {
             crate::NativeEffect::ResponseBody(effect) => effect
@@ -134,7 +142,7 @@ fn validate_body_codecs(
             ));
         }
     }
-    for (index, (surface, scope, when, codec)) in codecs.iter().enumerate() {
+    for (index, (surface, scope, when, codec)) in codecs.iter().enumerate().skip(first_native) {
         for (other_surface, other_scope, other_when, other_codec) in &codecs[..index] {
             if surface != other_surface
                 || !scopes_overlap(scope, other_scope)?
@@ -142,9 +150,7 @@ fn validate_body_codecs(
             {
                 continue;
             }
-            let mut merged = codec.clone();
-            crate::compiler::merge_codec(&mut merged, other_codec, context)?;
-            crate::compiler::validate_codec(&merged, context)?;
+            crate::compiler::validate_merged_codec(codec, other_codec, context)?;
         }
     }
     Ok(())
@@ -160,30 +166,13 @@ pub fn value_claims(
         .map(|(pointer, contract)| {
             let location = if rule.codec == Codec::Scalar {
                 OwnedLocation::Scalar
-            } else if let Some(codec) =
-                crate::native_compile::codec_binding::protobuf_schema(&rule.codec)
-            {
-                let field = codec
-                    .field(pointer)
-                    .context("compiled Protobuf field has no typed binding")?;
-                let element = if codec.fields.contains_key(pointer) {
-                    None
-                } else {
-                    let (_, element) = pointer
-                        .rsplit_once('/')
-                        .context("invalid bound scalar element")?;
-                    Some(if element == "*" {
-                        OwnedElement::Any
-                    } else {
-                        OwnedElement::Index(element.parse()?)
-                    })
-                };
-                OwnedLocation::Protobuf {
-                    field_path: field.field_path,
-                    element,
+            } else if rule.codec.is_json() {
+                OwnedLocation::JsonPointer {
+                    pointer: pointer.clone(),
                 }
             } else {
-                OwnedLocation::JsonPointer {
+                OwnedLocation::Encoded {
+                    codec: rule.codec.id().into(),
                     pointer: pointer.clone(),
                 }
             };
@@ -573,30 +562,6 @@ fn locations_overlap(left: &OwnedLocation, right: &OwnedLocation) -> bool {
             &a.split('/').skip(1).collect::<Vec<_>>(),
             &b.split('/').skip(1).collect::<Vec<_>>(),
         ),
-        (
-            L::Protobuf {
-                field_path: a,
-                element: x,
-            },
-            L::Protobuf {
-                field_path: b,
-                element: y,
-            },
-        ) => {
-            if a == b {
-                x.is_none()
-                    || y.is_none()
-                    || x == y
-                    || matches!(x, Some(OwnedElement::Any))
-                    || matches!(y, Some(OwnedElement::Any))
-            } else {
-                a.starts_with(b) || b.starts_with(a)
-            }
-        }
-        (L::Hessian2 { value_path: a }, L::Hessian2 { value_path: b }) => prefix_overlap(
-            &a.iter().map(String::as_str).collect::<Vec<_>>(),
-            &b.iter().map(String::as_str).collect::<Vec<_>>(),
-        ),
         (L::HeaderParameter { name: a }, L::HeaderParameter { name: b }) => a == b,
         (
             L::Docx {
@@ -628,19 +593,6 @@ fn container_child(parent: &NativeFieldClaim, child: &NativeFieldClaim) -> bool 
             let a = a.split('/').skip(1).collect::<Vec<_>>();
             let b = b.split('/').skip(1).collect::<Vec<_>>();
             b.len() > a.len() && prefix_overlap(&a, &b[..a.len()]) && b[a.len()] == "*"
-        }
-        (
-            OwnedLocation::Protobuf {
-                field_path: a,
-                element: None,
-            },
-            OwnedLocation::Protobuf {
-                field_path: b,
-                element,
-            },
-        ) => b.starts_with(a) && (b.len() > a.len() || element.is_some()),
-        (OwnedLocation::Hessian2 { value_path: a }, OwnedLocation::Hessian2 { value_path: b }) => {
-            b.len() > a.len() && b.starts_with(a) && b[a.len()] == "*"
         }
         _ => false,
     }

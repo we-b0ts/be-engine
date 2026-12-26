@@ -31,12 +31,6 @@ pub fn protobuf(schema: traffic_codec_protobuf::ProtobufCodec) -> crate::policy:
     .expect("typed codec options form a named configuration")
 }
 
-pub fn protobuf_schema(
-    codec: &crate::policy::Codec,
-) -> Option<traffic_codec_protobuf::ProtobufCodec> {
-    traffic_policy_compiler::native_compile::codec_binding::protobuf_schema(codec)
-}
-
 pub struct CodecView;
 
 impl CodecView {

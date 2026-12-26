@@ -26,33 +26,6 @@ impl CodecProvider for ProtobufProvider {
         false
     }
 
-    fn field_schema(
-        &self,
-        configuration: &Value,
-        path: &str,
-    ) -> Result<traffic_value::codec::FieldSchema> {
-        use traffic_value::codec::{FieldSchema, ValueType};
-        let configuration: ProtobufCodec =
-            serde_json::from_value(serde_json::to_value(configuration)?)?;
-        let field = configuration.field(path).ok_or_else(|| {
-            anyhow::anyhow!("Protobuf contract {path:?} requires an explicit typed field binding")
-        })?;
-        let value_type = match field.field_type {
-            ProtobufType::String => ValueType::String,
-            ProtobufType::Message => ValueType::Object,
-            ProtobufType::Bytes => ValueType::Bytes,
-            ProtobufType::Bool => ValueType::Boolean,
-            ProtobufType::Enum => ValueType::Enumeration,
-            _ => ValueType::Number,
-        };
-        let scalar = FieldSchema::Typed(value_type);
-        Ok(if field.repeated {
-            FieldSchema::Sequence(Box::new(scalar))
-        } else {
-            scalar
-        })
-    }
-
     fn descriptor(&self) -> CodecDescriptor {
         CodecDescriptor {
             id: "protobuf",
@@ -78,39 +51,6 @@ impl CodecProvider for ProtobufProvider {
         Ok(Arc::new(Prepared {
             schema: wire_document::schema(&configuration)?,
         }))
-    }
-    fn fields_overlap(
-        &self,
-        left_configuration: &Value,
-        left_path: &str,
-        right_configuration: &Value,
-        right_path: &str,
-    ) -> Result<bool> {
-        let left: ProtobufCodec =
-            serde_json::from_value(serde_json::to_value(left_configuration)?)?;
-        let right: ProtobufCodec =
-            serde_json::from_value(serde_json::to_value(right_configuration)?)?;
-        let left_field = left
-            .field(left_path)
-            .ok_or_else(|| anyhow::anyhow!("left field has no typed Protobuf binding"))?;
-        let right_field = right
-            .field(right_path)
-            .ok_or_else(|| anyhow::anyhow!("right field has no typed Protobuf binding"))?;
-        if left_field.field_path == right_field.field_path
-            && !left.fields.contains_key(left_path)
-            && !right.fields.contains_key(right_path)
-        {
-            let left_element = left_path.rsplit('/').next();
-            let right_element = right_path.rsplit('/').next();
-            return Ok(left_element == right_element
-                || left_element == Some("*")
-                || right_element == Some("*"));
-        }
-        Ok(left_field
-            .field_path
-            .iter()
-            .zip(&right_field.field_path)
-            .all(|(left, right)| left == right))
     }
     fn merge(&self, configurations: &[&Value]) -> Result<Value> {
         let first = configurations
@@ -146,6 +86,10 @@ struct Prepared {
 }
 
 impl ValueCodec for Prepared {
+    fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
+        self.schema.bind_field(path)
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
         ensure!(
             bytes.len() <= traffic_value::MAX_VALUE_BYTES,
