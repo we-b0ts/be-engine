@@ -141,7 +141,7 @@ fn managed_session_reads_keep_recorded_bytes_before_and_after_write_eviction() -
     };
     check(&inventory, 2, b"$6\r\nsource\r\n")?;
     let sequence = traffic_replay::SequenceRuntime::streaming_session(None, []);
-    inventory.core.discard_completed(&sequence)?;
+    inventory.core.discard_completed(&sequence);
     assert!(inventory.core.exchanges.get(1).is_none());
     check(&inventory, 3, b"$6\r\nsource\r\n")?;
     check(&inventory, 4, b"$5\r\nother\r\n")?;

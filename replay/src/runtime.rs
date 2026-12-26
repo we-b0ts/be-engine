@@ -472,6 +472,13 @@ impl SequenceRuntime {
         Ok(())
     }
 
+    /// A consumed exchange can still own outstanding Source events. Take
+    /// one scheduler snapshot for the batch before releasing any resources.
+    pub(crate) fn exclude_live_slots(&self, candidates: &mut Vec<usize>) {
+        let state = self.state.lock().expect("sequence runtime poisoned");
+        candidates.retain(|&index| state.scheduler.slot_status(index as u64).is_none());
+    }
+
     pub fn contains(&self, dependency: u64) -> bool {
         self.state
             .lock()

@@ -567,3 +567,5 @@ fn session_lookahead_uses_request_order_when_descriptors_complete_out_of_order()
     ));
     Ok(())
 }
+
+mod rolling;

@@ -49,17 +49,19 @@ impl LaneIndex {
         self.references.insert(index, (key, sequence));
     }
 
-    pub(crate) fn discard(&mut self, index: usize) -> bool {
-        let Some((key, _)) = self.references.remove(&index) else {
-            return false;
-        };
-        let entries = self.lanes.get_mut(&key).expect("registered lane");
-        entries.retain(|&(existing, _)| existing != index);
-        if entries.is_empty() {
-            self.lanes.remove(&key);
-            return true;
+    /// Notify the caller of one removed member per lane that became empty.
+    pub(crate) fn discard(&mut self, retired: super::Retired<'_>, mut empty: impl FnMut(usize)) {
+        for index in retired.0 {
+            self.references.remove(index);
         }
-        false
+        self.lanes.retain(|_, entries| {
+            let first = entries[0].0;
+            entries.retain(|&(index, _)| !retired.contains(index));
+            if entries.is_empty() {
+                empty(first);
+            }
+            !entries.is_empty()
+        });
     }
 
     pub fn blocker(

@@ -94,6 +94,18 @@ shared request admission, codecs, native constraints and prepared rule/index
 requirements. [Per-Case performance](replay-protocol-performance.md) records the
 fixed-revision comparison and reproducible synthetic HTTP-to-Redis/MySQL benchmark.
 
+To isolate the streaming Session matcher, run the same release test on both
+revisions. Compare medians over several runs on an idle host.
+
+```bash
+cargo test --release -p traffic-replay measure_session_exchanges -- --ignored --nocapture
+```
+
+Each row exercises 16,384 synthetic protocol exchanges. The test times rolling
+registration, matching through delivery receipt, and retirement separately.
+It checks the sequence cursor after every refill and requires complete delivery.
+It excludes recording I/O, actual network writes and Target execution.
+
 [Rule candidate pre-matching](replay-pre-matching.md) collects supported value
 differences without certifying them; managed streaming Replay can also skip
 recorded idle gaps while preserving framing and termination.

@@ -674,8 +674,11 @@ files follow the same responsibility and 1000-line requirements as the root
 
 - `replay/preparation` binds an immutable Source scope and applicable contracts
   into a Case execution plan after native registration. `replay/native_index`
-  owns ordered postings and immutable lane membership; HTTP, Redis and MySQL
-  candidate adapters retain their protocol keys. Live admission, ordering and
+  uses `traffic-replay::index` for snapshot postings and physical lane membership.
+  The streaming exchange inventory retires a sorted batch by Source position
+  only after both native consumption and the last scheduled receipt. Each
+  affected posting is rebuilt once. Outstanding cursors retain their snapshots.
+  HTTP, Redis and MySQL candidate adapters retain their protocol keys. Live admission, ordering and
   protocol eligibility remain with native matchers; the shared runtime owns
   finite claim transitions. Deferred loading registers appended
   ranges, and candidate lookup does not enumerate unrelated Cases.

@@ -812,7 +812,7 @@ async fn produce<P: ReplayProtocolSet>(
             }
             let mut events = Vec::with_capacity(entries.len());
             let mut responses = Vec::new();
-            let released = {
+            {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
@@ -823,42 +823,32 @@ async fn produce<P: ReplayProtocolSet>(
                     return;
                 }
                 let hold_started = std::time::Instant::now();
-                let result = if first_chunk {
-                    state.native.core.discard_completed(&runtime)
-                } else {
-                    Ok(())
-                };
-                if result.is_ok() {
-                    for Entry { event, admission } in &mut entries {
-                        if let Some(admission) = admission {
-                            let sequence = admission.admission.sequence;
-                            match register(&mut state.native, &inputs.root, &mut targets, admission)
-                            {
-                                Ok(Some(index)) => {
-                                    if let Some(response) =
-                                        state.native.stored_response_preparation(index)
-                                    {
-                                        responses.push((index, response));
-                                    }
-                                }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    end = Some(Err((Some(sequence), error)));
-                                    rejected = true;
-                                    break;
+                if first_chunk {
+                    state.native.core.discard_completed(&runtime);
+                }
+                for Entry { event, admission } in &mut entries {
+                    if let Some(admission) = admission {
+                        let sequence = admission.admission.sequence;
+                        match register(&mut state.native, &inputs.root, &mut targets, admission) {
+                            Ok(Some(index)) => {
+                                if let Some(response) =
+                                    state.native.stored_response_preparation(index)
+                                {
+                                    responses.push((index, response));
                                 }
                             }
+                            Ok(None) => {}
+                            Err(error) => {
+                                end = Some(Err((Some(sequence), error)));
+                                rejected = true;
+                                break;
+                            }
                         }
-                        events.extend(event.take());
                     }
+                    events.extend(event.take());
                 }
                 state.native.core.seal();
                 timing.lock_hold(hold_started.elapsed());
-                result
-            };
-            if let Err(error) = released {
-                fail_after_prefix(&runtime, &state, None, error).await;
-                return;
             }
             drop(entries);
             prefetch.submit(responses);
