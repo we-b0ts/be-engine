@@ -31,8 +31,14 @@ pub struct LaneKey {
 }
 
 #[derive(Debug, Default)]
+struct Lane {
+    slots: Vec<(usize, Option<u64>)>,
+    out_of_order: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct LaneIndex {
-    lanes: HashMap<LaneKey, Vec<(usize, Option<u64>)>>,
+    lanes: HashMap<LaneKey, Lane>,
     references: HashMap<usize, (LaneKey, Option<u64>)>,
 }
 
@@ -42,10 +48,9 @@ impl LaneIndex {
     }
 
     pub fn register_optional(&mut self, key: LaneKey, sequence: Option<u64>, index: usize) {
-        self.lanes
-            .entry(key.clone())
-            .or_default()
-            .push((index, sequence));
+        let lane = self.lanes.entry(key.clone()).or_default();
+        lane.out_of_order |= lane.slots.last().is_some_and(|&(_, last)| last > sequence);
+        lane.slots.push((index, sequence));
         self.references.insert(index, (key, sequence));
     }
 
@@ -54,7 +59,8 @@ impl LaneIndex {
         for index in retired.0 {
             self.references.remove(index);
         }
-        self.lanes.retain(|_, entries| {
+        self.lanes.retain(|_, lane| {
+            let entries = &mut lane.slots;
             let first = entries[0].0;
             entries.retain(|&(index, _)| !retired.contains(index));
             if entries.is_empty() {
@@ -70,9 +76,19 @@ impl LaneIndex {
         mut prevents_progress: impl FnMut(usize) -> bool,
     ) -> Option<usize> {
         let (key, sequence) = self.references.get(&candidate)?;
-        self.lanes.get(key)?.iter().find_map(|(index, prior)| {
-            (*prior < *sequence && prevents_progress(*index)).then_some(*index)
-        })
+        let lane = self.lanes.get(key)?;
+        // Session admissions are monotone. A late registration in a frozen
+        // inventory can still have an earlier (or missing) sequence.
+        for &(index, prior) in &lane.slots {
+            if prior < *sequence {
+                if prevents_progress(index) {
+                    return Some(index);
+                }
+            } else if !lane.out_of_order {
+                break;
+            }
+        }
+        None
     }
 
     /// Build a blocker-existence lookup for one selection with stable status.
@@ -93,7 +109,7 @@ impl LaneIndex {
                     self.lanes
                         .get(key)
                         .into_iter()
-                        .flatten()
+                        .flat_map(|lane| &lane.slots)
                         .filter(|(index, _)| prevents_progress(*index))
                         .map(|(_, sequence)| *sequence)
                         .min()
@@ -106,6 +122,7 @@ impl LaneIndex {
         let mut slots = self
             .lanes
             .get(key)?
+            .slots
             .iter()
             .filter(|(_, prior)| *prior == Some(sequence));
         let (index, _) = slots.next()?;
@@ -119,6 +136,7 @@ impl LaneIndex {
         let previous = self
             .lanes
             .get(key)?
+            .slots
             .iter()
             .filter_map(|(_, prior)| prior.filter(|prior| prior < sequence))
             .max()?;
@@ -142,7 +160,7 @@ impl LaneIndex {
             return None;
         }
         let mut slots = Vec::new();
-        for &(index, prior) in self.lanes.get(key)? {
+        for &(index, prior) in &self.lanes.get(key)?.slots {
             if let Some(prior) = prior.filter(|prior| (*first_sequence..*sequence).contains(prior))
             {
                 if slots.len() == limit {
@@ -156,5 +174,38 @@ impl LaneIndex {
             return None;
         }
         Some(slots.into_iter().map(|(_, index)| index).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predecessor_lookup_matches_a_full_scan_for_sorted_sparse_and_out_of_order_slots() {
+        let lane = LaneKey {
+            owner: LaneOwner::Startup,
+            case: None,
+            connection: Uuid::nil(),
+        };
+        for sequences in [
+            [None, Some(2), Some(2), Some(7), Some(9)],
+            [Some(7), Some(2), Some(2), None, Some(9)],
+            [Some(2), Some(2), Some(9), Some(9), Some(1)],
+        ] {
+            let mut index = LaneIndex::default();
+            for (position, seq) in sequences.into_iter().enumerate() {
+                index.register_optional(lane.clone(), seq, position);
+            }
+            for mask in 0..(1 << sequences.len()) {
+                let blocks = |position: usize| mask & (1 << position) != 0;
+                for (current, sequence) in sequences.into_iter().enumerate() {
+                    let expected = sequences.iter().enumerate().find_map(|(position, prior)| {
+                        (*prior < sequence && blocks(position)).then_some(position)
+                    });
+                    assert_eq!(index.blocker(current, blocks), expected);
+                }
+            }
+        }
     }
 }
