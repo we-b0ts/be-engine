@@ -1,6 +1,7 @@
 //! Sequential access to the sealed Session timeline without opening payloads.
 
 use std::{
+    collections::HashSet,
     io::{BufRead, BufReader},
     path::Path,
 };
@@ -12,6 +13,8 @@ use traffic_model::{
 };
 
 use crate::{event_format, session, source::recording};
+
+pub mod query;
 
 /// A diagnostic stop is reported only after the preceding replay events drain.
 #[derive(Debug)]
@@ -113,7 +116,7 @@ pub(crate) fn read_with(
 /// Preserve requested clock positions even on rows omitted from the wire timeline.
 pub fn read_for_replay_with_anchors(
     root: &Path,
-    anchors: std::collections::HashSet<u64>,
+    anchors: HashSet<u64>,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
     read_anchored(root, recording::ReadPurpose::Replay, anchors)
 }
@@ -121,74 +124,105 @@ pub fn read_for_replay_with_anchors(
 fn read_anchored(
     root: &Path,
     purpose: recording::ReadPurpose,
-    anchors: std::collections::HashSet<u64>,
+    anchors: HashSet<u64>,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
-    let (mut input, run_epoch, stop) = timeline_reader(root, purpose)?;
-    let mut row = Vec::new();
-    let mut previous = (0, 0);
-    let mut saw_primary = false;
+    let (input, epoch, stop) = timeline_reader(root, purpose)?;
+    let mut timeline = Timeline::new(input, epoch, stop, anchors);
     let mut finished = false;
     Ok(std::iter::from_fn(move || {
         if finished {
             return None;
         }
-        let result = (|| {
-            loop {
-                row.clear();
-                if input.read_until(b'\n', &mut row)? == 0 {
-                    ensure!(
-                        stop.is_none(),
-                        "partial Replay boundary lies beyond the Source timeline"
-                    );
-                    ensure!(saw_primary, "Source session has no primary timeline");
-                    return Ok(None);
-                }
-                let (sequence, offset_micros, kind, payload) = session::parse_prefix(&row)?;
-                ensure!(
-                    sequence > previous.0 && offset_micros >= previous.1,
-                    "unordered session event {sequence}"
-                );
-                if let Some(limit) = stop
-                    && sequence >= limit
-                {
-                    ensure!(
-                        sequence == limit,
-                        "partial Replay boundary {limit} is not a recorded sequence"
-                    );
-                    return Err(PartialReplayStop(limit).into());
-                }
-                previous = (sequence, offset_micros);
-                if let Some(event) = session::primary_kind(kind) {
-                    ensure!(
-                        saw_primary || matches!(event, session::PrimaryEventKind::SourceStart),
-                        "Source session does not start with a process launch"
-                    );
-                    saw_primary = true;
-                    return Ok(Some(SessionTimelineEvent::Primary(RecordedEvent {
-                        sequence,
-                        offset_micros,
-                        event,
-                    })));
-                }
-                if kind == SOURCE_TIMER_KIND.as_bytes() {
-                    ensure!(saw_primary, "Source timer preceded Source launch");
-                    return Ok(Some(SessionTimelineEvent::Timer(timer_event(
-                        sequence,
-                        offset_micros,
-                        payload,
-                    )?)));
-                }
-                if let Some(event) =
-                    dependency_or_anchor(&row, run_epoch, sequence, offset_micros, &anchors)
-                        .with_context(|| format!("parse session event {sequence}"))?
-                {
-                    return Ok(Some(event));
-                }
-            }
-        })();
+        let result = timeline.advance();
         finished = !matches!(result, Ok(Some(_)));
         result.transpose()
     }))
+}
+
+// Replay consumes row metadata. Diagnostic queries may also decode the current
+// primary row before advancing. Both paths share ordering and timer validation.
+struct Timeline<R> {
+    input: R,
+    epoch: uuid::Uuid,
+    stop: Option<u64>,
+    anchors: HashSet<u64>,
+    previous: (u64, u64),
+    saw_primary: bool,
+    row: Vec<u8>,
+}
+
+impl<R: BufRead> Timeline<R> {
+    fn new(input: R, epoch: uuid::Uuid, stop: Option<u64>, anchors: HashSet<u64>) -> Self {
+        Self {
+            input,
+            epoch,
+            stop,
+            anchors,
+            previous: (0, 0),
+            saw_primary: false,
+            row: Vec::new(),
+        }
+    }
+
+    fn advance(&mut self) -> Result<Option<SessionTimelineEvent>> {
+        loop {
+            self.row.clear();
+            if self.input.read_until(b'\n', &mut self.row)? == 0 {
+                ensure!(
+                    self.stop.is_none(),
+                    "partial Replay boundary lies beyond the Source timeline"
+                );
+                ensure!(self.saw_primary, "Source session has no primary timeline");
+                return Ok(None);
+            }
+            let (sequence, offset_micros, kind, payload) = session::parse_prefix(&self.row)?;
+            ensure!(
+                sequence > self.previous.0 && offset_micros >= self.previous.1,
+                "unordered session event {sequence}"
+            );
+            if let Some(limit) = self.stop
+                && sequence >= limit
+            {
+                ensure!(
+                    sequence == limit,
+                    "partial Replay boundary {limit} is not a recorded sequence"
+                );
+                return Err(PartialReplayStop(limit).into());
+            }
+            self.previous = (sequence, offset_micros);
+            if let Some(event) = session::primary_kind(kind) {
+                ensure!(
+                    self.saw_primary || matches!(event, session::PrimaryEventKind::SourceStart),
+                    "Source session does not start with a process launch"
+                );
+                self.saw_primary = true;
+                return Ok(Some(SessionTimelineEvent::Primary(RecordedEvent {
+                    sequence,
+                    offset_micros,
+                    event,
+                })));
+            }
+            if kind == SOURCE_TIMER_KIND.as_bytes() {
+                ensure!(self.saw_primary, "Source timer preceded Source launch");
+                return Ok(Some(SessionTimelineEvent::Timer(timer_event(
+                    sequence,
+                    offset_micros,
+                    payload,
+                )?)));
+            }
+            if let Some(event) = dependency_or_anchor(
+                &self.row,
+                self.epoch,
+                sequence,
+                offset_micros,
+                &self.anchors,
+            )
+            .with_context(|| format!("parse session event {sequence}"))?
+            {
+                return Ok(Some(event));
+            }
+        }
+    }
 }
 
 fn timeline_reader(
@@ -228,7 +262,7 @@ fn dependency_or_anchor(
     epoch: uuid::Uuid,
     sequence: u64,
     offset_micros: u64,
-    anchors: &std::collections::HashSet<u64>,
+    anchors: &HashSet<u64>,
 ) -> Result<Option<SessionTimelineEvent>> {
     if let Some(event) = event_format::decode_stream_event(row, epoch)? {
         return Ok(Some(SessionTimelineEvent::Dependency(event)));

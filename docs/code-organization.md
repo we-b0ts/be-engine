@@ -1655,7 +1655,11 @@ files follow the same responsibility and 1000-line requirements as the root
   Its `state` child registers attempts and reads status from attempt locks
   and snapshots. `engine-evidence::session` owns sealed Source evidence,
   protected Target observations, the sealed HTTP API inventory, and
-  timeline push filtering for display.
+  timeline push filtering for display. Its `events` child projects private
+  HTTP and job data only on request and owns event filters and pagination.
+  `traffic-recording-store::session_timeline` decodes ordered primary,
+  dependency and timer rows. Its `query` child gives diagnostic readers
+  access to the current primary document without opening skipped payloads.
   The Replay sequence uses the complete sealed recording. `rewrite::event_work`
   owns the finding schema and scope validation. CLI handoff modules own
   API grouping coverage and catalog publication, grouped dispatch, runtime

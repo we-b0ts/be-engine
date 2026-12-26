@@ -102,6 +102,19 @@ be-replay sequences --case-request-seq REQUEST
 be-replay sequences --case-pattern '/reports/*' --method GET --after-seq SEQ
 ```
 
+To inspect a batch, save the assignment once in a private working directory.
+
+```sh
+be-replay sequences --assignment-id "$ASSIGNMENT" > assigned.txt
+be-replay events --sequences-file assigned.txt --limit 200
+```
+
+Repeat the event query with `--after-seq` from `next_after_sequence` until
+it is null. Check returned sequences against the assignment. Investigate
+missing evidence before confirming a sequence. Keep separate files for
+each reviewed outcome. See [timers](target-timers.md#find-a-recorded-wait)
+and [scheduled jobs](scheduler.md#identify-the-missing-operation).
+
 Use a proven request link for an [ownership claim](session-regression.md#claim-unassigned-dependencies).
 Sequence proximity alone cannot establish an owner.
 

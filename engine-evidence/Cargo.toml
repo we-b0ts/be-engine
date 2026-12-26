@@ -29,6 +29,7 @@ bytes = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 getrandom = { workspace = true }
 hmac = { workspace = true }
+http = { workspace = true }
 sha2 = { workspace = true }
 ring = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }

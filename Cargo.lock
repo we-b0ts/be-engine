@@ -3239,6 +3239,7 @@ dependencies = [
  "chrono",
  "getrandom 0.3.4",
  "hmac",
+ "http",
  "hyper",
  "libc",
  "ring",

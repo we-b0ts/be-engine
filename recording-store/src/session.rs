@@ -228,7 +228,7 @@ pub enum ReplayEvent {
 }
 
 impl ReplayEvent {
-    fn into_event(self) -> SessionEvent {
+    pub fn into_event(self) -> SessionEvent {
         match self {
             Self::Event(event) => event,
             Self::ResponsePart {
@@ -425,7 +425,7 @@ impl ReplayEvents {
     }
 }
 
-fn decode(
+pub(crate) fn decode(
     kind: PrimaryEventKind,
     sequence: u64,
     payload: &[u8],

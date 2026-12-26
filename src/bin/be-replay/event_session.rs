@@ -18,6 +18,13 @@ mod workflow;
 
 pub(crate) use status::{SettledWorkStatus, TargetRetryStatus};
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(super) enum ApplicationEvent {
+    Scheduler,
+    SourceTimer,
+}
+
 #[derive(Debug, Subcommand)]
 pub(super) enum SourceCommand {
     /// Start Replay in the background and return a JSON receipt pointing to status.
@@ -93,9 +100,15 @@ pub(super) enum SourceCommand {
         #[arg(long, default_value_t = 50)]
         limit: usize,
         /// Show an exact sequence, including a push event. Repeat to select several.
-        #[arg(long = "seq")]
+        #[arg(long = "seq", value_parser = clap::value_parser!(u64).range(1..))]
         sequences: Vec<u64>,
-        /// Include protected primary request and response payloads.
+        /// Read exact sequences from a nonempty comma- or newline-separated file.
+        #[arg(long, value_name = "FILE", conflicts_with = "sequences")]
+        sequences_file: Option<PathBuf>,
+        /// Show only scheduler actions or recorded timer transitions.
+        #[arg(long, value_enum, conflicts_with = "with_push_event")]
+        event_type: Option<ApplicationEvent>,
+        /// Include private HTTP payloads, scheduler arguments and results.
         #[arg(long)]
         payload: bool,
         /// Include push notifications and their delivery events in timeline pages.
@@ -277,7 +290,9 @@ pub(super) async fn run(
             limit,
             payload,
             with_push_event,
+            event_type,
             sequences,
+            sequences_file,
         } => {
             let recording = workflow::evidence_recording(&target_root, id)?;
             let page = session::events(
@@ -289,7 +304,16 @@ pub(super) async fn run(
                     limit,
                     payload,
                     with_push_event,
-                    selected: sequences.into_iter().collect(),
+                    event_type: event_type.map(|filter| match filter {
+                        ApplicationEvent::Scheduler => session::events::ApplicationEvent::Scheduler,
+                        ApplicationEvent::SourceTimer => {
+                            session::events::ApplicationEvent::SourceTimer
+                        }
+                    }),
+                    selected: match sequences_file {
+                        Some(path) => crate::handoff::read_sequence_file(&path)?,
+                        None => sequences.into_iter().collect(),
+                    },
                 },
             )?;
             super::print_json(&page, pretty)

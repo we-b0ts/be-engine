@@ -149,6 +149,16 @@ pub(super) async fn seal_event_fixture(
             .await
             .unwrap();
     }
+    finish_session(recording, run_epoch, process_epoch, ledger, stream).await;
+}
+
+pub(super) async fn finish_session(
+    recording: &Path,
+    run_epoch: uuid::Uuid,
+    process_epoch: uuid::Uuid,
+    mut ledger: LedgerFiles,
+    mut stream: JsonlWriterPool,
+) {
     let files = ledger.seal(&mut stream).await.unwrap();
     let manifest = json!({
         "schema": "traffic-recording/v14",

@@ -624,17 +624,32 @@ see preceding requests.
 
 ```sh
 be-replay --target-root /absolute/target events --recording-run-id ID --seq SEQ
+be-replay --target-root /absolute/target events --recording-run-id ID --sequences-file assigned.txt
+be-replay --target-root /absolute/target events --recording-run-id ID --event-type scheduler
+be-replay --target-root /absolute/target events --recording-run-id ID --event-type source_timer
 be-replay --target-root /absolute/target events --recording-run-id ID --from-seq 182 --window-seconds 60
 be-replay --target-root /absolute/target apis --recording-run-id ID --case-pattern '/reports/*' --from-seq FROM --through-seq THROUGH
 ```
 
-Use `--after-seq` with the same `--from-seq` and window to continue a page series.
+Keep all filters fixed across pages. Pass `next_after_sequence` as
+`--after-seq` until the cursor is null. The limit counts matching rows
+(default 50, maximum 200). A time window starts at the first timeline event
+at or after `--from-seq`, before filtering or pagination.
 Lower `--from-seq` when the related request precedes the failure. The default
 page hides server push notification lifecycle rows and includes client
 commands such as Redis `PUBLISH` and `SUBSCRIBE`. Add `--with-push-event` to
 show the push rows in a page. Repeat `--seq` to select exact events, including
-push rows. Replay still verifies the full recorded sequence. Use
-`events --payload` when analysis needs the protected primary HTTP payload.
+push rows. Alternatively supply a nonempty file of positive sequences from
+`be-replay sequences`, separated by commas or newlines. Results follow
+Source order with duplicates removed. Check for gaps before confirming work.
+Replay still verifies the full recorded sequence.
+
+Use `--event-type source_timer` for recorded register, wake and cancel events,
+including waits that finish after the HTTP response. Use `--event-type scheduler`
+to review job registrations, submissions and deliveries. A type filter narrows
+explicit selections as well. Summaries omit HTTP bodies, query strings and
+headers, and scheduler arguments and results. Use `events --payload` for the
+specific protected event when needed. Keep all evidence private.
 Use `be-replay dependency <seq>` for the protected request and result
 associated with a dependency admission. Use `be-replay target --attempt ID
 OBSERVATION_ID` for the authenticated Target observation named by `failure`.

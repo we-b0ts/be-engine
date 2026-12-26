@@ -36,7 +36,8 @@ Start with `be-replay status` in the canonical Target. Use the
 
 1. **Initial review.** Group uncatalogued routes. Check one complete Case per
    method and resolved pattern against the registered handler and dependencies.
-   Implement missing branches together. Check recorded background job kinds.
+   Implement missing branches together. Check [recorded job kinds](references/scheduler.md)
+   and [timer transitions](references/target-timers.md#find-a-recorded-wait).
 2. **Running.** Monitor progress. Deferred differences accumulate until stop.
    When action is null, use `be-replay status --after CURSOR --wait 30s`
    alongside worker notifications.

@@ -245,14 +245,20 @@ or provide `--target-root /absolute/target`.
 - `events --recording-run-id ID --seq SEQ` reads the exact Source event.
   Repeat `--seq` to read multiple exact positions. Explicitly selected server
   push deliveries appear even without `--with-push-event`.
+  Use `--sequences-file FILE` in place of `--seq` to read a nonempty sequence
+  list from `sequences` or a receipt. Pages return unique positions in Source
+  order, 50 by default and up to 200 with `--limit`.
+- Use `events --event-type scheduler` for [job actions](scheduler.md) and
+  `events --event-type source_timer` for [timer transitions](target-timers.md#find-a-recorded-wait).
+  The type filter also applies to explicitly selected sequences.
 - `events --recording-run-id ID --from-seq SEQ --window-seconds 60` reads
   the surrounding Source window. Start before the expected event. Continue
   with `--after-seq` set to `next_after_sequence`, keeping the start, window,
   and push visibility options. Default pages hide server push delivery events.
   Add `--with-push-event` to show them. Client
   requests such as `PUBLISH` and `SUBSCRIBE` are always visible. This display
-  option applies to the event query. Use `--payload` only when protected
-  primary HTTP payloads are necessary.
+  option applies to the event query. Use `--payload` only for a specific
+  primary HTTP payload, scheduled job argument or result. Keep values private.
 - `dependency --recording-run-id ID SEQ` reads the protected semantic request
   and result for a dependency's **admission** sequence. The exact Source event
   may identify it in `dependency_sequence`.
