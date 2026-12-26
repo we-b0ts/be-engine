@@ -287,8 +287,8 @@ impl DetachedProof {
             &self.key_envelope,
         )?;
         ensure!(key.len() == 32, "invalid observation signing key");
-        authenticate(
-            &key,
+        let mut verifier = Authenticator::new(&key);
+        verifier.verify(
             "source",
             &(
                 &self.session_id,
@@ -300,8 +300,7 @@ impl DetachedProof {
         )?;
         if let Some((target, blob)) = &self.target {
             target.metadata.validate()?;
-            authenticate(
-                &key,
+            verifier.verify(
                 "target",
                 &(&self.session_id, &target.id, &target.metadata, blob),
                 &target.authentication,
@@ -311,8 +310,7 @@ impl DetachedProof {
                 .as_ref()
                 .context("candidate association authentication is missing")?
             {
-                AssociationProof::Pair(authentication) => authenticate(
-                    &key,
+                AssociationProof::Pair(authentication) => verifier.verify(
                     "association",
                     &(&self.session_id, &self.source.id, &target.id),
                     authentication,
@@ -326,8 +324,7 @@ impl DetachedProof {
                         id == &target.id && sources.contains(&self.source.id),
                         "observation is outside candidate coverage"
                     );
-                    authenticate(
-                        &key,
+                    verifier.verify(
                         "candidate-group",
                         &(&self.session_id, id, sources),
                         authentication,

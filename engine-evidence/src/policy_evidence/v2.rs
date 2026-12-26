@@ -1,7 +1,8 @@
 //! Independently identified observations, shared traffic payloads and signed
 //! candidate associations. Content equality shares storage, never request identity.
 use super::*;
-use hmac::{Hmac, Mac};
+mod authenticator;
+pub(super) use authenticator::Authenticator;
 use std::collections::BTreeSet;
 
 mod pair;
@@ -159,32 +160,15 @@ pub(super) struct BlobEnvelope {
     pub payload: StoredPayload,
 }
 
-pub(super) fn sign<T: Serialize>(key: &[u8], domain: &str, value: &T) -> Result<String> {
-    #[cfg(test)]
-    tests::signed(domain);
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-        .map_err(|_| anyhow::anyhow!("invalid observation signing key"))?;
-    mac.update(domain.as_bytes());
-    mac.update(&[0]);
-    mac.update(&serde_json::to_vec(value)?);
-    Ok(STANDARD.encode(mac.finalize().into_bytes()))
-}
 pub(super) fn authenticate<T: Serialize>(
     key: &[u8],
     domain: &str,
     value: &T,
     signature: &str,
 ) -> Result<()> {
-    #[cfg(test)]
-    tests::authenticated(domain);
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-        .map_err(|_| anyhow::anyhow!("invalid observation signing key"))?;
-    mac.update(domain.as_bytes());
-    mac.update(&[0]);
-    mac.update(&serde_json::to_vec(value)?);
-    mac.verify_slice(&STANDARD.decode(signature)?)
-        .map_err(|_| anyhow::anyhow!("policy observation authentication failed"))
+    Authenticator::new(key).verify(domain, value, signature)
 }
+
 pub(super) fn key_label(session_id: &str) -> String {
     format!("traffic-policy-observation-key/v2:{session_id}")
 }
@@ -314,6 +298,7 @@ impl ObservationGraph {
             total == Some(self.payload_bytes),
             "policy payload accounting differs"
         );
+        let mut verifier = Authenticator::new(key);
         let mut used = vec![false; self.blobs.len()];
         let mut ids = BTreeSet::new();
         for source in &self.sources {
@@ -327,8 +312,7 @@ impl ObservationGraph {
                 .get(source.blob)
                 .context("Source observation payload is missing")?;
             used[source.blob] = true;
-            authenticate(
-                key,
+            verifier.verify(
                 "source",
                 &(&self.session_id, &source.id, &source.metadata, blob),
                 &source.authentication,
@@ -350,8 +334,7 @@ impl ObservationGraph {
                 blob.source.is_none(),
                 "Target observation cannot borrow a Source payload reference"
             );
-            authenticate(
-                key,
+            verifier.verify(
                 "target",
                 &(&self.session_id, &target.id, &target.metadata, blob),
                 &target.authentication,
@@ -379,8 +362,7 @@ impl ObservationGraph {
                 compatible(&source.metadata, &target.metadata),
                 "candidate association crosses Case, surface, resource or operation"
             );
-            authenticate(
-                key,
+            verifier.verify(
                 "association",
                 &(&self.session_id, &source.id, &target.id),
                 &association.authentication,
@@ -403,8 +385,7 @@ impl ObservationGraph {
                     "duplicate or incompatible candidate coverage"
                 );
             }
-            authenticate(
-                key,
+            verifier.verify(
                 "candidate-group",
                 &(&self.session_id, &target.id, self.group_sources(group)?),
                 &group.authentication,
@@ -426,7 +407,7 @@ pub(super) fn manifest_signature(manifest: &WitnessManifest, key: &[u8]) -> Resu
             .authentication
             .clear();
     }
-    sign(key, "manifest", &manifest)
+    Authenticator::new(key).sign("manifest", &manifest)
 }
 
 #[cfg(test)]

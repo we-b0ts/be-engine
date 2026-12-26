@@ -66,8 +66,7 @@ impl State {
         for index in 0..self.graph.groups.len() {
             let group = &self.graph.groups[index];
             if group.authentication.is_empty() {
-                let signature = v2::sign(
-                    &self.key,
+                let signature = self.signer.sign(
                     "candidate-group",
                     &(
                         &self.graph.session_id,

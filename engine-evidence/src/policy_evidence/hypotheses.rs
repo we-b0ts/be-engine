@@ -57,7 +57,7 @@ pub struct Journal {
     sender: mpsc::UnboundedSender<Message>,
     progress: watch::Receiver<Progress>,
     sequence: Arc<Mutex<(u64, Option<String>, u64)>>,
-    key: Arc<Vec<u8>>,
+    signer: Arc<super::v2::Authenticator>,
 }
 
 impl Journal {
@@ -139,7 +139,7 @@ impl Journal {
             sender,
             progress,
             sequence: Arc::new(Mutex::new((0, None, 0))),
-            key: Arc::new(key),
+            signer: Arc::new(super::v2::Authenticator::new(&key)),
         })
     }
 
@@ -164,10 +164,19 @@ impl Journal {
             signed.len() <= 1024 * 1024,
             "hypothesis journal record exceeds 1 MiB"
         );
-        let authentication = super::v2::sign(&self.key, "hypothesis", &(next, &payload))?;
-        let mut line = serde_json::to_vec(
-            &serde_json::json!({"sequence":next,"payload":payload,"sha256":super::digest(&signed),"authentication":authentication}),
-        )?;
+        #[derive(Serialize)]
+        struct Record<'a> {
+            authentication: String,
+            payload: &'a serde_json::Value,
+            sequence: u64,
+            sha256: String,
+        }
+        let mut line = serde_json::to_vec(&Record {
+            authentication: self.signer.sign_encoded("hypothesis", &signed),
+            payload: &payload,
+            sequence: next,
+            sha256: super::digest(&signed),
+        })?;
         line.push(b'\n');
         if sequence.2 + line.len() as u64 > JOURNAL_BYTE_LIMIT {
             sequence.1 = Some("hypothesis journal exceeds 64 MiB".into());

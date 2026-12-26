@@ -29,7 +29,7 @@ pub enum AssociationOutcome {
     Incompatible,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WitnessStore {
     state: Arc<Mutex<State>>,
 }
@@ -100,7 +100,12 @@ impl RequestAssociation {
         })
     }
 }
-#[derive(Debug)]
+impl std::fmt::Debug for WitnessStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WitnessStore").finish_non_exhaustive()
+    }
+}
+
 struct State {
     file: File,
     path: PathBuf,
@@ -110,6 +115,7 @@ struct State {
     omitted: usize,
     graph: ObservationGraph,
     key: Vec<u8>,
+    signer: v2::Authenticator,
     sources: BTreeMap<String, usize>,
     sources_by_occurrence: HashMap<SourceIdentity, Vec<usize>>,
     source_records: BTreeMap<String, SourceRecord>,
@@ -248,6 +254,7 @@ impl WitnessStore {
                     session_id: uuid::Uuid::new_v4().to_string(),
                     ..Default::default()
                 },
+                signer: v2::Authenticator::new(&key),
                 key,
                 sources: Default::default(),
                 sources_by_occurrence: Default::default(),
@@ -663,8 +670,7 @@ impl State {
             return Ok(None);
         };
         let id = uuid::Uuid::new_v4().to_string();
-        let authentication = v2::sign(
-            &self.key,
+        let authentication = self.signer.sign(
             "source",
             &(
                 &self.graph.session_id,
@@ -759,8 +765,7 @@ impl State {
             return Ok(None);
         };
         let id = format!("{id}:{:?}:{:?}", metadata.surface, metadata.role);
-        let authentication = v2::sign(
-            &self.key,
+        let authentication = self.signer.sign(
             "target",
             &(
                 &self.graph.session_id,
@@ -818,8 +823,7 @@ impl State {
             self.graph.groups[index].sources.push(source);
             index
         } else {
-            let authentication = v2::sign(
-                &self.key,
+            let authentication = self.signer.sign(
                 "association",
                 &(&self.graph.session_id, &left.id, &right.id),
             )?;
