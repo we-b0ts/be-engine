@@ -25,10 +25,10 @@ bytes = { workspace = true }
 rustls = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
 traffic-protocol = { workspace = true }
-traffic-replay = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "sync", "macros", "rt"] }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "macros", "rt", "time"] }
 tracing = { workspace = true }
 tokio-rustls = { workspace = true }
 
 [dev-dependencies]
+traffic-replay = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "io-util"] }

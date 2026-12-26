@@ -92,6 +92,7 @@ fn service_libraries_keep_application_composition_above_them() {
                             "traffic-e2e-app",
                             "traffic-recorder",
                             "traffic-recording-store",
+                            "traffic-replay",
                             "traffic-replay-runtime"
                         ]
                         .contains(&dependency),
@@ -150,7 +151,11 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
     for (package, excluded) in [
         (
             "traffic-engine-recording",
-            &["traffic-engine-verification", "traffic-engine-replay"][..],
+            &[
+                "traffic-engine-verification",
+                "traffic-engine-replay",
+                "traffic-replay",
+            ][..],
         ),
         (
             "traffic-engine-transport",

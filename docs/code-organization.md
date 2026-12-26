@@ -478,9 +478,13 @@ decisions, capture ownership, persistence, certificates and actual output receip
 through the native host interface. The recorder's registry and ledger retain
 connection cancellation, attribution and sealed storage.
 Native `OutputStream` plans supply encoded chunks and finite header/part/end
-boundaries. `traffic-replay::output` owns transport writes, flushes, ordered
-barriers and contiguous part receipts. The caller retains final wire publication
-and semantic commit. MySQL response, PREPARE and continuation framing belong to
+boundaries. `traffic-protocol::output::delivery` checks chunk continuity,
+reports write and flush outcomes to the provider and delivers unsequenced
+connection-local responses. `traffic-replay::output` uses the same boundary
+tracker for ordered barriers, batching, peer termination and contiguous part
+receipts. The caller retains final wire publication and semantic commit.
+Native providers may exercise the Replay scheduler in tests. Their production
+drivers use protocol contracts for I/O and the host port for ordered delivery. MySQL response, PREPARE and continuation framing belong to
 its protocol library. Registered native encoders enter the same delivery path
 through `MessageEncoder::output`, including multipart native frames.
 `traffic-protocol-mysql::server` owns server greeting, CLIENT_SSL negotiation,

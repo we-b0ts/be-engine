@@ -4,6 +4,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use std::collections::VecDeque;
 
+pub mod delivery;
 mod vectored;
 pub use vectored::{BatchWrite, MAX_MESSAGE_BATCH_FRAMES, write_message_batch};
 
