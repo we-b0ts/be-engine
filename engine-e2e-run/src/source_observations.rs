@@ -23,7 +23,7 @@ pub(crate) fn load(recording_root: &Path, corrected_tasks: &BTreeSet<Uuid>) -> R
     let mut declared_process_tasks = BTreeSet::new();
     let mut cases_by_task = HashMap::<_, HashSet<_>>::new();
     traffic_recording_store::observations::visit(recording_root, |row| {
-        let start = row.event.kind == Some("task") && row.event.phase == Some("start");
+        let start = row.event.is_task_start();
         if corrected_tasks.contains(&row.event.context.task_id) {
             let task_id = row.event.context.task_id;
             match row.event.context.scope {
@@ -49,13 +49,11 @@ pub(crate) fn load(recording_root: &Path, corrected_tasks: &BTreeSet<Uuid>) -> R
             );
         }
         if let Some(path) = row.event.task_path {
-            ensure!(start, "task path requires a Source task start");
             let task = NamedTask {
                 scope: row.event.context.scope,
                 task_id: row.event.context.task_id,
                 path,
             };
-            task.validate()?;
             tasks.push(task);
         }
         if let Some(event) = row.event.local_cache {

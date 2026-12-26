@@ -5,6 +5,7 @@ use uuid::Uuid;
 pub mod generated;
 pub mod local_cache;
 pub mod scheduler;
+pub mod source;
 pub mod task;
 pub mod timer;
 

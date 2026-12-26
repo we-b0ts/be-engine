@@ -5,116 +5,42 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncWriteExt, BufWriter},
     net::UnixDatagram,
     sync::oneshot,
     task::JoinHandle,
 };
-use traffic_model::observation::local_cache::{LocalCacheEvent, SOURCE_OBSERVATIONS};
-use traffic_model::observation::{RequestObservation, RequestScope, task::NamedTask};
+use traffic_model::observation::{
+    RequestScope,
+    generated::{Recorded, Reference},
+    source::{Event, MAX_FRAME_BYTES, Row, SOURCE_OBSERVATIONS},
+};
 
 use crate::{AppState, TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID};
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Event {
-    context: RequestObservation,
-    kind: Kind,
-    phase: Phase,
-    monotonic_ns: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    parent_task_id: Option<uuid::Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    local_cache: Option<LocalCacheEvent>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    generated_value: Option<traffic_model::observation::generated::Sample>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    task_path: Option<String>,
-}
-
-impl Event {
-    fn validate_generated(&self) -> Result<()> {
-        ensure!(
-            matches!(self.kind, Kind::GeneratedValue) == self.generated_value.is_some(),
-            "generated_value requires exactly one input"
-        );
-        if let Some(sample) = &self.generated_value {
-            ensure!(
-                matches!(self.phase, Phase::Complete) && self.parent_task_id.is_none(),
-                "generated_value requires phase complete and current task"
-            );
-            sample
-                .validate()
-                .with_context(|| "invalid generated input at Source")?;
+fn validate_generated(
+    event: &Event,
+    providers: &crate::protocols::DependencyProviders,
+) -> Result<()> {
+    event.validate_frame()?;
+    if let Some(sample) = &event.generated_value {
+        sample
+            .validate(event.context.scope)
+            .context("invalid generated input at Source")?;
+        if let Recorded::Reference {
+            reference: Reference::Request(reference),
+            ..
+        } = sample
+        {
+            let mut fields = providers.generated_fields(&reference.protocol)?;
+            fields.register(&reference.selector)?;
         }
-        Ok(())
     }
-
-    fn validate_task(&self) -> Result<()> {
-        if let Some(path) = &self.task_path {
-            ensure!(
-                matches!((&self.kind, &self.phase), (Kind::Task, Phase::Start)),
-                "task path must be declared on a Source task start"
-            );
-            NamedTask {
-                scope: self.context.scope,
-                task_id: self.context.task_id,
-                path: path.clone(),
-            }
-            .validate()?;
-        }
-        Ok(())
-    }
-
-    fn validate_local_cache(&self) -> Result<()> {
-        ensure!(
-            matches!(self.kind, Kind::LocalCache) == self.local_cache.is_some(),
-            "LocalCache observation payload must be present only on LocalCache events"
-        );
-        if let Some(event) = &self.local_cache {
-            ensure!(
-                matches!(self.phase, Phase::Complete),
-                "LocalCache observations must be completed operations"
-            );
-            event.validate()?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Task,
-    Sleep,
-    Wait,
-    HttpIn,
-    HttpOut,
-    LocalCache,
-    GeneratedValue,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Phase {
-    Start,
-    Complete,
-    Error,
-    Cancel,
-    Timeout,
-    CancelRequested,
-}
-
-#[derive(Serialize)]
-struct Row {
-    sequence: u64,
-    received_offset_micros: u64,
-    event: Event,
+    Ok(())
 }
 
 pub(super) struct Collector {
@@ -165,7 +91,7 @@ async fn receive(
 ) -> Result<()> {
     let mut output = BufWriter::new(file);
     let mut sequence = 0_u64;
-    let mut bytes = [0_u8; 4096];
+    let mut bytes = [0_u8; MAX_FRAME_BYTES];
     loop {
         let size = tokio::select! {
             biased;
@@ -177,24 +103,22 @@ async fn receive(
             size < bytes.len(),
             "Source observation exceeds the frame limit"
         );
-        let event: Event =
-            serde_json::from_slice(&bytes[..size]).context("decode Source observation")?;
-        event.validate_generated()?;
-        event.validate_local_cache()?;
-        event.validate_task()?;
+        let event: Event = serde_json::from_slice(&bytes[..size]).map_err(|err| {
+            anyhow::anyhow!(
+                "invalid Source observation {} at column {}",
+                sequence + 1,
+                err.column()
+            )
+        })?;
+        validate_generated(&event, state.dependency_providers())
+            .with_context(|| format!("invalid Source observation {}", sequence + 1))?;
         if let RequestScope::Case { case_id } = event.context.scope {
             ensure!(
                 state.inner.session_ingress.has_admitted_case(case_id),
                 "unknown Source observation Case {case_id}"
             );
         }
-        ensure!(
-            !event.context.task_id.is_nil() && !event.context.operation_id.is_nil(),
-            "empty Source observation identity"
-        );
-        if matches!((&event.kind, &event.phase), (Kind::Task, Phase::Start))
-            && (event.task_path.is_some() || event.parent_task_id.is_some())
-        {
+        if event.is_task_start() && (event.task_path.is_some() || event.parent_task_id.is_some()) {
             state.recorder().capture.task_start(
                 event.context,
                 event.task_path.clone(),
@@ -204,7 +128,7 @@ async fn receive(
         sequence += 1;
         let mut row = serde_json::to_vec(&Row {
             sequence,
-            received_offset_micros,
+            received_offset_micros: Some(received_offset_micros),
             event,
         })?;
         row.push(b'\n');

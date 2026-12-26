@@ -622,7 +622,7 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
         tokio::task::spawn_blocking(move || {
             let mut ownership = ownership::load(&root, &report)?;
             let gaps = super::missing_http::Gaps::load(ownership.as_mut())?;
-            let generated = super::generated::Inputs::load(&root, ownership.as_ref())?;
+            let generated = super::generated::Inputs::load(&root, ownership.as_ref(), &providers)?;
             let retained_requests = anchors
                 .values()
                 .flatten()

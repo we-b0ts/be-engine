@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub mod connection;
 pub mod evidence;
 pub mod execution;
+pub mod generated;
 mod identity;
 pub mod io;
 pub mod message;
@@ -24,6 +25,9 @@ pub trait DependencyProvider: Send + Sync {
     }
     fn recognize(&self, probe: Probe<'_>) -> Recognition;
     fn create_session(&self) -> Result<Session>;
+    fn generated_fields(&self) -> Option<Box<dyn generated::RequestFields>> {
+        None
+    }
     fn evidence(&self) -> Option<Arc<dyn evidence::EvidenceAdapter>> {
         None
     }
@@ -271,6 +275,14 @@ impl<Kind: Copy + PartialEq> ProviderRegistry<Kind> {
         self.reports = reports;
         self.providers[index] = RegisteredProtocol::new(kind, provider);
         Ok(())
+    }
+
+    /// Look up the current installation without leaking dynamic names into
+    /// the static protocol identity or falling back to a historical codec.
+    pub fn by_name(&self, name: &str) -> Option<&RegisteredProtocol<Kind>> {
+        self.providers
+            .iter()
+            .find(|entry| entry.provider.name() == name || entry.provider.aliases().contains(&name))
     }
 
     pub fn provider(&self, kind: Kind) -> Result<&Arc<dyn DependencyProvider>> {

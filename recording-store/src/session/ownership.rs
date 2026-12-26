@@ -80,40 +80,13 @@ pub enum EvidenceSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         constraint: Option<traffic_model::observation::generated::Constraint>,
     },
-    RedisArgument {
-        index: usize,
-        pointer: String,
-        pattern: String,
-    },
-    HttpRequest(HttpReference),
-    MysqlLiteral {
-        sha256: String,
-        pattern: String,
-    },
+    Request(traffic_model::observation::generated::RequestReference),
     ResponsePart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extract: Option<String>,
         pointer: String,
         pattern: String,
     },
-}
-
-/// A protected generated string embedded in a dependency request JSON field.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HttpReference {
-    pub sha256: String,
-    pub pointer: String,
-    pub encoding: FieldEncoding,
-    pub extract: String,
-    pub pattern: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FieldEncoding {
-    Base64,
-    Text,
 }
 
 /// Split an old generated stream without replacing a sample or its owner.

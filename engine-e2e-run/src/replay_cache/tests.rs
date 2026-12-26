@@ -114,13 +114,14 @@ async fn write_with_different_ttl_fails_the_resource() -> Result<()> {
 
 #[test]
 fn replay_reads_only_sealed_local_cache_observations() -> Result<()> {
-    use traffic_model::observation::local_cache::SOURCE_OBSERVATIONS;
+    use traffic_model::observation::source::SOURCE_OBSERVATIONS;
 
     let root = tempfile::tempdir()?;
     let case = Uuid::new_v4();
     let row = json!({
         "sequence": 5,
         "event": {
+            "kind":"local_cache","phase":"complete","monotonic_ns":17,
             "context": {
                 "scope": {"kind": "case", "case_id": case},
                 "task_id": Uuid::new_v4(),

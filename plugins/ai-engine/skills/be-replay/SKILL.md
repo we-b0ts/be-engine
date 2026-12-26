@@ -26,7 +26,10 @@ for the engine upgrade. Leave affected work blocked.
   and fix the recording path for future batches. Verify the new image with
   the original failing trigger. Keep incomplete and sampled results separate.
 - For both phases, [observe independent inputs once](references/generated-inputs.md).
-  Wrap the native Target expression once. Compare downstream uses exactly.
+  For [protected draws](references/generated-inputs.md#referencing-protected-inputs)
+  use a typed `reference` with the same site on both ends. Probe the selector
+  on a complete Case. Wrap the native Target expression once and compare
+  downstream uses exactly.
   Keep protocol encoding in adapters and SDKs.
 
 ## 2. Replay

@@ -3,6 +3,7 @@ pub mod autocommit;
 pub mod builtin;
 pub mod completion;
 pub mod diagnostics;
+mod generated;
 pub mod index;
 pub mod isolation;
 pub mod isolation_session;
@@ -135,6 +136,10 @@ pub struct MysqlDecoder;
 pub type MysqlSession = Box<dyn FrameDecoder<Frame = MysqlPacket>>;
 
 impl traffic_protocol::DependencyProvider for MysqlProvider {
+    fn generated_fields(&self) -> Option<Box<dyn traffic_protocol::generated::RequestFields>> {
+        Some(Box::<generated::Fields>::default())
+    }
+
     fn name(&self) -> &'static str {
         "mysql"
     }

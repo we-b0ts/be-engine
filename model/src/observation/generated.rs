@@ -1,5 +1,9 @@
 //! Non-secret, external inputs sampled at an application-defined generation site.
+mod capture;
 use anyhow::{Context, Result, ensure};
+pub use capture::{
+    Recorded, Reference, RequestReference, ResponseReference, extraction, validate_pointer,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -105,21 +109,7 @@ impl Constraint {
                 "expected decimal digits with the declared length"
             ),
             Self::Regex { pattern } => {
-                use regex_automata::meta::Regex;
-                ensure!(
-                    (1..=512).contains(&pattern.len())
-                        && regex_automata::util::syntax::parse(pattern).is_ok(),
-                    "invalid generated input regex (1..512 bytes)"
-                );
-                let regex = Regex::builder()
-                    .configure(
-                        Regex::config()
-                            .nfa_size_limit(Some(512 * 1024))
-                            .dfa_size_limit(Some(64 * 1024))
-                            .hybrid_cache_capacity(64 * 1024),
-                    )
-                    .build(&format!(r"\A(?:{pattern})\z"))
-                    .map_err(|_| anyhow::anyhow!("invalid or oversized generated input regex"))?;
+                let regex = capture::constraint_regex(pattern)?;
                 ensure!(regex.is_match(text), "expected full match of Source regex");
             }
         }

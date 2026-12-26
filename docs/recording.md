@@ -585,6 +585,15 @@ Target once per owner, site and occurrence. See the
 [Source and SDK contract](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md).
 Keep samples out of logs, source control and status output.
 
+Use `generated_value.input` for an ordinary draw. For a high-entropy string
+already present in a protected request or complete response, use
+[`generated_value.reference`](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#referencing-protected-inputs)
+with the same site and a Case owner. The recorder checks the envelope and the
+installed provider's selector before writing the event. Replay checks evidence
+availability and the extracted value before starting the session. A cancelled
+response cannot supply a complete body. Update adapters that encoded a locator
+as text inside a prefixed site and capture fresh observations.
+
 ## Direct standby and run identity
 
 Without `--coordination`, the service waits for direct HTTP requests after Source

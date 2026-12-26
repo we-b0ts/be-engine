@@ -15,6 +15,20 @@ Memcached、Kafka、Motan 的内置录制与 Replay 驱动已移除，Motan 主�
 协议库必须能独立解释字节和协议状态，框架才能在增加存储或调度能力时复用同一条执行路径。
 HTTP 的增量解析采用 Hyper，Redis 与 MySQL 采用类型化帧解码器。应用组合层负责将原生事件交给统一录制与 Replay 生命周期。
 
+### 生成值的请求引用
+
+`DependencyProvider::generated_fields` 是可选能力。实现
+`traffic_protocol::generated::RequestFields` 时，`register` 把协议自己的选择器解码为严格类型，返回字段编号。
+同一字段上的多个摘要可以共用编号。`visit` 只接收已选中的请求，向回调提供编号和借用的候选字符串。
+只从完整且语义明确的请求取值，错误和诊断中不得包含原文。协议无需读取录制目录、选择 Case 或管理消费次数。
+独立实现见 [fixture-rpc](../protocol-fixture/src/generated.rs)。
+
+录制器接收 `generated_value.reference` 时检查协议安装和选择器。
+回放按录制时明确接纳请求的 Case 和协议分组，一次投影所有协议的请求与主响应。
+已有纠正项通过冻结的 `evidence_seq` 指定证据，引擎批量解析这些事件的依赖编号。
+同一条请求可供多个字段使用，响应载荷保持未加载。引擎核对摘要、完整格式、所属任务和消费次数。
+[事件及纠正项示例](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#referencing-protected-inputs)
+
 ## 连接与执行流
 
 录制时框架持有应用侧连接与真实依赖侧连接。Replay 时框架持有应用侧连接，协议编码器生成模拟依赖的响应。

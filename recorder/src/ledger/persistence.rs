@@ -6,7 +6,7 @@ use crate::{RecordingClock, clock::recorded, writer::RecordStamps};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use traffic_model::observation::local_cache::SOURCE_OBSERVATIONS;
+use traffic_model::observation::source::SOURCE_OBSERVATIONS;
 use traffic_model::trace::{RecordedDependency, RecordedEvent, UNDELIVERED_NOTIFICATION};
 use uuid::Uuid;
 

@@ -77,6 +77,20 @@ impl DependencyProviders {
             })
             .ok_or_else(|| anyhow::anyhow!("native connection provider is not registered"))
     }
+    pub fn generated_fields(
+        &self,
+        protocol: &str,
+    ) -> Result<Box<dyn traffic_protocol::generated::RequestFields>> {
+        let entry = self.by_name(protocol).ok_or_else(|| {
+            anyhow::anyhow!("generated reference requires an installed dependency provider")
+        })?;
+        entry.provider.generated_fields().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} does not support generated request references",
+                entry.provider.name()
+            )
+        })
+    }
     pub fn bindings(&self) -> &traffic_policy_value::BindingRegistry {
         &self.bindings
     }

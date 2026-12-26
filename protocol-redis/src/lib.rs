@@ -3,6 +3,7 @@ pub mod bindings;
 pub mod builtins;
 pub mod client_info;
 pub mod expiration;
+mod generated;
 pub mod index;
 pub mod key_selector;
 pub mod key_slots;
@@ -88,6 +89,10 @@ pub struct RedisDecoder;
 pub type RedisSession = Box<dyn FrameDecoder<Frame = RedisFrame>>;
 
 impl traffic_protocol::DependencyProvider for RedisProvider {
+    fn generated_fields(&self) -> Option<Box<dyn traffic_protocol::generated::RequestFields>> {
+        Some(Box::<generated::Fields>::default())
+    }
+
     fn name(&self) -> &'static str {
         "redis"
     }

@@ -1,41 +1,14 @@
 //! Stream bounded Source observations and verify the seal before using the result.
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufRead, BufReader, ErrorKind, Read},
     path::Path,
 };
-use traffic_model::observation::{
-    RequestObservation,
-    local_cache::{LocalCacheEvent, SOURCE_OBSERVATIONS},
-};
-use uuid::Uuid;
-const MAX_FRAME_BYTES: usize = 4096;
+use traffic_model::observation::source::{MAX_FRAME_BYTES, Row, SOURCE_OBSERVATIONS};
 
-#[derive(Deserialize)]
-pub struct Row<'a> {
-    pub sequence: u64,
-    pub received_offset_micros: Option<u64>,
-    #[serde(borrow)]
-    pub event: Observation<'a>,
-}
-
-#[derive(Deserialize)]
-pub struct Observation<'a> {
-    #[serde(borrow)]
-    pub kind: Option<&'a str>,
-    #[serde(borrow)]
-    pub phase: Option<&'a str>,
-    pub context: RequestObservation,
-    pub generated_value: Option<traffic_model::observation::generated::Sample>,
-    pub local_cache: Option<LocalCacheEvent>,
-    pub task_path: Option<String>,
-    pub parent_task_id: Option<Uuid>,
-}
-
-pub fn visit(recording_root: &Path, mut visit: impl FnMut(Row<'_>) -> Result<()>) -> Result<()> {
+pub fn visit(recording_root: &Path, mut visit: impl FnMut(Row) -> Result<()>) -> Result<()> {
     let (root, manifest) = crate::source::recording::manifest(recording_root)?;
     let identity = manifest
         .files
@@ -68,7 +41,15 @@ pub fn visit(recording_root: &Path, mut visit: impl FnMut(Row<'_>) -> Result<()>
         );
         hash.update(&line);
         bytes += line.len() as u64;
-        let row: Row<'_> = serde_json::from_slice(&line).context("decode Source observation")?;
+        let row: Row = serde_json::from_slice(&line).map_err(|err| {
+            anyhow::anyhow!(
+                "invalid Source observation after {previous} at column {}",
+                err.column()
+            )
+        })?;
+        row.event
+            .validate_frame()
+            .with_context(|| format!("invalid Source observation {}", row.sequence))?;
         ensure!(
             row.sequence > previous,
             "Source observations are out of order"

@@ -4,6 +4,7 @@ pub mod client;
 pub mod content_encoding;
 pub mod form;
 pub mod forward;
+mod generated;
 pub mod headers;
 pub mod index;
 pub mod interaction;
@@ -98,6 +99,10 @@ impl HttpConnectionSession for NativeHttpSession {
 }
 
 impl traffic_protocol::DependencyProvider for HttpProvider {
+    fn generated_fields(&self) -> Option<Box<dyn traffic_protocol::generated::RequestFields>> {
+        Some(Box::<generated::Fields>::default())
+    }
+
     fn name(&self) -> &'static str {
         "http"
     }
