@@ -306,6 +306,16 @@ a `reason` and its origin. Expanded status adds the expected event and Target ob
 `be-replay` invocation. `command_after_approval` requires caller approval.
 `action.query` reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
+The first `be-replay task TASK_ID` result includes an implementer's guide.
+Read `task.api_cases`, then execute `task.next_cases` with `be-replay`
+until absent. Each page has up to 32 rows and 256 related Source positions.
+Merge slices of a single `request_seq` by `finding_offset` through
+`finding_count`. `task.api_case_count` counts distinct requests across
+all pages. Later pages omit the guide and failure evidence. A change of
+recording, round, attempt, assignment, Case index or pending Case set
+invalidates the cursor. Read the current task again to resume. Use
+`sequences --assignment-id UUID` for the full list of assigned events.
+
 When Replay has deferred differences, `findings.query` reads all retained
 locations for that attempt. `task.guide.findings` limits them to one active
 assignment. Run each argument array with `be-replay`. A bare `be-replay findings`

@@ -90,6 +90,10 @@ impl Workflow {
             .collect()
     }
 
+    pub(in crate::handoff) fn case_index_fingerprint(&self) -> Option<&str> {
+        Some(&self.window.as_ref()?.case_index.as_ref()?.fingerprint)
+    }
+
     pub fn case_index_stamp(&self) -> Result<Option<ArtifactStamp>> {
         let Some(index) = self.window.as_ref().and_then(|w| w.case_index.as_ref()) else {
             return Ok(None);

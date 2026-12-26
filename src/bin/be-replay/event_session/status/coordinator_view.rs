@@ -443,6 +443,7 @@ pub(crate) fn task_detail(
     root: &Path,
     id: Option<&str>,
     task_id: &str,
+    case_cursor: Option<&str>,
     pretty: bool,
 ) -> Result<()> {
     let repo = Repository::load(root)?;
@@ -450,7 +451,13 @@ pub(crate) fn task_detail(
     let recording = round_recording(&repo, &round, id)?;
     let attempts = CurrentAttempt::load(&repo, &round, &recording)?;
     let status = attempts.handoff();
-    let mut task = round.workflow.assignment_detail(task_id);
+    let query = crate::handoff::CaseQuery {
+        assignment: task_id,
+        recording: &recording.id,
+        run_key: &round.run_key,
+        attempt: status.attempt.as_ref().map(|a| a.attempt_id.as_str()),
+    };
+    let mut task = round.workflow.assignment_detail(&query, case_cursor)?;
     if task.is_none() {
         let action = attempts.action(&repo, &round)?;
         let raw = if action.output["details"]["task"]["task_id"] == task_id {
@@ -491,6 +498,9 @@ pub(crate) fn task_detail(
     let task = task.context("unknown task")?;
     let mut view = json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
         "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "task":task});
+    if case_cursor.is_some() {
+        return print_json(&view, pretty);
+    }
     if let Some(attempt) = &status.attempt {
         if let Some(failure) =
             super::attach_evidence(&mut view, &recording.id, attempt, AssignmentDetail::Full)

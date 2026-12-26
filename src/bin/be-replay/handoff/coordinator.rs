@@ -421,27 +421,31 @@ impl Workflow {
         }
     }
 
-    pub fn assignment_detail(&self, id: &str) -> Option<Value> {
-        let mut assignment = self
-            .groups
-            .assignments(&self.policy_findings.pending_sequences())
-            .as_array()?
-            .iter()
-            .find(|row| row["assignment_id"] == id)
-            .cloned()?;
-        let findings = self.policy_findings_detail();
-        let items: Vec<_> = findings
-            .as_array()?
-            .iter()
-            .filter(|f| f["owner"]["group"] == assignment["group"])
-            .collect();
-        if !items.is_empty() {
-            assignment["policy_findings"] = json!(items);
+    pub fn assignment_detail(
+        &self,
+        query: &super::CaseQuery<'_>,
+        cursor: Option<&str>,
+    ) -> Result<Option<Value>> {
+        let policy = cursor
+            .is_none()
+            .then(|| self.policy_findings.pending_sequences());
+        let Some((group, mut assignment)) =
+            self.groups.assignment(query.assignment, policy.as_ref())
+        else {
+            ensure!(
+                cursor.is_none(),
+                "Case assignment changed; refresh the task"
+            );
+            return Ok(None);
+        };
+        self.attach_api_cases(&mut assignment, group, query, cursor)?;
+        if cursor.is_none() {
+            let items = self.policy_findings.for_group(group);
+            if !items.is_empty() {
+                assignment["policy_findings"] = json!(items);
+            }
+            assignment["guide"] = super::guidance::worker_guide(query.assignment, group);
         }
-        if let Some(cases) = self.api_case_details(&assignment["group"]) {
-            assignment["api_cases"] = cases;
-        }
-        assignment["guide"] = super::guidance::worker_guide(id, &assignment["group"]);
-        Some(assignment)
+        Ok(Some(assignment))
     }
 }

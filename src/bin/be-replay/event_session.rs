@@ -70,8 +70,13 @@ pub(super) enum SourceCommand {
         #[arg(long, requires = "after", value_parser = status::watch_timeout)]
         wait: Option<std::time::Duration>,
     },
-    /// Read the full inputs and delivery instructions for one issued task.
-    Task { task_id: String },
+    /// Read assigned inputs, Case pages and delivery instructions for one task.
+    Task {
+        task_id: String,
+        /// Continue the same assignment with the returned next_cases command.
+        #[arg(long, requires = "recording_run_id")]
+        case_cursor: Option<String>,
+    },
     /// List recorded APIs or locate a request for one catalog case pattern.
     Apis {
         /// Show only recorded labels without a case pattern and group.
@@ -245,7 +250,10 @@ pub(super) async fn run(
             )
             .await
         }
-        SourceCommand::Task { task_id } => status::task_detail(&target_root, id, &task_id, pretty),
+        SourceCommand::Task {
+            task_id,
+            case_cursor,
+        } => status::task_detail(&target_root, id, &task_id, case_cursor.as_deref(), pretty),
         SourceCommand::Apis {
             ungrouped,
             case_pattern,

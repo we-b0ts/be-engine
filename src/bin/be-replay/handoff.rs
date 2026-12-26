@@ -38,6 +38,7 @@ mod sequences;
 mod tests;
 
 pub(super) use api_backlog::ApiBacklog;
+pub(crate) use api_cases::CaseQuery;
 pub(super) use api_grouping::CatalogUpdate;
 use confirmation::{Confirmation, FormatConclusion};
 pub(super) use coordinator_status::AssignmentDetail;

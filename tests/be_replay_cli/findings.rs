@@ -592,11 +592,35 @@ async fn a_late_api_keeps_its_own_evidence_after_earlier_responses_fill_the_deta
     let workers = status["handoff"]["assignments"].as_array().unwrap();
     let wide = workers.iter().find(|w| w["group"] == "wide").unwrap();
     let batch = query(root, &json!(["task", wide["assignment_id"]]));
-    assert_eq!(
-        batch["task"]["api_cases"].as_array().unwrap().len(),
-        earlier.len()
-    );
+    assert_eq!(batch["task"]["api_case_count"], earlier.len());
+    assert_eq!(batch["task"]["api_cases"].as_array().unwrap().len(), 32);
     let owner = workers.iter().find(|w| w["group"] == "tail").unwrap();
+    let mut stale = arguments(&batch["task"]["next_cases"]);
+    stale[1] = owner["assignment_id"].as_str().unwrap();
+    assert!(!command(root, &stale).status.success());
+
+    let mut page = batch;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        let cases = page["task"]["api_cases"].as_array().unwrap();
+        assert!((1..=32).contains(&cases.len()));
+        for case in cases {
+            let request = case["request_seq"].as_u64().unwrap();
+            assert!(seen.insert(request));
+            assert_eq!(case["findings"], json!([earlier[(request - 8) as usize]]));
+        }
+        let Some(next) = page["task"].get("next_cases") else {
+            break;
+        };
+        page = query(root, next);
+        assert!(page.get("failure").is_none());
+        assert!(page["task"].get("guide").is_none());
+        assert_eq!(page["task"]["assignment_id"], wide["assignment_id"]);
+    }
+    assert_eq!(pages, 9);
+    assert_eq!(seen.len(), earlier.len());
     let task = query(root, &json!(["task", owner["assignment_id"]]));
     let page = query(root, &task["task"]["guide"]["findings"]);
     assert_eq!(page["attempt_findings"]["limited_responses"], earlier.len());

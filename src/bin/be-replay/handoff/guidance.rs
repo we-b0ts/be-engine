@@ -124,10 +124,10 @@ pub(crate) fn guide(view: &mut Value, progress: Option<&CaseProgress>) {
     }
 }
 
-pub(super) fn worker_guide(id: &str, group: &Value) -> Value {
+pub(super) fn worker_guide(id: &str, group: &str) -> Value {
     json!({
         "sequences":["sequences","--assignment-id",id],
-        "verify":"Use task.guide.findings when present. Follow next and group assigned locations by producer. Use failure.queries for the blocker. Compare owner, operation, rejection and order first. On each arrival, comparison covers failed checks and byte_changes suggests related positions to inspect. Inspect the rest of each limited response and follow the Case or task through post-response work. Fix related branches together.",
+        "verify":"Follow task.next_cases until absent. Merge slices by request_seq. Use task.guide.findings when present. Follow next and group assigned locations by producer. Use failure.queries for the blocker. Compare owner, operation, rejection and order first. On each arrival, comparison covers failed checks and byte_changes suggests related positions to inspect. Inspect the rest of each limited response and follow the Case or task through post-response work. Fix related branches together.",
         "diagnosis":"references/api-implementer-diagnosis.md",
         "generated_inputs":"Run task.guide.inputs when present for your assigned draws. See references/generated-inputs.md. Trace the first differing field back to its producer. For a generated_context failure check focus and kind. Only unconsumed makes other_sites separate failures. For a request mismatch, request_context.generated_inputs gives recent sites. Compare owner, format and draw order. Only evidence_seq numbers belong to the traffic timeline. Instrument omitted Source inputs for future captures. Compare derived values exactly.",
         "deliver":"Return receipt files to the coordinator. Use confirmed for unchanged sequences, fixes for tested commits, or a rule plan for proven value semantics. Keep private recording corrections local. Cover every member before or with its Case request.",

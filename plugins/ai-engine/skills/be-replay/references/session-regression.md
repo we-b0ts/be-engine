@@ -663,6 +663,17 @@ Redirect output to a file when handling a large assignment. Lookahead uses
 one `api:/case/pattern` scope across methods. Each `api_cases` row retains
 the actual HTTP method and selected request.
 
+Keep the first `task TASK_ID` result for its guide and evidence. For large
+assignments, run each `task.next_cases` argument array with `be-replay`
+until absent. Subsequent pages contain the assignment identity and Case
+rows. Each page has at most 32 rows and 256 associated finding sequences.
+When a Case spans pages, join its `findings` by `request_seq` in
+`finding_offset` order. Check the total against `finding_count`. Count
+distinct requests across pages to match `task.api_case_count`. If the
+assignment or pending set changed, restart with the current task query.
+Read the individual differences separately via `task.guide.findings` and
+its `next` commands. Page reads leave the coordinator action unchanged.
+
 For an implementer dispatch, copy the one-worker receipt from the action.
 `task TASK_ID` supplies the reservation and current work.
 
@@ -736,7 +747,8 @@ deliveries and outstanding assignments carry forward. When present,
 `session.attempts` comes from a persisted counter. Older rounds without the
 counter omit the field.
 
-Use `task TASK_ID` to see the Case scopes and `sequences --assignment-id ID`
+Use `task TASK_ID` and its [Case pages](#implementer-handoffs) to see the
+scopes and `sequences --assignment-id ID`
 to expand them into the original Source sequence list. Use
 `sequences --case-pattern PATTERN --after-seq SEQUENCE` to inspect the first
 matching Case independently, or `--case-request-seq REQUEST` to query an

@@ -2,9 +2,14 @@
 
 ## Diagnose the failure
 
-Read `task.api_cases` and the assigned sequence list first. For an initial
-Case, trace the route through its final dependency and test it. After a stop,
-read `task.guide.findings` when present and follow its
+Keep the first page of `be-replay task TASK_ID` for its guide. Read
+`task.api_cases` and run each `task.next_cases` array with `be-replay`.
+Join slices for the same `request_seq`. Check the distinct request count
+against `task.api_case_count` when present. Use `task.guide.sequences`
+for the full assignment, including work outside HTTP Cases.
+
+For an initial Case, trace the route through its final dependency and test
+it. After a stop, read `task.guide.findings` when present and follow its
 [pages and evidence queries](session-regression.md#read-failed-assertions).
 Group your assigned differences by their earliest shared cause. The blocking
 `failure.seq` can belong to another group. A `first_finding` sequence was

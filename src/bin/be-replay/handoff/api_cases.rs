@@ -1,4 +1,7 @@
 //! Bind one complete Source Case per recorded API to the round's coverage.
+mod page;
+pub(crate) use page::CaseQuery;
+
 use std::collections::BTreeSet;
 #[cfg(test)]
 use std::path::Path;
@@ -133,44 +136,5 @@ impl Workflow {
             "total": cases.len(),
             "pending": cases.iter().filter(|case| !case.sequences.is_disjoint(pending)).count()
         }))
-    }
-
-    pub(super) fn api_case_details(&self, group: &Value) -> Option<Value> {
-        if let Some(cases) = self
-            .window
-            .as_ref()
-            .and_then(|window| window.case_assignments.as_ref())
-        {
-            let pending = self.pending_confirmation()?;
-            let cases: Vec<_> = cases
-                .iter()
-                .filter(|case| group == &case.group && pending.contains(&case.request_seq))
-                .map(|case| {
-                    json!({
-                        "api": case.api,
-                        "scope": case.scope,
-                        "request_seq": case.request_seq,
-                        "findings": case.findings,
-                    })
-                })
-                .collect();
-            return (!cases.is_empty()).then(|| json!(cases));
-        }
-        let cases: Vec<_> = self
-            .api_cases
-            .as_ref()?
-            .cases
-            .iter()
-            .filter(|case| group == &case.group)
-            .map(|case| {
-                json!({
-                    "api": case.api,
-                    "request_seq": case.request_seq,
-                    "scope": format!("api:{}", case.case_pattern),
-                    "sequence_count": case.sequences.len()
-                })
-            })
-            .collect();
-        (!cases.is_empty()).then(|| json!(cases))
     }
 }

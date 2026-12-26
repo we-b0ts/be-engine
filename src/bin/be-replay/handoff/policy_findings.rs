@@ -228,6 +228,18 @@ impl PolicyFindings {
         self.open.is_empty()
     }
 
+    pub(super) fn for_group(&self, group: &str) -> Vec<&PolicyFinding> {
+        self.open
+            .values()
+            .filter(|finding| {
+                finding
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.group == group)
+            })
+            .collect()
+    }
+
     pub(super) fn pending_sequences(&self) -> BTreeSet<u64> {
         self.open
             .values()

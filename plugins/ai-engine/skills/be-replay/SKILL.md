@@ -61,7 +61,9 @@ Start with `be-replay status` in the canonical Target. Use the
 4. **Dispatch and retry.** At any phase execute the current action. For
    `dispatch_agent`, send the named role the exact `action.query` and this
    skill. Submit the receipt when the handle arrives and refresh status
-   immediately. Integrate accepted changes together. Follow `advance_required`
+   immediately. Implementers follow `task.next_cases` for the
+   [full Case list](references/session-regression.md#implementer-handoffs).
+   Integrate accepted changes together. Follow `advance_required`
    for retries. [Case dispatch and receipts](references/session-regression.md#confirm-assigned-cases)
 5. **Report.** Distinguish `pre_final` from completed delivery. Report
    recording, verified scope, corrections, exclusions and candidate commit.
