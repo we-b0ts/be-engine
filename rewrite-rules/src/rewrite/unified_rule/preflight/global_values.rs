@@ -58,6 +58,7 @@ pub fn verify(
         .filter(|_| private.is_some())
         .map(WitnessManifest::source_index)
         .transpose()?;
+    let cases = crate::policy_evidence::ReportCases::from_report(&bundle.replay)?;
     let mut candidates = candidate_pairs::Candidates::default();
     let inputs = super::input_retiming::Inputs::new(previous, policy);
     for (case, directory) in bundle.cases.clone() {
@@ -108,7 +109,7 @@ pub fn verify(
                         }
                         let witness = entry.expand()?;
                         let witness = witness.as_ref();
-                        crate::policy_evidence::verify_case_clock(witness, &bundle.replay)?;
+                        cases.verify_clock(witness)?;
                         dependency::validate_metadata(witness, event)?;
                         let observed = witness.metadata.clocks.comparison();
                         ensure!(

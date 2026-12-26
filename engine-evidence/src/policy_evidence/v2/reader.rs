@@ -10,46 +10,26 @@ pub(in crate::policy_evidence) fn verify(
     let graph = manifest
         .graph()
         .context("policy observation graph is missing")?;
-    let report_value = std::fs::read(report)
-        .ok()
-        .map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes))
-        .transpose()?;
+    let report_value = report::ReplayBinding::read(report)?;
     if let Some(binding) = &graph.replay {
         let report = report_value
             .as_ref()
             .context("bound policy observations require their original Replay report")?;
         ensure!(
-            report["session_id"].as_str() == Some(binding.session_id.as_str())
-                && report["replay_policy"]["fingerprint"]
-                    .as_str()
-                    .or_else(|| report["target_observation_policy_fingerprint"].as_str())
-                    == Some(binding.policy_fingerprint.as_str()),
+            report.session_id.as_deref() == Some(binding.session_id.as_str())
+                && report.fingerprint() == Some(binding.policy_fingerprint.as_str()),
             "policy observation inventory belongs to another Replay session or policy"
         );
         for target in &graph.targets {
             if let Some(owner) = &target.metadata.run_owner {
                 target.metadata.validate()?;
                 ensure!(
-                    graph
-                        .replay
-                        .as_ref()
-                        .is_some_and(|binding| owner.session_id == binding.session_id),
+                    owner.session_id == binding.session_id,
                     "Target Run observation belongs to another session"
                 );
                 continue;
             }
-            let case = report["cases"]
-                .as_array()
-                .and_then(|cases| {
-                    cases
-                        .iter()
-                        .find(|case| case["case_id"] == target.metadata.case_id)
-                })
-                .context("Target observation Case is absent from the Replay report")?;
-            let clock = case["target_request_started_at"]
-                .as_str()
-                .map(str::parse::<DateTime<Utc>>)
-                .transpose()?;
+            let clock = report.cases.clock(&target.metadata.case_id)?;
             ensure!(
                 target_case_clock_matches(target.metadata.surface, &target.metadata.clocks, clock),
                 "Target observation Case clock differs from the Replay report"
@@ -59,7 +39,7 @@ pub(in crate::policy_evidence) fn verify(
         ensure!(
             report_value
                 .as_ref()
-                .is_none_or(|report| report.get("session_id").is_none()),
+                .is_none_or(|report| report.session_id.is_none()),
             "unbound observations cannot authorize a production Replay report"
         );
     }
@@ -135,15 +115,7 @@ pub(in crate::policy_evidence) fn verify(
     // Published reports may live outside .traffic-e2e/local. Their immutable
     // case directories retain the existing managed-key resolution context.
     let context = report_value
-        .and_then(|value| {
-            if let Some(context) = value["target_observation_key_context"].as_str() {
-                return Some(PathBuf::from(context));
-            }
-            value["cases"]
-                .as_array()?
-                .iter()
-                .find_map(|case| case["case_dir"].as_str().map(PathBuf::from))
-        })
+        .and_then(report::ReplayBinding::key_context)
         .unwrap_or_else(|| report.to_path_buf());
     let key = graph.key(&context)?;
     let mut unsigned = manifest.clone();

@@ -64,6 +64,7 @@ pub fn query(
     );
     let mut dataset = Dataset {
         report_path,
+        cases: policy_evidence::ReportCases::from_report(&report)?,
         report,
         manifest: None,
         private: None,
@@ -86,7 +87,7 @@ pub fn query(
             offset,
         } => dataset.body(failure, candidate, side, offset)?,
     };
-    Ok(json!({"report_sha256":policy_evidence::digest(&bytes),
+    Ok(json!({"report_sha256":digest,
         "session_id":dataset.report["session_id"],
         "replay_policy_fingerprint":dataset.report["replay_policy"]["fingerprint"],
         "api":api,"data":facts}))
@@ -95,6 +96,7 @@ pub fn query(
 struct Dataset<'a> {
     report_path: &'a Path,
     report: Value,
+    cases: policy_evidence::ReportCases,
     manifest: Option<WitnessManifest>,
     private: Option<PathBuf>,
     unavailable: Option<&'static str>,
@@ -142,14 +144,10 @@ impl Dataset<'_> {
     }
 
     fn case_dir(&self, id: &str) -> Result<PathBuf> {
-        let dir = self.report["cases"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|case| case["case_id"] == id)
-            .and_then(|case| case["case_dir"].as_str())
-            .context("HTTP failure Case directory is missing")?;
-        Ok(PathBuf::from(dir))
+        self.cases
+            .directory(id)
+            .map(Path::to_owned)
+            .context("HTTP failure Case directory is missing")
     }
 
     fn open_witnesses(&mut self) -> Result<()> {

@@ -18,6 +18,7 @@ pub(super) fn observe(
         && manifest.sealed
     {
         let private = crate::policy_evidence::verify(replay, manifest)?;
+        let cases = crate::policy_evidence::ReportCases::from_report(report)?;
         for (index, entry) in manifest
             .witness_entries()?
             .enumerate()
@@ -31,27 +32,20 @@ pub(super) fn observe(
             let witness = entry?.expand()?;
             let witness = witness.as_ref();
             drafts.observations += 1;
-            let case = report["cases"].as_array().and_then(|items| {
-                items
-                    .iter()
-                    .find(|c| c["case_id"] == witness.metadata.source.case_id)
-            });
-            let Some(directory) = case.and_then(|c| c["case_dir"].as_str()) else {
+            let id = &witness.metadata.source.case_id;
+            let Some(directory) = cases.directory(id) else {
                 continue;
             };
-            crate::policy_evidence::verify_case_clock(witness, report)?;
-            let (source, target) =
-                crate::policy_evidence::read(&private, witness, Path::new(directory))?;
+            cases.verify_clock(witness)?;
+            let (source, target) = crate::policy_evidence::read(&private, witness, directory)?;
             let Some(resource) = &witness.metadata.resource else {
                 continue;
             };
             if !source_events.contains_key(directory) {
-                let path = case
-                    .and_then(|case| case["dependencies_path"].as_str())
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| {
-                        crate::dependency_index::scoped::case_path(Path::new(directory))
-                    });
+                let path = cases
+                    .dependencies_path(id)
+                    .map(Path::to_owned)
+                    .unwrap_or_else(|| crate::dependency_index::scoped::case_path(directory));
                 let bytes = crate::dependency_index::scoped::read_bytes(&path)?;
                 let size = bytes.len() as u64;
                 let events = if size <= 16 * 1024 * 1024
@@ -93,7 +87,7 @@ pub(super) fn observe(
                     && super::super::preflight::dependency::source_witness(
                         witness.metadata.surface,
                         event,
-                        Path::new(directory),
+                        directory,
                     )
                     .is_ok_and(|bytes| {
                         crate::policy_evidence::digest(&bytes) == witness.source_sha256

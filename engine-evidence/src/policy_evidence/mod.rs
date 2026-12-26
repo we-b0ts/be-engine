@@ -26,7 +26,9 @@ pub use store::{
     WitnessStore,
 };
 mod publication;
+mod report;
 pub use publication::stage;
+pub use report::ReportCases;
 mod v2;
 pub use v2::read_target;
 pub use v2::{ObservationGraph, RunWitnessOwner, TargetMetadata};
@@ -200,29 +202,6 @@ impl WitnessManifest {
             .map(|entry| Ok(entry?.expand()?.into_owned()))
             .collect()
     }
-}
-
-pub fn verify_case_clock(witness: &WitnessRef, report: &serde_json::Value) -> Result<()> {
-    if witness.target_sha256.is_none() {
-        return Ok(());
-    }
-    let case = report["cases"]
-        .as_array()
-        .and_then(|cases| {
-            cases
-                .iter()
-                .find(|case| case["case_id"] == witness.metadata.source.case_id)
-        })
-        .context("Target witness Case is absent from the Replay report")?;
-    let clock = case["target_request_started_at"]
-        .as_str()
-        .map(str::parse::<DateTime<Utc>>)
-        .transpose()?;
-    ensure!(
-        target_case_clock_matches(witness.metadata.surface, &witness.metadata.clocks, clock),
-        "protected Target Case clock differs from the current Replay report"
-    );
-    Ok(())
 }
 
 fn target_case_clock_matches(

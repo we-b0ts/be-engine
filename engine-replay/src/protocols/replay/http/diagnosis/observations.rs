@@ -39,7 +39,7 @@ impl Candidate<'_> {
         match self {
             Self::Witness(entry) => {
                 let witness = entry.expand()?;
-                policy_evidence::verify_case_clock(&witness, &dataset.report)?;
+                dataset.cases.verify_clock(&witness)?;
                 let (source, target) = policy_evidence::read(path, &witness, &context)?;
                 Ok((
                     Some(envelope(&source)?),
