@@ -15,6 +15,7 @@ test-support = [
 ]
 
 [dependencies]
+traffic-engine-primary = { workspace = true }
 traffic-session-findings = { workspace = true }
 traffic-engine-e2e-contract = { workspace = true }
 traffic-engine-verification = { workspace = true }
@@ -50,6 +51,7 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
+traffic-engine-primary = { workspace = true, features = ["test-support"] }
 jsonwebtoken = { workspace = true }
 traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-engine-verification = { workspace = true, features = ["test-support"] }

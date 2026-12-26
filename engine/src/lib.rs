@@ -71,7 +71,6 @@ pub mod recorder {
 pub use traffic_engine_replay::replay;
 pub use traffic_engine_replay::tls;
 pub use traffic_engine_replay::value_extensions;
-pub use traffic_engine_verification::recorded_request;
 pub use traffic_engine_verification::request_rules;
 pub use traffic_engine_verification::value_codec;
 pub use traffic_engine_verification::value_contract;

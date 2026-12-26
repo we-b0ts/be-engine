@@ -2609,6 +2609,7 @@ dependencies = [
  "traffic-engine-environment",
  "traffic-engine-evidence",
  "traffic-engine-policy",
+ "traffic-engine-primary",
  "traffic-engine-recording",
  "traffic-engine-replay",
  "traffic-engine-verification",
@@ -2706,6 +2707,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "traffic-engine-primary"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "bytes",
+ "chrono",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "traffic-engine-evidence",
+ "traffic-engine-replay",
+ "traffic-protocol-http",
+ "traffic-protocol-http-client",
+]
+
+[[package]]
 name = "traffic-engine-recording"
 version = "0.1.0"
 dependencies = [
@@ -2740,6 +2762,7 @@ dependencies = [
  "traffic-engine-config",
  "traffic-engine-environment",
  "traffic-engine-evidence",
+ "traffic-engine-primary",
  "traffic-engine-transport",
  "traffic-engine-verification",
  "traffic-model",
@@ -2844,6 +2867,7 @@ dependencies = [
  "traffic-engine-environment",
  "traffic-engine-evidence",
  "traffic-engine-policy",
+ "traffic-engine-primary",
  "traffic-engine-replay",
  "traffic-extensions",
  "traffic-jwt",
@@ -3455,6 +3479,7 @@ dependencies = [
  "tokio",
  "tracing",
  "traffic-engine",
+ "traffic-engine-primary",
  "traffic-protocol",
  "traffic-protocol-redis",
  "traffic-rewrite-agents",

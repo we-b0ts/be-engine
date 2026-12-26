@@ -1,4 +1,4 @@
-//! Primary input orchestration delegates protocol I/O to static native adapters.
+//! Orchestrate readiness, deadlines and observation publication for primary inputs.
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,11 +14,10 @@ use hyper_util::rt::TokioExecutor;
 use super::active_artifact;
 use super::model::ResolvedProjectConfig;
 use super::result::E2eResponseUnavailableReason;
-use crate::primary_protocol::{
-    CaseExecutionContext, ExecutionSettings, NativePrimaryAdapter, PrimaryProtocol,
-};
+use crate::primary_protocol::PrimaryProtocol;
 use crate::recorded_request::target_uri;
 use crate::request_rules::RequestRuleRuntime;
+use traffic_engine_primary::{CaseExecutionContext, ExecutionSettings};
 
 type HttpClient = Client<HttpConnector, Full<Bytes>>;
 
@@ -83,7 +82,7 @@ pub(super) async fn capture_case(
         case_id: input_registration.1,
         session_path: input_registration.0,
         request_path,
-        request_rules,
+        request_rules: Some(request_rules),
         dependency_failure: Some(monitor.receiver()),
         settings: ExecutionSettings {
             http_origin: &config.target_http_origin,
@@ -93,7 +92,7 @@ pub(super) async fn capture_case(
         },
         deadline: tokio::time::Instant::now() + request_timeout,
     };
-    let execution = input.execute(&context);
+    let execution = traffic_engine_primary::execute(&input, &context);
     let output = match fast_case_deadline {
         Some(deadline) => tokio::time::timeout_at(deadline, execution)
             .await

@@ -12,6 +12,7 @@ pub use traffic_engine_evidence::{
 pub use traffic_engine_policy::policy;
 pub use traffic_engine_transport::{MitmCa, detection, tls};
 pub use traffic_model::DependencyExchangeOutcome;
+pub mod input_rules;
 pub mod interaction;
 pub mod protocols;
 pub mod recorder;

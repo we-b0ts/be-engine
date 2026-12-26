@@ -20,6 +20,7 @@ use crate::http::response_headers;
 use crate::http::sse::{SseObservation, SseObservationPolicy};
 use crate::protocols::recording::events::HeaderMapSnapshot;
 
+use crate::input_rules::{RequestRuleObservation, RequestTransform};
 mod socketio_order;
 
 type HttpClient = Client<HttpConnector, Full<Bytes>>;
@@ -49,7 +50,7 @@ pub struct RecordedHttpClient {
     origin: String,
     request_timeout: Duration,
     max_response_bytes: usize,
-    request_rules: Option<Arc<crate::request_rules::RequestRuleRuntime>>,
+    request_rules: Option<Arc<dyn RequestTransform>>,
     input_registration: Option<(PathBuf, String)>,
     execution_failure: Option<tokio::sync::watch::Receiver<bool>>,
     socketio_timing: crate::interaction::replay::timing::SocketIoTiming,
@@ -59,7 +60,7 @@ pub struct RecordedHttpResponse {
     pub interaction_started_at: Option<chrono::DateTime<chrono::Utc>>,
     pub request_sent_at: chrono::DateTime<chrono::Utc>,
     pub response_completed_at: chrono::DateTime<chrono::Utc>,
-    pub request_rules: Vec<crate::request_rules::RequestRuleObservation>,
+    pub request_rules: Vec<RequestRuleObservation>,
     pub request_headers: HeaderMapSnapshot,
     pub status: StatusCode,
     pub headers: HeaderMapSnapshot,
@@ -93,18 +94,7 @@ impl RecordedHttpClient {
         self
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_request_rules(mut self, root: &Path, policy: &Path) -> Result<Self> {
-        self.request_rules = Some(Arc::new(crate::request_rules::RequestRuleRuntime::load(
-            root, policy,
-        )?));
-        Ok(self)
-    }
-
-    pub fn with_request_rule_runtime(
-        mut self,
-        request_rules: Arc<crate::request_rules::RequestRuleRuntime>,
-    ) -> Self {
+    pub fn with_request_rule_runtime(mut self, request_rules: Arc<dyn RequestTransform>) -> Self {
         self.request_rules = Some(request_rules);
         self
     }
@@ -147,7 +137,6 @@ impl RecordedHttpClient {
         .await
     }
 
-    #[allow(dead_code)]
     #[cfg(any(test, feature = "test-support"))]
     pub async fn send_bytes(
         &self,
@@ -166,26 +155,28 @@ impl RecordedHttpClient {
         let decrypted =
             crate::request_headers::decrypt_request_bytes(bytes, Path::new(request_label))?;
         let bytes = decrypted.as_deref().unwrap_or(bytes);
-        let mut value: serde_json::Value = serde_json::from_slice(bytes)
-            .with_context(|| format!("invalid recorded request {request_label}"))?;
-        let original = self.input_registration.as_ref().map(|_| value.clone());
-        let request_sent_at = chrono::Utc::now();
-        let request_rules = self
-            .request_rules
-            .as_ref()
-            .map(|rules| rules.apply(&mut value, request_sent_at))
-            .transpose()?
-            .unwrap_or_default();
-        if let (Some((session, case)), Some(original), Some(rules)) = (
-            &self.input_registration,
-            original.as_ref(),
-            self.request_rules.as_ref(),
-        ) && !rules.derived_identity_pairs(original, &value)?.is_empty()
-        {
-            crate::replay::register_derived_input(session, case, request_sent_at, &value).await?;
-        }
-        let recorded: RecordedRequest =
-            serde_json::from_value(value).context("invalid recorded request shape")?;
+        let (recorded, request_sent_at, request_rules) = match self.request_rules.as_deref() {
+            Some(rules) if !rules.is_empty() => {
+                let mut value = serde_json::from_slice(bytes)
+                    .with_context(|| format!("invalid recorded request {request_label}"))?;
+                let sent_at = chrono::Utc::now();
+                let applied =
+                    rules.transform(&mut value, sent_at, self.input_registration.is_some())?;
+                if applied.register_derived_input
+                    && let Some((session, case)) = &self.input_registration
+                {
+                    crate::replay::register_derived_input(session, case, sent_at, &value).await?;
+                }
+                let recorded: RecordedRequest =
+                    serde_json::from_value(value).context("invalid recorded request shape")?;
+                (recorded, sent_at, applied.observations)
+            }
+            _ => {
+                let recorded: RecordedRequest = serde_json::from_slice(bytes)
+                    .with_context(|| format!("invalid recorded request {request_label}"))?;
+                (recorded, chrono::Utc::now(), Vec::new())
+            }
+        };
         ensure!(
             recorded.sse_observation.is_none(),
             "legacy SSE observation recordings require re-recording with the interaction lifecycle"
@@ -240,7 +231,7 @@ impl RecordedHttpClient {
             } else {
                 None
             };
-            let response = crate::interaction::replay::execute(
+            let response = traffic_protocol_http_client::execute(
                 &self.client,
                 &self.origin,
                 request,
@@ -303,14 +294,19 @@ pub fn prepare_session_request(
     origin: &str,
     protected: &serde_json::Value,
     source: &Path,
-    rules: &crate::request_rules::RequestRuleRuntime,
+    rules: &dyn RequestTransform,
     sent_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Request<Full<Bytes>>> {
     let raw = serde_json::to_vec(protected)?;
     let decrypted = crate::request_headers::decrypt_request_bytes(&raw, source)?;
-    let mut value = serde_json::from_slice(decrypted.as_deref().unwrap_or(&raw))?;
-    rules.apply(&mut value, sent_at)?;
-    let recorded: RecordedRequest = serde_json::from_value(value)?;
+    let bytes = decrypted.as_deref().unwrap_or(&raw);
+    let recorded: RecordedRequest = if rules.is_empty() {
+        serde_json::from_slice(bytes)?
+    } else {
+        let mut value = serde_json::from_slice(bytes)?;
+        rules.transform(&mut value, sent_at, false)?;
+        serde_json::from_value(value)?
+    };
     ensure!(
         recorded.sse_observation.is_none() && recorded.interaction.is_none(),
         "session primary request requires a wire event stream"
@@ -459,5 +455,5 @@ mod tests {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod failure_tests;

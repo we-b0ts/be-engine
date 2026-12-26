@@ -33,6 +33,7 @@ tracing = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
 
 [dev-dependencies]
+traffic-engine-primary = { workspace = true, features = ["test-support"] }
 traffic-rewrite-attribution = { workspace = true, features = ["test-support"] }
 traffic-rewrite-evidence = { workspace = true, features = ["test-support"] }
 traffic-rewrite-review = { workspace = true, features = ["test-support"] }

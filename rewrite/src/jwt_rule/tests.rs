@@ -238,11 +238,13 @@ async fn discovery_plan_apply_and_real_http_replay_use_the_original_recording() 
     };
     assert_eq!(make_client().send(&f.request).await.unwrap().status, 401);
     let response = make_client()
-        .with_request_rules(
-            f.target.path(),
-            &f.target.path().join(".traffic-e2e/policy.yaml"),
-        )
-        .unwrap()
+        .with_request_rule_runtime(std::sync::Arc::new(
+            crate::request_rules::RequestRuleRuntime::load(
+                f.target.path(),
+                &f.target.path().join(".traffic-e2e/policy.yaml"),
+            )
+            .unwrap(),
+        ))
         .send(&f.request)
         .await
         .unwrap();

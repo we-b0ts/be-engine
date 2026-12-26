@@ -35,7 +35,6 @@ traffic-extensions = { workspace = true, default-features = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
 traffic-protocol-http = { workspace = true }
-traffic-protocol-http-client = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 traffic-protocol-redis = { workspace = true }
 anyhow = { workspace = true }
@@ -48,9 +47,7 @@ dotenvy = { workspace = true }
 md-5 = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
-http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
-hyper-util = { workspace = true, features = ["client-legacy", "http1", "server", "tokio"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
@@ -61,6 +58,10 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "server", "tokio"] }
+http-body-util = { workspace = true }
+traffic-protocol-http-client = { workspace = true }
+traffic-engine-primary = { workspace = true, features = ["test-support"] }
 traffic-codec-protobuf = { workspace = true }
 traffic-policy-document = { workspace = true }
 aes-gcm = { workspace = true }

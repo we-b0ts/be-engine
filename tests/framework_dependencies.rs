@@ -320,6 +320,7 @@ fn replay_and_source_readers_build_without_recording_http_clients() {
         "traffic-engine-replay",
         "traffic-engine-verification",
         "traffic-engine-e2e-run",
+        "traffic-engine-primary",
         "traffic-replay-runtime",
     ] {
         assert_dependency_tree_excludes(
@@ -333,6 +334,15 @@ fn replay_and_source_readers_build_without_recording_http_clients() {
 #[test]
 fn scheduling_and_recording_build_without_the_target_input_driver() {
     assert_dependency_tree_excludes(
+        "traffic-engine-primary",
+        "normal,build",
+        &[
+            "traffic-engine-verification",
+            "traffic-engine-e2e-run",
+            "traffic-engine-recording",
+        ],
+    );
+    assert_dependency_tree_excludes(
         "traffic-protocol-http",
         "normal,build",
         &["traffic-protocol-http-client", "tower-service"],
@@ -342,6 +352,9 @@ fn scheduling_and_recording_build_without_the_target_input_driver() {
         "traffic-engine-evidence",
         "traffic-engine-recording",
         "traffic-engine-replay",
+        "traffic-engine-verification",
+        "traffic-rewrite-model",
+        "traffic-replay-runtime",
         "traffic-protocol-http-recording",
     ] {
         assert_dependency_tree_excludes(package, "normal,build", &["traffic-protocol-http-client"]);

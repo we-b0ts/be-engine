@@ -574,7 +574,7 @@ impl traffic_engine::coordination::Coordinator for WorkflowCoordinator {
 }
 
 #[cfg(test)]
-use traffic_engine::recorded_request;
+use traffic_engine_primary::recorded_request;
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

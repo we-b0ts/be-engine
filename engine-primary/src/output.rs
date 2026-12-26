@@ -1,8 +1,8 @@
 //! Independent Target output; expected Source responses never enter the driver.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use super::{ApiIdentity, CaseClock};
+use super::{ApiIdentity, CaseClock, PrimaryMetadata};
 use crate::protocols::recording::events::HeaderMapSnapshot;
 
 pub enum PrimaryObservation {
@@ -25,8 +25,8 @@ struct ActualResponse<'a> {
     request_sent_at: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_completed_at: Option<chrono::DateTime<chrono::Utc>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    request_rules: &'a Vec<crate::request_rules::RequestRuleObservation>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    request_rules: &'a [crate::input_rules::RequestRuleObservation],
     #[serde(skip_serializing_if = "Option::is_none")]
     request_headers: Option<&'a HeaderMapSnapshot>,
     status: u16,
@@ -37,41 +37,6 @@ struct ActualResponse<'a> {
     sse_observation: Option<&'a crate::http::sse::SseObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interaction: Option<&'a crate::interaction::model::OutputObservation>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PrimaryMetadata {
-    pub api: ApiIdentity,
-    pub clocks: crate::policy_evidence::WitnessClocks,
-}
-
-impl PrimaryMetadata {
-    pub fn validate_observation(
-        &self,
-        request: &[u8],
-        source_started_at: Option<chrono::DateTime<chrono::Utc>>,
-        target_started_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> anyhow::Result<()> {
-        use super::{NativePrimaryAdapter, PrimaryProtocol};
-        let input = PrimaryProtocol::from_recorded(request)?;
-        anyhow::ensure!(
-            self.api == *input.api(),
-            "actual primary API identity differs from the recorded input"
-        );
-        anyhow::ensure!(
-            self.clocks.case.source == source_started_at
-                && self.clocks.case.target == target_started_at
-                && target_started_at.is_some(),
-            "actual primary clocks differ from independent request observations"
-        );
-        anyhow::ensure!(
-            self.clocks.dependency == Default::default()
-                && self.clocks.delivery == Default::default(),
-            "primary metadata cannot supply dependency or delivery clocks"
-        );
-        Ok(())
-    }
 }
 
 #[derive(Serialize)]

@@ -200,8 +200,9 @@ async fn genuine_http_send_uses_source_signature_and_keeps_recording_immutable()
         std::time::Duration::from_secs(5),
         1024,
     )
-    .with_request_rules(temp.path(), &policy)
-    .unwrap()
+    .with_request_rule_runtime(std::sync::Arc::new(
+        crate::request_rules::RequestRuleRuntime::load(temp.path(), &policy).unwrap(),
+    ))
     .send(&path)
     .await
     .unwrap();

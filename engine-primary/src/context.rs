@@ -15,7 +15,7 @@ pub struct CaseExecutionContext<'a> {
     pub case_id: &'a str,
     pub session_path: &'a Path,
     pub request_path: &'a Path,
-    pub request_rules: Arc<crate::request_rules::RequestRuleRuntime>,
+    pub request_rules: Option<Arc<dyn crate::input_rules::RequestTransform>>,
     pub dependency_failure: Option<watch::Receiver<bool>>,
     pub settings: ExecutionSettings<'a>,
     pub deadline: Instant,

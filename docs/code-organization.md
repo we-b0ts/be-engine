@@ -138,6 +138,11 @@ Shared engine responsibilities are assigned to the following packages.
 - `traffic-engine-completion` owns synchronous selection of asynchronous API
   scenarios and matching their end conditions against native or recorded
   events. It reads event contracts without requiring an evidence store.
+- `traffic-engine-primary` owns Target requests, execution clocks and
+  independent observations. The primary driver receives a prepared
+  `RequestTransform` through `traffic-engine-replay::input_rules`.
+  `traffic-engine-evidence::primary_input` reads the recorded identity
+  and checks the observation metadata without linking the Target client.
 - `traffic-engine-verification` owns runtime policy execution, request rules,
   primary assertions, value comparison and authenticated Source validation.
 - `traffic-engine-recording` owns recording supervision, capture adapters,
@@ -703,9 +708,11 @@ files follow the same responsibility and 1000-line requirements as the root
   The HTTP owner preserves the actual cancellation outcome.
 
 - `protocol_contract` owns closed protocol, role and native-version identities.
-  `primary_protocol` adapts immutable HTTP/Motan inputs to genuine native
-  execution and independent observations; `engine-e2e-run/src/primary_driver` owns caller
-  lifecycle and assertion inputs. The executor never reads expected outputs.
+  `engine-evidence/src/primary_input` reads the input version and API
+  identity. `engine-e2e-run/src/primary_driver` owns caller lifecycle and
+  assertion inputs. `engine-primary` drives the HTTP input and produces
+  independent Target observations. Socket.IO timing may inspect Source
+  event order but never uses Source response bytes as Target output.
   `replay/adapters` resolves original finite dependency references and delegates
   real delivery state to native owners. It cannot manufacture consumption.
 

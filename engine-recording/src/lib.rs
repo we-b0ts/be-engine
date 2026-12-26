@@ -489,7 +489,9 @@ use traffic_engine_transport::egress_counter::{
 pub use traffic_model::DiscoveredTcpTarget;
 
 #[cfg(test)]
-use traffic_engine_verification::{policy, primary_protocol, recorded_request};
+use traffic_engine_primary::recorded_request;
+#[cfg(test)]
+use traffic_engine_verification::{policy, primary_protocol};
 pub use traffic_model::{
     DependencyTermination, TerminationKind, TerminationScope, TerminationSide,
 };

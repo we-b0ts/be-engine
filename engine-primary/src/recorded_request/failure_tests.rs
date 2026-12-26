@@ -1,5 +1,11 @@
 //! Dependency rejection interrupts ordinary HTTP independently of a business 5xx.
 
+use super::*;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
 #[tokio::test]
 async fn unmatched_dependency_interrupts_http_before_business_returns_a_status() {
     for observed in [false, true] {
@@ -40,12 +46,3 @@ async fn unmatched_dependency_interrupts_http_before_business_returns_a_status()
         target.abort();
     }
 }
-
-#[cfg(test)]
-use super::*;
-#[cfg(test)]
-use tokio::io::AsyncReadExt;
-#[cfg(test)]
-use tokio::io::AsyncWriteExt;
-#[cfg(test)]
-use tokio::net::TcpListener;

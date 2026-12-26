@@ -6,6 +6,7 @@ mod derived;
 pub mod jwt;
 pub mod keys;
 mod socketio_connect;
+mod transform;
 pub use jwt::Algorithm as JwtAlgorithm;
 pub use jwt::nonce::{
     DynamicClaim as JwtDynamicClaim, NonceClaim as JwtNonceClaim, NonceFormat as JwtNonceFormat,
@@ -321,13 +322,7 @@ pub enum JwtTime {
     PreserveRelative,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RequestRuleObservation {
-    pub rule_id: String,
-    pub outcome: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset_seconds: Option<i64>,
-}
+pub use traffic_engine_replay::input_rules::RequestRuleObservation;
 
 impl RequestRules {
     pub fn is_empty(&self) -> bool {
