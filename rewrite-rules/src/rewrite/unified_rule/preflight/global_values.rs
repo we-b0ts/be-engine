@@ -504,7 +504,8 @@ fn compare_prepared(
         (Some(source), Some(target)) => Some(compare_request(
             source.as_ref(),
             target.as_ref(),
-            rules.request,
+            &rules.request,
+            providers.bindings(),
             context,
         )?),
         (None, None) => {
@@ -531,10 +532,11 @@ fn compare_prepared(
             .context("Target response evidence is absent")?;
         let mut clocks = context.clocks;
         clocks.observation = Some(clocks.delivery);
-        let response = crate::value_extensions::prepare_message_with_policy(
+        let response = traffic_policy_value::PreparedMessage::compile_with_policy(
             source.as_ref(),
             &rules.response,
             service.document_policy(clocks),
+            providers.bindings(),
         )?;
         return response.compare(target.as_ref(), clocks, service.metadata());
     }
@@ -588,7 +590,8 @@ fn compare_source_message(
         return compare_request(
             request,
             request,
-            bindings.request,
+            &bindings.request,
+            providers.bindings(),
             &CompareContext {
                 host: service,
                 clocks,
@@ -597,10 +600,11 @@ fn compare_source_message(
     }
     clocks.observation = Some(clocks.delivery);
     let message = exchange.response.as_ref();
-    let prepared = crate::value_extensions::prepare_message_with_policy(
+    let prepared = traffic_policy_value::PreparedMessage::compile_with_policy(
         message,
         &bindings.response,
         service.document_policy(clocks),
+        providers.bindings(),
     )?;
     prepared.compare(message, clocks, service.metadata())
 }
@@ -608,15 +612,21 @@ fn compare_source_message(
 fn compare_request(
     source: &dyn traffic_protocol::message::ProtocolMessage,
     target: &dyn traffic_protocol::message::ProtocolMessage,
-    mut bindings: Vec<traffic_policy_value::RuleBinding>,
+    rules: &[traffic_policy_value::RuleBinding],
+    registry: &traffic_policy_value::BindingRegistry,
     context: &CompareContext<'_>,
 ) -> Result<Comparison> {
     let host = context.host;
-    bindings.extend(host.additional_request_bindings(source)?);
-    let prepared = crate::value_extensions::prepare_message_with_policy(
+    let mut bindings = std::borrow::Cow::Borrowed(rules);
+    let additions = host.additional_request_bindings(source)?;
+    if !additions.is_empty() {
+        bindings.to_mut().extend(additions);
+    }
+    let prepared = traffic_policy_value::PreparedMessage::compile_with_policy(
         source,
         &bindings,
         host.document_policy(context.clocks),
+        registry,
     )?;
     let mut comparison = prepared.compare(target, context.clocks, host.metadata())?;
     if comparison

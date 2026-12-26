@@ -87,11 +87,7 @@ impl CodecRegistry {
             .get(id)
             .with_context(|| format!("codec {id:?} is not installed"))?
             .provider;
-        Ok(PreparedCodec {
-            descriptor: provider.descriptor(),
-            codec: provider.prepare(&configuration)?,
-            configuration,
-        })
+        PreparedCodec::new(provider.as_ref(), configuration)
     }
     pub fn merge(&self, id: &str, configurations: &[&Value]) -> Result<Value> {
         self.providers
@@ -183,11 +179,7 @@ impl CodecRegistry {
         };
         ensure!(!ambiguous, "Source value has ambiguous codec recognition");
         Ok(Some(RecognizedSource {
-            codec: PreparedCodec {
-                descriptor: provider.descriptor(),
-                codec: provider.prepare(&configuration)?,
-                configuration,
-            },
+            codec: PreparedCodec::new(provider.as_ref(), configuration)?,
             document,
         }))
     }
@@ -212,7 +204,7 @@ impl CodecRegistry {
 #[derive(Clone)]
 pub struct PreparedCodec {
     descriptor: CodecDescriptor,
-    configuration: Value,
+    configuration: Option<Arc<Value>>,
     codec: Arc<dyn ValueCodec>,
 }
 
@@ -227,12 +219,25 @@ impl std::fmt::Debug for PreparedCodec {
 }
 
 impl PreparedCodec {
+    fn new(provider: &dyn CodecProvider, configuration: Value) -> Result<Self> {
+        let codec = provider.prepare(&configuration)?;
+        let configuration = match configuration {
+            Value::Null => None,
+            configuration => Some(Arc::new(configuration)),
+        };
+        Ok(Self {
+            descriptor: provider.descriptor(),
+            configuration,
+            codec,
+        })
+    }
+
     pub fn descriptor(&self) -> &CodecDescriptor {
         &self.descriptor
     }
 
     pub fn configuration(&self) -> &Value {
-        &self.configuration
+        self.configuration.as_deref().unwrap_or(&Value::Null)
     }
 
     pub fn bind_field(&self, path: &str) -> Result<FieldBinding> {

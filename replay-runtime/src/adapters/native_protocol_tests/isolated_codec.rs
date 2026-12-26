@@ -1,5 +1,6 @@
 //! A private codec reused by a single recording and two independent replay loads.
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use traffic_policy_value::BindingRegistry;
 use traffic_value::{
     Value as Logical,
@@ -10,7 +11,7 @@ use traffic_value::{
 
 const ID: &str = "fixture-private-document";
 
-struct PrivateDocument(PreparedCodec);
+struct PrivateDocument(PreparedCodec, Arc<AtomicUsize>);
 
 impl CodecProvider for PrivateDocument {
     fn descriptor(&self) -> CodecDescriptor {
@@ -23,7 +24,12 @@ impl CodecProvider for PrivateDocument {
 
     fn prepare(&self, configuration: &Logical) -> Result<Arc<dyn ValueCodec>> {
         assert_eq!(configuration, &Logical::Null);
-        Ok(Arc::new(Self(self.0.clone())))
+        assert_eq!(
+            self.1.fetch_add(1, Ordering::Relaxed),
+            0,
+            "recompiled registered layout"
+        );
+        Ok(Arc::new(Self(self.0.clone(), self.1.clone())))
     }
 }
 
@@ -36,7 +42,9 @@ impl ValueCodec for PrivateDocument {
 pub(super) fn install(providers: &mut DependencyProviders) -> Codec {
     let mut codecs = providers.bindings().codecs().clone();
     let json = codecs.prepare("json", &Logical::Null).unwrap();
-    codecs.register(Arc::new(PrivateDocument(json))).unwrap();
+    codecs
+        .register(Arc::new(PrivateDocument(json, Arc::default())))
+        .unwrap();
     *providers.bindings_mut() = BindingRegistry::new(codecs);
     Codec::registered(ID, Value::Null).unwrap()
 }

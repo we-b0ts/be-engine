@@ -2,24 +2,24 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
-use std::{borrow::Cow, collections::BTreeMap, fmt};
+use std::{borrow::Cow, collections::BTreeMap, fmt, sync::Arc};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Codec {
     id: Cow<'static, str>,
-    configuration: Value,
+    configuration: Option<Arc<Value>>,
 }
 
 impl Codec {
     #[allow(non_upper_case_globals)] // Preserve existing declaration constructors.
     pub const Json: Self = Self {
         id: Cow::Borrowed("json"),
-        configuration: Value::Null,
+        configuration: None,
     };
     #[allow(non_upper_case_globals)]
     pub const Scalar: Self = Self {
         id: Cow::Borrowed("scalar"),
-        configuration: Value::Null,
+        configuration: None,
     };
 
     pub fn registered(id: impl Into<Cow<'static, str>>, configuration: Value) -> Result<Self> {
@@ -36,13 +36,14 @@ impl Codec {
             configuration.get("kind").is_none(),
             "codec options contain the reserved kind field"
         );
+        let configuration = (!configuration.is_null()).then(|| Arc::new(configuration));
         Ok(Self { id, configuration })
     }
     pub fn id(&self) -> &str {
         &self.id
     }
     pub fn configuration(&self) -> &Value {
-        &self.configuration
+        self.configuration.as_deref().unwrap_or(&Value::Null)
     }
     pub fn is_json(&self) -> bool {
         self.id == "json"
@@ -51,7 +52,7 @@ impl Codec {
 
 impl Serialize for Codec {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let Some(options) = self.configuration.as_object() else {
+        let Some(options) = self.configuration().as_object() else {
             return serializer.serialize_str(self.id());
         };
         let mut map = serializer.serialize_map(Some(options.len() + 1))?;

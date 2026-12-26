@@ -125,7 +125,8 @@ impl SourcePreparation {
             .providers
             .bindings()
             .for_protocol(protocol.as_str())
-            .rebase_time;
+            .rebase_time
+            .clone();
         let mut messages = IndexedMessages::new(messages)?;
         if resolved
             .capture

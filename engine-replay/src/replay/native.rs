@@ -397,7 +397,8 @@ impl Inventory {
                     .providers
                     .bindings()
                     .for_protocol(protocol.as_str())
-                    .rebase_time;
+                    .rebase_time
+                    .clone();
                 (
                     traffic_replay::exchange::IndexedMessages::new(messages)?,
                     delivery,
