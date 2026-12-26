@@ -218,7 +218,11 @@ rejected. A duplicate submission of the same conditional receipt is safe.
    Group by owning Case or process task. Check fields and related consumers
    together. Keep post-response work in scope. Page order reflects publication.
 3. `attempt_findings` counts the whole attempt even on filtered pages.
-   `omitted` counts unretained rows. A `location_omitted` row still gives the
+   `omitted` counts unretained rows. Under pressure each stream reserves
+   space for the first 4,096 distinct failed positions. A later Case can
+   appear even when earlier fields were dropped. Read to the end. When
+   `omitted` is positive, check sibling fields in the assigned responses
+   even if a page names only one. A `location_omitted` row still gives the
    owning sequence. A `response_limit` row marks another difference after
    64 locations in one plain JSON response. When `limited_responses` is
    positive, `count` is a lower bound. Inspect the entire response in the

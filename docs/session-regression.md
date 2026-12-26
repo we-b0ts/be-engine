@@ -318,8 +318,13 @@ from the pinned query when changing filters. Refresh a stale assignment
 from its task. Reads leave the action cursor and the active recording alone.
 
 `attempt_findings` counts the whole attempt, including omitted rows.
-Each stream retains up to 16,384 rows and 16 MiB. Rows contain locations and
-categories. `queries.events` selects their Source positions and
+Each stream retains up to 16,384 rows and 16 MiB. Space is reserved for
+one row at each of the first 4,096 distinct failing Source sequences in
+publication order. Additional fields can be omitted before later sequences
+are published. A `location_omitted` row preserves a position when its field
+will not fit. Always follow `next` through the last page. For a positive
+`omitted` count, check complete responses and follow up after the next
+Replay. Rows contain locations and categories. `queries.events` selects their Source positions and
 `queries.targets` selects available dependency observations. A live query
 sees only published records. Recheck after stop. A failed complete timeline
 can carry `failure.seq_role` set to `first_finding`. The referenced position

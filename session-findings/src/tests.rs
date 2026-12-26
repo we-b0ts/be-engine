@@ -69,7 +69,7 @@ fn resume_across_publications_and_ignore_unpublished_bytes() -> Result<()> {
 }
 
 #[test]
-fn retain_a_readable_prefix_and_do_not_hide_later_positions_behind_an_oversized_key() -> Result<()>
+fn many_differences_at_one_position_cannot_consume_the_positions_reserved_for_others() -> Result<()>
 {
     let temp = tempfile::tempdir()?;
     let mut journal = Journal::new(temp.path().join("findings"));
@@ -80,13 +80,13 @@ fn retain_a_readable_prefix_and_do_not_hide_later_positions_behind_an_oversized_
     )?;
     journal.record(5, [header("date")])?;
     let summary = journal.into_summary().unwrap();
-    assert_eq!(summary.retained, MAX_ROWS);
+    assert!(summary.retained < MAX_ROWS);
     assert_eq!(summary.count, MAX_ROWS + 2);
     assert_eq!(
         summary.rows(0)?.next().unwrap()?.finding,
         Finding::LocationOmitted
     );
-    assert_eq!(summary.sequences()?, [3, 4].into());
+    assert_eq!(summary.sequences()?, [3, 4, 5].into());
     Ok(())
 }
 
@@ -120,7 +120,7 @@ fn a_failed_or_corrupt_record_cannot_create_or_expand_a_publication() -> Result<
 }
 
 #[test]
-fn crossing_the_byte_limit_retains_only_the_published_prefix() -> Result<()> {
+fn long_fields_leave_space_for_later_positions_without_changing_published_rows() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut journal = Journal::new(temp.path().join("findings"));
     journal.record(
@@ -131,11 +131,33 @@ fn crossing_the_byte_limit_retains_only_the_published_prefix() -> Result<()> {
     assert!(first.retained < first.count);
     assert!(first.bytes <= MAX_BYTES);
     assert_eq!(first.bytes, fs::metadata(&first.evidence)?.len());
-    journal.record(6, [header("date")])?;
-    let latest = journal.into_summary().unwrap();
-    assert_eq!(first.retained, latest.retained);
-    assert_eq!(first.bytes, latest.bytes);
-    assert_eq!(latest.count, 4301);
+    // A field that will not fit in the remaining detail budget can
+    // still identify its Source event. Repeating it cannot consume other slots.
+    journal.record(6, [header(&"y".repeat(3990))])?;
+    journal.record(4, [header(&"z".repeat(3990))])?;
+    journal.record(7, [header("date")])?;
+    let latest = journal.summary().unwrap().clone();
+    assert!(latest.bytes <= MAX_BYTES);
+    assert_eq!(latest.bytes, fs::metadata(&first.evidence)?.len());
+    assert_eq!(first.sequences()?, [4].into());
+    assert_eq!(latest.sequences()?, [4, 6, 7].into());
+    assert_eq!(latest.count, 4303);
+    let next = latest.rows(first.bytes)?.collect::<Result<Vec<_>>>()?;
+    assert_eq!(next.len(), 2);
+    assert_eq!(next[0].sequence, 6);
+    assert_eq!(next[0].finding, Finding::LocationOmitted);
+    assert_eq!(next[1].sequence, 7);
+    assert_eq!(next[1].finding, header("date"));
+
+    // Even the longest decimal sequence must fit the reserved marker.
+    let long = header(&"z".repeat(3990));
+    for i in 0..4093 {
+        journal.record(u64::MAX - i, [long.clone()])?;
+    }
+    let final_state = journal.into_summary().unwrap();
+    assert!(final_state.bytes <= MAX_BYTES);
+    assert_eq!(final_state.sequences()?.len(), 4096);
+    assert_eq!(latest.sequences()?, [4, 6, 7].into());
     Ok(())
 }
 
@@ -198,5 +220,49 @@ fn a_per_response_limit_does_not_discard_the_following_case() -> Result<()> {
         (3, 3, 1)
     );
     assert_eq!(summary.sequences()?, [9, 13].into());
+    Ok(())
+}
+
+#[test]
+fn a_saturated_journal_keeps_one_repair_for_each_of_the_first_4096_positions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut journal = Journal::new(temp.path().join("findings"));
+    // Each Case has the maximum number of response locations and a limit marker.
+    for sequence in 1..=4200 {
+        let differences = (0..64).map(|i| Finding::ResponseBody {
+            pointer: format!("/field/{i}"),
+            change: BodyChange::Missing,
+        });
+        journal.record(sequence, differences.chain([Finding::ResponseLimit]))?;
+    }
+    let summary = journal.into_summary().unwrap();
+    assert_eq!(summary.count, 4200 * 65);
+    assert_eq!(summary.limited_responses, 4200);
+    assert_eq!(summary.retained, MAX_ROWS);
+    assert!(summary.bytes <= MAX_BYTES);
+    let sequences = summary.sequences()?;
+    assert_eq!(sequences.len(), 4096);
+    assert!(sequences.into_iter().eq(1..=4096));
+    let tail = Page::read(Some(&summary), None, [0; 2], 1, |seq| seq >= 4095)?;
+    assert_eq!(tail.rows[0].sequence, 4095);
+    let last = Page::read(Some(&summary), None, tail.next.unwrap(), 1, |seq| {
+        seq >= 4095
+    })?;
+    assert_eq!(last.rows[0].sequence, 4096);
+    assert!(last.next.is_none());
+    Ok(())
+}
+
+#[test]
+fn single_difference_positions_can_use_the_entire_row_budget() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut journal = Journal::new(temp.path().join("findings"));
+    for seq in 1..=MAX_ROWS as u64 + 1 {
+        journal.record(seq, [header("date")])?;
+    }
+    let summary = journal.into_summary().unwrap();
+    assert_eq!(summary.retained, MAX_ROWS);
+    assert_eq!(summary.count, MAX_ROWS + 1);
+    assert_eq!(summary.sequences()?.len(), MAX_ROWS);
     Ok(())
 }
