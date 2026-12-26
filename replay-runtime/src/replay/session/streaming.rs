@@ -172,6 +172,7 @@ impl Source {
         let mut timeline = Box::new(session_timeline::read_for_replay_with_anchors(
             root,
             timer_anchors.keys().copied().collect(),
+            summary.source_timer_rows,
         )?) as Tape<_>;
         let first = match timeline.next().transpose()? {
             Some(SessionTimelineEvent::Primary(event)) => driver_event(event),
@@ -644,7 +645,10 @@ pub(in crate::replay) async fn install<P: ReplayProtocolSet>(
     let report = report.to_owned();
     let anchors = state.timers.stream_session_anchors(TIMER_SCOPE)?;
     let cap = control::input_timing::source_fast_cap(state).map(std::time::Duration::from_millis);
-    let recorded = state.timers.load_recorded(&root).await?;
+    let recorded = state
+        .timers
+        .load_recorded(&root, summary.source_timer_rows)
+        .await?;
     let gates = anchors.iter().filter_map(|(&sequence, anchors)| {
         anchors
             .iter()

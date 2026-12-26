@@ -563,6 +563,7 @@ async fn session_uses_one_sealed_journal_and_resolves_dependency_cells() -> Resu
     assert!(observations.next()?.is_none());
     let summary = crate::session_summary::read(root)?;
     assert_eq!(summary.physical_events, 4);
+    assert_eq!(summary.source_timer_rows, Some(0));
     assert_eq!(summary.last_sequence, Some(6));
     assert_eq!(
         crate::session_summary::recording_end_sequence(root)?,
@@ -673,5 +674,94 @@ async fn session_response_literals_skip_payload_and_preserve_the_original_record
     assert_eq!(record["capture"]["attribution"], json!(owner));
     assert_eq!(record["capture"]["effect_index"], 0);
     assert!(record["capture"]["observed_case"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn timer_inventory_checks_the_full_journal_and_respects_partial_replay() -> Result<()> {
+    use crate::{session_summary, session_timeline as timeline, source::recording};
+    use traffic_model::{
+        observation::{
+            RequestObservation, RequestScope,
+            timer::{SourceTimerEvent, TimerTransition},
+        },
+        recording::MANIFEST_FILE,
+    };
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let epoch = Uuid::new_v4();
+    let process = Uuid::new_v4();
+    let mut ledger = LedgerFiles::initialize_for_mode(root, epoch, process, true).await?;
+    let mut files = JsonlWriterPool::new(JsonlBufferSettings {
+        capacity: 4096,
+        flush_interval: Duration::from_secs(30),
+    });
+    let context = RequestObservation {
+        scope: RequestScope::Process,
+        task_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+    };
+    let timer = |transition| SessionEvent::SourceTimer {
+        timer: SourceTimerEvent {
+            context,
+            site: "test".into(),
+            stream: "poll".into(),
+            occurrence: 1,
+            transition,
+        },
+    };
+    let events = [
+        SessionEvent::SourceStart,
+        timer(TimerTransition::Register),
+        timer(TimerTransition::Wake),
+        SessionEvent::Stop,
+    ];
+    for (index, event) in events.into_iter().enumerate() {
+        let sequence = index as u64 + 1;
+        ledger
+            .append_session_event(
+                &mut files,
+                &RecordedEvent {
+                    sequence,
+                    offset_micros: sequence,
+                    event,
+                },
+            )
+            .await?;
+    }
+    write_session_manifest(root, epoch, process, ledger.seal(&mut files).await?)?;
+    let summary = session_summary::read_for_replay(root)?;
+    assert_eq!(summary.source_timer_rows, Some(2));
+    let indexed = |count| {
+        timeline::timers_for_replay(root, count)?
+            .map(|row| row.map(|r| r.sequence))
+            .collect::<Result<Vec<_>>>()
+    };
+    let replay = |count| {
+        timeline::read_for_replay_with_anchors(root, Default::default(), count)?
+            .try_for_each(|event| event.map(|_| ()))
+    };
+    assert_eq!(indexed(summary.source_timer_rows)?, [2, 3]);
+    assert_eq!(indexed(None)?, [2, 3]);
+    assert!(indexed(Some(0))?.is_empty());
+    replay(summary.source_timer_rows)?;
+    for count in [0, 1, 3] {
+        assert!(replay(Some(count)).is_err());
+    }
+    assert!(indexed(Some(1)).is_err());
+    assert!(indexed(Some(3)).is_err());
+
+    let (_, mut manifest) = recording::manifest(root)?;
+    manifest.capture_complete = false;
+    manifest.coverage.replay_stop_before = std::num::NonZeroU64::new(3);
+    std::fs::write(root.join(MANIFEST_FILE), serde_json::to_vec(&manifest)?)?;
+    assert_eq!(indexed(summary.source_timer_rows)?, [2]);
+    let stop = replay(summary.source_timer_rows).unwrap_err();
+    assert_eq!(
+        stop.downcast_ref::<timeline::PartialReplayStop>()
+            .unwrap()
+            .0,
+        3
+    );
     Ok(())
 }

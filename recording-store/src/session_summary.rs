@@ -26,6 +26,9 @@ const LIVE_FILE: &str = "session-summary.live.json";
 pub struct SessionSummary {
     pub routes: Vec<SessionRouteSummary>,
     pub physical_events: u64,
+    /// Only an explicit zero proves the timer index can skip its initial scan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_timer_rows: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sequence: Option<u64>,
     pub primary_completed: u64,
@@ -58,6 +61,7 @@ pub struct SessionRouteSummary {
 pub(crate) struct CaptureSummary {
     routes: BTreeMap<(String, String), (u64, u64)>,
     physical_events: u64,
+    source_timer_rows: u64,
     last_sequence: Option<u64>,
     primary_completed: u64,
     primary_cancelled: u64,
@@ -92,6 +96,7 @@ impl CaptureSummary {
             }
             SessionEvent::PrimaryResponseEnd { .. } => self.primary_completed += 1,
             SessionEvent::PrimaryCancel { .. } => self.primary_cancelled += 1,
+            SessionEvent::SourceTimer { .. } => self.source_timer_rows += 1,
             _ => {}
         }
         Ok(())
@@ -113,6 +118,7 @@ impl CaptureSummary {
         let snapshot = SessionSummary {
             routes,
             physical_events: self.physical_events,
+            source_timer_rows: Some(self.source_timer_rows),
             last_sequence: self.last_sequence,
             primary_completed: self.primary_completed,
             primary_cancelled: self.primary_cancelled,

@@ -72,23 +72,71 @@ pub fn clock_origin_micros(root: &Path) -> Result<Option<i64>> {
     ))
 }
 
-/// Index timer keys before Target starts registering waits. Other rows are
-/// scanned by their prefix without decoding dependency or HTTP payloads.
-pub fn timers_for_replay(root: &Path) -> Result<Vec<RecordedEvent<SourceTimerEvent>>> {
+/// Yield individual timer transitions for the startup index. An unknown count
+/// requires scanning. A known zero is checked again on the wire timeline.
+pub fn timers_for_replay(
+    root: &Path,
+    timer_rows: Option<u64>,
+) -> Result<impl Iterator<Item = Result<RecordedEvent<SourceTimerEvent>>> + use<>> {
     let (mut input, _, stop) = timeline_reader(root, recording::ReadPurpose::Replay)?;
-    let mut row = Vec::new();
-    let mut timers = Vec::new();
-    while input.read_until(b'\n', &mut row)? != 0 {
-        let (sequence, offset_micros, kind, payload) = session::parse_prefix(&row)?;
-        if stop.is_some_and(|s| sequence >= s) {
-            break;
+    let mut buffer = Vec::new();
+    let mut finished = timer_rows == Some(0);
+    let mut remaining = TimerCount(timer_rows);
+    Ok(std::iter::from_fn(move || {
+        if finished {
+            return None;
         }
-        if kind == SOURCE_TIMER_KIND.as_bytes() {
-            timers.push(timer_event(sequence, offset_micros, payload)?);
+        let next = next_timer(&mut input, &mut buffer, stop, &mut remaining);
+        finished = !matches!(next, Ok(Some(_)));
+        next.transpose()
+    }))
+}
+
+fn next_timer(
+    input: &mut impl BufRead,
+    buffer: &mut Vec<u8>,
+    stop: Option<u64>,
+    remaining: &mut TimerCount,
+) -> Result<Option<RecordedEvent<SourceTimerEvent>>> {
+    loop {
+        buffer.clear();
+        if input.read_until(b'\n', buffer)? == 0 {
+            remaining.finish()?;
+            return Ok(None);
         }
-        row.clear();
+        let row = event_format::Row::parse(buffer)?;
+        if stop.is_some_and(|s| row.sequence >= s) {
+            // The sealed count describes the entire journal, not just the
+            // playable prefix. Keep its open registrations for the stop gate.
+            return Ok(None);
+        }
+        if row.kind == SOURCE_TIMER_KIND.as_bytes() {
+            remaining.observe(row.sequence)?;
+            return timer_event(row.sequence, row.offset_micros, row.payload()).map(Some);
+        }
     }
-    Ok(timers)
+}
+
+#[derive(Default)]
+struct TimerCount(Option<u64>);
+
+impl TimerCount {
+    fn observe(&mut self, sequence: u64) -> Result<()> {
+        if let Some(rows) = &mut self.0 {
+            *rows = rows
+                .checked_sub(1)
+                .with_context(|| format!("unexpected Source timer at sequence {sequence}"))?;
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<()> {
+        ensure!(
+            self.0.is_none_or(|rows| rows == 0),
+            "missing Source timers from Session summary"
+        );
+        Ok(())
+    }
 }
 
 fn timer_event(
@@ -113,24 +161,27 @@ pub(crate) fn read_with(
     root: &Path,
     purpose: recording::ReadPurpose,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
-    read_anchored(root, purpose, Default::default())
+    read_anchored(root, purpose, Default::default(), None)
 }
 
 /// Preserve requested clock positions even on rows omitted from the wire timeline.
 pub fn read_for_replay_with_anchors(
     root: &Path,
     anchors: HashSet<u64>,
+    timer_rows: Option<u64>,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
-    read_anchored(root, recording::ReadPurpose::Replay, anchors)
+    read_anchored(root, recording::ReadPurpose::Replay, anchors, timer_rows)
 }
 
 fn read_anchored(
     root: &Path,
     purpose: recording::ReadPurpose,
     anchors: HashSet<u64>,
+    timer_rows: Option<u64>,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
     let (mut input, epoch, stop) = timeline_reader(root, purpose)?;
     let mut timeline = Timeline::new(epoch, stop, anchors);
+    timeline.remaining_timers = TimerCount(timer_rows);
     let mut finished = false;
     Ok(std::iter::from_fn(move || {
         if finished {
@@ -150,6 +201,7 @@ struct Timeline {
     anchors: HashSet<u64>,
     previous: (u64, u64),
     saw_primary: bool,
+    remaining_timers: TimerCount,
     row: Vec<u8>,
 }
 
@@ -161,6 +213,7 @@ impl Timeline {
             anchors,
             previous: (0, 0),
             saw_primary: false,
+            remaining_timers: TimerCount::default(),
             row: Vec::new(),
         }
     }
@@ -174,6 +227,7 @@ impl Timeline {
                     "partial Replay boundary lies beyond the Source timeline"
                 );
                 ensure!(self.saw_primary, "Source session has no primary timeline");
+                self.remaining_timers.finish()?;
                 return Ok(None);
             }
             let row = event_format::Row::parse(&self.row)?;
@@ -211,6 +265,7 @@ impl Timeline {
             }
             if kind == SOURCE_TIMER_KIND.as_bytes() {
                 ensure!(self.saw_primary, "Source timer preceded Source launch");
+                self.remaining_timers.observe(sequence)?;
                 return Ok(Some(SessionTimelineEvent::Timer(timer_event(
                     sequence,
                     offset_micros,

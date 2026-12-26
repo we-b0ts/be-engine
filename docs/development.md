@@ -106,6 +106,18 @@ registration, matching through delivery receipt, and retirement separately.
 It checks the sequence cursor after every refill and requires complete delivery.
 It excludes recording I/O, actual network writes and Target execution.
 
+Profile local Session reading separately with a warm synthetic journal.
+
+```bash
+cargo test --release -p traffic-recording-store measure_session_timeline -- --ignored --nocapture
+```
+
+This reads one million dependency events plus four primary events, with
+and without 5,000 timer transitions. It measures startup timer discovery,
+the streaming timeline and the primary reader. The total sums three sequential
+reads of the same file. Replay may overlap these stages with Target execution.
+Fixture creation and sealing are outside the measured interval.
+
 [Rule candidate pre-matching](replay-pre-matching.md) collects supported value
 differences without certifying them; managed streaming Replay can also skip
 recorded idle gaps while preserving framing and termination.

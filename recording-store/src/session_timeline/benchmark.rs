@@ -64,14 +64,20 @@ fn measure_session_timeline() -> Result<()> {
         write_session_manifest(root, Uuid::new_v4(), Uuid::new_v4(), vec![identity])?;
 
         let start = Instant::now();
-        assert_eq!(timers_for_replay(root)?.len(), timer_count);
+        let expected = Some(timer_count);
+        let seen = timers_for_replay(root, expected)?
+            .try_fold(0, |count, event| event.map(|_| count + 1))?;
+        assert_eq!(seen, timer_count);
         let indexed = Instant::now();
-        let timeline = read_for_replay(root)?.try_fold(0, |count, event| {
-            event.map(|e| {
-                std::hint::black_box(e);
-                count + 1
-            })
-        })?;
+        let timeline = read_for_replay_with_anchors(root, HashSet::new(), expected)?.try_fold(
+            0,
+            |count, event| {
+                event.map(|e| {
+                    std::hint::black_box(e);
+                    count + 1
+                })
+            },
+        )?;
         assert_eq!(timeline, n);
         let scanned = Instant::now();
         // SAFETY: this private temporary recording is sealed until all readers drop.

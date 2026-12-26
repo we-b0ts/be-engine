@@ -13,6 +13,13 @@ and shutdown in increasing Source sequence. The first three columns are
 `seq`, `offset_us` and the event kind. Sequences can have gaps. An HTTP
 response refers to the sequence of its primary request.
 
+Recorder counts all Source timer transitions in `session-summary.json` as
+`source_timer_rows`. A sealed zero lets Replay skip the startup timer scan.
+Otherwise Replay indexes the transitions incrementally before Target starts.
+The streaming reader checks the count again. For a partial recording it stops
+at `replay_stop_before` and leaves registrations open at that boundary, even
+if the corresponding wake occurs later in the recording.
+
 For a WebSocket GET, Recorder marks the primary request with
 `_session_websocket` and negotiates uncompressed RFC 6455 on HTTP/1.1.
 A refusal remains an HTTP response. After a 101, each `primary_response_part`
