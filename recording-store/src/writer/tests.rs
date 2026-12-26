@@ -14,6 +14,7 @@ use traffic_model::{
 use uuid::Uuid;
 
 mod replay_payloads;
+mod semantic_events;
 
 pub(crate) fn write_session_manifest(
     root: &Path,
@@ -246,9 +247,13 @@ async fn sealed_partitions_preserve_logical_rows_and_selected_event_order() -> R
         process_epoch.to_string(),
     );
     let mut stream = RecordStream::open(&dependency_path)?;
+    let mut events = RecordStream::open(&dependency_path)?;
     for label in ["case", "push", "observation", "process", "unknown"] {
-        let (_, raw) = stream.next()?.context("missing logical row")?;
+        let (location, raw) = stream.next()?.context("missing logical row")?;
         let decoded = serde_json::from_slice::<Value>(raw)?;
+        let (position, event) = events.next_event()?.context("missing semantic event")?;
+        assert_eq!(position, location);
+        assert_eq!(event, decoded);
         assert_eq!(decoded["label"], label);
         assert_eq!(decoded["recording_id"], epoch.to_string());
         assert_eq!(
@@ -259,6 +264,7 @@ async fn sealed_partitions_preserve_logical_rows_and_selected_event_order() -> R
         assert_eq!(decoded["target_port"], 1234);
     }
     assert!(stream.next()?.is_none());
+    assert!(events.next_event()?.is_none());
     let mut reader = RecordReader::new(0);
     let raw = reader.read(&dependency_path, &stream.stamp, &observation)?;
     assert_eq!(

@@ -2,9 +2,10 @@
 use super::*;
 use crate::interaction::model::{ClientTransportEnd, EndReason, Protocol};
 use crate::interaction::policy::InteractionPolicy;
+#[cfg(test)]
 use serde_json::Value;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 
 #[cfg(test)]
 mod tests;
@@ -168,11 +169,11 @@ fn load(
         // cleanup behavior; they cannot prove an unstarted business tail.
         return Ok(None);
     }
-    let bytes = crate::dependency_index::scoped::read_bytes_for_replay(
+    let mut stream = crate::dependency_index::RecordStream::open_for_replay(
         &case_dir.join("dependencies.jsonl"),
     )
     .context("interaction completion requires its original dependency inventory")?;
-    let Some(references) = inventory(bytes.as_slice(), evidence)? else {
+    let Some(references) = inventory(&mut stream, evidence)? else {
         return Ok(None);
     };
     let budget = execution_allowance
@@ -207,12 +208,14 @@ fn load(
 }
 
 fn inventory(
-    reader: impl Read,
+    reader: &mut crate::dependency_index::RecordStream,
     evidence: &EvidenceRegistry,
 ) -> Result<Option<BTreeSet<RecordedReference>>> {
     let mut references = BTreeSet::new();
-    for event in serde_json::Deserializer::from_reader(reader).into_iter::<Value>() {
-        let event = event.context("invalid interaction dependency")?;
+    while let Some((_, event)) = reader
+        .next_event()
+        .context("invalid interaction dependency")?
+    {
         if !evidence.supports_interaction_inventory(&event) || event["lifecycle_cleanup"] == true {
             // This automatic legacy fallback cannot prove these obligations.
             // Preserve their existing cleanup path, rather than rejecting a

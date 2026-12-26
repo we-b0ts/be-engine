@@ -34,8 +34,8 @@ impl RequestContracts {
     pub(crate) fn observe_source_file(&self, case: &ReplayCase) -> Result<()> {
         let mut input = crate::dependency_index::RecordStream::open(&case.dependencies_path)?;
         let mut facts = BTreeSet::new();
-        while let Some((_, _, event)) = input.next_value()? {
-            if let Some(fact) = event.as_ref().and_then(plan_fact) {
+        while let Some((_, event)) = input.next_event()? {
+            if let Some(fact) = plan_fact(&event) {
                 facts.insert(fact);
             }
         }

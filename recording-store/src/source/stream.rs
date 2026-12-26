@@ -140,27 +140,46 @@ impl RecordStream {
         self.decode_next(self.verify)
     }
 
+    /// Iterate semantic events without rebuilding JSONL for compact rows.
+    /// Blank rows retain their physical positions but emit no event.
+    pub fn next_event(&mut self) -> Result<Option<(RecordLocation, Value)>> {
+        while let Some(location) = self.next_row(self.verify)? {
+            if let Some(event) = self.decode_row(location.line)? {
+                return Ok(Some((location, event)));
+            }
+        }
+        Ok(None)
+    }
+
     fn decode_next(&mut self, record_digest: bool) -> Result<Option<DecodedRow<'_>>> {
         let Some(location) = self.next_row(record_digest)? else {
             return Ok(None);
         };
-        if let Some(compact) = &self.compact {
-            let value = compact.read(&self.buffer)?;
-            compact::encode_materialized(&value, &mut self.materialized)?;
-            return Ok(Some((location, &self.materialized, Some(value))));
+        let value = self.decode_row(location.line)?;
+        if self.compact.is_some()
+            && let Some(event) = &value
+        {
+            compact::encode_materialized(event, &mut self.materialized)?;
+            return Ok(Some((location, &self.materialized, value)));
         }
-        let value = if self.buffer.iter().all(u8::is_ascii_whitespace) {
-            None
-        } else {
-            Some(serde_json::from_slice(&self.buffer).with_context(|| {
-                format!(
-                    "invalid dependency evidence {} line {}",
-                    self.path.display(),
-                    location.line
-                )
-            })?)
-        };
         Ok(Some((location, &self.buffer, value)))
+    }
+
+    fn decode_row(&self, line: usize) -> Result<Option<Value>> {
+        if let Some(compact) = &self.compact {
+            return compact.read(&self.buffer).map(Some);
+        }
+        if self.buffer.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        serde_json::from_slice(&self.buffer)
+            .map(Some)
+            .with_context(|| {
+                format!(
+                    "invalid dependency evidence {} line {line}",
+                    self.path.display()
+                )
+            })
     }
 
     pub fn next_location_for_replay(&mut self) -> Result<Option<RecordLocation>> {

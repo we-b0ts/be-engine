@@ -173,10 +173,11 @@ fn visit(
     } else {
         RecordStream::open_for_replay(&scope)?
     };
-    while let Some((_, bytes)) = stream.next()? {
-        if !bytes.iter().all(u8::is_ascii_whitespace) {
-            visitor(serde_json::from_slice(bytes).context("invalid unattributed Source event")?)?;
-        }
+    while let Some((_, event)) = stream
+        .next_event()
+        .context("invalid unattributed Source event")?
+    {
+        visitor(event)?;
     }
     Ok(())
 }

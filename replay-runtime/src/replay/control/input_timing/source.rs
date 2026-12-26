@@ -81,10 +81,8 @@ pub(super) fn load<R: dependencies::SourceRecord>(
     } else {
         let mut records =
             crate::dependency_index::RecordStream::open_for_replay(&case.dependencies_path)?;
-        while let Some((_, _, event)) = records.next_replay_value()? {
-            if event.is_some() {
-                observe(event.as_ref())?;
-            }
+        while let Some((_, event)) = records.next_event()? {
+            observe(Some(&event))?;
         }
     }
     Ok(Some(Plan {

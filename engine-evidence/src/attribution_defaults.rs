@@ -76,11 +76,7 @@ fn load_with_verification(
     let mut input = open(&path)?;
     let mut candidates = Vec::new();
     let mut mysql_events = Vec::new();
-    while let Some((_, line)) = input.next()? {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let event: Value = serde_json::from_slice(line)?;
+    while let Some((_, event)) = input.next_event()? {
         if let Some(frame) = mysql::Frame::read(&event, None, &BTreeMap::new())? {
             mysql_events.push(frame);
         }

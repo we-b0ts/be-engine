@@ -44,14 +44,9 @@ pub(super) async fn from_scope(
         return Ok(None);
     };
     let path = dependency_path.to_owned();
-    let raw = tokio::task::spawn_blocking(move || {
-        crate::dependency_index::scoped::read_bytes_for_replay(&path)
-    })
-    .await
-    .context("async dependency scope read task failed")??;
     let evidence = evidence.clone();
     let (references, source_stop_required) =
-        tokio::task::spawn_blocking(move || complete_inventory(&scope, &raw, &evidence))
+        tokio::task::spawn_blocking(move || complete_inventory(&scope, &path, &evidence))
             .await
             .context("async Source inventory preparation task failed")??;
     let request_timeout_ms = request_timeout
@@ -76,18 +71,17 @@ pub(super) async fn from_scope(
 
 fn complete_inventory(
     scope: &crate::recorder::async_api::AsyncScope,
-    raw: &[u8],
+    path: &Path,
     evidence: &EvidenceRegistry,
 ) -> Result<(BTreeSet<RecordedReference>, bool)> {
     let mut references = BTreeSet::new();
     let mut completed = false;
     let mut source_stop_required = false;
-    for line in raw
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+    let mut records = crate::dependency_index::RecordStream::open_for_replay(path)?;
+    while let Some((_, event)) = records
+        .next_event()
+        .context("invalid async Source dependency")?
     {
-        let event: Value =
-            serde_json::from_slice(line).context("invalid async Source dependency")?;
         if let Some(signal) = scope.observe_recorded(&event)? {
             completed = true;
             source_stop_required |=

@@ -238,10 +238,8 @@ pub(super) async fn load_effective(
             tokio::task::spawn_blocking(move || -> Result<BTreeSet<RecordedReference>> {
                 let mut input = crate::dependency_index::RecordStream::open_for_replay(&path)?;
                 let mut references = BTreeSet::new();
-                while let Some((_, _, event)) = input.next_replay_value()? {
-                    if let Some(event) = event
-                        && let Some(item) = reference(&event, &evidence)?
-                    {
+                while let Some((_, event)) = input.next_event()? {
+                    if let Some(item) = reference(&event, &evidence)? {
                         let inserted = references.insert(item);
                         ensure!(
                             !recorded_idle || inserted,
