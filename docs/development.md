@@ -5,6 +5,9 @@ testing details. Keep `AGENTS.md` as the short navigation map.
 
 [Source session regression](session-regression.md) covers concurrent recording,
 event-based replay, failure evidence, and publication of API progress.
+The [engine review and measurements](replay-engine-review.md) describe
+failure handling, extension points, build dependencies and reproducible
+benchmarks for the current architecture.
 
 Use the [traffic policy](replay-policy.md) for generated times, IDs and tokens,
 and [Replay timers](replay-timers.md) for a Target wait tied to a recorded
@@ -414,8 +417,11 @@ Use `be-replay init` for one-time Target setup and `be-replay startup`
 for Target startup inputs. `status` guides round entry, attempt inspection,
 and verification of the integrated candidate. `run` verifies the bound Source
 recording. `events`, `dependency` and `target` expose bounded evidence and
-protected observations. `plan` records reviewed findings and selects independent
-work. `report` registers fix commits and the published candidate.
+protected observations. `findings` pages through observed differences for
+an attempt or assignment. `inputs` locates generated input metadata in a
+sealed recording or under the corrections frozen for an attempt.
+`plan` records reviewed findings and selects independent work. `report`
+registers fix commits and the published candidate.
 [Source session regression](session-regression.md)
 
 Use `traffic-e2e` for direct traffic operations. `config init` initializes a

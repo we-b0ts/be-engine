@@ -34,6 +34,9 @@ an individual match's physical Source position or Target connection. Use this
 benchmark for serial Case cost. Streaming Session advancement and concurrent
 matching have their own tests in [development](development.md).
 
+See the [integrated comparison and reproduction steps](replay-engine-review.md#完整-case-回环)
+for short and long Cases with lazy loading, eager loading and in-Case prefetch.
+
 ## Historical v1 experiment
 
 The remaining sections describe the October experiment with its original

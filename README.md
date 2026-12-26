@@ -69,14 +69,23 @@ be-replay --target-root /absolute/target status
 
 Each `run` verifies the whole Source timeline in an isolated Target, starting
 with startup and including concurrent HTTP, dependencies and shutdown. Use
-`status` to inspect the bound round and its attempt. A failed run includes a Source `seq`
-and follow-up evidence queries. Use `events` for the timeline, `dependency` for
-a protected Source exchange, `target` for a retained Target observation, and
-`plan` to group reviewed findings. Use `events --with-push-event` to include
-server notifications in a timeline page. Submit fix and candidate receipts
-with `report`, then use the bound recording to verify the integrated commit.
-Use `--pretty` to display the JSON interactively.
-[Source session regression](docs/session-regression.md)
+`status` to inspect the bound round and its attempt. Start with the returned
+`action`. A setup failure can occur before the first Source event.
+
+- For a blocked sequence, follow `failure.queries`. Use `events` for the
+  timeline, `dependency` for the recorded exchange, `target` for the observed
+  request, and `inputs` for generated input ownership and occurrences.
+- For differences already observed, run `findings.query` from status or
+  `task.guide.findings` for your assignment. Pass the returned argument
+  array to `be-replay` and follow each `next` page. When `failure.seq_role`
+  is `first_finding` the event already ran. A later blocker can coexist
+  with earlier differences that other API owners can fix immediately.
+- Group reviewed findings with `plan` and submit fixes and candidate receipts
+  with `report`. Verify the integrated commit against the bound recording.
+
+Use `--pretty` for interactive output and `events --with-push-event` to include
+server notifications. See the [role guide](plugins/ai-engine/skills/be-replay/SKILL.md)
+and [Source session commands](docs/session-regression.md).
 
 `traffic-e2e` owns direct recording, replay, configuration and diagnostics.
 `be-replay startup` manages Target startup inputs.

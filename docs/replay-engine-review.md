@@ -143,6 +143,17 @@ flowchart LR
 错误响应头后取消，以及最后的阻塞。前面的差异随已发生的事件保留。该用例
 不能替代具体项目的流量验证。参见 [Session 排查说明](session-regression.md)。
 
+一次尝试可以同时有较早的差异与后面的真实阻塞。`findings` 的分页游标绑定
+录制、run、尝试、分派及实际筛选的序号集合。改变范围时从第一条查询重新开始。
+旧页不会覆盖新追加的证据，也不能带到其他范围继续读。
+
+每条差异流最多 16,384 行、16 MiB。`108e085b` 为前 4,096 个不同的失败 seq
+各预留一行和 128 字节，字段过长时仍保留事件位置。在 4,200 个 seq、每个
+64 处错误和一个截断标记的测试里，能分派的不同 seq 从 253 个增至 4,096 个。
+单个 seq 只报一处短字段时仍能保留 16,384 个位置。代价是密集错误的字段明细
+可能提前截断。看到 `omitted` 时要检查同一响应中的其他字段，翻页直到 `next`
+消失。最终仍需完整 Replay。用 `cargo test -p traffic-session-findings` 复测。
+
 ### 录制观察的读取开销
 
 开启应用观察时，录制端沿用单一观察序号，把生成值和其他事件各写入一个日志。
@@ -172,6 +183,11 @@ flowchart LR
 真实 TCP 回环经过自动识别或显式覆盖、录制、封存、即时与延迟加载、校验和写回。
 只安装在该实例里的 codec 也走同一路径。测试同时拒绝未授权修改，并核对未消费数量。
 这验证了扩展边界。当前未交付 Memcached 的命令集或网络驱动。
+
+录制和重建 Case 索引都使用调用方安装的注册表。缓存同时核对 provider 名称、
+schema 与可执行或历史只读角色。更换角色、移除或替换实现会使原有投影失效。
+本地 Case 索引格式升至 v7，Global 升至 v9。录制本体不因此重写。测试覆盖
+相同录制切换注册表、重用当前版本、复制封存录制、过期 proof 和运行汇总索引。
 
 主响应支持 [按 API 选择 codec](content-policy-layout.md#codec-bindings-and-generated-headers)。
 私有两字节格式用例覆盖解析、渲染、加载和判定。实际 HTTP 用例在同一份策略中
@@ -269,6 +285,21 @@ HTTP 录制、输入客户端和规则声明受益较多。Redis 执行和 Proto
 这与编译依赖链缩短、更多模块可以同时编译的预期一致。单核构建、默认增量编译、
 Release 链接和整个工作区的测试总时间需要独立测量。
 
+### 从审查起点到集成版本
+
+使用相同的隔离目录、12 核和交替顺序，再从项目起始提交对照包含了诊断、扩展
+和运行期改动的 `c5df0d63`。两边都直接从提交构建，未套用协议回环的适配补丁。
+后续 `108e085b` 的失败日志配额调整未计入下表。
+
+| 版本 | 工作区包 | 三次墙钟秒 | 中位数秒 | CPU 秒 | 无变化重编秒 |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `4580f87fa641` | 52 | 83.55、83.48、83.62 | 83.55 | 394.54 | 0.23 |
+| `c5df0d63` | 62 | 76.13、76.30、76.38 | 76.30 | 401.62 | 0.22 |
+
+整体墙钟中位数缩短 8.7%，CPU 中位数增加 1.8%。模块拆分阶段单独得到的 10.2%
+和这组结果有重叠。两组都固定了构建版本标识并禁用 Cargo 增量编译。Cargo
+工作区包数包含额外的契约和安装层，不能直接用作编译成本。
+
 ## Replay 分项实测
 
 以下数字来自本机 Linux Release 构建，单位为毫秒，每行都是整批操作的时间。
@@ -340,14 +371,136 @@ Session 只检查当前请求可见的队首，已完成的交换按序批量移
 实际投递仍核验原签名。时钟偏移为零时检查整数时间字段并保留原始签名字节。
 重建派生输入使用刚核对过摘要的同一份字节，避免再次打开原文件。
 
+### Case 索引和紧凑记录
+
+延迟加载只读取 provider 声明的启动记录。能从证据选择器确定协议、主机、端口时，
+监听器发现直接使用已有投影。连接失败只在没有完整索引或找到相关事件时读取历史。
+即时加载把已解码记录及其原始行号交给策略、连接失败处理和时间提取。
+这些调整保留了对写回执、未消费请求和原始证据的核对。
+
+下表上三行比较 `768c42d2` 和 `46bdda33` 的同一份索引解码用例。
+按每份索引的行数调整读取次数，使每组都处理 16,384 行。直接解析规范信封后，
+引擎通过 `accelerated-sha256` 特性复用已经链接的 ring。独立存储包仍可使用
+默认 SHA-256 实现。两条路径都校验 payload 的原始字节。
+最后一行在 `1489034f` 同一二进制中比较两种读取方式，各处理 1,024 条紧凑记录，
+每条响应 4 KiB。两组取九轮中位数。
+
+| 操作 | 调整前 | 调整后 |
+| --- | ---: | ---: |
+| 16 行索引 × 1,024 | 110.805 | 88.304 |
+| 256 行索引 × 64 | 104.432 | 79.754 |
+| 1,024 行索引 × 16 | 105.237 | 80.326 |
+| 紧凑记录直接解码，省去中间 JSONL 的重建和再次解析 | 10.742 | 5.117 |
+
+在 `5d5cae8b` 和 `5b6af138` 之间单独测量索引和连接历史改动。下表是
+[Case 回环](replay-protocol-performance.md) 中每次运行 16 个 Case、每个 Case
+64 次串行调用、一次预热和七次计时的结果。启动是每次运行的中位数，Case
+是全部计时样本的中位数。启动改善大于请求执行阶段，两者不能相加。
+
+| 模式 | Replay 启动 | 单 Case |
+| --- | ---: | ---: |
+| MySQL 严格匹配 | 81.70 → 41.49 | 13.07 → 12.83 |
+| MySQL JSON | 81.92 → 41.44 | 19.99 → 19.57 |
+| Redis 严格匹配 | 142.10 → 81.35 | 8.56 → 7.87 |
+| Redis JSON | 162.25 → 111.89 | 14.08 → 13.64 |
+
 ### 本地分项复现
 
 ```bash
 cargo test --release -p traffic-e2e --bin be-replay measure_case_round_updates -- --ignored --nocapture
 cargo test --release -p traffic-replay --lib measure_session_exchanges -- --ignored --nocapture
+cargo test --release -p traffic-recording-store --features accelerated-sha256 --lib measure_index_decoding -- --ignored --nocapture
+cargo test --release -p traffic-recording-store --features accelerated-sha256 --lib measure_semantic_events -- --ignored --nocapture
 cargo test --release -p traffic-recording-store --lib measure_session_timeline -- --ignored --nocapture
 cargo test --release -p traffic-engine-evidence --lib measure_policy_observations -- --ignored --nocapture
 cargo test --release -p traffic-engine-primary --lib measure_primary_preparation -- --ignored --nocapture
 cargo test --release -p traffic-engine-verification --lib measure_primary_verification -- --ignored --nocapture
 cargo test --release -p traffic-engine-verification --lib measure_source_input_preflight -- --ignored --nocapture
+```
+
+## 完整 Case 回环
+
+对照为 `4580f87fa641` 和 `dea40a94` 的 Release 版 `traffic-e2e`。基线只移植了
+`eebf21e6` 的请求时钟修复、`9bd3d0c5` 的本地直连监听器修复，并让旧版识别
+Case 索引 v7，忽略新增的注册表字段。这样两端读取相同物理输入、走相同的延迟
+加载入口并核验真实请求时间。这里比较的是适配过测试条件的基线。后续
+`c5df0d63` 和 `108e085b` 改动的是失败查询和失败证据的保留方式。
+
+每组由本机 Python HTTP Target 串行调用真实 MySQL 或 Redis 线协议。两个版本
+使用相同的封存录制、策略和密钥，分开存放索引。固定逻辑 CPU 2–11，交替顺序。
+每个版本、每个场景先预热一轮，每轮启动独立进程并执行 16 个 Case。延迟加载
+计时九轮，即时加载和带预读的延迟加载各计时七轮。逐 Case 数字汇总 144 或
+112 个样本，同轮的 Case 共享进程。其余数字为每批的中位数。单位为毫秒。
+
+每批墙钟包含启动、HTTP Target、依赖、控制请求和最后的发布与退出。
+预读计入单 Case。CPU 来自 `/usr/bin/time` 的进程 user 和 system 合计，
+精度约 10 毫秒。启动包含就绪轮询，页缓存未清空。测量的是本机串行 Case，
+未覆盖生产流量、并发 Session 吞吐、容器部署或完整的托管主响应断言。
+
+| 模式 | 串行调用 | 工作负载 | 逐 Case P50 | 逐 Case P95 | 启动 P50 | 每批墙钟 P50 | Replay CPU P50 |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 延迟 | 16 | MySQL 严格 | 4.39 → 3.83 | 6.59 → 6.39 | 41.40 → 21.24 | 222.65 → 194.42 | 100 → 70 |
+| 延迟 | 16 | MySQL JSON | 6.15 → 5.70 | 8.38 → 7.99 | 41.40 → 21.26 | 250.33 → 220.84 | 120 → 100 |
+| 延迟 | 16 | Redis 严格 | 2.97 → 2.63 | 4.09 → 4.00 | 51.08 → 31.33 | 208.91 → 183.02 | 90 → 70 |
+| 延迟 | 16 | Redis JSON | 4.39 → 4.05 | 6.83 → 5.76 | 61.16 → 41.40 | 242.06 → 216.50 | 120 → 90 |
+| 延迟 | 64 | MySQL 严格 | 13.22 → 12.15 | 15.60 → 14.47 | 81.75 → 41.02 | 420.62 → 355.88 | 290 → 220 |
+| 延迟 | 64 | MySQL JSON | 20.23 → 18.48 | 22.52 → 21.50 | 91.76 → 41.05 | 556.18 → 477.05 | 390 → 310 |
+| 延迟 | 64 | Redis 严格 | 8.60 → 7.57 | 10.45 → 9.14 | 142.08 → 81.32 | 403.77 → 321.82 | 270 → 200 |
+| 延迟 | 64 | Redis JSON | 14.09 → 12.62 | 16.91 → 14.37 | 172.30 → 111.96 | 520.07 → 436.47 | 380 → 310 |
+| 即时 | 16 | MySQL 严格 | 2.28 → 2.15 | 3.88 → 3.62 | 81.69 → 51.47 | 227.82 → 195.22 | 100 → 70 |
+| 即时 | 16 | MySQL JSON | 3.42 → 3.28 | 5.20 → 4.97 | 91.71 → 51.48 | 256.30 → 214.00 | 120 → 90 |
+| 即时 | 16 | Redis 严格 | 2.17 → 2.11 | 3.44 → 2.91 | 71.30 → 41.04 | 215.24 → 183.23 | 90 → 60 |
+| 即时 | 16 | Redis JSON | 3.51 → 3.35 | 4.89 → 4.65 | 81.69 → 41.40 | 247.27 → 203.55 | 120 → 80 |
+| 预读 | 16 | MySQL 严格 | 4.70 → 4.14 | 6.76 → 6.58 | 41.38 → 21.24 | 226.76 → 198.58 | 100 → 80 |
+| 预读 | 16 | MySQL JSON | 6.42 → 5.94 | 8.45 → 8.46 | 41.37 → 21.27 | 253.83 → 225.25 | 130 → 110 |
+| 预读 | 16 | Redis 严格 | 3.28 → 2.91 | 4.77 → 4.57 | 51.12 → 31.39 | 213.42 → 188.05 | 90 → 70 |
+| 预读 | 16 | Redis JSON | 4.63 → 4.25 | 6.72 → 6.32 | 61.54 → 41.41 | 246.32 → 219.73 | 130 → 100 |
+
+两版合计 256 次计时运行、4,096 个 Case 和 120,832 次依赖调用，另外 32 次预热。
+驱动核对 HTTP 状态、类型、正文、实际请求和封存观察。记录与观察数量一致，
+未匹配和未消费均为零。每种模式都核对了两端的二进制摘要和录制身份。
+
+- 在这 16 组中，单 Case P50 降低 2.9%–12.7%，每批墙钟 P50 降低 10.6%–20.3%。
+  延迟加载的八组单 Case P50 降低 7.3%–12.7%。预读 MySQL JSON 的 P95
+  从 8.45 变成 8.46 毫秒。另一次使用 `1489034f` 的对照中，即时加载 Redis JSON
+  的 P50 从 3.73 变成 3.74 毫秒。这些微小变化不宜推断为稳定增益或回退。
+- 即时加载的旧版在预热时每份录制新建 481,200–579,990 字节的持久索引，
+  计时轮次复用。新版从已解码的行准备证据，未新建该索引。两端在延迟和预读
+  轮次开始时均无持久索引。这里保留各版实际的缓存行为。
+- 单 Case 的耗时不包含启动。即时加载把更多工作放在启动阶段，选型时应同时看
+  每批墙钟。在这些每批 16 个 Case 的样本中，预读未展示稳定优势。
+
+### 对照复现
+
+在仓库根目录执行。需要 Linux、Cargo、GNU patch、Python 3.10+ 和
+`/usr/bin/time`。测试数据在独立临时目录，命令不会切换当前工作树。
+
+```bash
+bench="$(mktemp -d)"
+mkdir "$bench/old" "$bench/new"
+git archive 4580f87fa641 | tar -x -C "$bench/old"
+git archive dea40a94 | tar -x -C "$bench/new"
+for change in eebf21e6 9bd3d0c5; do
+  git diff "$change^" "$change" -- '*.rs' | patch -p1 -d "$bench/old"
+done
+sed -i 's/pub const VERSION: u32 = 6;/pub const VERSION: u32 = 7;/' \
+  "$bench/old/recording-store/src/source/index/model.rs"
+for variant in old new; do
+  revision=4580f87fa641
+  if [ "$variant" = new ]; then revision=dea40a9454ce; fi
+  (cd "$bench/$variant" && TRAFFIC_E2E_BUILD_REVISION="$revision" \
+    CARGO_TARGET_DIR="$bench/build-$variant" cargo build --release --locked --bin traffic-e2e)
+done
+measure_cases() {
+  name="$1"
+  shift
+  taskset -c 2-11 python3 -B "$bench/new/scripts/bench-case-execution.py" \
+    --baseline "$bench/build-old/release/traffic-e2e" \
+    --candidate "$bench/build-new/release/traffic-e2e" \
+    --work-dir "$bench/$name" --case-counts 16 "$@"
+}
+measure_cases lazy --queries 16 --repeats 9
+measure_cases long --queries 64 --repeats 9
+measure_cases eager --queries 16 --repeats 7 --no-lazy-cases
+measure_cases prefetch --queries 16 --repeats 7 --prefetch
 ```
