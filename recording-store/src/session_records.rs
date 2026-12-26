@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use traffic_model::{
+    observation::RequestObservation,
     recording::{RecordingManifest, SESSION_RECORDING_SCHEMA},
     trace::CaptureEvent,
 };
@@ -412,48 +413,82 @@ pub fn query_dependency_owners(
             })
             .collect();
     }
-    let terms = crate::dependency_columns::ReadTerms::open_for_replay(&root)?;
-    let purpose = ReadPurpose::Replay;
-    let admissions = resolve_admissions(&root, &manifest, sequences, purpose)?;
-    let mut pending = BTreeMap::<u64, Vec<u64>>::new();
-    for (seq, admission) in admissions {
-        pending.entry(admission).or_default().push(seq);
+    let admissions = resolve_admissions(&root, &manifest, sequences, ReadPurpose::Replay)?;
+    let metadata = admission_headers(&root, &manifest, admissions.values().copied().collect())?;
+    admissions
+        .into_iter()
+        .map(|(sequence, admission)| {
+            let meta = metadata
+                .get(&admission)
+                .with_context(|| {
+                    format!("no protected dependency record for Source sequence {sequence}")
+                })?
+                .context("task evidence needs dependency metadata")?;
+            Ok((sequence, meta))
+        })
+        .collect()
+}
+
+/// Case dispatch already knows the admission numbers. A missing row or
+/// ownership declaration leaves the dependency open for attribution.
+pub(crate) fn find_admission_owners(
+    root: &Path,
+    manifest: &RecordingManifest,
+    mut admissions: BTreeSet<u64>,
+) -> Result<BTreeMap<u64, Option<RequestObservation>>> {
+    if admissions.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    if manifest.schema == SESSION_RECORDING_SCHEMA {
+        return admission_headers(root, manifest, admissions);
     }
     let mut result = BTreeMap::new();
-    let timeline = crate::session_integrity::events_with(&root, &manifest, purpose)?;
-    let observations = crate::session_integrity::open_sized(
-        &root,
-        &manifest,
-        partitions::FILES[partitions::OBSERVATIONS],
-    )?;
-    let files: [Box<dyn std::io::Read + Send>; 2] = [timeline, Box::new(observations)];
+    for record in records(root)? {
+        let mut row = record?;
+        if let Some(sequence) = row["capture"]["sequence"].as_u64()
+            && admissions.remove(&sequence)
+        {
+            result.insert(sequence, serde_json::from_value(row["observation"].take())?);
+            if admissions.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn admission_headers(
+    root: &Path,
+    manifest: &RecordingManifest,
+    mut pending: BTreeSet<u64>,
+) -> Result<BTreeMap<u64, Option<RequestObservation>>> {
+    let terms = crate::dependency_columns::ReadTerms::open_for_replay(root)?;
+    let mut result = BTreeMap::new();
     let mut row = Vec::new();
-    for input in files {
-        let mut file = BufReader::new(input);
+    for path in [session::FILE, partitions::FILES[partitions::OBSERVATIONS]] {
+        let mut file = BufReader::with_capacity(
+            64 * 1024,
+            crate::session_integrity::open_sized(root, manifest, path)?,
+        );
         while file.read_until(b'\n', &mut row)? > 0 {
-            if let Some(cells) = record_cells(&row)?
-                && let Some(refs) = pending.remove(&compact_admission(cells)?)
-            {
-                let meta = crate::format::PendingDependency::observation(
-                    cells,
-                    manifest.run_epoch,
-                    &terms,
-                )?
-                .context("task evidence needs dependency metadata")?;
-                for seq in refs {
-                    result.insert(seq, meta);
-                }
-                if pending.is_empty() {
-                    return Ok(result);
+            if let Some(cells) = record_cells(&row)? {
+                let admission = compact_admission(cells)?;
+                if pending.remove(&admission) {
+                    let meta = crate::format::PendingDependency::observation(
+                        cells,
+                        manifest.run_epoch,
+                        &terms,
+                    )?;
+                    result.insert(admission, meta);
+                    if pending.is_empty() {
+                        return Ok(result);
+                    }
                 }
             }
             row.clear();
         }
     }
-    anyhow::bail!(
-        "no protected dependency record for Source sequence {}",
-        pending.values().next().unwrap()[0]
-    )
+    Ok(result)
 }
 
 fn legacy_dependency(root: &Path, sequence: u64) -> Result<Option<Value>> {

@@ -902,3 +902,72 @@ async fn lookahead_delegates_unowned_matches_and_validates_sequence_files() {
     let ready = successful(report(root, confirmation(worker, "checked.seq")));
     assert_dispatch(&ready, "integration_required", "code-integrator");
 }
+
+#[tokio::test]
+async fn case_dispatch_uses_only_effective_owners_for_corrected_dependencies() {
+    use traffic_e2e::session::case_dispatch;
+    use traffic_model::recording::identity::IdentityKind;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    fs::write(
+        root.join(".traffic-e2e/apis.yaml"),
+        "actual: [/actual]\noriginal: [/original]\n",
+    )
+    .unwrap();
+    let recording = recording_dir(root);
+    seal_event_fixture(
+        &recording,
+        &[(800, "GET", "/actual"), (900, "GET", "/original")],
+        &[],
+        true,
+    )
+    .await;
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(recording.join("dependency-manifest.json")).unwrap())
+            .unwrap();
+    let epoch = serde_json::from_value(manifest["run_epoch"].clone()).unwrap();
+    let corrections = json!({
+        "recording_id":RECORDING_ID,"recording_epoch":epoch,
+        "dependencies":{
+            "5":{"case_request_seq":8,"case_id":IdentityKind::Case.bridge(epoch,8)},
+            "10":{"case_request_seq":8,"case_id":IdentityKind::Case.bridge(epoch,8)}
+        }
+    });
+    fs::write(
+        root.join("replay-dependency-ownership.json"),
+        serde_json::to_vec(&corrections).unwrap(),
+    )
+    .unwrap();
+    let dispatch = |sequences| {
+        case_dispatch(root, &recording, 10, &sequences, &root.join("report.json")).unwrap()
+    };
+    let corrected = dispatch([10].into());
+    assert_eq!(
+        corrected
+            .cases
+            .iter()
+            .map(|case| case.request_seq)
+            .collect::<Vec<_>>(),
+        [8]
+    );
+    assert_eq!(corrected.cases[0].findings, [10, 11].into());
+    assert_eq!(corrected.cases[0].group, "actual");
+    let both = dispatch([10, 12].into());
+    assert_eq!(both.cases.len(), 2);
+    assert_eq!(both.cases[1].findings, [12].into());
+    let report = root.join("report.json");
+    let earlier = case_dispatch(root, &recording, 5, &[5].into(), &report).unwrap();
+    assert_eq!(earlier.through_sequence, 7);
+    assert_eq!(earlier.cases[0].request_seq, 8);
+    assert_eq!(earlier.cases[0].findings, [5, 7].into());
+    assert_eq!(earlier.exchanges.get(&7), Some(&5));
+    let mut foreign = corrections;
+    foreign["recording_epoch"] = json!(uuid::Uuid::new_v4());
+    fs::write(
+        root.join("replay-dependency-ownership.json"),
+        serde_json::to_vec(&foreign).unwrap(),
+    )
+    .unwrap();
+    assert!(case_dispatch(root, &recording, 10, &[10].into(), &report).is_err());
+}

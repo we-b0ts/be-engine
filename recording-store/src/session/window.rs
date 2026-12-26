@@ -29,7 +29,7 @@ use crate::{
 
 mod case_work;
 mod cases;
-pub use case_work::{CaseWorkOwner, SourceCaseWork, source_case_work};
+pub use case_work::{CaseWorkItem, CaseWorkOwner, SourceCaseWork, source_case_work};
 pub use cases::{assigned_case_sequences, primary_case_sequences};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,17 +64,24 @@ pub fn primary_dispatch_window(
 
 fn open_scanner(root: &Path) -> Result<(WindowScanner, impl BufRead)> {
     let (root, manifest) = recording::manifest(root)?;
+    open_scanner_with(&root, &manifest)
+}
+
+fn open_scanner_with(
+    root: &Path,
+    manifest: &traffic_model::recording::RecordingManifest,
+) -> Result<(WindowScanner, impl BufRead + use<>)> {
     ensure!(
         manifest.readable_session(),
         "Source session capture is incomplete"
     );
-    let input = session_integrity::events(&root, &manifest)?;
+    let input = session_integrity::events(root, manifest)?;
     let has_summary = manifest
         .files
         .iter()
         .any(|file| file.path == session_summary::FILE);
     let summary = if has_summary {
-        session_summary::read(&root)?
+        session_summary::read(root)?
     } else {
         session_summary::SessionSummary::default()
     };
@@ -83,15 +90,15 @@ fn open_scanner(root: &Path) -> Result<(WindowScanner, impl BufRead)> {
         .iter()
         .any(|file| file.path == session_schedule::FILE)
     {
-        Box::new(session_schedule::read(&root)?)
+        Box::new(session_schedule::read(root)?)
     } else {
         Box::new(std::iter::empty())
     };
     Ok((
         WindowScanner {
             epoch: manifest.run_epoch,
-            segments: SegmentWindow::new_copying(root)
-                .with_manifest(&manifest, recording::ReadPurpose::Evidence),
+            segments: SegmentWindow::new_copying(root.to_owned())
+                .with_manifest(manifest, recording::ReadPurpose::Evidence),
             primary_requests: BTreeMap::new(),
             active_admissions: BTreeMap::new(),
             source_stopped: false,
@@ -690,16 +697,19 @@ mod tests {
         let identities = ledger.seal_with_schedule(&mut files, decisions).await?;
         write_session_manifest(root, epoch, process, identities)?;
 
-        let pending = source_case_work(root, 6, &BTreeSet::from([6]))?;
+        let pending = source_case_work(root, 6, &BTreeSet::from([6]), None)?;
         assert_eq!(pending.through_sequence, 16);
         assert_eq!(
-            pending.owners.keys().copied().collect::<Vec<_>>(),
+            pending.items.keys().copied().collect::<Vec<_>>(),
             [6],
             "post-stop cleanup cannot create business work"
         );
 
-        let work = source_case_work(root, 13, &[12, 13].into_iter().collect())?;
-        assert!(matches!(work.owners[&13], CaseWorkOwner::Startup));
+        let work = source_case_work(root, 13, &[12, 13].into_iter().collect(), None)?;
+        assert!(matches!(
+            work.items[&13].owner,
+            Some(CaseWorkOwner::Startup)
+        ));
         assert!(!work.requests.contains_key(&13));
         assert_eq!(work.requests[&12].path, "/included");
 
@@ -839,10 +849,10 @@ mod tests {
         let identities = ledger.seal_with_schedule(&mut files, decisions).await?;
         write_session_manifest(root, epoch, process, identities)?;
 
-        let work = source_case_work(root, 2, &BTreeSet::from([2, 12]))?;
+        let work = source_case_work(root, 2, &BTreeSet::from([2, 12]), None)?;
         assert_eq!(work.through_sequence, 13);
         assert_eq!(
-            work.owners.keys().copied().collect::<Vec<_>>(),
+            work.items.keys().copied().collect::<Vec<_>>(),
             [2, 3, 4, 6, 12, 13],
             "a cancelled write and its storage terminal must not reappear as Case work"
         );

@@ -600,6 +600,14 @@ async fn session_uses_one_sealed_journal_and_resolves_dependency_cells() -> Resu
     drop((stream, observations, replay));
     std::fs::rename(root.join("payload"), root.join("unavailable"))?;
     assert!(crate::session_records::query_dependency(root, 3).is_err());
+    let (_, manifest) = crate::source::recording::manifest(root)?;
+    let rows =
+        crate::session_records::find_admission_owners(root, &manifest, [2, 4, 5, 99].into())?;
+    assert_eq!(rows.get(&2), Some(&Some(owners[&2])));
+    assert_eq!(rows.get(&4), Some(&None));
+    assert_eq!(rows.get(&5), Some(&None));
+    assert!(!rows.contains_key(&99));
+    assert!(crate::session_records::query_dependency_owners(root, &[4].into()).is_err());
     assert_eq!(
         crate::session_records::query_dependency_owners(root, &[2, 3].into())?,
         owners

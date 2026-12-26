@@ -36,7 +36,7 @@ pub use request_lookup::{
 };
 mod window;
 pub use window::{
-    CaseWorkOwner, PrimaryDispatchWindow, SourceCaseWork, WindowFailureOwner,
+    CaseWorkItem, CaseWorkOwner, PrimaryDispatchWindow, SourceCaseWork, WindowFailureOwner,
     assigned_case_sequences, primary_case_sequences, primary_dispatch_window, source_case_work,
 };
 
