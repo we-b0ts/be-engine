@@ -1,9 +1,9 @@
 //! Immutable end templates prepared once for each Case's scenario matcher.
 use std::sync::Arc;
 
-use crate::mysql::sql::{self, Token};
-use crate::policy::{AsyncApiRule, AsyncEnd};
-use crate::protocols::recording::events::MysqlValue;
+use traffic_engine_config::mysql::sql::{self, Token};
+use traffic_engine_policy::policy::{AsyncApiRule, AsyncEnd};
+use traffic_recording_model::MysqlValue;
 
 #[derive(Debug, Clone)]
 pub(super) struct Templates(Arc<[EndTemplate]>);

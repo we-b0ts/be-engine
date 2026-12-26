@@ -1,9 +1,9 @@
 use super::super::*;
-use crate::policy::{AsyncApiRules, AsyncHttpEnd, AsyncRedisPublishEnd};
-use crate::protocols::recording::events::{HttpExchangeEvent, RedisExchangeEvent};
-use crate::recorder::capture_body;
 use hyper::Method;
 use serde_json::{Value, json};
+use traffic_engine_policy::policy::{AsyncApiRules, AsyncHttpEnd, AsyncRedisPublishEnd};
+use traffic_model::capture::capture_body;
+use traffic_recording_model::{HttpExchangeEvent, RedisExchangeEvent};
 
 fn rule() -> AsyncApiRule {
     AsyncApiRule {
@@ -34,7 +34,7 @@ fn scope() -> ResourceScope {
 
 fn publication() -> RedisExchangeEvent {
     let RecorderEvent::RedisExchange(mut event) =
-        crate::protocols::recording::async_api::tests::redis("PUBLISH", b"socketio")
+        crate::native::tests::redis("PUBLISH", b"socketio")
     else {
         unreachable!()
     };
@@ -301,16 +301,16 @@ fn queued_rule_waits_past_the_old_http_end_and_retains_early_matching_publicatio
 #[test]
 #[ignore = "requires caller-supplied ASYNC_PUBLISH_* sealed Source witness inputs"]
 fn external_sealed_queued_publish_is_a_source_terminal_witness() -> anyhow::Result<()> {
-    use crate::dependency::observation::{
-        MANIFEST_FILE, SCOPE_SCHEMA, ScopeIndex, ScopeKind, ScopeRecordLocation,
-    };
-    use crate::dependency_index::{FileStamp, recording};
     use anyhow::{Context, ensure};
     use std::{
         fs,
         io::{Read as _, Seek as _, SeekFrom},
         path::{Path, PathBuf},
     };
+    use traffic_engine_evidence::dependency::observation::{
+        MANIFEST_FILE, SCOPE_SCHEMA, ScopeIndex, ScopeKind, ScopeRecordLocation,
+    };
+    use traffic_engine_evidence::dependency_index::{FileStamp, recording};
 
     let required = |name: &str| std::env::var(name).with_context(|| format!("missing {name}"));
     let source = PathBuf::from(required("ASYNC_PUBLISH_SOURCE")?);
@@ -351,7 +351,8 @@ fn external_sealed_queued_publish_is_a_source_terminal_witness() -> anyhow::Resu
         let bytes = fs::read(path)?;
         ensure!(
             bytes.len() as u64 == identity.length
-                && crate::policy_evidence::digest(&bytes).trim_start_matches("sha256:")
+                && traffic_engine_evidence::policy_evidence::digest(&bytes)
+                    .trim_start_matches("sha256:")
                     == identity.sha256.trim_start_matches("sha256:"),
             "sealed Source witness changed"
         );
@@ -374,7 +375,8 @@ fn external_sealed_queued_publish_is_a_source_terminal_witness() -> anyhow::Resu
         .iter()
         .map(|path| Ok((path.clone(), FileStamp::read_native(path)?)))
         .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-    let manifest_digest = crate::policy_evidence::digest(&fs::read(root.join(MANIFEST_FILE))?);
+    let manifest_digest =
+        traffic_engine_evidence::policy_evidence::digest(&fs::read(root.join(MANIFEST_FILE))?);
     let original: Value = serde_json::from_slice(&read_sealed(&observation_path)?)?;
     ensure!(
         original["end_reason"] == "resource" && original["event_type"] == "http_exchange",
@@ -395,11 +397,14 @@ fn external_sealed_queued_publish_is_a_source_terminal_witness() -> anyhow::Resu
         .as_str()
         .context("Source URI absent")?
         .parse()?;
-    let load_policy = |path: &Path| -> anyhow::Result<crate::policy::CompiledPolicy> {
-        let proposed: serde_yaml::Value = serde_yaml::from_slice(&fs::read(path)?)?;
-        let document = proposed.get("policy").unwrap_or(&proposed);
-        crate::policy::parse_and_compile_policy(&serde_yaml::to_string(document)?)
-    };
+    let load_policy =
+        |path: &Path| -> anyhow::Result<traffic_engine_policy::policy::CompiledPolicy> {
+            let proposed: serde_yaml::Value = serde_yaml::from_slice(&fs::read(path)?)?;
+            let document = proposed.get("policy").unwrap_or(&proposed);
+            traffic_engine_policy::policy::parse_and_compile_policy(&serde_yaml::to_string(
+                document,
+            )?)
+        };
     let compiled = load_policy(&policy_path)?;
     let baseline_policy = load_policy(&baseline_path)?;
     let body = serde_json::to_vec(&request_body)?;
@@ -484,7 +489,7 @@ fn external_sealed_queued_publish_is_a_source_terminal_witness() -> anyhow::Resu
         let mut bytes = vec![0; usize::try_from(location.length)?];
         ledger.read_exact(&mut bytes)?;
         ensure!(
-            crate::policy_evidence::digest(&bytes).trim_start_matches("sha256:")
+            traffic_engine_evidence::policy_evidence::digest(&bytes).trim_start_matches("sha256:")
                 == location.sha256.trim_start_matches("sha256:"),
             "Source record checksum mismatch"
         );
@@ -546,7 +551,7 @@ fn external_sealed_queued_publish_is_a_source_terminal_witness() -> anyhow::Resu
         json!({"kind":"independent_historical_source_witness",
         "target_verified":false,"source_manifest_digest":manifest_digest,
         "case_id":case_id,"exchange_id":exchange_id,"scenario_index":scenario,
-        "end_rule_fingerprint":crate::policy_evidence::digest(&serde_json::to_vec(ends)?)})
+        "end_rule_fingerprint":traffic_engine_evidence::policy_evidence::digest(&serde_json::to_vec(ends)?)})
     );
     Ok(())
 }

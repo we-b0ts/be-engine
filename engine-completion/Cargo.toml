@@ -1,0 +1,28 @@
+[package]
+name = "traffic-engine-completion"
+version.workspace = true
+edition.workspace = true
+description = "Shared asynchronous API scope, resource selection and completion rules"
+
+[dependencies]
+traffic-engine-config = { workspace = true }
+traffic-engine-policy = { workspace = true }
+traffic-model = { workspace = true }
+traffic-policy-schema = { workspace = true }
+traffic-protocol = { workspace = true }
+traffic-protocol-mysql = { workspace = true }
+traffic-protocol-redis = { workspace = true }
+traffic-recording-model = { workspace = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+hyper = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+uuid = { workspace = true, features = ["serde", "v4"] }
+
+[dev-dependencies]
+traffic-engine-evidence = { workspace = true, features = ["test-support"] }
+chrono = { workspace = true, features = ["serde"] }
+serde_yaml = { workspace = true }
+tempfile = { workspace = true }

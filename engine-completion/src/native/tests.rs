@@ -1,11 +1,11 @@
 use super::*;
-use crate::policy::{AsyncMysqlEnd, AsyncRedisEnd};
-use crate::protocols::recording::events::{
-    MysqlExchangeEvent, MysqlExchangeResponse, MysqlValue, RedisExchangeEvent,
-};
-use crate::recorder::capture_body;
 use hyper::Method;
 use serde_json::json;
+use traffic_engine_policy::policy::{AsyncMysqlEnd, AsyncRedisEnd};
+use traffic_model::capture::capture_body;
+use traffic_recording_model::{
+    MysqlExchangeEvent, MysqlExchangeResponse, MysqlValue, RedisExchangeEvent,
+};
 use uuid::Uuid;
 
 mod completion;
@@ -111,7 +111,7 @@ fn source_request_selects_exact_api_and_literal_background_condition() {
     let scope = scope(vec![end()]);
     let rules = BTreeMap::from([(
         "POST /api/v1/responses".into(),
-        crate::policy::AsyncApiRules(vec![scope.rule]),
+        traffic_engine_policy::policy::AsyncApiRules(vec![scope.rule]),
     )]);
     for (method, uri, body, expected) in [
         (
@@ -360,7 +360,7 @@ fn optional_redis_client_metadata_error_does_not_replace_two_del_completion() {
         endpoint: None,
     })]);
     let metadata = client_info_error();
-    assert!(!crate::recorder::should_append_case_dependency(&metadata));
+    assert!(!traffic_engine_evidence::recorder::should_append_case_dependency(&metadata));
     assert!(scope.observe(&metadata).is_none());
     assert!(scope.observe(&redis("DEL", b"chat:cancel:42")).is_none());
     let signal = scope.observe(&redis("DEL", b"chat:cancel:42")).unwrap();
@@ -398,7 +398,7 @@ fn complete_setup_errors_allow_retries_while_truncation_requires_isolation() {
             }
         }
         assert_eq!(
-            crate::recorder::should_append_case_dependency(&event),
+            traffic_engine_evidence::recorder::should_append_case_dependency(&event),
             variant != "snapshot_hit"
         );
         if variant == "truncated" {

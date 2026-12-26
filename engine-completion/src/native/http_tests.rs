@@ -1,7 +1,7 @@
 use super::*;
-use crate::policy::AsyncHttpEnd;
-use crate::protocols::recording::events::HttpExchangeEvent;
-use crate::recorder::capture_body;
+use traffic_engine_policy::policy::AsyncHttpEnd;
+use traffic_model::capture::capture_body;
+use traffic_recording_model::HttpExchangeEvent;
 
 fn scope() -> ResourceScope {
     ResourceScope::new(AsyncApiRule {

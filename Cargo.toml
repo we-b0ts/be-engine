@@ -8,6 +8,7 @@ members = [
     "contract",
     "e2e-app",
     "engine",
+    "engine-completion",
     "engine-config",
     "engine-e2e-contract",
     "engine-e2e-run",
@@ -16,6 +17,7 @@ members = [
     "engine-policy",
     "engine-recording",
     "engine-replay",
+    "engine-transport",
     "engine-verification",
     "extensions",
     "jwt",
@@ -64,6 +66,7 @@ default-members = [
     "contract",
     "e2e-app",
     "engine",
+    "engine-completion",
     "engine-config",
     "engine-e2e-contract",
     "engine-e2e-run",
@@ -72,6 +75,7 @@ default-members = [
     "engine-policy",
     "engine-recording",
     "engine-replay",
+    "engine-transport",
     "engine-verification",
     "extensions",
     "jwt",
@@ -126,6 +130,7 @@ traffic-codec-string = { path = "codec-string" }
 traffic-contract = { path = "contract" }
 traffic-e2e-app = { path = "e2e-app" }
 traffic-engine = { path = "engine" }
+traffic-engine-completion = { path = "engine-completion" }
 traffic-engine-config = { path = "engine-config" }
 traffic-engine-e2e-contract = { path = "engine-e2e-contract" }
 traffic-engine-e2e-run = { path = "engine-e2e-run" }
@@ -134,6 +139,7 @@ traffic-engine-evidence = { path = "engine-evidence" }
 traffic-engine-policy = { path = "engine-policy" }
 traffic-engine-recording = { path = "engine-recording" }
 traffic-engine-replay = { path = "engine-replay" }
+traffic-engine-transport = { path = "engine-transport" }
 traffic-engine-verification = { path = "engine-verification" }
 traffic-extensions = { path = "extensions", default-features = false }
 traffic-jwt = { path = "jwt" }

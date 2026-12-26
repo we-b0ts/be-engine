@@ -1,10 +1,10 @@
 //! Lazy Redis facts shared by every selector and candidate for one exchange.
 use super::{endpoint_matches, response, templates};
-use crate::DependencyExchangeOutcome;
-use crate::policy::AsyncRedisEnd;
-use crate::protocols::recording::events::RecorderEvent;
-use crate::recorder::BodyCapture;
 use std::cell::OnceCell;
+use traffic_engine_policy::policy::AsyncRedisEnd;
+use traffic_model::DependencyExchangeOutcome;
+use traffic_model::capture::BodyCapture;
+use traffic_recording_model::RecorderEvent;
 
 pub(super) struct Exchange<'a> {
     pub(super) command: &'a str,
@@ -76,7 +76,7 @@ impl<'a> Event<'a> {
                 #[cfg(test)]
                 self.note_parse(1);
                 let args = self.arguments()?;
-                let positions = crate::redis::key_slots::key_indices(
+                let positions = traffic_engine_config::redis::key_slots::key_indices(
                     &self.exchange.command.to_ascii_uppercase(),
                     args,
                 )
@@ -110,7 +110,7 @@ impl<'a> Event<'a> {
             .get_or_init(|| {
                 #[cfg(test)]
                 self.note_parse(3);
-                crate::json_value::parse(self.arguments()?.get(1)?)
+                traffic_engine_config::json_value::parse(self.arguments()?.get(1)?)
             })
             .as_ref()
     }

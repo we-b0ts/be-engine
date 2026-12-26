@@ -9,18 +9,18 @@ mod tests;
 
 impl AsyncScope {
     pub fn for_primary(
-        rules: &BTreeMap<String, crate::policy::AsyncApiRules>,
+        rules: &BTreeMap<String, traffic_engine_policy::policy::AsyncApiRules>,
         method: &Method,
         uri: &Uri,
         body: &[u8],
     ) -> Option<Self> {
-        let body = crate::json_value::parse_with_limit(body, body.len());
+        let body = traffic_engine_config::json_value::parse_with_limit(body, body.len());
         rules.iter().find_map(|(api, rules)| {
             let candidates = rules
                 .iter()
                 .enumerate()
                 .filter(|(_, rule)| {
-                    crate::policy::async_api_matches(
+                    traffic_engine_policy::policy::async_api_matches(
                         api,
                         rule,
                         method.as_str(),
@@ -86,16 +86,14 @@ impl CompletionEvent for NativeEvent<'_> {
     }
 }
 
-impl From<BTreeMap<String, crate::policy::AsyncApiRules>>
-    for crate::recorder::async_api::CompletionPolicy
+impl From<BTreeMap<String, traffic_engine_policy::policy::AsyncApiRules>>
+    for crate::CompletionPolicy
 {
-    fn from(rules: BTreeMap<String, crate::policy::AsyncApiRules>) -> Self {
+    fn from(rules: BTreeMap<String, traffic_engine_policy::policy::AsyncApiRules>) -> Self {
         Self::new(rules)
     }
 }
-impl crate::recorder::async_api::CompletionSource
-    for BTreeMap<String, crate::policy::AsyncApiRules>
-{
+impl crate::CompletionSource for BTreeMap<String, traffic_engine_policy::policy::AsyncApiRules> {
     fn is_empty(&self) -> bool {
         self.is_empty()
     }
@@ -143,7 +141,7 @@ impl crate::recorder::async_api::CompletionSource
             .into_iter()
             .flat_map(|rule| &rule.end)
             .filter_map(|end| match end {
-                crate::policy::AsyncEnd::Http(end) => Some(end.clone()),
+                traffic_engine_policy::policy::AsyncEnd::Http(end) => Some(end.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();

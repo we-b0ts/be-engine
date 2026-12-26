@@ -1,9 +1,9 @@
 //! Reuse completion semantics against immutable semantic JSONL inventories.
 use super::*;
-use crate::protocols::recording::events::MysqlValue;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
+use traffic_recording_model::MysqlValue;
 
 #[derive(Deserialize)]
 struct Capture {

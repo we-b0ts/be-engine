@@ -122,8 +122,12 @@ Shared engine responsibilities are assigned to the following packages.
   Source policy projections.
 - `traffic-engine-evidence` owns authenticated evidence queries, witnesses,
   attribution defaults and provider composition for stored dependency indexes.
-- `traffic-engine-replay` owns shared Replay preparation, reports, TLS and
-  asynchronous completion adapters.
+- `traffic-engine-replay` owns shared Replay preparation and reports.
+- `traffic-engine-transport` owns protocol detection, TLS termination and
+  egress counter sampling for the recording and Replay gateways.
+- `traffic-engine-completion` owns synchronous selection of asynchronous API
+  scenarios and matching their end conditions against native or recorded
+  events. It reads event contracts without requiring an evidence store.
 - `traffic-engine-verification` owns runtime policy execution, request rules,
   primary assertions, value comparison and authenticated Source validation.
 - `traffic-engine-recording` owns recording supervision, capture adapters,
@@ -595,8 +599,8 @@ record validator and report projection. Recorder's Source preparation capability
 supplies native indexes and portable reports, while Recorder retains preparation
 ordering, artifact ownership and best-effort failure handling. Asynchronous
 scenario ordering, early signals, event deduplication, generations and completion
-masks remain under `recorder/async_api`. Application completion bindings under
-`protocols/recording/async_api` supply `CompletionRule` and cached
+masks belong to `traffic-engine-completion`. Application completion bindings under
+`traffic-engine-completion::native` supply `CompletionRule` and cached
 `CompletionEvent` projections. MySQL transaction continuity for terminal
 observations lives in `traffic-protocol-mysql::completion`. Redis reply framing
 and terminal response facts live in `traffic-protocol-redis::capture::response`.
@@ -892,23 +896,23 @@ files follow the same responsibility and 1000-line requirements as the root
   message predicates without changing the existing key-based declarations.
   Its `redis_response` child owns optional native `any`/`nil` reply conditions
   and canonical serialization that preserves omitted/default-any fingerprints.
-  `recorder/async_api/selection` owns first-matching scenario selection and
-  independent early signals and fresh end generations; `recorder/async_api` matches complete observed
-  SQL, Redis operations or successful HTTP exchanges;
-  its `recorded` adapter reads immutable semantic JSONL through the same
+  `traffic-engine-completion::selection` owns first-matching scenario selection,
+  independent early signals and fresh end generations. Its `native` adapter
+  matches complete SQL, Redis operations or successful HTTP exchanges.
+  The `native::recorded` adapter reads immutable semantic JSONL through the same
   completion and occurrence checks. `redis/key_slots` owns physical key
   positions shared by recording completion and replay identity translation.
-  `recorder/async_api/publish` shares complete native PUBLISH and JSON-message
+  `native::publish` shares complete native PUBLISH and JSON-message
   terminal matching between live recording and immutable recorded evidence;
   channels are not physical Redis keys.
-  `recorder/async_api/response` validates complete native Redis replies for live
+  `native::response` validates complete native Redis replies for live
   and recorded end matching; missing captures never serve as nil evidence.
-  `recorder/async_api/redis_event` owns lazy parsing shared by all end selectors
+  `native::redis_event` owns lazy parsing shared by all end selectors
   and early scenarios for one exchange, including cached unsuccessful parses.
-  `recorder/async_api/templates` prepares immutable key and SQL patterns once per
+  `native::templates` prepares immutable key and SQL patterns once per
   Case scenario matcher; clones share that bounded cache without a global index.
   Matched ends and pending transactional matches use fixed-size bitmaps;
-  `recorder/async_api/transaction` releases matches only at a proven commit.
+  `traffic-protocol-mysql::completion` releases matches only at a proven commit.
   `recorder/connect_failure` records actual failed upstream connects and the
   explicit client reset delivered by Recorder. `replay/connect_failure` owns
   finite case/endpoint matching and faithful timed transport delivery; neither
@@ -1825,7 +1829,7 @@ files follow the same responsibility and 1000-line requirements as the root
   typed Source-policy overlay; no application-specific sandbox plugin is
   required.
 - `local_interception/egress_counters` owns read-only firewall command parsing.
-  `replay/egress_counter` owns bounded sampling and per-case counter differences;
+  `traffic-engine-transport::egress_counter` samples and compares packet counts.
   `engine-e2e-run/src/result/egress` projects this evidence only for failed verification.
   Counter observations never become dependency mismatches or gate inputs.
 - `local_interception/dns` owns fixed-UID DNS redirects and the corresponding

@@ -8,6 +8,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod native;
 mod selection;
 #[cfg(test)]
 mod tests;

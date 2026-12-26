@@ -1,6 +1,6 @@
 use crate::protocols::recording::events::RecorderEvent;
-use traffic_engine_replay::protocols::recording::async_api::selection::NativeEvent;
-pub use traffic_engine_replay::protocols::recording::async_api::*;
+use traffic_engine_completion::native::selection::NativeEvent;
+pub use traffic_engine_completion::native::*;
 impl crate::active_case::ActiveCaseRegistry {
     pub fn observe_async_dependency_event(
         &self,

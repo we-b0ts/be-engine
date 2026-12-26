@@ -1,6 +1,6 @@
 use super::*;
-use crate::recorder::capture_body;
 use serde_json::json;
+use traffic_model::capture::capture_body;
 
 fn templates(ends: serde_json::Value) -> Templates {
     Templates::new(&serde_json::from_value(json!({"end": ends})).unwrap())

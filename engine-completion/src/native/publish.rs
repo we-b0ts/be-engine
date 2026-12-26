@@ -1,7 +1,7 @@
 //! Successful finite Redis publication selected by its channel and JSON message.
 use super::{endpoint_matches, redis_event, response};
-use crate::DependencyExchangeOutcome;
-use crate::policy::AsyncRedisPublishEnd;
+use traffic_engine_policy::policy::AsyncRedisPublishEnd;
+use traffic_model::DependencyExchangeOutcome;
 pub(super) fn matches(end: &AsyncRedisPublishEnd, cached: &redis_event::Event<'_>) -> bool {
     let event = &cached.exchange;
     if !end.operation.eq_ignore_ascii_case("PUBLISH")

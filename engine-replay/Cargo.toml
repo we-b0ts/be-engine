@@ -8,6 +8,8 @@ description = "Replay services and native inventory adapters"
 test-support = ["traffic-engine-evidence/test-support"]
 
 [dependencies]
+traffic-engine-completion = { workspace = true }
+traffic-engine-transport = { workspace = true }
 traffic-engine-evidence = { workspace = true }
 traffic-engine-config = { workspace = true }
 traffic-engine-policy = { workspace = true }
@@ -32,21 +34,15 @@ futures-util = { workspace = true, features = ["sink"] }
 sha2 = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
 libc = { workspace = true }
-rcgen = { workspace = true, features = ["pem", "x509-parser"] }
-rustls = { workspace = true }
-rustls-pemfile = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["full"] }
-tokio-rustls = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
-x509-parser = { workspace = true }
 tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
-serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-protocol-fixture = { workspace = true }

@@ -6,18 +6,18 @@ use std::sync::{Arc, Mutex};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
-use crate::DependencyExchangeOutcome;
-use crate::mysql::sql::Token;
-use crate::policy::{AsyncApiRule, AsyncEnd, Endpoint};
-use crate::protocols::recording::events::RecorderEvent;
-use crate::recorder::BodyCapture;
+use traffic_engine_config::mysql::sql::Token;
+use traffic_engine_policy::policy::{AsyncApiRule, AsyncEnd, Endpoint};
+use traffic_model::DependencyExchangeOutcome;
+use traffic_model::capture::BodyCapture;
+use traffic_recording_model::RecorderEvent;
 mod publish;
 mod recorded;
 mod redis_event;
 mod response;
 pub mod selection;
 mod templates;
-use crate::recorder::async_api::{
+use crate::{
     AsyncEndReason, AsyncScope, AsyncSignal, CompletionEvent, CompletionRule,
     MAX_OCCURRENCE_OBSERVATIONS, ResourceCompletion,
 };
@@ -167,7 +167,7 @@ impl ResourceScope {
     fn redis_occurrence(
         &self,
         index: usize,
-        end: &crate::policy::AsyncRedisEnd,
+        end: &traffic_engine_policy::policy::AsyncRedisEnd,
         id: uuid::Uuid,
         (host, port, database): (&str, u16, i64),
         keys: &[Vec<u8>],
@@ -274,7 +274,7 @@ fn terminal(
 }
 
 fn http_terminal(
-    end: &crate::policy::AsyncHttpEnd,
+    end: &traffic_engine_policy::policy::AsyncHttpEnd,
     method: &str,
     uri: &str,
     authority: Option<&str>,
@@ -341,7 +341,7 @@ impl CompletionRule for ResourceScope {
         !self.rule.when_response.is_empty() || !self.rule.unless_response.is_empty()
     }
     fn response_matches(&self, body: Option<&serde_json::Value>) -> bool {
-        crate::policy::async_response_matches(&self.rule, body)
+        traffic_engine_policy::policy::async_response_matches(&self.rule, body)
     }
     fn all_ends_matched(&self) -> bool {
         Self::all_ends_matched(self)

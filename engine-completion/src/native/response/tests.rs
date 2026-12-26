@@ -1,7 +1,7 @@
 use super::super::*;
-use crate::protocols::recording::events::RedisExchangeEvent;
-use crate::recorder::capture_body;
 use serde_json::json;
+use traffic_model::capture::capture_body;
+use traffic_recording_model::RedisExchangeEvent;
 
 fn scope(kind: &str, occurrence: usize) -> ResourceScope {
     ResourceScope::new(
@@ -14,8 +14,7 @@ fn scope(kind: &str, occurrence: usize) -> ResourceScope {
 }
 
 fn event(version: u8, kind: &str, reply: &[u8]) -> RedisExchangeEvent {
-    let RecorderEvent::RedisExchange(mut event) =
-        crate::protocols::recording::async_api::tests::redis("GET", b"done:42")
+    let RecorderEvent::RedisExchange(mut event) = crate::native::tests::redis("GET", b"done:42")
     else {
         unreachable!()
     };

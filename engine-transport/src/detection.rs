@@ -1,5 +1,5 @@
-use crate::config::{TcpApplicationProtocol, TcpProtocolDetectionConfig};
-use crate::protocols::{DependencyProtocol, DependencyProviders};
+use traffic_engine_config::config::{TcpApplicationProtocol, TcpProtocolDetectionConfig};
+use traffic_engine_evidence::protocols::{DependencyProtocol, DependencyProviders};
 use traffic_protocol::{Peer, Probe};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,10 @@ pub fn protocol_override(
 
 #[cfg(test)]
 pub fn detect_client_protocol(bytes: &[u8]) -> Detection {
-    detect_client_protocol_with(bytes, &crate::protocols::default_providers())
+    detect_client_protocol_with(
+        bytes,
+        &traffic_engine_evidence::protocols::default_providers(),
+    )
 }
 
 pub fn detect_client_protocol_with(bytes: &[u8], providers: &DependencyProviders) -> Detection {

@@ -22,7 +22,7 @@ pub mod connect_failure;
 pub mod control;
 pub mod dependencies;
 pub mod dns;
-pub mod egress_counter;
+pub use traffic_engine_transport::egress_counter;
 pub mod exchange;
 pub mod execution_plan;
 pub mod global;

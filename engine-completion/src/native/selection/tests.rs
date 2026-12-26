@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocols::recording::async_api::tests::redis;
+use crate::native::tests::redis;
 use serde_json::json;
 
 fn scope(scenarios: Value, body: &[u8]) -> AsyncScope {

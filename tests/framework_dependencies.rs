@@ -150,7 +150,28 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
     for (package, excluded) in [
         (
             "traffic-engine-recording",
-            &["traffic-engine-verification"][..],
+            &["traffic-engine-verification", "traffic-engine-replay"][..],
+        ),
+        (
+            "traffic-engine-transport",
+            &[
+                "traffic-engine-recording",
+                "traffic-engine-replay",
+                "traffic-recorder",
+            ],
+        ),
+        (
+            "traffic-engine-completion",
+            &[
+                "traffic-engine-recording",
+                "traffic-engine-replay",
+                "traffic-engine-evidence",
+                "traffic-recorder",
+            ],
+        ),
+        (
+            "traffic-engine-replay",
+            &["traffic-engine-recording", "traffic-recorder"],
         ),
         (
             "traffic-recording-model",

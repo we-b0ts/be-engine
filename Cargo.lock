@@ -3104,6 +3104,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "traffic-engine-completion"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "chrono",
+ "hyper",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tempfile",
+ "traffic-engine-config",
+ "traffic-engine-evidence",
+ "traffic-engine-policy",
+ "traffic-model",
+ "traffic-policy-schema",
+ "traffic-protocol",
+ "traffic-protocol-mysql",
+ "traffic-protocol-redis",
+ "traffic-recording-model",
+ "uuid",
+]
+
+[[package]]
 name = "traffic-engine-config"
 version = "0.1.0"
 dependencies = [
@@ -3315,10 +3340,11 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "traffic-engine-completion",
  "traffic-engine-config",
  "traffic-engine-environment",
  "traffic-engine-evidence",
- "traffic-engine-replay",
+ "traffic-engine-transport",
  "traffic-engine-verification",
  "traffic-model",
  "traffic-protocol",
@@ -3343,23 +3369,20 @@ dependencies = [
  "futures-util",
  "hyper",
  "libc",
- "rcgen",
- "rustls",
- "rustls-pemfile",
  "serde",
  "serde_json",
- "serde_yaml",
  "sha2",
  "tempfile",
  "tokio",
- "tokio-rustls",
  "tracing",
  "traffic-contract",
+ "traffic-engine-completion",
  "traffic-engine-config",
  "traffic-engine-environment",
  "traffic-engine-evidence",
  "traffic-engine-policy",
  "traffic-engine-recording",
+ "traffic-engine-transport",
  "traffic-extensions",
  "traffic-model",
  "traffic-policy-compiler",
@@ -3373,6 +3396,26 @@ dependencies = [
  "traffic-replay",
  "traffic-value",
  "uuid",
+]
+
+[[package]]
+name = "traffic-engine-transport"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "traffic-engine-config",
+ "traffic-engine-evidence",
+ "traffic-protocol",
  "x509-parser",
 ]
 

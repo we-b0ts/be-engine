@@ -18,7 +18,7 @@ pub use traffic_engine_evidence::{
     ArtifactOwner, api_trigger, artifact_owner, case_group, dependency, dependency_index,
     policy_evidence, request_headers,
 };
-pub use traffic_engine_replay::{MitmCa, replay, tls};
+pub use traffic_engine_transport::{MitmCa, tls};
 pub use traffic_model::DependencyExchangeOutcome;
 pub use traffic_recording_model::network_probe;
 pub use traffic_recording_model::*;
@@ -475,9 +475,9 @@ mod app_state_tests;
 pub mod test_support;
 
 pub mod interaction;
-pub use replay::ReplayEgressCounterReader;
-
-pub use replay::ReplayEgressCounterSnapshot;
+use traffic_engine_transport::egress_counter::{
+    ReplayEgressCounterReader, ReplayEgressCounterSnapshot,
+};
 pub use traffic_model::DiscoveredTcpTarget;
 
 #[cfg(test)]
