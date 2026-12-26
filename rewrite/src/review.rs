@@ -151,7 +151,7 @@ fn check_candidate(
     }
     let integration_mode = options.integration || options.worktree.is_none();
     let final_context = final_review
-        .then(|| pre_revalidation::context(target_root, state))
+        .then(|| pre_revalidation::context(target_root, state, &project.quality_check))
         .transpose()?;
     let canonical_head = candidate::head(target_root)?;
     let canonical_fingerprint = fingerprint::repository_fingerprint(target_root)?;
@@ -276,7 +276,12 @@ fn check_candidate(
             .context("workflow disappeared during final review")?;
         ensure!(
             pre_revalidation::ready(&fresh_state)
-                && context == &pre_revalidation::context(target_root, &fresh_state)?,
+                && context
+                    == &pre_revalidation::context(
+                        target_root,
+                        &fresh_state,
+                        &fresh_project.quality_check
+                    )?,
             "final regression scope or policy changed during review; rerun final review"
         );
     }

@@ -54,7 +54,10 @@ coordinator supplies evidence admission and owns workflow transitions, policy
 application and recovery. `traffic-rewrite-runtime` owns
 traffic-operation reservations and Replay admission checks. `traffic-rewrite-review`
 owns source-change analysis, source review, candidate identity and quality-receipt
-validation, including final Cargo/toolchain input bindings.
+validation, including final Cargo/toolchain input bindings. Review and
+agent assignment read managed roots and workspace identities from
+`traffic-engine-config::project`. The coordinator supplies the resolved
+quality tool when checking the final review context.
 `traffic-rewrite-evidence` owns bounded Case diagnostics, issue-bound query
 identities, rule hints, authenticated witness-value and Target observation readers,
 bounded attribution occurrence/hypothesis projections and actual Replay evidence
@@ -95,6 +98,11 @@ and policy bindings use the shared service packages.
 `traffic-engine-e2e-run` in `engine-e2e-run/` owns managed E2E execution,
 selected Case lifecycles, assertion and session publication, Target OCI
 build/start/stop, runtime preflight assets, and execution input identities.
+`traffic-engine-config::project::identity` owns repository file, revision,
+configuration, binary and startup fingerprints. The `session_inputs` module
+reads the bounded dispatch and regression documents used for both fingerprinting
+and Session execution. The runner binds installed policy semantics, timer
+plans, and the selected engine executable to these inputs.
 Modules live directly under `engine-e2e-run/src/`. The `e2e_run` module
 exposes public managed-run services. `traffic-engine-e2e-contract` supplies
 run inputs and published result types to execution and their consumers.

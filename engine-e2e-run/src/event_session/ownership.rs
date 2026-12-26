@@ -2,8 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    fs::File,
-    io::Read,
     path::Path,
 };
 
@@ -23,8 +21,13 @@ use uuid::Uuid;
 mod binary;
 use traffic_recording_store::session::ownership::GeneratedSite;
 
-pub(crate) const PATH: &str = ".traffic-e2e/regression.yaml";
-const LIMIT: u64 = 8 * 1024 * 1024;
+#[cfg(test)]
+use std::fs::File;
+use traffic_engine_config::project::session_inputs::regression as read;
+#[cfg(test)]
+use traffic_engine_config::project::session_inputs::{
+    REGRESSION as PATH, REGRESSION_LIMIT as LIMIT,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,22 +110,6 @@ struct TaskPathCorrection {
 struct Ownership {
     case_request_seq: u64,
     dependency_seqs: Vec<u64>,
-}
-
-pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
-    let path = target.join(PATH);
-    let file = match File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
-    };
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= LIMIT,
-        "{PATH} exceeds the {LIMIT}-byte regression plan limit"
-    );
-    Ok(Some(bytes))
 }
 
 mod retry;

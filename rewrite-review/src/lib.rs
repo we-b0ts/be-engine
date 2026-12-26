@@ -1,9 +1,7 @@
 //! Source change analysis, source review and stage-bound quality receipts.
-pub use traffic_engine::{e2e_run, internal_runtime, repository};
+use traffic_engine_config::project::identity as fingerprint;
+use traffic_engine_environment::repository;
 pub use traffic_rewrite_model::rewrite::RewriteWorkScope;
-pub mod fingerprint {
-    pub use traffic_engine::execution_identity::*;
-}
 pub mod evidence;
 pub mod model;
 pub mod quality;

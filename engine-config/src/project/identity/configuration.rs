@@ -176,7 +176,7 @@ fn changed_paths(target_root: &Path, from: &str, to: &str) -> Result<Vec<u8>> {
 
 fn configuration_paths(target_root: &Path) -> Result<Vec<String>> {
     let mut paths = vec![
-        crate::replay_timer::POLICY_PATH.to_owned(),
+        crate::project::session_inputs::TIMER_POLICY.to_owned(),
         ".traffic-e2e/project.yaml".to_owned(),
         crate::config::api_catalog::PATH.to_owned(),
         REVIEWED_POLICY_PATH.to_owned(),

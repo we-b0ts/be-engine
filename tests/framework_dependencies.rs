@@ -393,9 +393,32 @@ fn protobuf_policy_declarations_do_not_install_wire_decoders() {
 fn isolated_library_tests_avoid_unrelated_integration_stacks() {
     for (package, excluded) in [
         ("traffic-engine", &["sqlx", "sqlx-mysql"][..]),
+        (
+            "traffic-engine-e2e-run",
+            &[
+                "traffic-engine-recording",
+                "traffic-protocol-http-recording",
+            ],
+        ),
         ("traffic-rewrite", &["traffic-replay-runtime"]),
         ("traffic-engine-evidence", &["traffic-engine-verification"]),
     ] {
         assert_dependency_tree_excludes(package, "normal,build,dev", excluded);
+    }
+}
+
+#[test]
+fn source_review_and_agent_assignment_do_not_drive_target_execution() {
+    for package in ["traffic-rewrite-review", "traffic-rewrite-agents"] {
+        assert_dependency_tree_excludes(
+            package,
+            "normal,build,dev",
+            &[
+                "traffic-engine",
+                "traffic-engine-e2e-run",
+                "traffic-engine-primary",
+                "traffic-protocol-http-client",
+            ],
+        );
     }
 }

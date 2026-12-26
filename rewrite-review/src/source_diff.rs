@@ -36,7 +36,8 @@ pub fn added_rust_lines(target_root: &Path, pr_base: &str) -> Result<AddedRustLi
 }
 
 pub fn changed_rust_lines(target_root: &Path, base: &str) -> Result<AddedRustLines> {
-    let managed = crate::e2e_run::resolve_managed_directories(target_root)?;
+    let managed =
+        traffic_engine_config::project::delivery::resolve_managed_directories(target_root)?;
     let mut aggregate = AddedRustLines {
         scanned_files: 0,
         files: Vec::new(),
@@ -67,7 +68,8 @@ pub fn changed_rust_lines(target_root: &Path, base: &str) -> Result<AddedRustLin
 }
 
 pub fn ensure_changed_paths_managed(target_root: &Path, base: &str) -> Result<()> {
-    let managed = crate::e2e_run::resolve_managed_directories(target_root)?;
+    let managed =
+        traffic_engine_config::project::delivery::resolve_managed_directories(target_root)?;
     if managed.len() == 1 {
         return Ok(());
     }

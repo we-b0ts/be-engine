@@ -589,15 +589,16 @@ fn adopting_a_legacy_recorded_route_does_not_expire_the_final_scope() {
     let mut state = load(root);
     state.api_inventory[0].api = "GET /legacy/*".into();
     state.api_inventory[0].source_route = None;
-    let unbound = context(root, &state).unwrap();
+    let unbound = context(root, &state, "cargo-clippy").unwrap();
+    assert_ne!(context(root, &state, "ruff").unwrap(), unbound);
     state
         .source_route_bindings
         .insert("GET /legacy/*".into(), "/legacy/*".into());
-    assert_eq!(context(root, &state).unwrap(), unbound);
+    assert_eq!(context(root, &state, "cargo-clippy").unwrap(), unbound);
     state.api_inventory[0].source_route = Some("/legacy/*".into());
-    assert_eq!(context(root, &state).unwrap(), unbound);
+    assert_eq!(context(root, &state, "cargo-clippy").unwrap(), unbound);
     state.api_inventory[0].source_route = Some("/different/*".into());
-    assert_ne!(context(root, &state).unwrap(), unbound);
+    assert_ne!(context(root, &state, "cargo-clippy").unwrap(), unbound);
 }
 
 #[test]

@@ -56,7 +56,8 @@ pub fn managed_file_path(target_root: &Path, target_relative: &Path) -> Result<P
             target_relative.display()
         )
     })?;
-    let managed = crate::e2e_run::resolve_managed_directories(&target_root)?;
+    let managed =
+        traffic_engine_config::project::delivery::resolve_managed_directories(&target_root)?;
     ensure!(
         managed
             .iter()

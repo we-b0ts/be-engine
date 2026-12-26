@@ -1,13 +1,13 @@
 //! Recording-local admission checkpoints for primary HTTP dispatch.
 
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-pub(crate) const PATH: &str = ".traffic-e2e/local/session-dispatch.json";
-const FROZEN: &str = "replay-primary-dispatch.json";
-const LIMIT: u64 = 1024 * 1024;
+#[cfg(test)]
+use traffic_engine_config::project::session_inputs::DISPATCH as PATH;
+use traffic_engine_config::project::session_inputs::{FROZEN_DISPATCH as FROZEN, dispatch as read};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,29 +24,6 @@ struct Checkpoint {
 }
 
 pub(super) struct PrimaryDispatch(BTreeMap<u64, u64>);
-
-pub(crate) fn read(root: &Path) -> Result<Option<Vec<u8>>> {
-    read_file(&root.join(PATH))
-}
-
-pub(crate) fn read_frozen(report: &Path) -> Result<Option<Vec<u8>>> {
-    read_file(&report.with_file_name(FROZEN))
-}
-
-fn read_file(path: &Path) -> Result<Option<Vec<u8>>> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
-    };
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= LIMIT,
-        "primary dispatch plan exceeds size limit"
-    );
-    Ok(Some(bytes))
-}
 
 impl PrimaryDispatch {
     pub(super) fn freeze(root: &Path, recording_id: &str, report: &Path) -> Result<Self> {

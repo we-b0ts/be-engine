@@ -15,7 +15,7 @@ pub struct RepositoryStatusStamp(String);
 pub fn repository_status_stamp(root: &Path) -> Result<Option<RepositoryStatusStamp>> {
     let mut hash = Fnv1a::default();
     hash.update(&git_bytes(root, &["config", "--null", "--list"])?);
-    for directory in crate::resolve_managed_directories(root)? {
+    for directory in crate::project::delivery::resolve_managed_directories(root)? {
         hash.update(directory.root.as_os_str().as_encoded_bytes());
         hash.update(&[0]);
         if !stamp_directory(&directory.root, &mut hash)? {
@@ -26,7 +26,7 @@ pub fn repository_status_stamp(root: &Path) -> Result<Option<RepositoryStatusSta
     // different semantics from their Git blobs.
     for path in [
         REVIEWED_POLICY_PATH,
-        crate::event_session::primary_dispatch::PATH,
+        crate::project::session_inputs::DISPATCH,
     ] {
         if !stamp_file(&root.join(path), &mut hash, true)? {
             return Ok(None);

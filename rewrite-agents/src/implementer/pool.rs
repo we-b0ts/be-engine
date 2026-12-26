@@ -4,7 +4,7 @@ use crate::model::RewriteState;
 use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
 
-pub use traffic_engine::repository::implementer_worktree as worktree;
+pub use traffic_engine_environment::repository::implementer_worktree as worktree;
 
 pub fn mapped_pool(state: &RewriteState) -> Result<Option<ImplementerPool>> {
     let Some(mut pool) = state.implementers.clone() else {

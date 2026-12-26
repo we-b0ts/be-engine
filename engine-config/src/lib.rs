@@ -18,12 +18,7 @@ pub mod redis;
 pub mod value_limits;
 pub use config::*;
 pub fn fingerprint(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("fnv1a64:{hash:016x}")
+    project::identity::fingerprint(bytes)
 }
 pub mod dependency;
 mod recorder;

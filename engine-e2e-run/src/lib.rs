@@ -96,7 +96,7 @@ mod protocols {
 }
 
 #[cfg(test)]
-use traffic_engine_recording::test_support;
+use traffic_engine_config::test_support;
 
 /// Immutable target image tag shared with repository initialization.
 pub fn target_image_tag(root: &std::path::Path) -> anyhow::Result<String> {

@@ -6,7 +6,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use traffic_engine::e2e_run::ResolvedProjectConfig;
+use traffic_engine_config::project::model::ResolvedProjectConfig;
 use traffic_rewrite_model::rewrite::model::RewriteState;
 
 pub fn same_repository(root: &Path, worktree: &Path) -> Result<()> {
@@ -45,8 +45,8 @@ pub fn context(root: &Path, project: &ResolvedProjectConfig) -> Result<String> {
         &crate::quality::policy_fingerprint()?,
         &project.pr_base,
         &serde_json::to_string(&project.managed_paths)?,
-        &traffic_engine::startup::startup_snapshot_revision(root)?,
-        &traffic_engine::startup::startup_environment_revision(root)?,
+        &traffic_engine_environment::startup::startup_snapshot_revision(root)?,
+        &traffic_engine_environment::startup::startup_environment_revision(root)?,
     ]))
 }
 
@@ -94,7 +94,7 @@ pub fn fresh(
             "Cargo or toolchain inputs changed after final review; rerun review check --pre-revalidation"
         );
         ensure!(
-            binding == &crate::final_inputs::context(root, state)?,
+            binding == &crate::final_inputs::context(root, state, &project.quality_check)?,
             "final review scope, recording or policy changed; rerun review check --pre-revalidation"
         );
     }

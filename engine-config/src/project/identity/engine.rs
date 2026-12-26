@@ -37,7 +37,7 @@ impl Identity {
 
 static CACHE: Mutex<Option<(Identity, String)>> = Mutex::new(None);
 
-pub(super) fn revision(path: &Path) -> Result<String> {
+pub fn revision(path: &Path) -> Result<String> {
     let key = Identity::new(path, &fs::metadata(path)?)?;
     let mut cache = CACHE
         .lock()

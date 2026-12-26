@@ -10,7 +10,6 @@ test-support = [
     "traffic-engine-environment/test-support",
     "dep:tempfile",
     "traffic-contract/test-support",
-    "traffic-policy-execution/test-support",
     "traffic-protocol-mysql/test-support",
 ]
 
@@ -25,7 +24,6 @@ traffic-engine-config = { workspace = true }
 traffic-engine-environment = { workspace = true }
 traffic-recording-model = { workspace = true }
 traffic-model = { workspace = true }
-traffic-policy-execution = { workspace = true, optional = true }
 traffic-contract = { workspace = true }
 traffic-protocol-http = { workspace = true }
 traffic-recording-store = { workspace = true }
@@ -53,14 +51,11 @@ tempfile = { workspace = true, optional = true }
 [dev-dependencies]
 traffic-engine-primary = { workspace = true, features = ["test-support"] }
 jsonwebtoken = { workspace = true }
-traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-engine-verification = { workspace = true, features = ["test-support"] }
 traffic-engine-replay = { workspace = true, features = ["test-support"] }
 traffic-engine-evidence = { workspace = true, features = ["test-support"] }
 traffic-engine-config = { workspace = true, features = ["test-support"] }
-traffic-engine-policy = { workspace = true, features = ["test-support"] }
 traffic-engine-environment = { workspace = true, features = ["test-support"] }
-traffic-policy-execution = { workspace = true, features = ["test-support"] }
 traffic-recording-store = { workspace = true, features = ["test-support"] }
 traffic-contract = { workspace = true, features = ["test-support"] }
 traffic-protocol-mysql = { workspace = true, features = ["test-support"] }
