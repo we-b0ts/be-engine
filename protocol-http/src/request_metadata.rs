@@ -1,9 +1,8 @@
 //! Explicit semantic comparison for finite HTTPS request metadata.
 
-use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc};
+use std::{net::Ipv4Addr, sync::Arc};
 
-use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use anyhow::Result;
 use serde_json::Value;
 use traffic_protocol::{
     connection::Endpoint,
@@ -12,54 +11,7 @@ use traffic_protocol::{
 
 use crate::{headers, message::RequestMessage, recorded::HttpScheme};
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequestMetadataRule {
-    pub host: String,
-    pub method: String,
-    pub path: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub json_ipv4: Vec<String>,
-}
-
-pub fn validate_rules(rules: &[RequestMetadataRule]) -> Result<()> {
-    ensure!(rules.len() <= 256, "too many HTTP request metadata rules");
-    let mut routes = BTreeSet::new();
-    for rule in rules {
-        let host: hyper::http::uri::Authority = rule.host.parse()?;
-        ensure!(
-            host.as_str() == host.host() && rule.host == rule.host.to_ascii_lowercase(),
-            "HTTP request metadata requires a literal lowercase HTTPS host"
-        );
-        let method: hyper::Method = rule.method.parse()?;
-        ensure!(
-            method.as_str() == rule.method.to_ascii_uppercase(),
-            "HTTP request metadata requires an uppercase method"
-        );
-        crate::path_pattern::validate_literal_path(&rule.path)?;
-        ensure!(
-            !rule.path.contains('*') && routes.insert((&rule.host, &rule.method, &rule.path)),
-            "HTTP request metadata requires a unique exact route"
-        );
-        ensure!(
-            !rule.json_ipv4.is_empty(),
-            "HTTP request metadata requires a selected location"
-        );
-        ensure!(
-            rule.json_ipv4.len() <= 16,
-            "too many HTTP JSON address fields"
-        );
-        let mut fields = BTreeSet::new();
-        for pointer in &rule.json_ipv4 {
-            traffic_contract::path::validate_pointer(pointer, true)?;
-            ensure!(
-                !pointer.is_empty() && !pointer.contains('*') && fields.insert(pointer),
-                "HTTP request metadata requires a unique exact JSON address pointer"
-            );
-        }
-    }
-    Ok(())
-}
+pub use traffic_protocol_http_rules::request_metadata::{RequestMetadataRule, validate_rules};
 
 /// Apply the declared metadata view to a finite, successful HTTPS exchange.
 /// Target also supplies its ordinary request projection.

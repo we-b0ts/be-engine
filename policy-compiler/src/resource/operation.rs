@@ -59,7 +59,7 @@ pub fn prepare<'a>(
     );
     let native = match provider {
         ResourceProvider::Http => {
-            hyper::Method::from_bytes(operation.as_bytes())?;
+            http::Method::from_bytes(operation.as_bytes())?;
             NativeOperation::HttpMethod(operation)
         }
         ResourceProvider::Redis => NativeOperation::RedisCommand(operation),

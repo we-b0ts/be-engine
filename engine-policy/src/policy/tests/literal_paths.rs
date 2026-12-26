@@ -19,10 +19,10 @@ fn literal_api_rules_preserve_request_identity_and_distinct_fingerprints() {
         let selector = api.parse::<crate::RecordingApi>().unwrap();
         for candidate in paths {
             assert_eq!(
-                selector.matches(&hyper::Method::GET, &candidate.parse().unwrap()),
+                selector.matches(&http::Method::GET, &candidate.parse().unwrap()),
                 candidate == path
             );
         }
-        assert!(!selector.matches(&hyper::Method::POST, &path.parse().unwrap()));
+        assert!(!selector.matches(&http::Method::POST, &path.parse().unwrap()));
     }
 }

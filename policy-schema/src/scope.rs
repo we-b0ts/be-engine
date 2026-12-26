@@ -93,7 +93,7 @@ impl crate::native::NativeMatch {
             api.split_once(' ')
                 .is_some_and(|(expected_method, expected_path)| {
                     expected_method == method
-                        && traffic_protocol_http::path_pattern::matches_path_pattern(
+                        && traffic_protocol_http_rules::path_pattern::matches_path_pattern(
                             expected_path,
                             path,
                         )

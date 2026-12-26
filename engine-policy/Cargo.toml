@@ -18,7 +18,7 @@ traffic-policy-value = { workspace = true }
 traffic-policy = { workspace = true }
 traffic-codec-protobuf = { workspace = true }
 traffic-extensions = { workspace = true, default-features = true }
-traffic-protocol-http = { workspace = true }
+traffic-protocol-http-rules = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
@@ -32,5 +32,5 @@ tempfile = { workspace = true, optional = true }
 [dev-dependencies]
 traffic-engine-config = { workspace = true }
 traffic-engine-evidence = { workspace = true }
-hyper = { workspace = true, features = ["client", "http1", "server"] }
+http = { workspace = true }
 tempfile = { workspace = true }

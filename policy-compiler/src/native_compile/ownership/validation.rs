@@ -535,7 +535,7 @@ fn paths_overlap(left: Option<&str>, right: Option<&str>, api: bool) -> bool {
         left = path_a;
         right = path_b;
     }
-    left == right || traffic_protocol_http::path_pattern::path_patterns_overlap(left, right)
+    left == right || traffic_protocol_http_rules::path_pattern::path_patterns_overlap(left, right)
 }
 
 fn keys_overlap(left: &NativeKeySelector, right: &NativeKeySelector) -> bool {

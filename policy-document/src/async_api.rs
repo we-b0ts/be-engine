@@ -279,15 +279,14 @@ pub fn compile_async_api(
                     }
                     AsyncEnd::RedisPublish(end) => redis_publish::validate(end)?,
                     AsyncEnd::Http(end) => {
-                        let method: hyper::Method = end
+                        let method: http::Method = end
                             .method
                             .to_ascii_uppercase()
                             .parse()
                             .context("invalid async HTTP method")?;
                         end.method = method.as_str().to_owned();
                         end.endpoint.validate()?;
-                        let uri: hyper::Uri =
-                            end.path.parse().context("invalid async HTTP path")?;
+                        let uri: http::Uri = end.path.parse().context("invalid async HTTP path")?;
                         ensure!(
                             end.path.starts_with('/')
                                 && end.path.len() <= 8192
@@ -332,22 +331,22 @@ pub fn async_api_matches(
     body: Option<&Value>,
 ) -> bool {
     let (Ok((expected_method, path)), Ok(method), Ok(uri)) = (
-        traffic_protocol_http::path_pattern::api_selector(api),
-        method.parse::<hyper::Method>(),
-        uri.parse::<hyper::Uri>(),
+        traffic_protocol_http_rules::path_pattern::api_selector(api),
+        method.parse::<http::Method>(),
+        uri.parse::<http::Uri>(),
     ) else {
         return false;
     };
     let valid_path = if expected_method.as_str() == "MOTAN" && path == "/" {
         Ok(())
     } else if expected_method.as_str() == "MOTAN" {
-        traffic_protocol_http::path_pattern::validate_path_pattern(path)
+        traffic_protocol_http_rules::path_pattern::validate_path_pattern(path)
     } else {
-        traffic_protocol_http::path_pattern::validate_path_selector(path)
+        traffic_protocol_http_rules::path_pattern::validate_path_selector(path)
     };
     valid_path.is_ok()
         && expected_method == method
-        && traffic_protocol_http::path_pattern::matches_path_pattern(path, uri.path())
+        && traffic_protocol_http_rules::path_pattern::matches_path_pattern(path, uri.path())
         && rule
             .when
             .iter()

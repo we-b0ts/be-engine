@@ -148,6 +148,15 @@ fn service_libraries_keep_application_composition_above_them() {
 
 #[test]
 fn standalone_services_skip_unrelated_runtime_dependencies() {
+    let without_transports: &[&str] = &[
+        "traffic-protocol-mysql",
+        "traffic-protocol-http",
+        "hyper",
+        "hyper-rustls",
+        "rustls",
+        "tokio-rustls",
+        "tokio-tungstenite",
+    ];
     for (package, excluded) in [
         (
             "traffic-engine-recording",
@@ -229,10 +238,11 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
             ],
         ),
         ("traffic-rewrite-rules", &["traffic-engine"]),
-        ("traffic-policy-schema", &["traffic-protocol-mysql"]),
-        ("traffic-policy-compiler", &["traffic-protocol-mysql"]),
-        ("traffic-policy-document", &["traffic-protocol-mysql"]),
-        ("traffic-policy-content", &["traffic-protocol-mysql"]),
+        ("traffic-protocol-http-rules", without_transports),
+        ("traffic-policy-schema", without_transports),
+        ("traffic-policy-compiler", without_transports),
+        ("traffic-policy-document", without_transports),
+        ("traffic-policy-content", without_transports),
         (
             MYSQL_SQL_CONTRACT,
             &[

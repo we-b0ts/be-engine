@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 traffic-jwt = { workspace = true }
-traffic-protocol-http = { workspace = true }
+traffic-protocol-http-rules = { workspace = true }
 chrono = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

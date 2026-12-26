@@ -171,6 +171,10 @@ identities, ownership and outcomes. `traffic-protocol-mysql` and
 `traffic-protocol-mysql-sql` owns bounded SQL analysis, selectors, templates,
 field projections and parameter binding. Policy libraries use those contracts
 directly. The MySQL provider uses the same contracts for capture and Replay.
+`traffic-protocol-http-rules` owns static path and header selectors, query token
+locations and HTTP rule validation. Policy crates share these declarations and
+`http` types without linking the Hyper driver. The application uses
+`traffic-policy-document`'s `HttpPolicy` directly.
 Lower libraries must not depend on the root application, its configuration, `AppState`, or
 `ReplayState`. Protocol extensions publish typed facts through the framework's
 event contract; the application owns capture and Replay execution.

@@ -1,30 +1,12 @@
 //! Selected HTTP header occurrences reuse the global scalar comparison kernel.
-use traffic_contract::compare::{AnchorClocks, Comparison, Field, RuleMetadata};
-use traffic_policy_value::fields::{FieldPlan, GLOBAL_JSON_ID, GlobalField, TimePolicy};
-pub const GLOBAL_HTTP_ID: &str = "global.http";
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use traffic_contract::compare::{AnchorClocks, Comparison, Field, RuleMetadata};
+use traffic_policy_value::fields::{FieldPlan, GLOBAL_JSON_ID, GlobalField, TimePolicy};
+pub(crate) use traffic_protocol_http_rules::headers::is_integrity_header;
+pub use traffic_protocol_http_rules::headers::{GLOBAL_HTTP_ID, is_framing_or_integrity};
 pub type HeaderSnapshot = BTreeMap<String, Vec<String>>;
-
-pub fn is_framing_or_integrity(header: &hyper::header::HeaderName) -> bool {
-    matches!(
-        header.as_str(),
-        "content-length" | "transfer-encoding" | "connection" | "trailer" | "content-encoding"
-    ) || is_integrity_header(header.as_str())
-}
-
-pub(crate) fn is_integrity_header(name: &str) -> bool {
-    matches!(
-        name,
-        "content-md5"
-            | "digest"
-            | "content-digest"
-            | "repr-digest"
-            | "signature"
-            | "signature-input"
-    )
-}
 
 pub fn canonical(headers: &HeaderSnapshot) -> Result<HeaderSnapshot> {
     let mut result = BTreeMap::new();

@@ -53,10 +53,8 @@ fn validate(raw: &str) -> Result<()> {
 
 pub fn select<'a>(raw: &'a str, parameter: &str) -> Result<QueryToken<'a>> {
     validate(raw)?;
-    // A '?' in a fragment never starts a query.
-    let head = raw.split('#').next().unwrap_or(raw);
     let (range, token) =
-        query_token_range(head, parameter)?.context("JWT URL query parameter is absent")?;
+        query_token_range(raw, parameter)?.context("JWT URL query parameter is absent")?;
     ensure!(!token.is_empty(), "JWT URL query parameter is empty");
     Ok(QueryToken {
         token,
@@ -84,34 +82,44 @@ pub fn query_token_range(
     uri: &str,
     wanted: &str,
 ) -> Result<Option<(std::ops::Range<usize>, String)>> {
-    let Some(question) = uri.find('?') else {
+    // A question mark in the fragment never begins a query, including
+    // when request rewriting calls this lower-level selector directly.
+    let head = uri.split_once('#').map_or(uri, |(head, _)| head);
+    let Some((_, query)) = head.split_once('?') else {
         return Ok(None);
     };
-    let query_start = question + 1;
-    let query_end = uri[query_start..]
-        .find('#')
-        .map(|offset| query_start + offset)
-        .unwrap_or(uri.len());
-    let query = &uri[query_start..query_end];
     let mut selected = None;
-    let mut offset = query_start;
+    let mut offset = head.len() - query.len();
     for component in query.split('&') {
-        let (raw_name, raw_value) = component.split_once('=').unwrap_or((component, ""));
-        let decoded_name = url::form_urlencoded::parse(component.as_bytes())
-            .next()
-            .map(|(name, _)| name.into_owned())
-            .unwrap_or_default();
-        if decoded_name == wanted {
+        if let Some((name, value)) = url::form_urlencoded::parse(component.as_bytes()).next()
+            && name == wanted
+        {
             ensure!(selected.is_none(), "ambiguous JWT query parameter values");
-            let value_start = offset + raw_name.len() + usize::from(component.contains('='));
-            let value_end = value_start + raw_value.len();
-            let decoded_value = url::form_urlencoded::parse(component.as_bytes())
-                .next()
-                .map(|(_, value)| value.into_owned())
-                .unwrap_or_default();
-            selected = Some((value_start..value_end, decoded_value));
+            let start = component
+                .find('=')
+                .map_or(component.len(), |index| index + 1);
+            selected = Some((offset + start..offset + component.len(), value.into_owned()));
         }
         offset += component.len() + 1;
     }
     Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_query_fields_can_supply_values_for_observation_and_rewrite() -> Result<()> {
+        assert!(query_token_range("/path#fragment?token=private", "token")?.is_none());
+        let uri = "/a?other=+&%74oken=%2B+a%3D&n=3#frag?token=ignored";
+        let (range, decoded) = query_token_range(uri, "token")?.unwrap();
+        assert_eq!(decoded, "+ a=");
+        assert_eq!(&uri[range], "%2B+a%3D");
+        let selected = select(uri, "token")?;
+        assert_eq!(selected.prefix, "/a?other=+&%74oken=");
+        assert_eq!(selected.suffix, "&n=3#frag?token=ignored");
+        assert!(query_token_range("/a?token=1&toke%6e=2", "token").is_err());
+        Ok(())
+    }
 }

@@ -62,16 +62,16 @@ pub struct HttpPolicy {
     )]
     pub headers: BTreeMap<String, GlobalField>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub request_metadata: Vec<traffic_protocol_http::request_metadata::RequestMetadataRule>,
+    pub request_metadata: Vec<traffic_protocol_http_rules::request_metadata::RequestMetadataRule>,
     #[serde(default, rename = "requests", skip_serializing_if = "Vec::is_empty")]
-    pub request_sigv4: Vec<traffic_protocol_http::request_sigv4::SigV4RequestRule>,
+    pub request_sigv4: Vec<traffic_protocol_http_rules::request_sigv4::SigV4RequestRule>,
 }
 impl HttpPolicy {
-    pub fn compile(&self, context: &crate::AuthoringContext<'_>) -> anyhow::Result<Self> {
+    pub fn compile(&self, policies: &traffic_policy::PolicyRegistry) -> anyhow::Result<Self> {
         use anyhow::ensure;
         let mut headers = BTreeMap::new();
-        traffic_protocol_http::request_metadata::validate_rules(&self.request_metadata)?;
-        traffic_protocol_http::request_sigv4::validate_rules(&self.request_sigv4)?;
+        traffic_protocol_http_rules::request_metadata::validate_rules(&self.request_metadata)?;
+        traffic_protocol_http_rules::request_sigv4::validate_rules(&self.request_sigv4)?;
         ensure!(
             self.headers.len() <= 4096,
             "http.headers exceeds 4096 entries"
@@ -81,12 +81,12 @@ impl HttpPolicy {
                 name.len() <= 256 && !name.contains('*'),
                 "HTTP header strategy requires a bounded exact header name"
             );
-            let name = hyper::header::HeaderName::from_bytes(name.as_bytes())?;
+            let name = http::header::HeaderName::from_bytes(name.as_bytes())?;
             ensure!(
-                !traffic_protocol_http::header_values::is_framing_or_integrity(&name),
+                !traffic_protocol_http_rules::headers::is_framing_or_integrity(&name),
                 "HTTP framing and integrity headers cannot declare value formats"
             );
-            field.validate_with_registry(context.compilation.policies)?;
+            field.validate_with_registry(policies)?;
             ensure!(
                 field.identity_patterns().is_empty(),
                 "identity patterns require a decoded document field"

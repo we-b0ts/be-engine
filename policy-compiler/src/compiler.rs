@@ -592,7 +592,7 @@ fn optional_paths_overlap(left: Option<&str>, right: Option<&str>, api: bool) ->
         left = left_path;
         right = right_path;
     }
-    left == right || traffic_protocol_http::path_pattern::path_patterns_overlap(left, right)
+    left == right || traffic_protocol_http_rules::path_pattern::path_patterns_overlap(left, right)
 }
 
 /// Both inputs are already validated. Only a newly merged declaration
@@ -640,7 +640,7 @@ pub fn disjoint_conditions(
 }
 
 pub fn validate_api(api: &str) -> Result<()> {
-    let (_, path) = traffic_protocol_http::path_pattern::api_selector(api)
+    let (_, path) = traffic_protocol_http_rules::path_pattern::api_selector(api)
         .context("match.api requires a valid 'METHOD /path' selector")?;
     validate_path(path)
 }
@@ -650,7 +650,7 @@ pub fn validate_path(path: &str) -> Result<()> {
         path.len() <= 4096 && !path.contains([' ', '\t']),
         "path must be bounded and contain no whitespace"
     );
-    traffic_protocol_http::path_pattern::validate_path_selector(path)
+    traffic_protocol_http_rules::path_pattern::validate_path_selector(path)
 }
 
 fn text(value: &str, name: &str, max: usize) -> Result<()> {

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+traffic-protocol-http-rules = { workspace = true }
 traffic-contract = { workspace = true }
 traffic-policy-value = { workspace = true }
 bytes = { workspace = true }

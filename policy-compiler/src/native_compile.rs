@@ -128,7 +128,7 @@ fn validate_match(selector: &NativeMatch) -> Result<()> {
         api_parts(api)?;
     }
     if let Some(host) = &selector.http_host {
-        let authority = host.parse::<hyper::http::uri::Authority>().ok();
+        let authority = host.parse::<http::uri::Authority>().ok();
         ensure!(host.len() <= 255 && !host.contains('*')
             && authority.is_some_and(|authority|authority.host() == host && authority.port().is_none()),
             "HTTP host selector requires a literal host without port, path or wildcard");
@@ -243,10 +243,10 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 ResponseIdentityEffect::Header { header } => {
                     text(header, "response header", 128)?;
                     let name = header
-                        .parse::<hyper::header::HeaderName>()
+                        .parse::<http::header::HeaderName>()
                         .context("invalid identity response header")?;
                     ensure!(
-                        !traffic_protocol_http::header_values::is_framing_or_integrity(&name),
+                        !traffic_protocol_http_rules::headers::is_framing_or_integrity(&name),
                         "HTTP framing and integrity headers cannot be response identities"
                     );
                     Ok(())
@@ -269,7 +269,7 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 );
                 location
                     .header
-                    .parse::<hyper::header::HeaderName>()
+                    .parse::<http::header::HeaderName>()
                     .context("invalid JWT response header")?;
             }
             for nonce in &effect.nonces {
@@ -394,7 +394,7 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
             match &effect.location {
                 InputTokenLocation::BearerHeader { name }
                 | InputTokenLocation::RawHeader { name } => {
-                    hyper::header::HeaderName::from_bytes(name.as_bytes())?;
+                    http::header::HeaderName::from_bytes(name.as_bytes())?;
                     ensure!(
                         name == &name.to_ascii_lowercase(),
                         "input JWT header must be lowercase"

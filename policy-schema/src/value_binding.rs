@@ -183,7 +183,7 @@ impl MatchSpec {
                 .is_some_and(|(expected_method, expected_path)| {
                     expected_method == method
                         && (expected_path == path
-                            || traffic_protocol_http::path_pattern::matches_path_pattern(
+                            || traffic_protocol_http_rules::path_pattern::matches_path_pattern(
                                 expected_path,
                                 path,
                             ))

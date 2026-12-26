@@ -8,7 +8,7 @@ pub fn validate_literal_path(path: &str) -> Result<()> {
         "literal API path must contain only an absolute HTTP path"
     );
     let parsed = path
-        .parse::<hyper::http::uri::PathAndQuery>()
+        .parse::<http::uri::PathAndQuery>()
         .context("literal API path is not a valid HTTP path")?;
     ensure!(
         parsed.path() == path && parsed.query().is_none(),
@@ -277,7 +277,7 @@ mod literal_tests;
 
 /// Parse the canonical method and route separator before validating a caller's
 /// supported path grammar.
-pub fn api_selector(value: &str) -> anyhow::Result<(hyper::Method, &str)> {
+pub fn api_selector(value: &str) -> anyhow::Result<(http::Method, &str)> {
     use anyhow::{Context, ensure};
     let (method, path) = value
         .split_once(' ')
@@ -287,7 +287,7 @@ pub fn api_selector(value: &str) -> anyhow::Result<(hyper::Method, &str)> {
         "recording API must use one canonical separator: {value:?}"
     );
     let method = method
-        .parse::<hyper::Method>()
+        .parse::<http::Method>()
         .with_context(|| format!("recording API has invalid HTTP method: {value:?}"))?;
     ensure!(
         method.as_str() == method.as_str().to_ascii_uppercase(),

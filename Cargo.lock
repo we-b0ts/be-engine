@@ -3290,7 +3290,7 @@ dependencies = [
  "anyhow",
  "base64",
  "chrono",
- "hyper",
+ "http",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3308,7 +3308,7 @@ dependencies = [
  "traffic-policy-execution",
  "traffic-policy-schema",
  "traffic-policy-value",
- "traffic-protocol-http",
+ "traffic-protocol-http-rules",
  "url",
 ]
 
@@ -3544,7 +3544,7 @@ name = "traffic-policy-compiler"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "hyper",
+ "http",
  "serde",
  "serde_json",
  "traffic-codec-string",
@@ -3552,7 +3552,7 @@ dependencies = [
  "traffic-policy",
  "traffic-policy-schema",
  "traffic-policy-value",
- "traffic-protocol-http",
+ "traffic-protocol-http-rules",
  "traffic-protocol-mysql-sql",
  "traffic-value",
 ]
@@ -3570,7 +3570,7 @@ dependencies = [
  "traffic-jwt",
  "traffic-policy",
  "traffic-policy-schema",
- "traffic-protocol-http",
+ "traffic-protocol-http-rules",
  "traffic-value",
  "zip",
 ]
@@ -3580,7 +3580,7 @@ name = "traffic-policy-document"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "hyper",
+ "http",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3590,7 +3590,7 @@ dependencies = [
  "traffic-policy-compiler",
  "traffic-policy-schema",
  "traffic-policy-value",
- "traffic-protocol-http",
+ "traffic-protocol-http-rules",
  "traffic-protocol-mysql-sql",
  "traffic-response-rewrite",
 ]
@@ -3656,7 +3656,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
- "hyper",
+ "http",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -3668,7 +3668,7 @@ dependencies = [
  "traffic-jwt",
  "traffic-policy",
  "traffic-protocol",
- "traffic-protocol-http",
+ "traffic-protocol-http-rules",
  "traffic-protocol-mysql-sql",
  "traffic-protocol-redis",
  "traffic-response-rewrite",
@@ -3775,9 +3775,23 @@ dependencies = [
  "traffic-model",
  "traffic-policy-value",
  "traffic-protocol",
+ "traffic-protocol-http-rules",
  "traffic-replay",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "traffic-protocol-http-rules"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "http",
+ "serde",
+ "serde_json",
+ "traffic-protocol",
+ "traffic-value",
+ "url",
 ]
 
 [[package]]

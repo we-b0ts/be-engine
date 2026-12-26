@@ -9,16 +9,7 @@ fn expand(
     value: Option<HttpDocument>,
     resources: &BTreeMap<String, ResourceDeclaration>,
 ) -> Result<(Option<HttpPolicy>, Vec<Value>)> {
-    let (headers, rules) =
-        traffic_policy_document::authoring::http::expand(value, resources, &super::context())?;
-    Ok((
-        headers.map(|value| HttpPolicy {
-            headers: value.headers,
-            request_metadata: value.request_metadata,
-            request_sigv4: value.request_sigv4,
-        }),
-        rules,
-    ))
+    traffic_policy_document::authoring::http::expand(value, resources, &super::context())
 }
 fn compact(
     rule: &PolicyRule,

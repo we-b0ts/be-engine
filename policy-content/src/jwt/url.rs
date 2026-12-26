@@ -24,7 +24,7 @@ pub fn extract(
                 .iter()
                 .map(|(claim, name)| (name, Some(claim))),
         ) {
-            let selected = traffic_protocol_http::query_token::select(raw, name)
+            let selected = traffic_protocol_http_rules::query_token::select(raw, name)
                 .map_err(|_| ResponseDifferenceKind::JwtInvalid)?;
             ranges.push((selected.prefix.len(), raw.len() - selected.suffix.len()));
             if let Some(claim) = claim {

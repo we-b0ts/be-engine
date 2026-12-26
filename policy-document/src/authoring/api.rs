@@ -274,7 +274,7 @@ pub fn expand(
             let mut headers = Mapping::new();
             let mut header_names = BTreeSet::new();
             for (header, value) in response.headers {
-                let header = hyper::header::HeaderName::from_bytes(header.as_bytes())?
+                let header = http::header::HeaderName::from_bytes(header.as_bytes())?
                     .as_str()
                     .to_owned();
                 ensure!(

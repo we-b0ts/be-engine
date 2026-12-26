@@ -35,6 +35,7 @@ members = [
     "protocol",
     "protocol-fixture",
     "protocol-http",
+    "protocol-http-rules",
     "protocol-mysql",
     "protocol-mysql-sql",
     "protocol-redis",
@@ -94,6 +95,7 @@ default-members = [
     "protocol",
     "protocol-fixture",
     "protocol-http",
+    "protocol-http-rules",
     "protocol-mysql",
     "protocol-mysql-sql",
     "protocol-redis",
@@ -159,6 +161,7 @@ traffic-policy-value = { path = "policy-value" }
 traffic-protocol = { path = "protocol" }
 traffic-protocol-fixture = { path = "protocol-fixture" }
 traffic-protocol-http = { path = "protocol-http" }
+traffic-protocol-http-rules = { path = "protocol-http-rules" }
 traffic-protocol-mysql = { path = "protocol-mysql" }
 traffic-protocol-mysql-sql = { path = "protocol-mysql-sql" }
 traffic-protocol-redis = { path = "protocol-redis" }

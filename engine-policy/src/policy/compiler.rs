@@ -83,7 +83,7 @@ fn compile_expanded(
     let http = document
         .http
         .as_ref()
-        .map(HttpPolicy::compile)
+        .map(|http| http.compile(traffic_extensions::policies()))
         .transpose()?;
     let async_api = compile_async_api(&document.async_api.clone().unwrap_or_default())?;
     let mut ids = BTreeSet::new();

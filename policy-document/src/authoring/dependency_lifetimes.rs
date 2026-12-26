@@ -165,7 +165,7 @@ pub fn redis_subscription(payload: &Value) -> Result<Option<Value>> {
 }
 
 pub fn http_host(host: &str) -> Result<String> {
-    let authority: hyper::http::uri::Authority = host.parse()?;
+    let authority: http::uri::Authority = host.parse()?;
     ensure!(
         !host.is_empty()
             && host.len() <= 253
@@ -179,7 +179,7 @@ pub fn http_host(host: &str) -> Result<String> {
 
 pub fn http_method(method: &str) -> Result<String> {
     let method = method.to_ascii_uppercase();
-    hyper::Method::from_bytes(method.as_bytes())?;
+    http::Method::from_bytes(method.as_bytes())?;
     Ok(method)
 }
 
@@ -191,7 +191,7 @@ pub fn http_path(path: &str) -> Result<()> {
             && !path.contains(['?', '#']),
         "HTTP dependency path requires a bounded request path without query or fragment"
     );
-    traffic_protocol_http::path_pattern::validate_literal_path(path)?;
+    traffic_protocol_http_rules::path_pattern::validate_literal_path(path)?;
     Ok(())
 }
 

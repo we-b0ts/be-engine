@@ -4,7 +4,7 @@ use serde_json::json;
 fn policy(headers: &str) -> HttpPolicy {
     serde_yaml::from_str::<HttpPolicy>(&format!("headers:\n{headers}"))
         .unwrap()
-        .compile()
+        .compile(traffic_extensions::policies())
         .unwrap()
 }
 fn snapshot(name: &str, values: &[&str]) -> HeaderSnapshot {

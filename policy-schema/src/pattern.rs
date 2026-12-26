@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use hyper::Uri;
+use http::Uri;
 use url::form_urlencoded;
 
 pub fn uri_path(value: &str) -> String {

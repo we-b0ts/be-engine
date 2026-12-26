@@ -1,0 +1,16 @@
+[package]
+name = "traffic-protocol-http-rules"
+version.workspace = true
+edition.workspace = true
+description = "HTTP routes, query locations, header ownership and request rule declarations"
+
+[dependencies]
+anyhow = { workspace = true }
+http = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+traffic-protocol = { workspace = true }
+traffic-value = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

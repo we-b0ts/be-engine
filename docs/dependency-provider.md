@@ -387,6 +387,7 @@ Replay 直接复用解析结果。更大的表在推进时重新打开并顺序�
 | --- | --- |
 | `traffic-model` | 录制身份、归属、完整性、outcome、事件 envelope |
 | `traffic-protocol` | Provider contract、识别注册与统一有界帧读取 |
+| `traffic-protocol-http-rules` | HTTP 路径、请求和响应头声明、查询参数定位与静态校验 |
 | `traffic-protocol-http` | Hyper connection driver、响应流模型、body capture 与 content coding |
 | `traffic-protocol-mysql` | MySQL wire、continuation、SQL 解析、录制 FIFO、结果投影与原生响应边界 |
 | `traffic-protocol-redis` | RESP framing、命令解释、录制会话及确认后的订阅状态 |
