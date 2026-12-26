@@ -86,6 +86,22 @@ async fn published_case_index_survives_later_appends_and_copy_without_a_rebuild(
         "a copied recording uses its packaged index"
     );
 
+    let providers = crate::protocols::default_providers();
+    let replay_index = super::super::recorded_case_for_replay(&view, providers.evidence())
+        .unwrap()
+        .unwrap();
+    assert_eq!(&replay_index.providers, providers.evidence().revisions());
+    let different = traffic_protocol::evidence::EvidenceRegistry::default();
+    assert!(
+        super::super::recorded_case_for_replay(&view, &different)
+            .unwrap()
+            .is_none()
+    );
+    let rebuilt = store::load_file_for_replay(&view, &different).unwrap();
+    assert_eq!(&rebuilt.providers, different.revisions());
+    assert_eq!(rebuilt.sha256, published.sha256);
+    assert!(cache.join("file-replay.json").is_file());
+
     // A bad or absent optional fragment rebuilds in private Replay storage.
     fs::write(view.with_file_name(FRAGMENT), b"invalid index").unwrap();
     let fallback = store::load_file(&view).unwrap();

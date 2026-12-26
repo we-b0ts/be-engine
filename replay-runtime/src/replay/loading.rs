@@ -293,8 +293,9 @@ async fn load_state<P: ReplayProtocolSet>(
         let cleanup = lifecycle_cleanup::load_refs(&source_directory).await?;
         let case_index = if lazy && source_inventory_id.is_some() {
             let path = case.dependencies_path.clone();
+            let index_providers = providers.clone();
             tokio::task::spawn_blocking(move || {
-                crate::dependency_index::recorded_case_for_replay(&path)
+                crate::dependency_index::recorded_case_for_replay(&path, index_providers.evidence())
             })
             .await
             .context("recorded Case fragment read failed")??
@@ -310,7 +311,10 @@ async fn load_state<P: ReplayProtocolSet>(
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut index = match case_index {
                         Some(index) => index,
-                        None => crate::dependency_index::load_file_for_replay(&path)?,
+                        None => crate::dependency_index::load_file_for_replay(
+                            &path,
+                            index_providers.evidence(),
+                        )?,
                     };
                     let mut cache = cache
                         .lock()

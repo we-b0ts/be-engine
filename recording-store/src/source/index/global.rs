@@ -16,7 +16,7 @@ use crate::source::{
 pub use recording::seal_recording_scopes_with_evidence;
 
 pub const GLOBAL_FRAGMENT: &str = ".global-replay-index.json";
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalEntry {
@@ -51,7 +51,7 @@ pub struct GlobalIndex {
     pub sha256: String,
     pub records: PageManifest,
     pub notifications: Vec<NotificationLane>,
-    pub providers: BTreeMap<String, String>,
+    pub providers: traffic_protocol::evidence::EvidenceRevisions,
 }
 
 struct LaneBuilder {
@@ -160,12 +160,7 @@ impl GlobalBuilder {
             sha256: crate::source::digest_hex(&self.hash.finalize()),
             records: self.records.finish()?.persist().relative_to(&self.root)?,
             notifications,
-            providers: self
-                .evidence
-                .revisions()
-                .into_iter()
-                .map(|(name, revision)| (name.to_owned(), revision.to_owned()))
-                .collect(),
+            providers: self.evidence.revisions().clone(),
         })
     }
 }
@@ -224,11 +219,7 @@ fn load_global_index_with_verification(
     evidence: &traffic_protocol::evidence::EvidenceRegistry,
     verify: bool,
 ) -> Result<(GlobalIndex, PathBuf)> {
-    let revisions: BTreeMap<String, String> = evidence
-        .revisions()
-        .into_iter()
-        .map(|(name, revision)| (name.to_owned(), revision.to_owned()))
-        .collect();
+    let revisions = evidence.revisions();
     store::check_cancelled(cancelled)?;
     let source = scoped::resolve(path)?;
     let stamp = FileStamp::read_native(&source.path)?;
@@ -236,14 +227,14 @@ fn load_global_index_with_verification(
         .parent()
         .context("Global dependency file has no parent")?;
     if let Some(sealed) = recording::load(path, &stamp, verify)
-        && sealed.0.providers == revisions
+        && &sealed.0.providers == revisions
     {
         store::check_cancelled(cancelled)?;
         return Ok(sealed);
     }
     if scoped::view_path(path).is_none()
         && let Some(index) = load_sealed_index(path, parent, &stamp, cancelled)?
-        && index.providers == revisions
+        && &index.providers == revisions
     {
         return Ok((index, parent.to_owned()));
     }
@@ -258,7 +249,7 @@ fn load_global_index_with_verification(
     if let Ok(index) = store::read_json::<GlobalIndex>(&fragment)
         && index.version == VERSION
         && index.stamp == stamp
-        && index.providers == revisions
+        && &index.providers == revisions
     {
         if verify {
             source.validate()?;

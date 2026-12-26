@@ -216,7 +216,9 @@ Case 流水线采用独立的请求接纳与交付屏障，会话级 lane 继续
 该协议使用自己的证据负载和 endpoint 格式，扩展实现集中在独立协议库与应用注册处。
 
 `EvidenceRegistry` 由 Provider 安装原生证据能力，同一事件类型具有唯一注册者。
-录制清单与 Replay 准备使用相同的能力注册表，准备缓存也绑定证据能力的 schema 版本。
+录制清单与 Replay 准备使用同一份能力注册表。每次改变 lookup、proof selector、启动索引或原生证据解释时，要同步更新 `EvidenceAdapter::schema`。
+Case 片段、整次录制的汇总索引、proof、Global 和语义清单缓存都区分 provider 名称、schema 和角色。只读历史适配器与可执行 provider 即使同名同版本也不能共用缓存。
+若已封存的 Case 片段与运行时注册表不符，Replay 直接读取该 Case 的原始记录。需索引的查询在本机私有目录重建，不修改录制。
 `ProtocolRef` 保存协议名和原生身份字段，既有 HTTP/MySQL/Redis 引用保持原来的序列化结构。
 
 `CaptureEvidence` 提供原生引用、完整性、控制观察与语义义务。

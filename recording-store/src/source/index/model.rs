@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 pub const FRAGMENT: &str = ".dependency-index.json";
 
 use crate::source::{FileStamp, RecordLocation};
@@ -26,6 +26,7 @@ pub struct Endpoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileIndex {
     pub version: u32,
+    pub providers: traffic_protocol::evidence::EvidenceRevisions,
     pub stamp: FileStamp,
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

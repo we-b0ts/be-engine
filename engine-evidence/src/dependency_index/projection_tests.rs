@@ -149,7 +149,7 @@ fn global_projection_keeps_opaque_stream_lanes_and_rebuilds_after_provider_revis
         )
         .unwrap();
         assert_eq!(validations.load(Ordering::Relaxed), expected_validations);
-        assert_eq!(index.providers["external"], revision);
+        assert_eq!(index.providers.active["external"], revision);
         assert_eq!(index.records.count, 1);
         assert_eq!(index.notifications.len(), 2);
         assert_ne!(
@@ -209,6 +209,7 @@ async fn recording_summary_publishes_indexes_with_its_installed_evidence_registr
         .await
         .unwrap();
     let case: FileIndex = store::read_json(&directory.path().join(FRAGMENT)).unwrap();
+    assert_eq!(&case.providers, evidence.revisions());
     assert_eq!(case.records("external-lookup").len(), 1);
     assert_eq!(case.records("external-lookup")[0].summary["native_key"], 19);
 
@@ -223,7 +224,7 @@ async fn recording_summary_publishes_indexes_with_its_installed_evidence_registr
     let global: global::GlobalIndex =
         store::read_json(&directory.path().join(global::GLOBAL_FRAGMENT)).unwrap();
     assert_eq!(
-        global.providers.get("external").map(String::as_str),
+        global.providers.active.get("external").map(String::as_str),
         Some("external/v1")
     );
     let entries = global::global_records(&global, directory.path())
@@ -232,4 +233,84 @@ async fn recording_summary_publishes_indexes_with_its_installed_evidence_registr
         .unwrap();
     assert_eq!(entries[0].native["revision"], "external/v1");
     assert!(entries[0].record.get("packet").is_none());
+}
+
+#[test]
+fn case_and_run_caches_follow_the_installed_schema_and_role() -> anyhow::Result<()> {
+    use traffic_recording_store::source::index;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join(".traffic-e2e/recordings/sample");
+    let case = root.join("case");
+    let path = case.join("dependencies.jsonl");
+    std::fs::create_dir_all(&case)?;
+    std::fs::write(root.join("recording-run.json"), r#"{"run_id":"example"}"#)?;
+    let event = json!({"event_type":"external_packet","packet":"original-payload",
+        "native_key":19,"capture":{"semantic_required":true}});
+    let raw = format!("{event}\n");
+    std::fs::write(&path, &raw)?;
+    let cancelled = AtomicBool::new(false);
+    let prepare = |evidence: &EvidenceRegistry| {
+        index::prepare_run(
+            &root,
+            std::slice::from_ref(&path),
+            &cancelled,
+            evidence,
+            proof::is_evidence,
+            |_| Ok(()),
+        )
+    };
+    let first = registry("external/v1");
+    let second = registry("external/v2");
+    let mut historical = EvidenceRegistry::default();
+    historical.register_index_fallback("external", Arc::new(Provider("external/v2")))?;
+    let empty = EvidenceRegistry::default();
+    for (evidence, expected) in [
+        (&empty, "built"),
+        (&first, "built"),
+        (&first, "reused"),
+        (&second, "built"),
+        (&historical, "built"),
+        (&second, "built"),
+        (&empty, "built"),
+    ] {
+        let (run, report) = prepare(evidence)?;
+        assert_eq!(report.status, expected);
+        let replay = load_file_for_replay(&path, evidence)?;
+        for index in [&run.files[0].index, &replay] {
+            assert_eq!(&index.providers, evidence.revisions());
+            assert_eq!(
+                index.records("external-lookup").len(),
+                usize::from(evidence.revisions() != empty.revisions())
+            );
+            if !index.endpoints.is_empty() {
+                assert_eq!(
+                    index.proof_records.as_ref().unwrap()[0].selector["native_key"],
+                    19
+                );
+            }
+        }
+    }
+
+    // A recording fragment and the separate proof cache may each predate a
+    // provider replacement. Never edit the packaged fragment to fix either.
+    let original = index::build_file(&path, &cancelled, &first, proof::is_evidence)?;
+    let fragment = case.join(FRAGMENT);
+    store::write_json(&fragment, &original)?;
+    let stale = std::fs::read(&fragment)?;
+    let mut current = load_file_for_replay(&path, &second)?;
+    assert_eq!(&current.providers, second.revisions());
+    assert_eq!(std::fs::read(&fragment)?, stale);
+    current.proof_records = None;
+    store::write_json(&fragment, &current)?;
+    let cache = store::cache_directory(&path);
+    store::write_json(&cache.join("file-proof-v1.json"), &original)?;
+    let with_proofs = index::load_file_with_proofs(&path, &second, proof::is_evidence)?;
+    assert_eq!(&with_proofs.providers, second.revisions());
+    assert_eq!(
+        with_proofs.proof_records.unwrap()[0].selector["native_key"],
+        19
+    );
+    assert_eq!(std::fs::read_to_string(&path)?, raw);
+    Ok(())
 }

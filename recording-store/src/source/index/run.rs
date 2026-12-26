@@ -60,7 +60,7 @@ pub fn prepare_run(
     let _lock = Lock::acquire(&storage.join("build.lock"), cancelled)?;
     let output = storage.join("manifest.json");
     if let Ok(index) = read_json::<RunIndex>(&output)
-        && valid_run(root, files, &run_id, &index)?
+        && valid_run(root, files, &run_id, &index, evidence)?
     {
         let mut report = report("reused", &output, &index);
         report.global_source_bytes = global_bytes;
@@ -104,7 +104,7 @@ pub fn prepare_run(
         }
     }
     ensure!(
-        valid_run(root, files, &index.run_id, &index)?,
+        valid_run(root, files, &index.run_id, &index, evidence)?,
         "recording changed during dependency index preparation"
     );
     check_cancelled(cancelled)?;
@@ -124,7 +124,13 @@ fn report(status: &'static str, path: &Path, index: &RunIndex) -> DependencyInde
     }
 }
 
-fn valid_run(root: &Path, files: &[PathBuf], run_id: &str, index: &RunIndex) -> Result<bool> {
+fn valid_run(
+    root: &Path,
+    files: &[PathBuf],
+    run_id: &str,
+    index: &RunIndex,
+    evidence: &EvidenceRegistry,
+) -> Result<bool> {
     if index.version != VERSION || index.run_id != run_id || index.files.len() != files.len() {
         return Ok(false);
     }
@@ -135,6 +141,7 @@ fn valid_run(root: &Path, files: &[PathBuf], run_id: &str, index: &RunIndex) -> 
             .any(|c| !matches!(c, Component::Normal(_)))
             || root.join(&indexed.path) != *file
             || indexed.index.version != VERSION
+            || &indexed.index.providers != evidence.revisions()
             || indexed.index.stamp != FileStamp::read(file)?
         {
             return Ok(false);

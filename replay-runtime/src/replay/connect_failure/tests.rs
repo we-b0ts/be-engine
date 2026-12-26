@@ -424,7 +424,10 @@ fn only_complete_transport_inventory_can_rule_out_connect_failures() -> Result<(
             rows.push_str(&format!("{}\n", event(Uuid::new_v4(), 10)));
         }
         std::fs::write(&path, rows)?;
-        let mut index = crate::dependency_index::load_file_for_replay(&path)?;
+        let mut index = crate::dependency_index::load_file_for_replay(
+            &path,
+            crate::protocols::default_providers().evidence(),
+        )?;
         assert_eq!(needs_history(&index), failed);
         index.proof_records = None;
         assert!(needs_history(&index));

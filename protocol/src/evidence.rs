@@ -6,6 +6,7 @@ use std::{
 
 use crate::observation::{NativeSummaries, NativeSummary, RecordingSummary, TrafficInteraction};
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use traffic_model::{attribution::DependencyOwner, recording::ProtocolRef};
 pub mod index;
@@ -238,10 +239,19 @@ pub fn supports_recorded_dependency(
     registry.supports_replay(event)
 }
 
+/// Stable identity of the installed projections and their execution roles.
+/// A historical adapter never establishes a replay obligation's support.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRevisions {
+    pub active: BTreeMap<String, String>,
+    pub historical: BTreeMap<String, String>,
+}
+
 /// Frozen with the connection providers. Unknown events retain an unsupported
 /// obligation, including when no parser is installed for their native payload.
 #[derive(Clone, Default)]
 pub struct EvidenceRegistry {
+    revisions: Arc<EvidenceRevisions>,
     registrations: Vec<Registration>,
     index_fallbacks: Vec<Registration>,
     events: BTreeMap<&'static str, usize>,
@@ -250,7 +260,7 @@ pub struct EvidenceRegistry {
 
 impl std::fmt::Debug for EvidenceRegistry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_map().entries(self.revisions()).finish()
+        self.revisions().fmt(formatter)
     }
 }
 
@@ -330,6 +340,9 @@ impl EvidenceRegistry {
                 "index fallback event type is empty or already registered"
             );
         }
+        Arc::make_mut(&mut self.revisions)
+            .historical
+            .insert(name.to_owned(), adapter.schema().to_owned());
         self.index_fallbacks.push(Registration {
             name: name.into(),
             adapter,
@@ -568,6 +581,9 @@ impl EvidenceRegistry {
                 "native summary type is empty or already registered"
             );
         }
+        Arc::make_mut(&mut self.revisions)
+            .active
+            .insert(name.to_owned(), adapter.schema().to_owned());
         self.registrations.push(Registration {
             name: name.into(),
             adapter,
@@ -583,10 +599,10 @@ impl EvidenceRegistry {
         name: &str,
         adapter: Option<Arc<dyn EvidenceAdapter>>,
     ) -> Result<()> {
-        let mut replacement = Self {
-            index_fallbacks: self.index_fallbacks.clone(),
-            ..Self::default()
-        };
+        let mut replacement = Self::default();
+        for entry in &self.index_fallbacks {
+            replacement.register_index_fallback(&entry.name, entry.adapter.clone())?;
+        }
         for entry in &self.registrations {
             if entry.name != old_name {
                 replacement.register(&entry.name, entry.adapter.clone())?;
@@ -621,13 +637,9 @@ impl EvidenceRegistry {
         Some(&self.registrations[*index].name)
     }
 
-    /// Part of off-path inventory cache identity, independent of payload bytes.
-    pub fn revisions(&self) -> BTreeMap<&str, &str> {
-        self.registrations
-            .iter()
-            .chain(&self.index_fallbacks)
-            .map(|entry| (entry.name.as_str(), entry.adapter.schema()))
-            .collect()
+    /// Compare cache identity without allocating a map per Case or event.
+    pub fn revisions(&self) -> &EvidenceRevisions {
+        &self.revisions
     }
 
     pub fn interaction(&self, event: &Value) -> Option<TrafficInteraction> {
@@ -734,11 +746,7 @@ mod tests {
                 }),
             )
             .unwrap();
-        let before = registry
-            .revisions()
-            .into_iter()
-            .map(|(name, schema)| (name.to_owned(), schema.to_owned()))
-            .collect::<BTreeMap<_, _>>();
+        let before = registry.revisions().clone();
         assert!(
             registry
                 .register(
@@ -760,12 +768,8 @@ mod tests {
                 )
                 .is_err()
         );
-        let after = registry
-            .revisions()
-            .into_iter()
-            .map(|(name, schema)| (name.to_owned(), schema.to_owned()))
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(before, after);
+        let after = registry.revisions();
+        assert_eq!(&before, after);
         assert!(
             !registry.supports_replay(&json!({"event_type":"new_call","native_complete":true}))
         );

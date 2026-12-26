@@ -35,7 +35,10 @@ async fn streamed_and_deferred_witnesses_retain_the_same_physical_rows() -> Resu
     let third = &positions.rows[1];
     assert_eq!(third.line, 3);
     assert_eq!(third.offset, format!("{first}\r\n\n").len() as u64);
-    let index = crate::dependency_index::load_file_for_replay(&path)?;
+    let index = crate::dependency_index::load_file_for_replay(
+        &path,
+        crate::protocols::default_providers().evidence(),
+    )?;
     let records = parse_dependency_records::<DependencyRecord>(&path, &raw)?;
     let (owner, store) = owner(dir.path())?;
     owner.observe_prepared_source("case", &stream.records, SourceEvidence::Streamed(positions))?;
@@ -159,7 +162,10 @@ async fn sparse_selection_keeps_central_ledger_offsets_even_without_proof_select
     let stream = read_dependency_file::<DependencyRecord>(&path, true).await?;
     let locations = stream.locations.as_ref().unwrap();
     assert_eq!(locations.rows[1].line, 3);
-    let mut index = crate::dependency_index::load_file_for_replay(&path)?;
+    let mut index = crate::dependency_index::load_file_for_replay(
+        &path,
+        crate::protocols::default_providers().evidence(),
+    )?;
     index.proof_records = None;
     let selected = format!("{}{}", rows[0], rows[2]);
     owner.observe_prepared_source(

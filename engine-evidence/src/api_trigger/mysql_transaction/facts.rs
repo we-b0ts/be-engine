@@ -32,6 +32,7 @@ impl SourceFile {
     pub fn index(&self) -> FileIndex {
         let mut index = FileIndex {
             version: FILE_INDEX_VERSION,
+            providers: Default::default(),
             stamp: self.stamp.clone(),
             sha256: self.sha256.clone(),
             scope_membership_sha256: None,

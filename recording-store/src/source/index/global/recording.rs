@@ -24,11 +24,7 @@ pub fn seal_recording_scopes_with_evidence(
     validate: impl Fn(&Value) -> Result<()>,
     evidence: &traffic_protocol::evidence::EvidenceRegistry,
 ) -> Result<()> {
-    let revisions: std::collections::BTreeMap<String, String> = evidence
-        .revisions()
-        .into_iter()
-        .map(|(name, revision)| (name.to_owned(), revision.to_owned()))
-        .collect();
+    let revisions = evidence.revisions();
     let (run, _) = recording::manifest(run)?;
     let manifest_path = run.join(MANIFEST_FILE);
     let manifest_stamp = FileStamp::read_native(&manifest_path)?;
@@ -38,7 +34,7 @@ pub fn seal_recording_scopes_with_evidence(
     let cancelled = AtomicBool::new(false);
     for scope in PACKAGED_SCOPES {
         let view = indexes.join(format!("{scope}-scope.json"));
-        if load(&view, &stamp, true).is_some_and(|(index, _)| index.providers == revisions) {
+        if load(&view, &stamp, true).is_some_and(|(index, _)| &index.providers == revisions) {
             continue;
         }
         let scope_stamp = FileStamp::read(&view)?;

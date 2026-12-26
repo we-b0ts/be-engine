@@ -26,9 +26,8 @@ impl Builder {
         select_proof: fn(&Value) -> bool,
     ) -> Self {
         Self {
-            evidence,
-            select_proof,
             index: FileIndex {
+                providers: evidence.revisions().clone(),
                 version: VERSION,
                 stamp,
                 sha256: String::new(),
@@ -39,6 +38,8 @@ impl Builder {
                 indexes: Default::default(),
                 proof_records: Some(Vec::new()),
             },
+            evidence,
+            select_proof,
             endpoints: BTreeSet::new(),
             hash: Sha256::new(),
             offset: 0,
