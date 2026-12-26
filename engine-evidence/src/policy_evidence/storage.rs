@@ -101,6 +101,13 @@ impl Writer {
             sha256: format_digest(self.hash.clone().finish()),
         }
     }
+    pub(super) fn first_digest(&self) -> String {
+        self.sealed.first().map_or_else(
+            || format_digest(self.hash.clone().finish()),
+            |first| first.sha256.clone(),
+        )
+    }
+
     pub(super) fn segments(&self) -> Vec<Segment> {
         let mut segments = self.sealed.clone();
         segments.push(self.segment());

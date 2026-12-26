@@ -177,6 +177,8 @@ pub(super) struct BlobEnvelope {
 }
 
 pub(super) fn sign<T: Serialize>(key: &[u8], domain: &str, value: &T) -> Result<String> {
+    #[cfg(test)]
+    tests::signed(domain);
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
         .map_err(|_| anyhow::anyhow!("invalid observation signing key"))?;
     mac.update(domain.as_bytes());
@@ -377,12 +379,16 @@ impl ObservationGraph {
                 .context("candidate Target missing")?
                 .id
                 .clone(),
-            sources: self.group_sources(group)?,
+            sources: self
+                .group_sources(group)?
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             authentication: group.authentication.clone(),
         });
         Ok(witness)
     }
-    pub(super) fn group_sources(&self, group: &CandidateGroup) -> Result<Vec<String>> {
+    pub(super) fn group_sources(&self, group: &CandidateGroup) -> Result<Vec<&str>> {
         group
             .sources
             .iter()
@@ -392,7 +398,7 @@ impl ObservationGraph {
                     .get(*index)
                     .context("candidate Source missing")?
                     .id
-                    .clone())
+                    .as_str())
             })
             .collect()
     }
@@ -512,4 +518,26 @@ pub(super) fn manifest_signature(manifest: &WitnessManifest, key: &[u8]) -> Resu
             .clear();
     }
     sign(key, "manifest", &manifest)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GROUPS:Cell<usize>=const {Cell::new(0)};
+    }
+
+    pub fn signed(domain: &str) {
+        if domain == "candidate-group" {
+            GROUPS.set(GROUPS.get() + 1);
+        }
+    }
+
+    pub fn reset() {
+        GROUPS.set(0);
+    }
+    pub fn groups_signed() -> usize {
+        GROUPS.get()
+    }
 }

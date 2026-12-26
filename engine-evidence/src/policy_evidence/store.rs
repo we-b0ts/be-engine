@@ -11,6 +11,8 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+mod seal;
+
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PAYLOAD: usize = 1024 * 1024;
 
@@ -65,7 +67,7 @@ impl RequestAssociation {
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
         ensure!(
-            !state.sealed,
+            state.sealed_manifest.is_none(),
             "policy witness store has already been sealed"
         );
         let metadata = &state.graph.sources[source.index].metadata;
@@ -106,7 +108,6 @@ struct State {
     hasher: Sha256,
     observed: usize,
     omitted: usize,
-    sealed: bool,
     graph: ObservationGraph,
     key: Vec<u8>,
     sources: BTreeMap<String, usize>,
@@ -119,7 +120,6 @@ struct State {
     max_associated_target: Option<usize>,
     blobs: BTreeMap<String, usize>,
     sealed_manifest: Option<WitnessManifest>,
-    compact: bool,
     segmented: Option<super::storage::Writer>,
     header_policies: BTreeMap<PathBuf, crate::request_headers::evidence::HeaderPolicy>,
 }
@@ -146,10 +146,11 @@ impl WitnessStore {
         if let Some(writer) = &mut state.segmented {
             writer.flush()?;
         }
-        let target = &state.graph.targets[index];
-        let blob = &state.graph.blobs[target.blob];
+        let graph = state.graph();
+        let target = &graph.targets[index];
+        let blob = &graph.blobs[target.blob];
         ensure!(
-            !state.graph.key_envelope.is_empty(),
+            !graph.key_envelope.is_empty(),
             "hypothesis witness key envelope is missing"
         );
         let files = if blob.chunks.is_empty() {
@@ -161,8 +162,8 @@ impl WitnessStore {
                 .collect()
         };
         Ok((
-            serde_json::json!({"session_id":state.graph.session_id,"replay":state.graph.replay,
-            "key_envelope":state.graph.key_envelope,"target":target,"blob":blob}),
+            serde_json::json!({"session_id":graph.session_id,"replay":graph.replay,
+            "key_envelope":graph.key_envelope,"target":target,"blob":blob}),
             files,
         ))
     }
@@ -178,7 +179,7 @@ impl WitnessStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
         ensure!(
-            !state.sealed,
+            state.sealed_manifest.is_none(),
             "policy witness store has already been sealed"
         );
         let key = super::source::identity(identity, protocol)?;
@@ -207,23 +208,17 @@ impl WitnessStore {
             "policy observations require Replay session and policy identities"
         );
         let store = Self::create(artifact_dir)?;
-        store.state.lock().expect("new observation store").compact = true;
         {
             let mut state = store.state.lock().expect("new observation store");
             state.segmented = Some(super::storage::Writer::new(
                 state.path.clone(),
                 state.file.try_clone()?,
             ));
+            state.graph.replay = Some(v2::ReplayBinding {
+                session_id: session_id.into(),
+                policy_fingerprint: policy_fingerprint.into(),
+            });
         }
-        store
-            .state
-            .lock()
-            .expect("new observation store")
-            .graph
-            .replay = Some(v2::ReplayBinding {
-            session_id: session_id.into(),
-            policy_fingerprint: policy_fingerprint.into(),
-        });
         Ok(store)
     }
 
@@ -249,7 +244,6 @@ impl WitnessStore {
                 hasher: Sha256::new(),
                 observed: 0,
                 omitted: 0,
-                sealed: false,
                 graph: ObservationGraph {
                     session_id: uuid::Uuid::new_v4().to_string(),
                     ..Default::default()
@@ -265,7 +259,6 @@ impl WitnessStore {
                 max_associated_target: None,
                 blobs: Default::default(),
                 sealed_manifest: None,
-                compact: false,
                 segmented: None,
                 header_policies: Default::default(),
             })),
@@ -303,7 +296,7 @@ impl WitnessStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
         ensure!(
-            !state.sealed,
+            state.sealed_manifest.is_none(),
             "policy witness store has already been sealed"
         );
         let mut source_unavailable = false;
@@ -329,7 +322,7 @@ impl WitnessStore {
                 let Some(index) = state.associate(source_index, target_index)? else {
                     return Ok(None);
                 };
-                if state.compact {
+                if state.segmented.is_some() {
                     state
                         .graph
                         .pair_group(source_index, &state.graph.groups[index])
@@ -365,7 +358,7 @@ impl WitnessStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
         ensure!(
-            !state.sealed,
+            state.sealed_manifest.is_none(),
             "policy witness store has already been sealed"
         );
         let result = state.target(id, metadata, key_context, payload, payload_id);
@@ -405,7 +398,7 @@ impl WitnessStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
         ensure!(
-            !state.sealed,
+            state.sealed_manifest.is_none(),
             "policy witness store has already been sealed"
         );
         let key = target_key(
@@ -436,6 +429,10 @@ impl WitnessStore {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
+        ensure!(
+            state.sealed_manifest.is_none(),
+            "policy witness store has already been sealed"
+        );
         Ok(state
             .retained_source(metadata)
             .map(|index| PreparedRequestSource {
@@ -457,7 +454,7 @@ impl WitnessStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
         ensure!(
-            !state.sealed,
+            state.sealed_manifest.is_none(),
             "policy witness store has already been sealed"
         );
         let mut source_unavailable = false;
@@ -512,53 +509,6 @@ impl WitnessStore {
             state.omitted += 1;
         }
         result
-    }
-
-    pub fn manifest(&self) -> Result<WitnessManifest> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
-        Ok(state
-            .sealed_manifest
-            .clone()
-            .unwrap_or_else(|| snapshot(&state)))
-    }
-    pub fn sealed_manifest(&self) -> Result<WitnessManifest> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("policy witness lock poisoned"))?;
-        if let Some(manifest) = &state.sealed_manifest {
-            return Ok(manifest.clone());
-        }
-        if let Some(writer) = &mut state.segmented {
-            writer.flush()?;
-        }
-        for index in 0..state.graph.groups.len() {
-            let group = &state.graph.groups[index];
-            let signature = v2::sign(
-                &state.key,
-                "candidate-group",
-                &(
-                    &state.graph.session_id,
-                    &state.graph.targets[group.target].id,
-                    state.graph.group_sources(group)?,
-                ),
-            )?;
-            state.graph.groups[index].authentication = signature;
-        }
-        let mut manifest = snapshot(&state);
-        manifest.sealed = true;
-        if state.compact {
-            manifest.externalize(&state.path, &state.key)?;
-        } else if !state.graph.key_envelope.is_empty() {
-            manifest.observations.as_mut().unwrap().authentication =
-                v2::manifest_signature(&manifest, &state.key)?;
-        }
-        state.sealed = true;
-        state.sealed_manifest = Some(manifest.clone());
-        Ok(manifest)
     }
 }
 
@@ -848,7 +798,7 @@ impl State {
             v2::compatible(&left.metadata, &right.metadata),
             "candidate association crosses Case, surface, resource or operation"
         );
-        let index = if self.compact {
+        let index = if self.segmented.is_some() {
             if self
                 .graph
                 .groups
@@ -862,6 +812,9 @@ impl State {
                 });
             }
             let index = self.graph.groups.len() - 1;
+            // A failed catalog publication may already have signed this
+            // group. A new member invalidates just that signature.
+            self.graph.groups[index].authentication.clear();
             self.graph.groups[index].sources.push(source);
             index
         } else {
@@ -888,49 +841,6 @@ impl State {
 }
 pub fn target_key(id: &str, surface: Surface, role: TargetRole) -> String {
     format!("{id}:{surface:?}:{role:?}")
-}
-fn snapshot(state: &State) -> WitnessManifest {
-    let recorded = state.graph.sources.len() + state.graph.targets.len();
-    let mut graph = state.graph.clone();
-    for index in 0..graph.groups.len() {
-        if graph.groups[index].authentication.is_empty() {
-            let group = &graph.groups[index];
-            graph.groups[index].authentication = v2::sign(
-                &state.key,
-                "candidate-group",
-                &(
-                    &graph.session_id,
-                    &graph.targets[group.target].id,
-                    graph.group_sources(group).expect("valid Source coverage"),
-                ),
-            )
-            .expect("valid coverage signing key");
-        }
-    }
-    if let Some(writer) = &state.segmented {
-        graph.segments = writer.segments();
-    }
-    WitnessManifest {
-        version: if state.compact { 3 } else { 2 },
-        artifact: state
-            .path
-            .file_name()
-            .expect("witness filename")
-            .to_string_lossy()
-            .into_owned(),
-        sha256: graph.segments.first().map_or_else(
-            || format!("sha256:{:x}", state.hasher.clone().finalize()),
-            |s| s.sha256.clone(),
-        ),
-        observed: state.observed,
-        recorded,
-        omitted: state.omitted,
-        complete: state.omitted == 0 && state.observed == recorded,
-        sealed: state.sealed,
-        witnesses: Vec::new(),
-        observations: Some(graph),
-        ..Default::default()
-    }
 }
 
 #[cfg(test)]

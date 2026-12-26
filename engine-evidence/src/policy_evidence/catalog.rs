@@ -20,12 +20,13 @@ impl WitnessManifest {
             .as_ref()
             .or_else(|| self.graph_cache.get().map(|(_, graph)| graph.as_ref()))
     }
-    pub(super) fn externalize(&mut self, base: &Path, key: &[u8]) -> Result<()> {
+    pub(super) fn externalize(
+        &mut self,
+        base: &Path,
+        key: &[u8],
+        graph: &mut ObservationGraph,
+    ) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
-        let graph = self
-            .observations
-            .take()
-            .context("missing observation directory")?;
         let mut sources = std::collections::BTreeMap::new();
         for blob in &graph.blobs {
             if let Some(source) = &blob.source {
@@ -38,7 +39,7 @@ impl WitnessManifest {
                 }
             }
         }
-        let bytes = serde_json::to_vec(&graph)?;
+        let bytes = serde_json::to_vec(graph)?;
         ensure!(
             bytes.len() as u64 <= MAX_CATALOG_BYTES,
             "policy observation directory exceeds its metadata budget"
@@ -51,7 +52,7 @@ impl WitnessManifest {
         let sha256 = digest(&bytes);
         if path.exists() {
             ensure!(
-                read_catalog(&path)?.0 == sha256,
+                digest(&read_catalog_bytes(&path)?) == sha256,
                 "policy observation directory changed before sealing"
             );
         } else {
@@ -70,12 +71,14 @@ impl WitnessManifest {
             artifact,
             sha256: sha256.clone(),
         });
-        self.graph_cache
-            .set((sha256, Arc::new(graph)))
-            .map_err(|_| anyhow::anyhow!("observation directory was already published"))?;
-        if !self.graph().unwrap().key_envelope.is_empty() {
+        if !graph.key_envelope.is_empty() {
             self.authentication = super::v2::manifest_signature(self, key)?;
         }
+        // Publication can fail and be retried. Transfer ownership only
+        // after all writes and authentication succeeded.
+        self.graph_cache
+            .set((sha256, Arc::new(std::mem::take(graph))))
+            .map_err(|_| anyhow::anyhow!("observation directory was already published"))?;
         Ok(())
     }
     pub fn load_graph(&self, report: &Path) -> Result<()> {

@@ -1227,6 +1227,9 @@ files follow the same responsibility and 1000-line requirements as the root
   project header policy; business bodies and response headers are not selected.
   Version-3 coverage groups authenticate the exact visited candidate membership;
   the borrowed witness index selects original identities before proof expansion.
+  `policy_evidence/store/seal` projects live counts without materializing the
+  graph. It signs completed candidate groups once and transfers the graph
+  to the sealed manifest only after publication succeeds.
   `policy_evidence/catalog` publishes the sealed directory separately from the
   version-4 manifest and verifies its authenticated reference before expansion.
   `policy_evidence/limits` keeps whole-session observation, candidate membership

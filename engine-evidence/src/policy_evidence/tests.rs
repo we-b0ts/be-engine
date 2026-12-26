@@ -1,6 +1,7 @@
 use super::*;
 mod clocks;
 mod indexed_storage;
+mod measurement;
 mod observations;
 
 pub(super) fn setup() -> (tempfile::TempDir, PathBuf, WitnessStore, WitnessMetadata) {
