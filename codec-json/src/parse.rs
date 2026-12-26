@@ -4,63 +4,112 @@ pub use equality::compare_containers;
 pub(super) use equality::compare_prepared;
 mod numbers;
 use serde::{
-    Deserialize, Deserializer,
-    de::{self, MapAccess, SeqAccess, Visitor},
+    Deserializer,
+    de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Map, Value};
 use std::fmt;
-struct Strict(Value);
-impl<'de> Deserialize<'de> for Strict {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct JsonVisitor;
-        impl<'de> Visitor<'de> for JsonVisitor {
-            type Value = Strict;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("JSON without duplicate object keys")
+
+struct Strict<const LIMITED: bool> {
+    remaining: usize,
+    exceeded: bool,
+}
+
+impl<'de, const LIMITED: bool> DeserializeSeed<'de> for &mut Strict<LIMITED> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, decoder: D) -> Result<Value, D::Error> {
+        if LIMITED {
+            if self.remaining == 0 {
+                self.exceeded = true;
+                return Err(de::Error::custom("JSON node limit exceeded"));
             }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Strict, E> {
-                Ok(Strict(v.into()))
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Strict, E> {
-                Ok(Strict(v.into()))
-            }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Strict, E> {
-                Ok(Strict(v.into()))
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Strict, E> {
-                Ok(Strict(v.into()))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Strict, E> {
-                Ok(Strict(v.into()))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Strict, E> {
-                Ok(Strict(Value::Null))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Strict, A::Error> {
-                let mut values = Vec::new();
-                while let Some(Strict(v)) = a.next_element()? {
-                    values.push(v);
-                }
-                Ok(Strict(Value::Array(values)))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Strict, A::Error> {
-                let mut values = Map::new();
-                while let Some((k, Strict(v))) = a.next_entry::<String, Strict>()? {
-                    if values.insert(k, v).is_some() {
-                        return Err(de::Error::custom("duplicate JSON key"));
-                    }
-                }
-                Ok(Strict(Value::Object(values)))
-            }
+            self.remaining -= 1;
         }
-        d.deserialize_any(JsonVisitor)
+        decoder.deserialize_any(self)
     }
 }
+
+impl<'de, const LIMITED: bool> Visitor<'de> for &mut Strict<LIMITED> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("JSON without duplicate object keys")
+    }
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(v) = a.next_element_seed(&mut *self)? {
+            values.push(v);
+        }
+        Ok(Value::Array(values))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let mut values = Map::new();
+        while let Some(k) = a.next_key::<String>()? {
+            let v = a.next_value_seed(&mut *self)?;
+            if values.insert(k, v).is_some() {
+                return Err(de::Error::custom("duplicate JSON key"));
+            }
+        }
+        Ok(Value::Object(values))
+    }
+}
+
+impl<const LIMITED: bool> Strict<LIMITED> {
+    fn decode(&mut self, bytes: &[u8], max_bytes: usize) -> Option<Value> {
+        if bytes.len() > max_bytes || !numbers::preserves_decimal_tokens(bytes) {
+            return None;
+        }
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
+        let value = self.deserialize(&mut decoder).ok()?;
+        decoder.end().ok()?;
+        Some(value)
+    }
+}
+
 pub fn parse(bytes: &[u8]) -> Option<Value> {
     parse_with_limit(bytes, crate::MAX_VALUE_BYTES)
 }
+
 pub fn parse_with_limit(bytes: &[u8], limit: usize) -> Option<Value> {
-    decode::<Strict>(bytes, limit).map(|value| value.0)
+    Strict::<false> {
+        remaining: 0,
+        exceeded: false,
+    }
+    .decode(bytes, limit)
+}
+
+/// Stop constructing a comparison tree at the node budget. An unsupported
+/// payload may fall back to another codec. Exceeding the budget is terminal.
+pub fn parse_with_node_limit(bytes: &[u8], nodes: usize) -> anyhow::Result<Option<Value>> {
+    let mut decoder = Strict::<true> {
+        remaining: nodes,
+        exceeded: false,
+    };
+    let value = decoder.decode(bytes, crate::MAX_VALUE_BYTES);
+    anyhow::ensure!(
+        !decoder.exceeded,
+        "JSON comparison exceeds the limit of {nodes} nodes"
+    );
+    Ok(value)
 }
 
 pub(super) fn parse_logical(bytes: &[u8]) -> Option<traffic_value::Value> {
@@ -81,6 +130,23 @@ fn decode<T: de::DeserializeOwned>(bytes: &[u8], limit: usize) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_budget_counts_containers_and_values_and_keeps_strict_decoding() {
+        let input = br#"{"a":[1,true,null],"b":{}}"#;
+        assert_eq!(parse_with_node_limit(input, 6).unwrap(), parse(input));
+        assert!(parse_with_node_limit(input, 5).is_err());
+        assert!(parse_with_node_limit(b"{}", 0).is_err());
+        for invalid in [
+            &br#"{"a":1,"\u0061":1}"#[..],
+            b"[1] false",
+            b"[9007199254740993.0]",
+            b"[1,]",
+        ] {
+            assert!(parse_with_node_limit(invalid, 6).unwrap().is_none());
+            assert!(parse(invalid).is_none());
+        }
+    }
 
     #[test]
     fn direct_logical_decode_matches_the_serde_projection() {

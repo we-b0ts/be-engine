@@ -8,7 +8,7 @@ use traffic_value::{
 };
 
 mod parse;
-pub use parse::{compare_containers, parse, parse_with_limit};
+pub use parse::{compare_containers, parse, parse_with_limit, parse_with_node_limit};
 pub mod render;
 
 pub const MAX_VALUE_BYTES: usize = traffic_value::MAX_VALUE_BYTES;
