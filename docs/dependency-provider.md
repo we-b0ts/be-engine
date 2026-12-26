@@ -161,6 +161,30 @@ Codec 拥有字节识别、结构遍历、类型与 presence，以及保留原�
 现有的 SQL 选择器、旧协议专用字段声明和响应改写的嵌套 JSON/YAML 路径仍有各自的入口。
 通用注册只覆盖上述能力。新格式需要专用诊断或新的原生操作时，在对应实现中扩展能力。
 
+### 接入验收
+
+先单独安装候选 feature，避免其他默认实现意外补齐依赖。下面分别只安装
+测试协议和 Protobuf codec。新增实现时将对应的 feature 换成自己的名称。
+
+```bash
+cargo test --locked -p traffic-protocol-catalog --no-default-features --features protocol-fixture --lib
+cargo test --locked -p traffic-extensions --no-default-features --features codec-protobuf --lib
+```
+
+再按改动范围验证完整路径。下面三条依次覆盖真实 TCP 上的录制和两种加载方式、
+主响应规则编译与比较、Case 诊断位置投影。
+
+```bash
+cargo test --locked -p traffic-replay-runtime --lib adapters::native_protocol_tests::
+cargo test --locked -p traffic-engine-verification --lib private_response_codec
+cargo test --locked -p traffic-rewrite-evidence --lib case_dependencies::tests::providers::
+```
+
+用[回环用例](../replay-runtime/src/adapters/native_protocol_tests.rs)接入新实现时，
+在相同录制上核对即时和延迟加载的结果、实际写回字节与交付回执。再分别改变未授权
+字段、漏发一次请求、换掉注册表，验证拒绝、未消费和旧索引失效。诊断用例中名为
+`memcached` 的 provider 只验证同名历史格式的替换和精确查询，没有实现网络命令。
+
 ### 原生服务与录制数据
 
 MySQL 的 `server` 模块拥有命令循环、原生 session、预处理语句标识与参数类型，以及文本和二进制结果的输出选择。
