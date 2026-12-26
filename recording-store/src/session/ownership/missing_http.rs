@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use traffic_model::trace::CaptureEvent;
 use uuid::Uuid;
 
-use crate::{event_format, session, session_integrity, session_records, source::recording};
+use crate::{event_format, session_integrity, session_records, source::recording};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,10 +114,11 @@ pub fn validate(root: &Path, entries: &[Exchange], ids: &BTreeMap<u64, Uuid>) ->
     let mut requests = HashMap::new();
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? != 0 {
-        let (seq, _, kind, cells) = session::parse_prefix(&line)?;
-        match kind {
+        let row = event_format::Row::parse(&line)?;
+        let seq = row.sequence;
+        match row.kind {
             b"capture_started" => {
-                if let Some(event) = event_format::decode_stream_event(&line, manifest.run_epoch)?
+                if let Some(event) = row.stream_event(manifest.run_epoch)?
                     && let CaptureEvent::Started {
                         admitted_case: Some(id),
                         ..
@@ -128,6 +129,7 @@ pub fn validate(root: &Path, entries: &[Exchange], ids: &BTreeMap<u64, Uuid>) ->
                 }
             }
             b"dependency" if !requests.is_empty() => {
+                let cells = row.payload();
                 let admission = session_records::compact_admission(cells)?;
                 if let Some(id) = requests.remove(&admission)
                     && cells.split(|&c| c == b'\t').nth(1) == Some(b"http")

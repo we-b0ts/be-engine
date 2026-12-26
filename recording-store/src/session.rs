@@ -192,12 +192,8 @@ impl PendingSessionEvent {
 }
 
 pub(crate) fn parse_prefix(row: &[u8]) -> Result<(u64, u64, &[u8], &[u8])> {
-    let row = row.strip_suffix(b"\n").unwrap_or(row);
-    let mut cells = row.splitn(4, |&byte| byte == b'\t');
-    let seq = parse(field(&mut cells, "sequence")?, "sequence")?;
-    let offset = parse(field(&mut cells, "offset")?, "offset")?;
-    let kind = field(&mut cells, "kind")?;
-    Ok((seq, offset, kind, cells.next().unwrap_or_default()))
+    let row = crate::event_format::Row::parse(row)?;
+    Ok((row.sequence, row.offset_micros, row.kind, row.payload()))
 }
 
 fn field<'a>(cells: &mut impl Iterator<Item = &'a [u8]>, name: &str) -> Result<&'a [u8]> {

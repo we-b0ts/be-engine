@@ -14,6 +14,8 @@ use traffic_model::{
 
 use crate::{event_format, session, source::recording};
 
+#[cfg(test)]
+mod benchmark;
 mod position;
 pub mod query;
 
@@ -174,7 +176,13 @@ impl Timeline {
                 ensure!(self.saw_primary, "Source session has no primary timeline");
                 return Ok(None);
             }
-            let (sequence, offset_micros, kind, payload) = session::parse_prefix(&self.row)?;
+            let row = event_format::Row::parse(&self.row)?;
+            let event_format::Row {
+                sequence,
+                offset_micros,
+                kind,
+                ..
+            } = row;
             ensure!(
                 sequence > self.previous.0 && offset_micros >= self.previous.1,
                 "unordered session event {sequence}"
@@ -206,17 +214,11 @@ impl Timeline {
                 return Ok(Some(SessionTimelineEvent::Timer(timer_event(
                     sequence,
                     offset_micros,
-                    payload,
+                    row.payload(),
                 )?)));
             }
-            if let Some(event) = dependency_or_anchor(
-                &self.row,
-                self.epoch,
-                sequence,
-                offset_micros,
-                &self.anchors,
-            )
-            .with_context(|| format!("parse session event {sequence}"))?
+            if let Some(event) = dependency_or_anchor(row, self.epoch, &self.anchors)
+                .with_context(|| format!("parse session event {sequence}"))?
             {
                 return Ok(Some(event));
             }
@@ -257,20 +259,18 @@ fn timeline_reader(
 }
 
 fn dependency_or_anchor(
-    row: &[u8],
+    row: event_format::Row<'_>,
     epoch: uuid::Uuid,
-    sequence: u64,
-    offset_micros: u64,
     anchors: &HashSet<u64>,
 ) -> Result<Option<SessionTimelineEvent>> {
-    if let Some(event) = event_format::decode_stream_event(row, epoch)? {
+    if let Some(event) = row.stream_event(epoch)? {
         return Ok(Some(SessionTimelineEvent::Dependency(event)));
     }
     Ok(anchors
-        .contains(&sequence)
+        .contains(&row.sequence)
         .then_some(SessionTimelineEvent::ClockAnchor {
-            sequence,
-            offset_micros,
+            sequence: row.sequence,
+            offset_micros: row.offset_micros,
         }))
 }
 
@@ -279,13 +279,14 @@ fn only_anchored_descriptors_retain_their_exact_clock_position() {
     let epoch = uuid::Uuid::nil();
     for kind in ["notification", "dependency", "observation"] {
         let row = format!("42\t230\t{kind}\t...\n");
+        let row = event_format::Row::parse(row.as_bytes()).unwrap();
         assert!(
-            dependency_or_anchor(row.as_bytes(), epoch, 42, 230, &[43].into())
+            dependency_or_anchor(row, epoch, &[43].into())
                 .unwrap()
                 .is_none()
         );
         assert!(matches!(
-            dependency_or_anchor(row.as_bytes(), epoch, 42, 230, &[42].into()).unwrap(),
+            dependency_or_anchor(row, epoch, &[42].into()).unwrap(),
             Some(SessionTimelineEvent::ClockAnchor {
                 sequence: 42,
                 offset_micros: 230
@@ -294,7 +295,7 @@ fn only_anchored_descriptors_retain_their_exact_clock_position() {
     }
     let row = b"42\t230\tmessage_started\n";
     assert!(matches!(
-        dependency_or_anchor(row, epoch, 42, 230, &[42].into()).unwrap(),
+        dependency_or_anchor(event_format::Row::parse(row).unwrap(), epoch, &[42].into()).unwrap(),
         Some(SessionTimelineEvent::Dependency(_))
     ));
 }

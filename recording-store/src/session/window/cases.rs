@@ -29,7 +29,10 @@ pub fn assigned_case_sequences(
     let mut starts = BTreeMap::<u64, (u64, u64)>::new();
     let mut row = Vec::new();
     while input.read_until(b'\n', &mut row)? != 0 {
-        let (sequence, _, kind, fields) = parse_prefix(&row)?;
+        let event = event_format::Row::parse(&row)?;
+        let sequence = event.sequence;
+        let kind = event.kind;
+        let fields = event.payload();
         match primary_kind(kind) {
             Some(PrimaryEventKind::Stop) => break,
             Some(PrimaryEventKind::PrimaryRequest) if requests.contains(&sequence) => {
@@ -75,7 +78,7 @@ pub fn assigned_case_sequences(
                         None if fields.starts_with(b"runtime\t") && fields.ends_with(b"\t-") => {
                             None
                         }
-                        None => scanner.admission_owner(&row)?,
+                        None => scanner.admission_owner(event)?,
                     };
                     if let Some(OwnerLink::Request(request)) = owner
                         && let Some(sequences) = cases.get_mut(&request)

@@ -36,12 +36,15 @@ pub fn source_case_work(
     let last_evidence = interested.last().copied().unwrap_or(frontier).max(frontier);
     let mut focused_dependencies = BTreeSet::new();
     while input.read_until(b'\n', &mut row)? > 0 {
-        let (seq, _, kind, fields) = parse_prefix(&row)?;
+        let event = event_format::Row::parse(&row)?;
+        let seq = event.sequence;
+        let kind = event.kind;
+        let fields = event.payload();
         if seq > last_evidence && focused_dependencies.is_empty() {
             break;
         }
         found_frontier |= seq == frontier;
-        scanner.observe(seq, kind, fields, &row)?;
+        scanner.observe(event)?;
         if found_frontier {
             work.through_sequence = seq;
         }

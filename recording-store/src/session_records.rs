@@ -54,10 +54,11 @@ pub fn visit_case_requests_for_replay<T: serde::de::DeserializeOwned>(
     let mut selected = HashMap::new();
     let mut row = Vec::new();
     while input.read_until(b'\n', &mut row)? != 0 {
-        let (seq, _, kind, cells) = session::parse_prefix(&row)?;
-        match kind {
+        let event = event_format::Row::parse(&row)?;
+        let seq = event.sequence;
+        match event.kind {
             b"capture_started" => {
-                if let Some(event) = event_format::decode_stream_event(&row, epoch)?
+                if let Some(event) = event.stream_event(epoch)?
                     && let CaptureEvent::Started {
                         admitted_case: Some(case),
                         ..
@@ -68,6 +69,7 @@ pub fn visit_case_requests_for_replay<T: serde::de::DeserializeOwned>(
                 }
             }
             b"dependency" if !selected.is_empty() => {
+                let cells = event.payload();
                 if let Some(case) = selected.remove(&compact_admission(cells)?)
                     && compact_connection(cells)?.0 == protocol.as_bytes()
                 {
@@ -365,13 +367,14 @@ fn resolve_admissions(
     )?);
     let mut row = Vec::new();
     while wanted.peek().is_some() && file.read_until(b'\n', &mut row)? > 0 {
-        let (seq, _, kind, _) = session::parse_prefix(&row)?;
+        let event = event_format::Row::parse(&row)?;
+        let seq = event.sequence;
         while wanted.next_if(|&n| n < seq).is_some() {}
         if wanted.next_if_eq(&seq).is_some() {
-            if let Some(cells) = record_cells(&row)? {
-                result.insert(seq, compact_admission(cells)?);
-            } else if session::primary_kind(kind).is_none()
-                && let Some(event) = event_format::decode_stream_event(&row, manifest.run_epoch)?
+            if is_record(event.kind) {
+                result.insert(seq, compact_admission(event.payload())?);
+            } else if session::primary_kind(event.kind).is_none()
+                && let Some(event) = event.stream_event(manifest.run_epoch)?
             {
                 result.insert(
                     seq,
@@ -463,12 +466,16 @@ fn legacy_dependency(root: &Path, sequence: u64) -> Result<Option<Value>> {
     Ok(None)
 }
 
+fn is_record(kind: &[u8]) -> bool {
+    matches!(kind, b"dependency" | b"notification" | b"observation")
+}
+
 pub(crate) fn record_cells(row: &[u8]) -> Result<Option<&[u8]>> {
     let mut columns = row.splitn(4, |byte| *byte == b'\t');
     let kind = columns
         .nth(2)
         .context("missing recording stream row type")?;
-    if matches!(kind, b"dependency" | b"notification" | b"observation") {
+    if is_record(kind) {
         return Ok(Some(columns.next().context("missing dependency cells")?));
     }
     Ok(None)

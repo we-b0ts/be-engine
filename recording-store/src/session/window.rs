@@ -143,7 +143,11 @@ impl WindowScanner {
         let mut window = PrimaryDispatchWindow::default();
         let mut end_offset = None;
         while input.read_until(b'\n', &mut row)? != 0 {
-            let (sequence, offset, kind, fields) = parse_prefix(&row)?;
+            let event = event_format::Row::parse(&row)?;
+            let sequence = event.sequence;
+            let offset = event.offset_micros;
+            let kind = event.kind;
+            let fields = event.payload();
             ensure!(
                 sequence > previous.0 && offset >= previous.1,
                 "unordered session event {sequence}"
@@ -162,7 +166,7 @@ impl WindowScanner {
                 }
                 window.through_sequence = sequence;
             }
-            self.observe(sequence, kind, fields, &row)?;
+            self.observe(event)?;
             if sequence == failed_sequence {
                 window.failure_owner = self.failure_owner(sequence, kind, fields)?;
                 if duration_micros == 0 {
@@ -180,8 +184,10 @@ impl WindowScanner {
         Ok(window)
     }
 
-    fn observe(&mut self, sequence: u64, kind: &[u8], fields: &[u8], row: &[u8]) -> Result<()> {
-        match kind {
+    fn observe(&mut self, row: event_format::Row<'_>) -> Result<()> {
+        let sequence = row.sequence;
+        let fields = row.payload();
+        match row.kind {
             b"primary_request" => {
                 self.primary_requests
                     .insert(sequence, RequestRoute::Encoded(fields.to_vec()));
@@ -381,8 +387,8 @@ impl WindowScanner {
         }
     }
 
-    fn admission_owner(&self, row: &[u8]) -> Result<Option<OwnerLink>> {
-        let Some(event) = event_format::decode_stream_event(row, self.epoch)? else {
+    fn admission_owner(&self, row: event_format::Row<'_>) -> Result<Option<OwnerLink>> {
+        let Some(event) = row.stream_event(self.epoch)? else {
             return Ok(None);
         };
         let CaptureEvent::Started {
