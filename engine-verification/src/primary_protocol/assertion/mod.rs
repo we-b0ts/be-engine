@@ -73,6 +73,22 @@ impl ResponseAssertionRuntime {
         Self::from_policy(policy)
     }
 
+    /// Bind request transforms to this same compiled policy snapshot. Session
+    /// response opacity only affects the response comparator.
+    pub fn request_rules(
+        &self,
+        target_root: &Path,
+    ) -> Result<crate::request_rules::RequestRuleRuntime> {
+        crate::request_rules::RequestRuleRuntime::from_projection(
+            target_root,
+            self.policy
+                .compiled
+                .as_deref()
+                .context("compiled policy is absent")?,
+            &self.policy.document.request_rules,
+        )
+    }
+
     fn from_policy(policy: LoadedReplayPolicy) -> Result<Self> {
         policy.prepare_signatures()?;
         Ok(Self { policy })

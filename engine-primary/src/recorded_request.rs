@@ -145,23 +145,26 @@ impl RecordedHttpClient {
     ) -> Result<RecordedHttpResponse> {
         let (mut recorded, request_sent_at, request_rules) = match self.request_rules.as_deref() {
             Some(rules) if !rules.is_empty() => {
-                // Assertions and the Source contract must see the unmodified input.
-                let mut value = request.as_value().clone();
                 let sent_at = chrono::Utc::now();
-                let applied =
-                    rules.transform(&mut value, sent_at, self.input_registration.is_some())?;
+                let applied = rules.transform(
+                    request.as_value(),
+                    sent_at,
+                    self.input_registration.is_some(),
+                )?;
                 if applied.register_derived_input
                     && let Some((session, case)) = &self.input_registration
                 {
-                    crate::replay::register_derived_input(session, case, sent_at, &value).await?;
+                    let value = applied
+                        .transformed
+                        .as_ref()
+                        .context("missing transformed input")?;
+                    crate::replay::register_derived_input(session, case, sent_at, value).await?;
                 }
-                let recorded = RecordedRequest::deserialize(value)
-                    .context("invalid recorded request shape")?;
+                let recorded = decode_request(request, applied.transformed)?;
                 (recorded, sent_at, applied.observations)
             }
             _ => {
-                let recorded = RecordedRequest::deserialize(request.as_value())
-                    .context("invalid recorded request shape")?;
+                let recorded = decode_request(request, None)?;
                 (recorded, chrono::Utc::now(), Vec::new())
             }
         };
@@ -285,18 +288,30 @@ pub fn prepare_session_request(
     rules: &dyn RequestTransform,
     sent_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Request<Full<Bytes>>> {
-    let recorded = if rules.is_empty() {
-        RecordedRequest::deserialize(request.as_value())?
+    let transformed = if rules.is_empty() {
+        None
     } else {
-        let mut value = request.as_value().clone();
-        rules.transform(&mut value, sent_at, false)?;
-        RecordedRequest::deserialize(value)?
+        rules
+            .transform(request.as_value(), sent_at, false)?
+            .transformed
     };
+    let recorded = decode_request(request, transformed)?;
     ensure!(
         recorded.sse_observation.is_none() && recorded.interaction.is_none(),
         "session primary request requires a wire event stream"
     );
     build_request(origin, recorded)
+}
+
+fn decode_request<'a>(
+    source: &'a ReplayRequest<'_>,
+    transformed: Option<serde_json::Value>,
+) -> Result<RecordedRequest<'a>> {
+    match transformed {
+        Some(target) => RecordedRequest::deserialize(target),
+        None => RecordedRequest::deserialize(source.as_value()),
+    }
+    .context("invalid recorded request shape")
 }
 
 fn build_request(origin: &str, recorded: RecordedRequest<'_>) -> Result<Request<Full<Bytes>>> {

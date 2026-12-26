@@ -2,35 +2,13 @@
 use super::*;
 use crate::value_contract::identities::IdentityPair;
 
-impl RuntimeJwtRule {
-    fn selects(&self, request: &Value) -> bool {
-        let Some((scope, when)) = &self.scope else {
-            return true;
-        };
-        let body = crate::primary_protocol::assertion::native::source_request_body(request);
-        let method = request["method"].as_str().unwrap_or_default();
-        let path = request["uri"]
-            .as_str()
-            .and_then(|uri| uri.parse::<hyper::Uri>().ok())
-            .map(|uri| uri.path().to_string())
-            .unwrap_or_default();
-        scope.api.as_deref().is_none_or(|api| {
-            api.split_once(' ').is_some_and(|(verb, pattern)| {
-                verb == method && crate::path_pattern::matches_path_pattern(pattern, &path)
-            })
-        }) && when.as_ref().is_none_or(|condition| {
-            body.as_ref()
-                .is_some_and(|body| condition.matches_body(body))
-        })
-    }
-}
-
 impl RequestRuleRuntime {
     /// Only immutable Source-selected JWT branches resolve a startup key. The
     /// snapshot remains private and is checked again during reconstruction.
     pub fn freeze_for_request(&mut self, request: &Value) -> Result<()> {
+        let scope = SourceScope::new(request);
         for configured in &mut self.rules {
-            if !configured.selects(request) {
+            if !configured.selects(&scope) {
                 continue;
             }
             let Some(token) = jwt::request_token(request, &configured.rule.location()?)? else {
@@ -68,11 +46,18 @@ impl RequestRuleRuntime {
         source: &Value,
         target: &Value,
     ) -> Result<Vec<IdentityPair>> {
+        self.select(source).identity_pairs(source, target)
+    }
+}
+
+impl SelectedRules<'_> {
+    pub(super) fn identity_pairs(
+        &self,
+        source: &Value,
+        target: &Value,
+    ) -> Result<Vec<IdentityPair>> {
         let mut pairs = BTreeMap::new();
         for configured in &self.rules {
-            if !configured.selects(source) {
-                continue;
-            }
             let location = configured.rule.location()?;
             let (Some(before), Some(after)) = (
                 jwt::request_token(source, &location)?,

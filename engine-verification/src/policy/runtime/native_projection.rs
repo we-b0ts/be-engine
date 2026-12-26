@@ -68,6 +68,7 @@ pub fn project_native<'a>(
             | n::NativeEffect::ProcessOwned(_) => continue,
         }
     }
+    output.document.request_rules.validate()?;
     Ok(output)
 }
 
@@ -146,7 +147,6 @@ fn input(
             socketio_connect,
             profile,
         });
-    output.document.request_rules.validate()?;
     Ok(())
 }
 

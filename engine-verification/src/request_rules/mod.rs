@@ -3,6 +3,9 @@
 //! Pure JWT primitives are also reused by isolated assertion comparators.
 
 mod derived;
+mod selection;
+use selection::SelectedRules;
+pub(crate) use selection::SourceScope;
 pub mod jwt;
 pub mod keys;
 mod socketio_connect;
@@ -358,8 +361,7 @@ enum RuntimeKey {
 
 impl RequestRuleRuntime {
     pub fn load(target_root: &Path, policy: &Path) -> Result<Self> {
-        let document = crate::policy::parse_policy(&std::fs::read_to_string(policy)?)?;
-        let compiled = crate::policy::compile_policy(&document)?;
+        let compiled = crate::policy::parse_and_compile_policy(&std::fs::read_to_string(policy)?)?;
         Self::from_compiled(target_root, &compiled)
     }
 
@@ -368,8 +370,22 @@ impl RequestRuleRuntime {
         compiled: &crate::policy::CompiledPolicy,
     ) -> Result<Self> {
         let configured = crate::policy::runtime::compiled_input_rules(compiled)?;
+        Self::from_projection(target_root, compiled, &configured)
+    }
+
+    pub(crate) fn from_projection(
+        target_root: &Path,
+        compiled: &crate::policy::CompiledPolicy,
+        configured: &RequestRules,
+    ) -> Result<Self> {
         let mut rules = Vec::with_capacity(configured.jwt.rules.len());
-        for rule in configured.jwt.rules {
+        let scopes = compiled
+            .native
+            .iter()
+            .filter(|native| matches!(native.rule.effect, crate::policy::NativeEffect::InputJwt(_)))
+            .map(|native| (native.rule.id.as_str(), &native.rule))
+            .collect::<BTreeMap<_, _>>();
+        for rule in &configured.jwt.rules {
             let profile = configured
                 .jwt
                 .profiles
@@ -381,19 +397,14 @@ impl RequestRuleRuntime {
                         rule.id
                     )
                 })?;
-            let source_scope = compiled
-                .native
-                .iter()
-                .find(|native| native.rule.id == rule.id)
+            let source_scope = scopes
+                .get(rule.id.as_str())
                 .context("input JWT lost its compiled Source scope")?;
             rules.push(RuntimeJwtRule {
-                rule,
+                rule: rule.clone(),
                 profile,
                 key: RuntimeKey::TargetStartup(target_root.to_path_buf()),
-                scope: Some((
-                    source_scope.rule.selector.clone(),
-                    source_scope.rule.when.clone(),
-                )),
+                scope: Some((source_scope.selector.clone(), source_scope.when.clone())),
             });
         }
         let signed_timestamps = compiled
@@ -434,30 +445,19 @@ impl RequestRuleRuntime {
         request: &mut Value,
         now: DateTime<Utc>,
     ) -> Result<Vec<RequestRuleObservation>> {
+        self.select(request).apply(request, now)
+    }
+}
+
+impl SelectedRules<'_> {
+    fn apply(
+        &self,
+        request: &mut Value,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<RequestRuleObservation>> {
         let mut observations = Vec::new();
         let mut transformed = BTreeSet::new();
-        let source_method = request["method"].as_str().unwrap_or_default().to_string();
-        let source_path = request["uri"]
-            .as_str()
-            .and_then(|uri| uri.parse::<hyper::Uri>().ok())
-            .map(|uri| uri.path().to_string())
-            .unwrap_or_default();
-        let source_body = crate::primary_protocol::assertion::native::source_request_body(request);
         for configured in &self.rules {
-            if let Some((scope, when)) = &configured.scope
-                && (!scope.api.as_deref().is_none_or(|api| {
-                    api.split_once(' ').is_some_and(|(method, path)| {
-                        method == source_method
-                            && crate::path_pattern::matches_path_pattern(path, &source_path)
-                    })
-                }) || !when.as_ref().is_none_or(|when| {
-                    source_body
-                        .as_ref()
-                        .is_some_and(|body| when.matches_body(body))
-                }))
-            {
-                continue;
-            }
             let rule = &configured.rule;
             let profile = &configured.profile;
             let location = rule.location()?;
@@ -511,8 +511,14 @@ impl RequestRuleRuntime {
                 .timestamp()
                 .checked_sub(recorded.timestamp())
                 .ok_or_else(|| anyhow::anyhow!("JWT time offset overflow"))?;
-            let shifted = token.shift(offset, &key)?;
-            jwt::replace_request_token(request, &location, shifted)?;
+            if offset == 0 {
+                // Keep the verified compact bytes, including their original
+                // JSON representation. NumericDate validation still applies.
+                token.validate_numeric_dates()?;
+            } else {
+                let shifted = token.shift(offset, &key)?;
+                jwt::replace_request_token(request, &location, shifted)?;
+            }
             transformed.insert(location);
             observations.push(RequestRuleObservation {
                 rule_id: rule.id.clone(),
@@ -521,19 +527,6 @@ impl RequestRuleRuntime {
             });
         }
         for (rule, root) in &self.signed_timestamps {
-            let Some(api) = &rule.selector.api else {
-                continue;
-            };
-            if !api.split_once(' ').is_some_and(|(method, path)| {
-                method == source_method
-                    && crate::path_pattern::matches_path_pattern(path, &source_path)
-            }) || !rule.when.as_ref().is_none_or(|when| {
-                source_body
-                    .as_ref()
-                    .is_some_and(|body| when.matches_body(body))
-            }) {
-                continue;
-            }
             let crate::policy::NativeEffect::InputSignedTimestamp(effect) = &rule.effect else {
                 continue;
             };

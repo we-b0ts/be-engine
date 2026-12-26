@@ -12,7 +12,10 @@ pub struct RequestRuleObservation {
     pub offset_seconds: Option<i64>,
 }
 
+#[derive(Default)]
 pub struct AppliedRules {
+    /// Absent when no transform applies. Dispatch can borrow the Source view.
+    pub transformed: Option<Value>,
     pub observations: Vec<RequestRuleObservation>,
     pub register_derived_input: bool,
 }
@@ -23,7 +26,7 @@ pub trait RequestTransform: Send + Sync {
     fn is_empty(&self) -> bool;
     fn transform(
         &self,
-        request: &mut Value,
+        request: &Value,
         sent_at: DateTime<Utc>,
         track_identities: bool,
     ) -> Result<AppliedRules>;

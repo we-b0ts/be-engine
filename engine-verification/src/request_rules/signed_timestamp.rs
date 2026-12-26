@@ -35,7 +35,7 @@ pub fn body(request: &Value) -> Result<Option<Value>> {
         "signed input body exceeds its bound"
     );
     let bytes = match envelope["encoding"].as_str() {
-        Some("utf8") => data.as_bytes().to_vec(),
+        Some("utf8") => return Ok(crate::json_value::parse(data.as_bytes())),
         Some("base64") => STANDARD
             .decode(data)
             .context("invalid signed input body encoding")?,
@@ -83,9 +83,21 @@ pub fn apply(
     key: &[u8],
     now: DateTime<Utc>,
 ) -> Result<Option<RequestRuleObservation>> {
-    let Some(mut body) = body(request)? else {
+    let Some(body) = body(request)? else {
         return Ok(None);
     };
+    apply_body(request, body, effect, key, Some(now))
+}
+
+/// A missing Target clock selects the original Source instant for preflight.
+/// Validation and translation share a single parsed body and signature check.
+pub(crate) fn apply_body(
+    request: &mut Value,
+    mut body: Value,
+    effect: &InputSignedTimestampEffect,
+    key: &[u8],
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<RequestRuleObservation>> {
     let Some(timestamp) = body
         .pointer(&effect.timestamp_pointer)
         .and_then(Value::as_str)
@@ -102,6 +114,7 @@ pub fn apply(
     }
     let recorded = jwt::request_timestamp(request)?;
     let offset = now
+        .unwrap_or(recorded)
         .timestamp()
         .checked_sub(recorded.timestamp())
         .context("signed input time offset overflow")?;

@@ -19,9 +19,11 @@ impl RequestTransform for Rules {
     fn is_empty(&self) -> bool {
         !self.0
     }
-    fn transform(&self, input: &mut Value, _: DateTime<Utc>, _: bool) -> Result<AppliedRules> {
+    fn transform(&self, input: &Value, _: DateTime<Utc>, _: bool) -> Result<AppliedRules> {
+        let mut input = input.clone();
         input["headers"]["x-transform"] = json!(["applied"]);
         Ok(AppliedRules {
+            transformed: Some(input),
             observations: vec![],
             register_derived_input: false,
         })

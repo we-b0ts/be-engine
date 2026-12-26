@@ -12,17 +12,21 @@ impl RequestTransform for RequestRuleRuntime {
 
     fn transform(
         &self,
-        request: &mut Value,
+        request: &Value,
         sent_at: DateTime<Utc>,
         track_identities: bool,
     ) -> Result<AppliedRules> {
-        let source = (track_identities && !self.rules.is_empty()).then(|| request.clone());
-        let observations = self.apply(request, sent_at)?;
-        let register_derived_input = match source {
-            Some(source) => !self.derived_identity_pairs(&source, request)?.is_empty(),
-            None => false,
-        };
+        let selected = self.select(request);
+        if selected.rules.is_empty() && selected.signed_timestamps.is_empty() {
+            return Ok(AppliedRules::default());
+        }
+        let mut transformed = request.clone();
+        let observations = selected.apply(&mut transformed, sent_at)?;
+        let register_derived_input = track_identities
+            && !selected.rules.is_empty()
+            && !selected.identity_pairs(request, &transformed)?.is_empty();
         Ok(AppliedRules {
+            transformed: Some(transformed),
             observations,
             register_derived_input,
         })

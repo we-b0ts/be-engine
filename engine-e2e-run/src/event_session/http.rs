@@ -56,11 +56,12 @@ impl<'a> Http<'a> {
         target_root: &Path,
         primary_dispatch: PrimaryDispatch,
     ) -> Result<Self> {
+        let assertions = ResponseAssertionRuntime::load_for_session(&config.replay_policy)?;
         Ok(Self {
             config,
             source,
-            rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
-            assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
+            rules: assertions.request_rules(target_root)?,
+            assertions,
             references: ResponseReferences::default(),
             exchanges: HashMap::new(),
             detached_requests: JoinSet::new(),

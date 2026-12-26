@@ -1,7 +1,6 @@
 //! Manual paired Release measurement of the primary policy and response paths.
 //! Only startup opens policy files. Test bodies never leave this process.
 use super::*;
-use crate::request_rules::RequestRuleRuntime;
 use serde_json::json;
 use std::{hint::black_box, time::Instant};
 
@@ -56,8 +55,8 @@ fn measure_primary_verification() -> Result<()> {
             serde_yaml::to_string(&json!({"format":"traffic-policy/v3","rules":rules}))?,
         )?;
         let load = || -> Result<_> {
-            let rules = RequestRuleRuntime::load(root.path(), &path)?;
             let assertions = ResponseAssertionRuntime::load_for_session(&path)?;
+            let rules = assertions.request_rules(root.path())?;
             Ok((rules, assertions))
         };
         let (rules, _) = load()?;
