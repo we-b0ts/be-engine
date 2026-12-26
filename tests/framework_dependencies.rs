@@ -344,3 +344,18 @@ fn scheduling_and_recording_build_without_the_target_input_driver() {
         assert_dependency_tree_excludes(package, "normal,build", &["traffic-protocol-http-client"]);
     }
 }
+
+#[test]
+fn configuration_tests_build_without_replay_or_evidence() {
+    assert_dependency_tree_excludes(
+        "traffic-engine-config",
+        "normal,build,dev",
+        &[
+            "traffic-engine-evidence",
+            "traffic-engine-replay",
+            "traffic-engine-verification",
+            "traffic-protocol-http-client",
+            "traffic-replay",
+        ],
+    );
+}

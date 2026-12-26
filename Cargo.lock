@@ -3152,7 +3152,6 @@ dependencies = [
  "traffic-contract",
  "traffic-engine-environment",
  "traffic-engine-policy",
- "traffic-engine-replay",
  "traffic-extensions",
  "traffic-model",
  "traffic-policy",
