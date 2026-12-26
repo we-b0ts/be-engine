@@ -45,6 +45,34 @@ impl Codec {
     pub fn configuration(&self) -> &Value {
         self.configuration.as_deref().unwrap_or(&Value::Null)
     }
+    /// Merge the whole group once. An intermediate provider result need not be
+    /// a valid input declaration for a subsequent pairwise merge.
+    pub fn merged(
+        declarations: &[&Self],
+        registry: &traffic_value::codec::CodecRegistry,
+    ) -> Result<Self> {
+        let Some((&first, remaining)) = declarations.split_first() else {
+            anyhow::bail!("value comparison requires selected rules")
+        };
+        if remaining.iter().all(|&codec| codec == first) {
+            return Ok(first.clone());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut configurations = Vec::with_capacity(declarations.len());
+        for &codec in declarations {
+            ensure!(
+                codec.id() == first.id(),
+                "selected rules disagree on the payload codec"
+            );
+            if declarations.len() <= 2 || seen.insert(codec) {
+                configurations.push(traffic_value::Value::deserialize(codec.configuration())?);
+            }
+        }
+        let inputs = configurations.iter().collect::<Vec<_>>();
+        let merged = registry.merge(first.id(), &inputs)?;
+        Self::registered(first.id().to_owned(), serde_json::to_value(merged)?)
+    }
+
     pub fn is_json(&self) -> bool {
         self.id == "json"
     }

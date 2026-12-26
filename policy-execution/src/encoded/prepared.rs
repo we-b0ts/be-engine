@@ -27,11 +27,13 @@ pub(super) fn codec<R: ValueRule + ?Sized>(
     let first = rules
         .first()
         .context("value comparison requires selected rules")?;
-    if rules
-        .iter()
-        .all(|rule| rule.binding().codec == first.binding().codec)
+    let first = first.binding();
+    if context.codecs.owns(first.codec_plan.prepared())
+        && rules[1..]
+            .iter()
+            .all(|rule| rule.binding().codec == first.codec)
     {
-        return Ok(Arc::clone(first.binding().codec_plan));
+        return Ok(Arc::clone(first.codec_plan));
     }
     let mut key = rules
         .iter()
@@ -41,7 +43,7 @@ pub(super) fn codec<R: ValueRule + ?Sized>(
     key.dedup();
     let provider = context
         .codecs
-        .installation_identity(first.binding().codec.id())
+        .installation_identity(first.codec.id())
         .context("selected codec is not installed")?;
     if let Some(plan) = CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();

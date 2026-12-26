@@ -41,6 +41,14 @@ pub struct RecognizedSource {
 }
 
 impl CodecRegistry {
+    /// Registries cloned from one installation share its prepared plans. Equal
+    /// descriptor names and versions alone cannot establish that relationship.
+    pub fn owns(&self, prepared: &PreparedCodec) -> bool {
+        self.providers
+            .get(prepared.descriptor.id)
+            .is_some_and(|installed| Arc::ptr_eq(&installed.provider, &prepared.provider.0))
+    }
+
     pub fn installation_identity(&self, id: &str) -> Option<CodecIdentity> {
         self.providers
             .get(id)
@@ -87,7 +95,7 @@ impl CodecRegistry {
             .get(id)
             .with_context(|| format!("codec {id:?} is not installed"))?
             .provider;
-        PreparedCodec::new(provider.as_ref(), configuration)
+        PreparedCodec::new(provider, configuration)
     }
     pub fn merge(&self, id: &str, configurations: &[&Value]) -> Result<Value> {
         self.providers
@@ -179,7 +187,7 @@ impl CodecRegistry {
         };
         ensure!(!ambiguous, "Source value has ambiguous codec recognition");
         Ok(Some(RecognizedSource {
-            codec: PreparedCodec::new(provider.as_ref(), configuration)?,
+            codec: PreparedCodec::new(provider, configuration)?,
             document,
         }))
     }
@@ -203,6 +211,7 @@ impl CodecRegistry {
 
 #[derive(Clone)]
 pub struct PreparedCodec {
+    provider: CodecIdentity,
     descriptor: CodecDescriptor,
     configuration: Option<Arc<Value>>,
     codec: Arc<dyn ValueCodec>,
@@ -219,13 +228,14 @@ impl std::fmt::Debug for PreparedCodec {
 }
 
 impl PreparedCodec {
-    fn new(provider: &dyn CodecProvider, configuration: Value) -> Result<Self> {
+    fn new(provider: &Arc<dyn CodecProvider>, configuration: Value) -> Result<Self> {
         let codec = provider.prepare(&configuration)?;
         let configuration = match configuration {
             Value::Null => None,
             configuration => Some(Arc::new(configuration)),
         };
         Ok(Self {
+            provider: CodecIdentity(provider.clone()),
             descriptor: provider.descriptor(),
             configuration,
             codec,

@@ -469,6 +469,15 @@ pub fn validate_rule_overlaps(
     rules: &[CompiledRule],
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
+    // Prepared claims include codec-specific storage positions. Never compare
+    // them through an unrelated provider with the same name and version.
+    for rule in rules {
+        ensure!(
+            context.codecs.owns(rule.codec_plan.prepared()),
+            "rule {:?} was compiled against a different codec installation",
+            rule.rule.id
+        );
+    }
     for (index, left) in rules.iter().enumerate() {
         for right in &rules[index + 1..] {
             if left.rule.surface != right.rule.surface
@@ -666,16 +675,6 @@ pub fn merge_codec(
     next: &Codec,
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
-    if codec == next {
-        return Ok(());
-    }
-    ensure!(
-        codec.id() == next.id(),
-        "selected rules disagree on the payload codec"
-    );
-    let left = traffic_value::Value::deserialize(codec.configuration())?;
-    let right = traffic_value::Value::deserialize(next.configuration())?;
-    let configuration = context.codecs.merge(codec.id(), &[&left, &right])?;
-    *codec = Codec::registered(codec.id().to_owned(), serde_json::to_value(configuration)?)?;
+    *codec = Codec::merged(&[codec, next], context.codecs)?;
     Ok(())
 }

@@ -172,3 +172,32 @@ fn distinct_wire_fields_still_require_unambiguous_logical_paths() -> Result<()> 
     assert!(ownership::validate_field_claims(&rules, &[], &context).is_err());
     Ok(())
 }
+
+#[test]
+fn selected_claims_belong_to_one_installation() -> Result<()> {
+    let mut first = CodecRegistry::default();
+    first.register(Arc::new(Slots::default()))?;
+    let mut other = CodecRegistry::default();
+    other.register(Arc::new(Slots::default()))?;
+    let context = CompilationContext {
+        codecs: &first,
+        policies: &PolicyRegistry::default(),
+    };
+    let local = compiler::compile_rule(&rule("one", &["/id"]), &context)?;
+    let shared = first.clone();
+    ownership::validate_field_claims(
+        std::slice::from_ref(&local),
+        &[],
+        &CompilationContext {
+            codecs: &shared,
+            ..context
+        },
+    )?;
+    let other_context = CompilationContext {
+        codecs: &other,
+        ..context
+    };
+    let foreign = compiler::compile_rule(&rule("two", &["/other"]), &other_context)?;
+    assert!(ownership::validate_field_claims(&[local, foreign], &[], &context).is_err());
+    Ok(())
+}
