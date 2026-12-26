@@ -222,29 +222,13 @@ impl RecordedExchange {
         cleanup_authorized: bool,
         response_deferred: bool,
     ) -> Result<()> {
-        let stream_mime = self
-            .response_headers
-            .as_ref()
-            .and_then(|headers| {
-                headers
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            })
-            .and_then(|(_, values)| values.first())
-            .map(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-            });
         anyhow::ensure!(
             self.response_stream.is_some()
-                || !matches!(
-                    stream_mime.as_deref(),
-                    Some("text/event-stream" | "application/x-ndjson" | "application/ndjson")
-                ),
+                || self
+                    .response_headers
+                    .as_ref()
+                    .and_then(crate::interaction::stream::event_stream_protocol)
+                    .is_none(),
             "recorded HTTP streaming dependency has no chunk timing evidence; re-record this case"
         );
         if let Some(stream) = &self.response_stream {

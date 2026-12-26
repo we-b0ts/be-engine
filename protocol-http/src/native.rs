@@ -86,29 +86,10 @@ impl NativeProtocol for Native {
 
 fn finite_response_headers(headers: &crate::headers::HeaderSnapshot) -> Result<()> {
     ensure!(
-        !event_stream_headers(headers),
+        crate::interaction::stream::event_stream_protocol(headers).is_none(),
         "HTTP event streams require an installed streaming capture capability"
     );
     Ok(())
-}
-
-fn event_stream_headers(headers: &crate::headers::HeaderSnapshot) -> bool {
-    headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .flat_map(|(_, values)| values)
-        .any(|value| {
-            matches!(
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "text/event-stream" | "application/x-ndjson" | "application/ndjson"
-            )
-        })
 }
 
 impl Native {
@@ -212,7 +193,8 @@ impl Native {
             .take()
             .context("HTTP response headers missing")?;
         ensure!(
-            !event_stream_headers(&response_headers) || record.response_stream.is_some(),
+            record.response_stream.is_some()
+                || crate::interaction::stream::event_stream_protocol(&response_headers).is_none(),
             "HTTP event stream is missing recorded stream evidence"
         );
         let client_terminated = event_session

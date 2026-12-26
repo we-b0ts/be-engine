@@ -24,18 +24,9 @@ pub(super) struct AcquiredResponse {
 pub(super) fn offers_stream(headers: &HeaderMap) -> bool {
     headers.get_all(hyper::header::ACCEPT).iter().any(|value| {
         value.to_str().is_ok_and(|value| {
-            value.split(',').any(|range| {
-                matches!(
-                    range
-                        .split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "text/event-stream" | "application/x-ndjson" | "application/ndjson"
-                )
-            })
+            value
+                .split(',')
+                .any(traffic_protocol_http::interaction::stream::is_event_media_type)
         })
     })
 }

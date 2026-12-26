@@ -13,6 +13,7 @@ use hyper::{
     header,
 };
 use serde_json::{Value, json};
+use traffic_protocol_http::interaction::{model::Protocol, stream::event_stream_protocol};
 use traffic_session_findings::Finding;
 use uuid::Uuid;
 
@@ -39,8 +40,7 @@ pub(super) struct Response {
     reader: Option<BodyReader>,
     pending_trailers: Option<HeaderMap>,
     _connection: Connection,
-    streaming: bool,
-    sse: bool,
+    event_stream: Option<Protocol>,
     limit: usize,
     seen_target_bytes: usize,
     seen_source_bytes: usize,
@@ -61,19 +61,7 @@ impl Response {
         let (parts, incoming) = opened.response.into_parts();
         let source_headers: Headers = serde_json::from_value(expected["headers"].clone())
             .context("recorded primary response headers are unavailable")?;
-        let mut media_types = source_headers
-            .get(header::CONTENT_TYPE.as_str())
-            .into_iter()
-            .flatten()
-            .map(|value| value.split(';').next().unwrap_or_default().trim());
-        let sse = media_types
-            .clone()
-            .any(|value| value.eq_ignore_ascii_case("text/event-stream"));
-        let streaming = sse
-            || media_types.any(|value| {
-                value.eq_ignore_ascii_case("application/x-ndjson")
-                    || value.eq_ignore_ascii_case("application/ndjson")
-            });
+        let event_stream = event_stream_protocol(&source_headers);
         Ok(Self {
             expected,
             checked_headers: None,
@@ -88,8 +76,7 @@ impl Response {
             _connection: opened.connection,
             target_headers_at: Utc::now(),
             actual_body: BytesMut::new(),
-            streaming,
-            sse,
+            event_stream,
             limit,
             seen_target_bytes: 0,
             seen_source_bytes: 0,
@@ -112,7 +99,7 @@ impl Response {
             self.seen_source_bytes <= self.limit,
             "recorded primary HTTP body exceeds the response budget"
         );
-        if self.streaming {
+        if self.event_stream.is_some() {
             while self.actual_body.len() < expected.len() {
                 ensure!(
                     self.data().await?,
@@ -122,7 +109,9 @@ impl Response {
             let actual = &self.actual_body[..expected.len()];
             ensure!(
                 actual == expected
-                    || self.sse && sse_timestamp_ping(expected) && sse_timestamp_ping(actual),
+                    || self.event_stream == Some(Protocol::Sse)
+                        && sse_timestamp_ping(expected)
+                        && sse_timestamp_ping(actual),
                 "Target primary stream body differs at recorded part {part}"
             );
             self.actual_body.advance(expected.len());
@@ -237,7 +226,7 @@ impl Response {
                         .ok()
                         .context("unsupported Target HTTP frame")?;
                     ensure!(
-                        !self.streaming || data.is_empty(),
+                        self.event_stream.is_none() || data.is_empty(),
                         "Target sent extra HTTP stream data before trailers"
                     );
                     self.seen_target_bytes = self.seen_target_bytes.saturating_add(data.len());
@@ -267,12 +256,12 @@ impl Response {
         );
         while self.data().await? {
             ensure!(
-                !self.streaming || self.actual_body.is_empty(),
+                self.event_stream.is_none() || self.actual_body.is_empty(),
                 "Target sent extra primary stream data"
             );
         }
         ensure!(
-            !self.streaming || self.actual_body.is_empty(),
+            self.event_stream.is_none() || self.actual_body.is_empty(),
             "Target sent extra primary stream data"
         );
         Ok(())
@@ -321,7 +310,7 @@ impl Response {
                 .take()
                 .context("missing WebSocket handshake assertion");
         }
-        if !self.streaming {
+        if self.event_stream.is_none() {
             if let Some(decoded) =
                 decoded_body(&self.source_body, &self.source_headers, self.limit)?
             {
@@ -351,7 +340,7 @@ impl Response {
         }
         self.expected["body"] = capture_body(&self.source_body);
         let values = self.assert(verification, false)?;
-        if !self.streaming {
+        if self.event_stream.is_none() {
             references.observe(&self.source_body, &self.actual_body, &values.identities);
         }
         Ok(values)

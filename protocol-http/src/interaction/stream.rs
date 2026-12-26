@@ -8,22 +8,8 @@ use super::{
     policy::StreamTerminal,
 };
 
-pub fn response_protocol(headers: &hyper::HeaderMap) -> Option<Protocol> {
-    let content = headers
-        .get(hyper::header::CONTENT_TYPE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .next()?
-        .trim()
-        .to_ascii_lowercase();
-    match content.as_str() {
-        "text/event-stream" => Some(Protocol::Sse),
-        "application/x-ndjson" | "application/ndjson" => Some(Protocol::Ndjson),
-        "application/octet-stream" => Some(Protocol::RawStream),
-        _ => None,
-    }
-}
+mod media;
+pub use media::{event_stream_protocol, is_event_media_type, media_protocol, response_protocol};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

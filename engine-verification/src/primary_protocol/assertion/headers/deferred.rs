@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use hyper::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 
 use super::{HeaderMapSnapshot, ResponseAssertionCaseReport, ResponseDifferenceKind};
 
@@ -69,7 +69,7 @@ fn stream_content_type(value: &str) -> bool {
     let Ok(value) = HeaderValue::from_str(value) else {
         return true;
     };
-    let mut headers = HeaderMap::with_capacity(1);
-    headers.insert(CONTENT_TYPE, value);
-    traffic_protocol_http::stream_capture::has_stream_content_type(&headers)
+    value.to_str().is_ok_and(|value| {
+        traffic_protocol_http::interaction::stream::media_protocol(value).is_some()
+    })
 }
