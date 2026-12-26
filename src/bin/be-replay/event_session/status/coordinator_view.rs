@@ -489,24 +489,10 @@ pub(crate) fn task_detail(
         task = Some(data);
     }
     let task = task.context("unknown task")?;
-    let failure = status.attempt.as_ref().and_then(|attempt| {
-        super::failure_view(attempt)
-            .map(|failure| failure.render(&recording.id, attempt, AssignmentDetail::Full))
-    });
     let mut view = json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
-        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "failure":failure, "task":task});
-    if let Some(attempt) = status.attempt.as_ref() {
-        for (key, summary) in [
-            ("response_repairs", &attempt.events.deferred_findings),
-            (
-                "http_header_repairs",
-                &attempt.events.deferred_http_header_findings,
-            ),
-        ] {
-            if let Some(summary) = summary {
-                view[key] = json!(summary);
-            }
-        }
+        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "task":task});
+    if let Some(attempt) = &status.attempt {
+        super::attach_evidence(&mut view, &recording.id, attempt, AssignmentDetail::Full);
     }
     crate::handoff::guidance::guide(&mut view, round.workflow.case_progress().as_ref());
     print_json(&view, pretty)

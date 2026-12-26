@@ -28,8 +28,33 @@ struct Queries {
     other_targets: Vec<Command>,
 }
 
+/// Status, task handoffs and foreground results use the same selected attempt.
+pub(in crate::event_session) fn attach_evidence<'a>(
+    view: &mut Value,
+    recording_id: &str,
+    attempt: &'a E2eEventSessionResult,
+    detail: AssignmentDetail,
+) -> Option<Failure<'a>> {
+    let failure = failure_view(attempt);
+    if let Some(failure) = failure {
+        view["failure"] = failure.render(recording_id, attempt, detail);
+    }
+    for (key, summary) in [
+        ("response_repairs", &attempt.events.deferred_findings),
+        (
+            "http_header_repairs",
+            &attempt.events.deferred_http_header_findings,
+        ),
+    ] {
+        if let Some(summary) = summary {
+            view[key] = json!(summary);
+        }
+    }
+    failure
+}
+
 impl Failure<'_> {
-    pub(super) fn render(
+    fn render(
         mut self,
         id: &str,
         attempt: &E2eEventSessionResult,
@@ -119,9 +144,11 @@ fn visible_context(context: &Value, detail: AssignmentDetail) -> Value {
     context.clone()
 }
 #[derive(Clone, Copy, Serialize)]
-pub(super) struct Failure<'a> {
+pub(in crate::event_session) struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seq_role: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) expected: Option<Expected<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,6 +189,11 @@ pub(super) fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_
     let seq = expected
         .map(|(_, seq)| seq)
         .or_else(|| failure?["reported_sequence"].as_u64());
+    // A completed timeline has no blocked event. Route the first recorded
+    // repair without inventing a missing request or masking a runtime failure.
+    let repair = (failure.is_none() && attempt.events.complete)
+        .then(|| attempt.events.first_deferred_sequence())
+        .flatten();
     let expected = expected.and_then(|(event, _)| {
         let kind = event["kind"].as_str();
         let dependency_sequence = event["dependency_sequence"].as_u64().filter(|seq| *seq > 0);
@@ -171,7 +203,8 @@ pub(super) fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_
         })
     });
     Some(Failure {
-        seq,
+        seq: seq.or(repair),
+        seq_role: repair.map(|_| "first_finding"),
         expected,
         request_context: failure.and_then(|f| f.get("request_context")),
         optimistic_timer_wakes: failure.and_then(|failure| failure.get("optimistic_timer_wakes")),

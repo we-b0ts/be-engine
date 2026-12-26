@@ -159,12 +159,21 @@ pub(super) async fn replay(
     let raw = current.action(&repo, &round)?.output;
     let publication =
         super::status::publish_action(&repo, &lock, &mut round, &raw, &current.latest)?;
-    let mut report = json!({"action":raw});
+    let mut report = json!({"recording_id":recording.id,"action":raw});
     round
         .workflow
         .attach_handoff(&mut report, AssignmentDetail::Summary);
     publication.attach(&mut report);
-    publish_result(&repo, &recording, report, result, apis, progress, pretty)
+    if !result.passed {
+        super::status::attach_evidence(
+            &mut report,
+            &recording.id,
+            &result,
+            AssignmentDetail::Summary,
+        );
+        crate::handoff::guidance::guide(&mut report, round.workflow.case_progress().as_ref());
+    }
+    publish_result(&repo, report, result, apis, progress, pretty)
 }
 
 pub(super) fn switch_recording(root: &Path, id: &str, pretty: bool) -> Result<()> {
@@ -801,14 +810,12 @@ pub(super) fn round_recording(
 
 fn publish_result(
     repo: &Repository,
-    recording: &Recording,
     mut report: serde_json::Value,
     result: E2eEventSessionResult,
     apis: BTreeMap<String, session::SessionApiCounts>,
     progress: Result<bool>,
     pretty: bool,
 ) -> Result<()> {
-    report["recording_id"] = json!(recording.id);
     report["branch"] = json!(repo.branch);
     report["session"] = json!(result);
     report["apis"] = json!(apis);

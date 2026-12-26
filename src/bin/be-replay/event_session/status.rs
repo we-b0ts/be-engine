@@ -24,6 +24,7 @@ mod coordinator_view;
 mod diagnostic_retry;
 mod engine_failure;
 mod evidence;
+pub(super) use evidence::attach_evidence;
 use evidence::failure_view;
 mod input_stamps;
 pub(super) mod recording_retry;
@@ -604,30 +605,18 @@ fn attempt_fields(
         }),
     });
     if let Some(attempt) = attempt
-        && let Some(failure) = failure_view(attempt)
+        && let Some(failure) = attach_evidence(&mut fields, &recording.id, attempt, detail)
+        && detail == AssignmentDetail::Full
+        && status.state == E2eEventSessionState::Failed
+        && failure.expected.is_some()
+        && let Some(seq) = failure.seq
+        && let Some(previous) = &status.previous_attempt
+        && progress
+            .as_ref()
+            .and_then(|progress| progress.previous_last_seq)
+            .is_some_and(|last| seq <= last)
     {
-        let mut view = failure.render(&recording.id, attempt, detail);
-        if detail == AssignmentDetail::Full
-            && status.state == E2eEventSessionState::Failed
-            && failure.expected.is_some()
-            && let Some(seq) = failure.seq
-            && let Some(previous) = &status.previous_attempt
-            && progress
-                .as_ref()
-                .and_then(|progress| progress.previous_last_seq)
-                .is_some_and(|last| seq <= last)
-        {
-            view["previous_attempt"] = json!(previous);
-        }
-        fields["failure"] = view;
-    }
-    if let Some(repairs) = attempt.and_then(|attempt| attempt.events.deferred_findings.as_ref()) {
-        fields["response_repairs"] = json!(repairs);
-    }
-    if let Some(repairs) =
-        attempt.and_then(|attempt| attempt.events.deferred_http_header_findings.as_ref())
-    {
-        fields["http_header_repairs"] = json!(repairs);
+        fields["failure"]["previous_attempt"] = json!(previous);
     }
     fields
 }

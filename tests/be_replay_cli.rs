@@ -9,6 +9,8 @@ use traffic_recording_store::writer::{JsonlBufferSettings, JsonlWriterPool, Ledg
 mod coordinator;
 #[path = "be_replay_cli/delegation.rs"]
 mod delegation;
+#[path = "be_replay_cli/findings.rs"]
+mod findings;
 #[path = "be_replay_cli/pre_final.rs"]
 mod pre_final;
 #[path = "be_replay_cli/recovery.rs"]

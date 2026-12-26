@@ -576,6 +576,13 @@ diagnostic stop cannot establish a full pass or advance delivery.
 
 ## Request evidence at a stop
 
+Foreground `run --wait`, `status` and `task` project the failure from the
+same registered attempt. A completed timeline can still fail its verdict.
+In that case `failure.seq_role: first_finding` selects the earliest accumulated
+repair when there is no blocked event. Its event and Case commands use the
+recording that produced the finding. A blocked event keeps priority even
+when the attempt also contains earlier repairs.
+
 For dependency request failures, `failure.request_context` captures the
 Source operation and a bounded sample of rejected, waiting and arriving
 Target requests before cancellation. The sample prioritizes the witness,

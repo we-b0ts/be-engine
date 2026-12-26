@@ -217,6 +217,10 @@ engines select retained evidence from the expected protocol, host and port.
 Check the command and arguments to establish how that request relates to the
 Source timeline. Other concurrent arrivals are available in the Replay report.
 A failed `run --wait` with a Replay result prints JSON before exiting unsuccessfully.
+Use its top-level `failure` and `failure.queries` just as in `status`.
+When `failure.seq_role` is `first_finding`, the timeline finished. The seq
+locates the first retained repair. Check every assigned Case with findings.
+Do not infer that Target failed to issue a request at that position.
 For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. For a failed Target image build,
 give the code integrator the attempt evidence. Read `status` after committing
