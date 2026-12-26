@@ -1,6 +1,8 @@
 use super::*;
 use clap::CommandFactory;
 
+mod skill;
+
 #[test]
 fn exposes_the_flat_source_commands() {
     let command = Cli::command();

@@ -246,6 +246,16 @@ differences remain actionable even if 24 belongs to another task. Record
 the observed differences, the earliest proven cause and the outstanding
 wait separately. A later unobserved call still needs Replay.
 
+For a focused check after reading the full findings, use the recording,
+run key and attempt from the returned `findings.query`. Keep the blocking
+event separate from the two earlier assertions.
+
+```sh
+be-replay findings --recording-run-id "$RUN" --run-key "$KEY" --attempt "$ATTEMPT" \
+  --seq 9 --seq 11
+be-replay events --recording-run-id "$RUN" --seq 24
+```
+
 ## Diagnose the first failure
 
 Retain `recording_id`, `session.attempt_id`, `failure`, and `action`. The
