@@ -229,7 +229,15 @@ async fn mixed_providers_and_frozen_corrections_share_the_same_contract() -> Res
     let root = directory.path();
     let (epoch, case, other) = record(root).await?;
     let providers = providers()?;
-    let unavailable = Inputs::load(root, None, &default_providers()).unwrap_err();
+    let mut missing = DependencyProviders::default();
+    for entry in providers
+        .registrations()
+        .iter()
+        .filter(|e| e.kind.as_str() != FIXTURE)
+    {
+        missing.register(entry.provider.clone())?;
+    }
+    let unavailable = Inputs::load(root, None, &missing).unwrap_err();
     assert!(format!("{unavailable:#}").contains("installed provider"));
     let mut plan = json!({"recording_id":"test","recording_epoch":epoch,"dependencies":{},
     "generated_cases":{"2":case},"generated_sites":[{"observation":1,"source_site":"example.out","target_site":"example.http"}],

@@ -118,13 +118,15 @@ fn end_only_source_inventory_requires_every_native_intermediate_effect() {
         intermediate(3),
         json!({"event_type":"http_exchange","id":end,"outcome":"response","method":"POST","uri":"/done","authority":"executor.test","scheme":"http","response_status":200}),
     ];
-    let mut evidence = crate::protocols::default_providers().evidence().clone();
-    evidence
-        .register(
-            traffic_protocol_fixture::NAME,
-            traffic_protocol_fixture::Provider.evidence().unwrap(),
-        )
-        .unwrap();
+    let mut evidence = traffic_protocol::evidence::EvidenceRegistry::default();
+    for provider in [
+        &traffic_protocol_http::HttpProvider as &dyn DependencyProvider,
+        &traffic_protocol_fixture::Provider,
+    ] {
+        evidence
+            .register(provider.name(), provider.evidence().unwrap())
+            .unwrap();
+    }
     let raw = rows
         .iter()
         .map(|row| format!("{row}\n"))
