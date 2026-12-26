@@ -30,6 +30,10 @@ impl CodecProvider for Pair {
     fn recognize(&self, _: &[u8], _: &Logical) -> Result<Recognition> {
         Ok(Recognition::Unrecognized)
     }
+    fn merge(&self, configurations: &[&Logical]) -> Result<Logical> {
+        anyhow::ensure!(configurations.len() == 2, "expected two distinct halves");
+        Ok(serde_json::from_value(json!({"width":2}))?)
+    }
     fn prepare(&self, configuration: &Logical) -> Result<Arc<dyn ValueCodec>> {
         anyhow::ensure!(
             configuration.pointer("/width") == Some(&serde_json::from_value(json!(2))?),
@@ -223,5 +227,60 @@ api:
         assert!(report.unused_applicable_body_rule_ids.contains(&owner));
     }
     assert!(compare_payload(&policy, &[8, 0x80], &source, 200).is_err());
+    Ok(())
+}
+
+#[test]
+fn overlapping_private_response_layouts_share_one_preparation_per_installation() -> Result<()> {
+    let rule = |pair: &Arc<Pair>, part| -> Result<_> {
+        let mut codecs = CodecRegistry::default();
+        codecs.register(pair.clone())?;
+        let ctx = AuthoringContext {
+            compilation: traffic_policy_compiler::CompilationContext {
+                policies: &Default::default(),
+                codecs: &codecs,
+            },
+            admit_native: &|_| Ok(()),
+        };
+        let input = format!(
+            r#"format: traffic-policy/v3
+api:
+  GET /pairs:
+    response:
+      body: {{codec: {{kind: test.pair, width: 2, part: {part}}}}}
+"#
+        );
+        let doc =
+            authoring::document::deserialize(serde_yaml::Deserializer::from_str(&input), &ctx)?;
+        ctx.compile_native(doc.rules[0].as_native().unwrap())
+    };
+    let owner = Arc::new(Pair::default());
+    let left = rule(&owner, "left")?;
+    let right = rule(&owner, "right")?;
+    let foreign = rule(&Arc::new(Pair::default()), "right")?;
+    let start = owner.prepares.load(Ordering::Relaxed);
+    let select = |rules: &[&CompiledNativeRule]| {
+        NativeResponseContext::from_rules(rules, Path::new("."), Path::new("."))
+    };
+    let first = select(&[&left, &right])?;
+    let second = select(&[&right, &left])?;
+    assert_eq!(owner.prepares.load(Ordering::Relaxed) - start, 1);
+    assert!(Arc::ptr_eq(
+        first.codec.as_ref().unwrap(),
+        second.codec.as_ref().unwrap()
+    ));
+    assert!(select(&[&left, &foreign]).is_err());
+    assert!(select(&[&right, &foreign]).is_err());
+    assert!(
+        first
+            .compare_encoded(&[7, 9], &[7, 9], &[], clocks())?
+            .passed()
+    );
+    assert!(
+        !second
+            .compare_encoded(&[7, 9], &[7, 8], &[], clocks())?
+            .passed()
+    );
+    assert_eq!(owner.decodes.load(Ordering::Relaxed), 3);
     Ok(())
 }

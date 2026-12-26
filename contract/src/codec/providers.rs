@@ -101,22 +101,14 @@ impl CodecPlan {
             codec: prepared,
         })
     }
-    pub fn selected<'a>(
-        plans: impl IntoIterator<Item = &'a Arc<Self>>,
-    ) -> Result<Option<Arc<Self>>> {
-        let mut plans = plans.into_iter();
-        let Some(first) = plans.next() else {
-            return Ok(None);
-        };
-        let mut others = plans.filter(|plan| !Arc::ptr_eq(first, plan)).peekable();
-        if others.peek().is_none() {
-            return Ok(Some(first.clone()));
-        }
-        let codec = first.codec.merged(others.map(|plan| &plan.codec))?;
-        Ok(Some(Arc::new(Self {
-            kind: first.kind.clone(),
+    pub fn merged<'a>(&'a self, others: impl IntoIterator<Item = &'a Self>) -> Result<Self> {
+        let codec = self
+            .codec
+            .merged(others.into_iter().map(|plan| &plan.codec))?;
+        Ok(Self {
+            kind: self.kind.clone(),
             codec,
-        })))
+        })
     }
 
     pub fn id(&self) -> &'static str {

@@ -1,4 +1,4 @@
-//! Native JSON assertions share traversal, strict remainder and staged bindings.
+//! Native response assertions share traversal, strict remainder and staged bindings.
 pub(super) mod body;
 mod header_jwt;
 pub(super) mod response_identity;
@@ -135,11 +135,13 @@ impl NativeResponseContext {
             jwt: vec![],
             header_jwt: vec![],
             identities: ResponseIdentities::default(),
-            codec: CodecPlan::selected(
-                rules
-                    .iter()
-                    .filter_map(|rule| rule.response_codec.as_ref().map(|codec| &codec.plan)),
-            )?,
+            codec: traffic_policy_execution::encoded::prepared::selected(rules.iter().filter_map(
+                |rule| {
+                    rule.response_codec
+                        .as_ref()
+                        .map(|codec| (rule.rule.id.as_str(), &codec.plan))
+                },
+            ))?,
             codec_ids: vec![],
         };
         for compiled in rules {
@@ -207,10 +209,12 @@ impl NativeResponseContext {
     }
 
     fn payload_plan(&self, rules: &[&CompiledRule]) -> Result<Arc<CodecPlan>> {
-        CodecPlan::selected(
-            self.codec
-                .iter()
-                .chain(rules.iter().map(|rule| &rule.codec_plan)),
+        traffic_policy_execution::encoded::prepared::selected(
+            self.codec.iter().map(|plan| ("", plan)).chain(
+                rules
+                    .iter()
+                    .map(|rule| (rule.rule.id.as_str(), &rule.codec_plan)),
+            ),
         )?
         .context("response has no value contracts")
     }

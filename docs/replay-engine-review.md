@@ -164,3 +164,31 @@ flowchart LR
 在当前版本运行
 `cargo test --release -p traffic-recording-store measure_observation_visits -- --ignored --nocapture`
 可以重新测量两处读取，并核对处理条数。
+
+## 协议和 codec 的验证
+
+[接入说明](dependency-provider.md) 将依赖协议的注册、捕获路由、生成值字段、
+原生写回和 codec 配置分开。测试协议 `fixture-rpc` 有自己的别名和证据事件。
+真实 TCP 回环经过自动识别或显式覆盖、录制、封存、即时与延迟加载、校验和写回。
+只安装在该实例里的 codec 也走同一路径。测试同时拒绝未授权修改，并核对未消费数量。
+这验证了扩展边界。当前未交付 Memcached 的命令集或网络驱动。
+
+主响应支持 [按 API 选择 codec](content-policy-layout.md#codec-bindings-and-generated-headers)。
+私有两字节格式用例覆盖解析、渲染、加载和判定。实际 HTTP 用例在同一份策略中
+检查 Protobuf 解码失败和其他两条路由的多差异诊断。完整响应报告可以同时保留错误
+状态和损坏正文。按事件推进时，若状态已经阻塞，尚未观察的正文不会生成结论。
+
+以下数据测量一条规则的编译和字段归属校验。每个规模各预热一次，固定同一逻辑核，
+Release 模式交替运行九组，取中位数，单位为毫秒。计时排除样本构造、YAML 解析、
+网络和 Replay 执行。运行命令为
+`cargo test --release -p traffic-engine-policy --test codec_fields -- --ignored --nocapture`。
+
+| Protobuf 字段数 | 原实现 `640c1afd` | 一次准备并按字段绑定 `1dacebe4` |
+| ---: | ---: | ---: |
+| 8 | 0.255 | 0.035 |
+| 32 | 3.436 | 0.120 |
+| 64 | 13.922 | 0.264 |
+| 128 | 56.225 | 0.689 |
+
+同一线程可以复用同一组已编译规则的组合布局，缓存有条数、输入数和估算字节上限。
+缓存保存 codec 实例与输入计划，隔离同名安装。每次响应都用当次载荷和时钟重新判定。

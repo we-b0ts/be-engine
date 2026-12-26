@@ -250,6 +250,11 @@ impl PreparedCodec {
         self.configuration.as_deref().unwrap_or(&Value::Null)
     }
 
+    /// Equal names alone cannot authorize sharing between two installations.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.provider == other.provider && self.configuration == other.configuration
+    }
+
     /// Combine selected payload declarations through their original owner.
     /// A private installation need not be visible in any global catalog.
     pub fn merged<'a>(&'a self, others: impl IntoIterator<Item = &'a Self>) -> Result<Self> {
