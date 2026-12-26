@@ -69,6 +69,9 @@ pub const FAST_CASE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 
 #[derive(Debug, Clone, Copy)]
 pub struct ReplayLifecycleConfig {
+    /// A gateway without local interception may receive traffic directly on
+    /// a recorded fake IPv4 address and port, even without kernel conntrack.
+    pub allow_direct_listener: bool,
     pub pre_match: bool,
     pub stream_timing: Option<ReplayStreamTiming>,
     pub stream_interval_cap_ms: u64,
@@ -87,6 +90,7 @@ impl ReplayLifecycleConfig {
 impl Default for ReplayLifecycleConfig {
     fn default() -> Self {
         Self {
+            allow_direct_listener: false,
             pre_match: false,
             stream_timing: None,
             stream_interval_cap_ms: DEFAULT_REPLAY_STREAM_INTERVAL_CAP_MS,

@@ -999,7 +999,15 @@ controlled case `begin` and `end`. This requires no NFLOG or packet observer.
 IP address, source classification, or per-event timestamp. Counts include
 retries and background traffic from the same UID. Failed reads or changed/reset
 rules yield `rejected_packets: null`, never a fabricated zero. `--no-intercept`
-does not sample firewall counters. Standard recording does not install Replay's
+does not sample firewall counters.
+
+For a direct TCP test with `--no-intercept`, bind `--tcp-listen` to the recorded
+fake IPv4 address and port. If Linux cannot return `SO_ORIGINAL_DST`, Replay
+can resolve this exact listener without conntrack. A wildcard listener, an
+unrecorded port or a different original destination cannot select the recorded
+endpoint. Intercepted Replay still requires the kernel destination.
+
+Standard recording does not install Replay's
 REJECT policy, so successful direct-IP traffic during recording is not detected
 by this diagnostic.
 

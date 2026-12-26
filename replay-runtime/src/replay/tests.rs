@@ -42,3 +42,28 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn direct_gateway_without_conntrack_requires_an_exact_recorded_listener() {
+    let target = ReplayTarget {
+        host: "recorded.test".into(),
+        fake_ip: "127.33.0.1".parse().unwrap(),
+        port: 12345,
+        protocol: ReplayProtocol::Redis,
+    };
+    let targets = [target];
+    let listener = "127.33.0.1:12345".parse().unwrap();
+    assert!(recorded_tcp_endpoint(None, Some(listener), &targets).is_some());
+    assert!(recorded_tcp_endpoint(None, None, &targets).is_none());
+    for wrong in [
+        "127.33.0.2:12345",
+        "127.33.0.1:12346",
+        "0.0.0.0:12345",
+        "[::1]:12345",
+    ] {
+        let wrong = wrong.parse().unwrap();
+        assert!(recorded_tcp_endpoint(None, Some(wrong), &targets).is_none());
+        assert!(recorded_tcp_endpoint(Some(wrong), Some(listener), &targets).is_none());
+        assert!(recorded_tcp_endpoint(Some(listener), Some(wrong), &targets).is_some());
+    }
+}

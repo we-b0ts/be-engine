@@ -187,6 +187,7 @@ pub(super) async fn run(args: ReplayArgs) -> Result<()> {
         None
     };
     let lifecycle = ReplayLifecycleConfig {
+        allow_direct_listener: !resolved.intercept,
         pre_match: resolved.pre_match,
         stream_timing: resolved.stream_timing,
         stream_interval_cap_ms: resolved.stream_interval_cap_ms,

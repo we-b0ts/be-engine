@@ -486,6 +486,7 @@ async fn load_state<P: ReplayProtocolSet>(
         finalized_at: None,
         dns_listen,
         tcp_listen,
+        allow_direct_listener: lifecycle.allow_direct_listener,
         mode,
         root_dir,
         cases,
