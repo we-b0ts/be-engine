@@ -244,8 +244,10 @@ request or at process exit. `failure.queries.case` follows the input owner.
   corrections. Keep those number spaces separate.
 - For `unconsumed`, group `focus` plus `other_sites` by owner. Every listed
   stream has a missing call. Up to eight streams appear. `total_pending`
-  counts draws, `omitted_sites` counts additional streams. Inspect each
-  affected producer and its callers before retrying.
+  counts draws, `omitted_sites` counts additional streams. The exit event
+  covers one named worker. Other Cases keep their own request sequences.
+  Check additional worker streams with their owners. Inspect each affected
+  producer and its callers before retrying.
 - For any other `kind`, `other_sites` gives up to four nearby streams for
   the same owner. Their remaining draws may still be valid future work.
   For `delivery_failed` check the SDK connection and Target exit first.
@@ -261,9 +263,11 @@ be-replay dependency --recording-run-id "$run" "$admission_seq"
 be-replay inputs --recording-run-id "$run" --case-request-seq "$request_seq"
 ```
 
-Use `failure.queries.inputs` for a failed Replay. Run the returned argument
-array with `be-replay`. It selects the owning Case or task and includes the
-exact `--run-key` and `--attempt`. Omitting both shows the sealed Source
+On an assignment start with `task.guide.inputs`. The coordinator uses
+`failure.queries.inputs` and any `failure.queries.other_inputs` for the whole
+failure. Run each returned argument array with `be-replay`. A command can
+select several Cases with repeated `--case-request-seq`. Each command
+includes the exact `--run-key` and `--attempt`. Omitting both shows the sealed Source
 alone, useful immediately after recording. A renamed site preserves
 `source_site`. An inherited task preserves `observed_task_id` alongside the
 named `source_task_id`. No values, selectors or constraints are returned.

@@ -141,13 +141,10 @@ impl Workflow {
         let same_failure = self.failure_observed(attempt, seq);
         let mut observed = BTreeSet::from([seq]);
         let generated = session::generated_failure(attempt.events.failure.as_ref());
-        if let Some(failure) = &generated
-            && failure.kind == session::GeneratedProblem::Unconsumed
-        {
+        if let Some(failure) = &generated {
             observed.extend(
                 failure
-                    .other_sites
-                    .iter()
+                    .affected_sites()
                     .filter_map(|site| site.case_request_seq),
             );
         }

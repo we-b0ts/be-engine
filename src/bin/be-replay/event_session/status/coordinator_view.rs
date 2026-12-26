@@ -492,7 +492,16 @@ pub(crate) fn task_detail(
     let mut view = json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
         "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "task":task});
     if let Some(attempt) = &status.attempt {
-        super::attach_evidence(&mut view, &recording.id, attempt, AssignmentDetail::Full);
+        if let Some(failure) =
+            super::attach_evidence(&mut view, &recording.id, attempt, AssignmentDetail::Full)
+        {
+            failure.attach_assignment_inputs(
+                &mut view["task"],
+                &recording.id,
+                attempt,
+                &round.workflow,
+            )?;
+        }
         super::super::findings::attach_assignment(
             &mut view["task"],
             &recording.id,

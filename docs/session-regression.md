@@ -660,15 +660,19 @@ successful SDK write before the Source exit can commit. Dropping a sender
 or failing that write fails Replay.
 
 At exit `kind: unconsumed` includes up to eight outstanding streams.
-The coordinator reopens each represented Case. During execution, related
+One named process can use the exit event as its work item. Each distinct
+Case gets priority over repeated sites in the same Case. The coordinator
+reopens each represented Case. During execution, related
 sites describe the same owner's recent work only. A correction retry for
 `missing_site` or `extra_draw` must supply evidence to the failed owner
 and site. Other SDK errors keep their own diagnosis. Observation numbers
 belong to the sealed sidecar. Numbers ending in `evidence_seq` belong to the
 Source timeline. See [generated inputs](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#diagnose-the-first-divergence).
 
-`failure.queries.inputs` selects the Case or task from the failed attempt.
-Run the returned array with `be-replay`. The same command appears for
+`failure.queries.inputs` selects the Cases or task from the failed attempt.
+`failure.queries.other_inputs` supplies commands for other owners. Use
+`task.guide.inputs` for one assignment. Each command can select multiple
+Cases via repeated `--case-request-seq`. Run each array with `be-replay`. The same command appears for
 dependency failures with recent draws. To inspect Source before the first
 Replay, run `be-replay inputs --recording-run-id ID --case-request-seq SEQ`.
 Add `--run-key KEY --attempt ID` for the frozen plan. `frozen_plan` reports

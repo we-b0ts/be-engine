@@ -1,6 +1,6 @@
 //! Inspect shapes and origins only. No evidence lookup, selector evaluation,
 //! candidate values or string constraints belong in this projection.
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 #[derive(Default, Serialize)]
 pub struct InputSelection {
-    pub case_request_seq: Option<u64>,
+    pub case_requests: BTreeSet<u64>,
     pub source_task_id: Option<Uuid>,
     pub site: Option<String>,
     pub observation: Option<u64>,
@@ -134,9 +134,10 @@ impl InputRow {
 
 impl InputSelection {
     fn matches(&self, row: &InputRow) -> bool {
-        if self
-            .case_request_seq
-            .is_some_and(|n| row.case_request_seq != Some(n))
+        if !self.case_requests.is_empty()
+            && !row
+                .case_request_seq
+                .is_some_and(|n| self.case_requests.contains(&n))
             || self.site.as_ref().is_some_and(|site| site != &row.site)
         {
             return false;

@@ -1,5 +1,5 @@
 //! Read generated sample metadata without opening any protected payload.
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::Result;
 use serde::Serialize;
@@ -20,9 +20,9 @@ pub(crate) struct Args {
     /// Inspect the exact attempt, independent of the currently active round.
     #[arg(long, requires = "run_key")]
     attempt: Option<Uuid>,
-    /// Restrict to one primary request and its children.
+    /// Select a primary request and its children. Repeat for other Cases.
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
-    case_request_seq: Option<u64>,
+    case_request_seq: Vec<u64>,
     /// Select the observed task or its named owner in the frozen plan.
     #[arg(long)]
     source_task_id: Option<Uuid>,
@@ -66,7 +66,7 @@ fn command(id: &str, attempt: Option<(&str, &str)>, selection: &InputSelection) 
             id.into(),
         ]);
     }
-    if let Some(seq) = selection.case_request_seq {
+    for seq in &selection.case_requests {
         cmd.extend(["--case-request-seq".into(), seq.to_string()]);
     }
     if let Some(task) = selection.source_task_id {
@@ -86,38 +86,54 @@ fn command(id: &str, attempt: Option<(&str, &str)>, selection: &InputSelection) 
 
 /// Show adjacent sites for the owner too. An absent or misspelled Target
 /// site would otherwise direct the reader to an empty result.
-pub(super) fn query(
+pub(super) fn queries<'a>(
     id: &str,
     attempt: &E2eEventSessionResult,
-    focus: &GeneratedSite,
-) -> Vec<String> {
-    let selection = if let Some(seq) = focus.case_request_seq {
-        InputSelection {
-            case_request_seq: Some(seq),
-            ..Default::default()
+    sites: impl Iterator<Item = &'a GeneratedSite>,
+) -> Vec<Vec<String>> {
+    let pinned = Some((attempt.run_key.as_str(), attempt.attempt_id.as_str()));
+    let mut cases = BTreeSet::new();
+    let mut case_index = 0;
+    let mut commands = Vec::new();
+    for focus in sites {
+        if let Some(seq) = focus.case_request_seq {
+            if cases.is_empty() {
+                case_index = commands.len();
+            }
+            cases.insert(seq);
+            continue;
         }
-    } else if let Some(task) = focus.source_task_id {
-        InputSelection {
-            source_task_id: Some(task),
-            ..Default::default()
+        let selection = if let Some(task) = focus.source_task_id {
+            InputSelection {
+                source_task_id: Some(task),
+                ..Default::default()
+            }
+        } else {
+            InputSelection {
+                site: Some(focus.site.clone()),
+                ..Default::default()
+            }
+        };
+        let cmd = command(id, pinned, &selection);
+        if !commands.contains(&cmd) {
+            commands.push(cmd);
         }
-    } else {
-        InputSelection {
-            site: Some(focus.site.clone()),
+    }
+    if !cases.is_empty() {
+        // One sealed read for every affected Case in this assignment.
+        let selection = InputSelection {
+            case_requests: cases,
             ..Default::default()
-        }
-    };
-    command(
-        id,
-        Some((&attempt.run_key, &attempt.attempt_id)),
-        &selection,
-    )
+        };
+        commands.insert(case_index, command(id, pinned, &selection));
+    }
+    commands
 }
 
 pub(super) fn read(root: &Path, id: Option<&str>, args: Args) -> Result<Inputs> {
     let recording = workflow::evidence_recording(root, id)?;
     let selection = InputSelection {
-        case_request_seq: args.case_request_seq,
+        case_requests: args.case_request_seq.into_iter().collect(),
         source_task_id: args.source_task_id,
         site: args.site,
         observation: args.observation,

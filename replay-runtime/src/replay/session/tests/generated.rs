@@ -114,3 +114,48 @@ async fn generated_exit_report_bounds_all_missing_sites_and_preserves_the_real_c
     assert_eq!(serde_json::to_value(session.report())?["failure"], *failed);
     Ok(())
 }
+
+#[tokio::test]
+async fn generated_exit_covers_independent_cases_and_named_work_before_repeated_sites() -> Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let runtime = empty_runtime(directory.path()).await?;
+    let (mut session, _) = session(13)?;
+    let another = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    for (owner, n) in [
+        ((RequestScope::Case { case_id: another }, None), 14),
+        ((RequestScope::Process, Some(worker)), 15),
+    ] {
+        session.generated.push(
+            owner,
+            n,
+            Sample {
+                site: format!("independent.{n}"),
+                input: Input::Integer(10),
+                constraint: None,
+            },
+            Some(n),
+        )?;
+    }
+    runtime.state.lock().await.session_events = Some(session);
+    let output = control(&commit(), runtime.state.clone()).await;
+    let context = &output["session_events"]["failure"]["generated_context"];
+    assert_eq!(
+        context["focus"]["source_task_id"],
+        worker.to_string(),
+        "{context}"
+    );
+    let other = context["other_sites"].as_array().unwrap();
+    assert_eq!(other.len(), 7);
+    assert_eq!(other[0]["next_observation"], 1);
+    assert!(
+        other
+            .iter()
+            .any(|site| site["scope"]["case_id"] == another.to_string())
+    );
+    assert_eq!(context["total_pending"], 15);
+    assert_eq!(context["omitted_sites"], 7);
+    assert_eq!(output["session_events"]["failure"]["reported_sequence"], 91);
+    Ok(())
+}

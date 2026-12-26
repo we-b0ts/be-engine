@@ -33,6 +33,17 @@ pub struct Failure {
     pub omitted_sites: usize,
 }
 
+impl Failure {
+    /// Only exit proves that a neighbouring stream also missed a draw.
+    pub fn affected_sites(&self) -> impl Iterator<Item = &Site> {
+        std::iter::once(&self.focus).chain(
+            self.other_sites
+                .iter()
+                .filter(|_| self.kind == Problem::Unconsumed),
+        )
+    }
+}
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }

@@ -12,7 +12,8 @@ already reached. Trace the reported assertion there.
 
 If `failure.generated_context` is present, follow the
 [input owner and occurrence](generated-inputs.md#diagnose-the-first-divergence)
-first. Run `failure.queries.inputs` for the frozen owner and sites.
+first. Run `task.guide.inputs` for your assigned draws. If absent, check
+the owner before following `failure.queries.inputs` for the wider failure.
 `failure.queries.event` still shows the actual blocked traffic event.
 At exit inspect all `unconsumed` sites in your assignment. Otherwise the
 neighboring sites are context for tracing the failed call.

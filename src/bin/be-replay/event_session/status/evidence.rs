@@ -18,6 +18,8 @@ type Command = Vec<String>;
 struct Queries {
     #[serde(skip_serializing_if = "Option::is_none")]
     inputs: Option<Command>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    other_inputs: Vec<Command>,
     #[serde(skip_serializing_if = "Option::is_none")]
     event: Option<Command>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +59,45 @@ pub(in crate::event_session) fn attach_evidence<'a>(
 }
 
 impl Failure<'_> {
+    pub(super) fn attach_assignment_inputs(
+        &self,
+        task: &mut Value,
+        recording: &str,
+        attempt: &E2eEventSessionResult,
+        workflow: &crate::handoff::Workflow,
+    ) -> anyhow::Result<()> {
+        let Some(generated) = &self.generated_context else {
+            return Ok(());
+        };
+        let Some(id) = task.get("assignment_id").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        if workflow
+            .active_failure_attempt()
+            .is_none_or(|id| id.simple().to_string() != attempt.attempt_id)
+        {
+            return Ok(());
+        }
+        let assigned = workflow.assignment_sequences(id.parse()?, None)?;
+        let sites = generated.affected_sites().filter(|site| {
+            if let Some(seq) = site.case_request_seq {
+                assigned.contains(&seq)
+            } else {
+                // An exit event can be assigned to one named process owner.
+                site.source_task_id == generated.focus.source_task_id
+                    && generated.focus.case_request_seq.is_none()
+                    && self.seq.is_some_and(|seq| assigned.contains(&seq))
+            }
+        });
+        if let Some(query) = super::super::inputs::queries(recording, attempt, sites)
+            .into_iter()
+            .next()
+        {
+            task["guide"]["inputs"] = json!(query);
+        }
+        Ok(())
+    }
+
     fn render(
         &mut self,
         id: &str,
@@ -88,13 +129,15 @@ impl Failure<'_> {
             .as_ref()
             .and_then(|c| c.get("generated_inputs")?.as_array()?.first())
             .and_then(|site| traffic_e2e::session::GeneratedSite::deserialize(site).ok());
+        let mut inputs = if let Some(generated) = &self.generated_context {
+            super::super::inputs::queries(id, attempt, generated.affected_sites())
+        } else {
+            super::super::inputs::queries(id, attempt, recent.iter())
+        }
+        .into_iter();
         let queries = Queries {
-            inputs: self
-                .generated_context
-                .as_ref()
-                .map(|g| &g.focus)
-                .or(recent.as_ref())
-                .map(|site| super::super::inputs::query(id, attempt, site)),
+            inputs: inputs.next(),
+            other_inputs: inputs.collect(),
             event: self.seq.filter(|seq| *seq > 0).map(event),
             dependency: self
                 .expected

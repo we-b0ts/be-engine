@@ -10,6 +10,11 @@ use traffic_model::{
 const RECENT: usize = 4;
 const PENDING: usize = 8;
 
+// A named process has no primary request to dispatch. Give it the exit
+// position, then select the earliest outstanding stream from each Case.
+type PendingKey<'a> = (bool, Origin, Option<Uuid>, Option<Uuid>, &'a str);
+type Pending<'a> = (PendingKey<'a>, (Owner, &'a Stream));
+
 #[derive(Debug)]
 pub(in crate::replay::session) struct Rejected {
     message: String,
@@ -138,7 +143,8 @@ impl Inputs {
     }
 
     pub(super) fn unconsumed(&self) -> anyhow::Error {
-        let mut rows = Vec::with_capacity(PENDING);
+        let mut first: Vec<Pending<'_>> = Vec::with_capacity(PENDING);
+        let mut earliest = Vec::with_capacity(PENDING);
         let mut total = 0;
         for (&owner, sites) in &self.streams {
             let case = match owner.0 {
@@ -150,18 +156,32 @@ impl Inputs {
                     continue;
                 };
                 total += 1;
-                retain_first(
-                    &mut rows,
-                    PENDING,
-                    (*origin, case, owner.1, site),
-                    (owner, stream),
-                );
+                let key = (case.is_some(), *origin, case, owner.1, site.as_str());
+                retain_first(&mut earliest, PENDING, key, (owner, stream));
+                if let Some(index) = first
+                    .iter()
+                    .position(|(_, (existing, _))| existing.0 == owner.0)
+                {
+                    if first[index].0 <= key {
+                        continue;
+                    }
+                    first.remove(index);
+                }
+                retain_first(&mut first, PENDING, key, (owner, stream));
             }
         }
-        let omitted_sites = total - rows.len();
-        let mut sites = rows
+        for row in earliest {
+            if first.len() == PENDING {
+                break;
+            }
+            if !first.iter().any(|(key, _)| *key == row.0) {
+                first.push(row);
+            }
+        }
+        let omitted_sites = total - first.len();
+        let mut sites = first
             .into_iter()
-            .map(|((origin, _, _, site), (owner, stream))| {
+            .map(|((_, origin, _, _, site), (owner, stream))| {
                 (origin, self.snapshot(owner, site, Some(stream)))
             });
         let Some((origin, focus)) = sites.next() else {

@@ -349,6 +349,28 @@ async fn generated_exit_failures_keep_the_blocked_seq_and_assign_the_actual_case
             .any(|w| w == ["--case-request-seq", "8"])
     );
     assert_eq!(query(root, inputs)["rows"], json!([]));
+    assert!(
+        arguments(inputs)
+            .windows(2)
+            .any(|w| w == ["--case-request-seq", "9"])
+    );
+    let work = assignments(root);
+    let workers = work["handoff"]["assignments"].as_array().unwrap();
+    assert_eq!(workers.len(), 2);
+    for worker in workers {
+        let cmd = json!(["task", worker["assignment_id"]]);
+        let output = query(root, &cmd);
+        let guide = &output["task"]["guide"]["inputs"];
+        let expected = if worker["group"] == "items" { "8" } else { "9" };
+        let args = arguments(guide);
+        let selected = args
+            .windows(2)
+            .filter(|w| w[0] == "--case-request-seq")
+            .map(|w| w[1])
+            .collect::<Vec<_>>();
+        assert_eq!(selected, [expected]);
+        assert_eq!(query(root, guide)["attempt_id"], registered["attempt_id"]);
+    }
 }
 
 #[tokio::test]
@@ -396,4 +418,67 @@ async fn generated_named_task_preempts_the_unrelated_expected_api_and_ignores_re
             .any(|w| w == ["--source-task-id", &task_id.to_string()])
     );
     assert_eq!(query(root, inputs)["attempt_id"], registered["attempt_id"]);
+    let task = query(root, &status["action"]["query"]);
+    assert_eq!(task["task"]["guide"]["inputs"], *inputs);
+}
+
+#[tokio::test]
+async fn generated_exit_preserves_one_process_receipt_and_independent_case_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut registered = attempt(root).await;
+    let (_, manifest) =
+        traffic_recording_store::source::recording::manifest(&recording_dir(root)).unwrap();
+    let task = uuid::Uuid::new_v4();
+    let scope = json!({"kind":"process"});
+    let case = traffic_model::recording::identity::IdentityKind::Case.bridge(manifest.run_epoch, 8);
+    let report = Path::new(registered["report"].as_str().unwrap());
+    fs::write(
+        report.with_file_name(traffic_recording_store::session::ownership::FROZEN_FILE),
+        serde_json::to_vec(&json!({
+            "recording_id":manifest.run_id,"recording_epoch":manifest.run_epoch,"dependencies":{},
+            "task_paths":[{"scope":scope,"task_id":task,"path":"renewal/scan"}],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let expected = json!({"sequence":13,"kind":"session_source_exit"});
+    let cause = json!({"kind":"unconsumed","focus":{"scope":scope,"source_task_id":task,"site":"renewal.clock",
+    "consumed":0,"remaining":1,"next_observation":110},
+    "total_pending":3,"other_sites":[
+        {"scope":{"kind":"case","case_id":case},"case_request_seq":8,"site":"item.clock","consumed":0,"remaining":1,"next_observation":3},
+        {"scope":{"kind":"case","case_id":case},"case_request_seq":8,"site":"item.id","consumed":1,"remaining":1,"next_observation":11}
+    ]});
+    registered["phase"] = json!("replaying");
+    registered["events"] = json!({"total":13,"matched":12,"last_sequence":12,"complete":false,
+        "expected":expected,"failure":{"expected":expected,"generated_context":cause,"reason":"incomplete draws"}});
+    persist_attempt(&registered);
+    let status = assignments(root);
+    assert_eq!(
+        status["case_review"]["owner"]["group"], "task.renewal",
+        "{status}"
+    );
+    assert_eq!(status["case_review"]["pending_sequences"], 2);
+    let queries = &status["failure"]["queries"];
+    assert_eq!(queries["other_inputs"].as_array().unwrap().len(), 1);
+    let workers = status["handoff"]["assignments"].as_array().unwrap();
+    assert_eq!(workers.len(), 2);
+    for worker in workers {
+        let output = query(root, &json!(["task", worker["assignment_id"]]));
+        let guide = &output["task"]["guide"]["inputs"];
+        if worker["group"] == "items" {
+            assert_eq!(guide, &queries["other_inputs"][0]);
+            assert_eq!(
+                arguments(guide)
+                    .iter()
+                    .filter(|v| **v == "--case-request-seq")
+                    .count(),
+                1
+            );
+        } else {
+            assert_eq!(guide, &queries["inputs"]);
+            assert!(arguments(guide).contains(&"--source-task-id"));
+        }
+        assert_eq!(query(root, guide)["attempt_id"], registered["attempt_id"]);
+    }
 }

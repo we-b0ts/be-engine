@@ -148,11 +148,7 @@ pub fn case_dispatch(
 }
 
 fn validate_case_owners(work: &session::SourceCaseWork, failure: &GeneratedFailure) -> Result<()> {
-    let unconsumed = failure
-        .other_sites
-        .iter()
-        .filter(|_| failure.kind == GeneratedProblem::Unconsumed);
-    for site in std::iter::once(&failure.focus).chain(unconsumed) {
+    for site in failure.affected_sites() {
         let Some(seq) = site.case_request_seq else {
             continue;
         };
