@@ -37,6 +37,7 @@ fn auto_selection_is_source_bound_and_keeps_independent_candidate_diagnostics() 
         let selected = registry.recognize(bytes, &Value::Null).unwrap();
         assert_eq!(selected.descriptor().id, expected);
         let document = selected.decode(bytes).unwrap();
+        assert_eq!(&selected.decode_value(bytes).unwrap(), document.value());
         assert_eq!(document.encode(document.value(), &[]).unwrap(), bytes);
 
         let selected = registry
@@ -350,4 +351,22 @@ fn a_new_codec_enters_and_leaves_through_registration_only() {
     assert_eq!(registry.descriptors().count(), 5);
     let empty = CodecRegistry::default();
     assert!(empty.prepare("fixture-prefix", &Value::Null).is_err());
+}
+
+#[test]
+fn read_only_projection_preserves_duplicate_and_scalar_validation() -> Result<()> {
+    let mut codecs = registry();
+    codecs.register(Arc::new(traffic_codec_json::JsonScalarCodec))?;
+    for id in ["json", "scalar"] {
+        let codec = codecs.prepare(id, &Value::Null)?;
+        for input in [br#"{"k":1,"k":2}"#.as_slice(), br#"{"k":1}"#, b"1", b"["] {
+            let full = codec.decode(input);
+            let read = codec.decode_value(input);
+            assert_eq!(full.is_ok(), read.is_ok());
+            if let Ok(document) = full {
+                assert_eq!(document.value(), &read?);
+            }
+        }
+    }
+    Ok(())
 }

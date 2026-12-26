@@ -68,12 +68,16 @@ impl CodecProvider for JsonScalarCodec {
 
 impl ValueCodec for JsonScalarCodec {
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
-        let document = JsonCodec.decode(bytes)?;
+        Ok(json_document(bytes, self.decode_value(bytes)?))
+    }
+
+    fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        let logical = JsonCodec.decode_value(bytes)?;
         ensure!(
-            !matches!(document.value(), Value::Array(_) | Value::Object(_)),
+            !matches!(logical, Value::Array(_) | Value::Object(_)),
             "native scalar codec rejects structured payloads"
         );
-        Ok(document)
+        Ok(logical)
     }
 }
 
@@ -119,9 +123,12 @@ impl CodecProvider for JsonCodec {
 
 impl ValueCodec for JsonCodec {
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
-        let logical = parse::parse_logical(bytes)
-            .context("payload requires complete JSON without duplicate members")?;
-        Ok(json_document(bytes, logical))
+        Ok(json_document(bytes, self.decode_value(bytes)?))
+    }
+
+    fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        parse::parse_logical(bytes)
+            .context("payload requires complete JSON without duplicate members")
     }
 }
 

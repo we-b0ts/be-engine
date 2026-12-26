@@ -414,7 +414,10 @@ fn a_response_selector_needs_one_unique_capture_at_the_declared_path() -> Result
         slot: 0,
     };
     assert_eq!(
-        field.read(case, &json!({"url":"https://example.org/?key=abc"}))?,
+        field.read(
+            case,
+            &serde_json::from_value(json!({"url":"https://example.org/?key=abc"}))?
+        )?,
         "abc"
     );
     for doc in [
@@ -422,7 +425,36 @@ fn a_response_selector_needs_one_unique_capture_at_the_declared_path() -> Result
         json!({"other":"?key=abc"}),
         json!({"url":"no key"}),
     ] {
-        assert!(field.read(case, &doc).is_err());
+        assert!(field.read(case, &serde_json::from_value(doc)?).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn response_references_resolve_only_the_instance_codec_before_reading_data() -> Result<()> {
+    let mut empty = DependencyProviders::default();
+    *empty.bindings_mut() = Default::default();
+    let root = tempfile::tempdir()?;
+    let absent = root.path().join("absent");
+    References::default().load(&absent, &empty)?;
+    let mut references = References::default();
+    references.record(
+        Uuid::new_v4(),
+        Reference::Response(ResponseReference {
+            pointer: "/url".into(),
+            extract: "id=(.+)".into(),
+            pattern: "generated-.+".into(),
+        }),
+        &empty,
+    )?;
+    let err = references
+        .load(&absent, &empty)
+        .err()
+        .context("missing JSON codec")?;
+    let error = format!("{err:#}");
+    assert!(
+        error.contains("json") && error.contains("not installed"),
+        "{error}"
+    );
     Ok(())
 }

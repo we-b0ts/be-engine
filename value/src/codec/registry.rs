@@ -246,10 +246,20 @@ impl PreparedCodec {
     }
 
     pub fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
-        ensure!(
-            bytes.len() <= crate::MAX_VALUE_BYTES,
-            "payload exceeds the 64 MiB codec limit"
-        );
+        check_size(bytes)?;
         self.codec.decode(bytes)
     }
+
+    pub fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        check_size(bytes)?;
+        self.codec.decode_value(bytes)
+    }
+}
+
+fn check_size(bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= crate::MAX_VALUE_BYTES,
+        "payload exceeds the 64 MiB codec limit"
+    );
+    Ok(())
 }

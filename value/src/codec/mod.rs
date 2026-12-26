@@ -85,6 +85,12 @@ pub trait CodecProvider: Send + Sync {
 
 pub trait ValueCodec: Send + Sync {
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>>;
+
+    /// Decode for read-only consumers that never encode or compare the wire.
+    /// The logical view and validation must be identical to `decode`.
+    fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        Ok(self.decode(bytes)?.value().clone())
+    }
 }
 
 /// Result of comparing a wire value without decoding a second document.

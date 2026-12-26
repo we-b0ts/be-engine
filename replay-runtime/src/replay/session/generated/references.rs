@@ -102,7 +102,7 @@ struct ResponseField {
 }
 
 impl ResponseField {
-    fn read(&self, case: Uuid, doc: &serde_json::Value) -> Result<String> {
+    fn read(&self, case: Uuid, doc: &traffic_value::Value) -> Result<String> {
         ensure!(self.case == case, "response belongs to another Case");
         let text = doc
             .pointer(&self.pointer)
@@ -271,9 +271,19 @@ impl References {
     }
 
     pub(super) fn load(mut self, root: &Path, providers: &DependencyProviders) -> Result<Resolved> {
+        // Response selectors currently declare JSON Pointer semantics. Resolve
+        // their decoder once, only if this plan selects a response.
+        let response_codec = (!self.fields.is_empty())
+            .then(|| {
+                providers
+                    .bindings()
+                    .codecs()
+                    .prepare("json", &traffic_value::Value::Null)
+            })
+            .transpose()?;
         self.selection.visit(
             root,
-            traffic_codec_json::MAX_VALUE_BYTES,
+            traffic_value::MAX_VALUE_BYTES,
             |source, protocol, doc| {
                 let provider = providers
                     .by_name(protocol)
@@ -289,8 +299,13 @@ impl References {
                     .with_context(|| format!("invalid generated request at {source:?}"))
             },
             |source, case, body| {
-                let doc = traffic_codec_json::parse(body)
-                    .with_context(|| format!("invalid generated response JSON at {source:?}"))?;
+                let doc = response_codec
+                    .as_ref()
+                    .context("generated response has no planned decoder")?
+                    .decode_value(body)
+                    .map_err(|_| {
+                        anyhow::anyhow!("invalid generated response JSON at {source:?}")
+                    })?;
                 for field in &self.fields[&source] {
                     self.slots.responses[field.slot].value = Some(
                         field

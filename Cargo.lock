@@ -3939,7 +3939,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
- "traffic-codec-json",
  "traffic-contract",
  "traffic-engine-config",
  "traffic-engine-evidence",
