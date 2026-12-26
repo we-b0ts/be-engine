@@ -8,7 +8,9 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use tokio::time::Instant;
-use traffic_engine_replay::replay::native::request::SessionOwner;
+use traffic_engine_replay::replay::native::{
+    diagnosis::CandidateDiagnostics, request::SessionOwner,
+};
 use traffic_protocol::{
     ProtocolId,
     connection::{Endpoint, RequestSession},
@@ -35,6 +37,7 @@ struct Entry {
     endpoint: Endpoint,
     retained: bool,
     candidate: Option<PendingCandidate>,
+    comparisons: Weak<CandidateDiagnostics>,
 }
 
 struct Grace {
@@ -99,6 +102,7 @@ impl PendingRequests {
                         endpoint: endpoint.clone(),
                         retained: false,
                         candidate: Some(candidate),
+                        comparisons: Weak::new(),
                     },
                 },
             );
@@ -127,6 +131,7 @@ impl PendingRequests {
                 endpoint: endpoint.clone(),
                 retained,
                 candidate,
+                comparisons: Weak::new(),
             },
         );
         PendingObservation {
@@ -268,6 +273,20 @@ pub(in crate::replay) struct PendingObservation {
 }
 
 impl PendingObservation {
+    /// Only the active request owns the result. A retry or a dropped waiter
+    /// releases the old comparison without extending any payload lifetime.
+    pub(in crate::replay) fn publish_comparisons(&self, diagnostics: &Arc<CandidateDiagnostics>) {
+        if let Some(entry) = self
+            .queue
+            .lock()
+            .expect("pending requests")
+            .entries
+            .get_mut(&self.key)
+        {
+            entry.comparisons = Arc::downgrade(diagnostics);
+        }
+    }
+
     pub(in crate::replay) fn reserved_read_slot(&self) -> Option<usize> {
         self.read_slot.as_ref().map(|(slot, _)| *slot)
     }

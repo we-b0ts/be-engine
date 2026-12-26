@@ -66,6 +66,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 observation.observation_retained,
                 arbitration::candidate(self, observation.case.as_deref(), observation.epoch),
             );
+            if let Some(result) = &self.diagnostics {
+                pending.publish_comparisons(result);
+            }
             arbitration::reserve_pending_read(state, self, observation, &mut pending);
             observation.pending = Some(pending);
         }
@@ -155,7 +158,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
     ) -> Result<Matched, Rejected> {
         // Each retry observes a new frontier. Early exits must not retain
         // diagnostics from a previous selection.
-        self.diagnostics = Default::default();
+        self.diagnostics = None;
         if let Some(reason) = observation.cancel_reason(state) {
             return Err(Rejected {
                 reason: reason.into(),
@@ -240,7 +243,14 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .core
                 .select_observed(context, clocks, validate, observe)
         };
-        self.diagnostics = diagnostics.into_inner();
+        let diagnostics = diagnostics.into_inner();
+        if !diagnostics.candidate_comparisons.is_empty() {
+            let result = Arc::new(diagnostics);
+            if let Some(pending) = &observation.pending {
+                pending.publish_comparisons(&result);
+            }
+            self.diagnostics = Some(result);
+        }
         let mut selected = selected?;
         // A mapped ID can change hash-set iteration order. Retry only a
         // rejected head, without creating aliases from the permutation.
@@ -640,7 +650,10 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             observation.case.clone(),
             (observation.event_index, observation.observation_id),
             reason,
-            self.diagnostics.clone(),
+            self.diagnostics
+                .take()
+                .map(Arc::unwrap_or_clone)
+                .unwrap_or_default(),
         );
     }
 }

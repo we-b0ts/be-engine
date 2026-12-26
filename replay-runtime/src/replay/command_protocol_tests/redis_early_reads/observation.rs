@@ -242,6 +242,8 @@ async fn sparse_session_binding_checks_metadata_on_the_mapped_exchange() -> Resu
     let _ = serving.await?;
     Ok(())
 }
+const MGET_REPLY: &[u8] = b"*2\r\n$-1\r\n$-1\r\n";
+
 #[tokio::test]
 async fn wrong_redis_operands_are_bound_to_the_rejected_observation_without_disclosing_keys()
 -> Result<()> {
@@ -251,8 +253,8 @@ async fn wrong_redis_operands_are_bound_to_the_rejected_observation_without_disc
             Uuid::new_v4(),
             "MGET",
             &["private-key-a", "private-key-b"],
-            FIRST,
-            "bulk_string",
+            MGET_REPLY,
+            "array",
         )])
         .await?;
     fixture
@@ -297,6 +299,146 @@ async fn wrong_redis_operands_are_bound_to_the_rejected_observation_without_disc
     assert!(!context.to_string().contains("private-key"));
     drop(state);
     drop(client);
+    let _ = serving.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn driver_timeout_freezes_each_waiters_own_comparison_without_consuming_the_head()
+-> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![exchange(
+            Uuid::new_v4(),
+            "MGET",
+            &["hidden-a", "hidden-b"],
+            MGET_REPLY,
+            "array",
+        )])
+        .await?;
+    let (mut first, earlier) = fixture.connect().await?;
+    let (mut second, later) = fixture.connect().await?;
+    for (index, client) in [&mut first, &mut second].into_iter().enumerate() {
+        let mut args: [&[u8]; 3] = [b"MGET", b"hidden-a", b"hidden-b"];
+        args[1 + index] = b"hidden-target";
+        client.write_all(&encode_array(&args)).await?;
+        wait_for_comparison(&fixture, 1, index).await?;
+    }
+    let mut state = fixture.runtime.state.lock().await;
+    let crate::replay::RuntimeState {
+        session_events,
+        native,
+        ..
+    } = &mut *state;
+    let session = session_events.as_mut().unwrap();
+    session.fail_request(
+        native,
+        None,
+        Some(3),
+        None,
+        "driver progress deadline",
+        None,
+    );
+    let original = json!(session.report())["failure"].clone();
+    assert_eq!(original["expected"]["sequence"], 1);
+    assert!(original["target_observation_id"].is_null());
+    let context = &original["request_context"];
+    assert_eq!(context["total"], 2);
+    let rows = context["arrivals"].as_array().unwrap();
+    assert_ne!(
+        rows[0]["target_observation_id"],
+        rows[1]["target_observation_id"]
+    );
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row["stage"], "waiting");
+        assert_eq!(row["byte_changes"]["positions"][0]["index"], index);
+        assert_eq!(
+            row["comparison"]["positions"][0]["index"], index,
+            "{context}"
+        );
+    }
+    assert!(!context.to_string().contains("hidden"));
+    drop(state);
+    drop((first, second));
+    let _ = earlier.await?;
+    let _ = later.await?;
+    let state = fixture.runtime.state.lock().await;
+    let frozen = json!(state.session_events.as_ref().unwrap().report());
+    assert_eq!(frozen["failure"], original);
+    Ok(())
+}
+
+async fn wait_for_comparison(fixture: &Fixture, sequence: u64, row: usize) -> Result<Value> {
+    Ok(tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let state = fixture.runtime.state.lock().await;
+            let session = state.session_events.as_ref().unwrap();
+            if let Some(head) = session
+                .runtime
+                .expected()
+                .filter(|e| e.sequence == sequence)
+            {
+                let context = json!(session.pending_requests.evidence(
+                    &state.native,
+                    head,
+                    None,
+                    None
+                ));
+                let arrival = &context["arrivals"][row];
+                if arrival["stage"] == "waiting" && !arrival["comparison"].is_null() {
+                    break arrival.clone();
+                }
+            }
+            drop(state);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?)
+}
+
+#[tokio::test]
+async fn a_waiter_retry_replaces_its_comparison_at_the_new_source_head() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![
+            exchange(
+                Uuid::new_v4(),
+                "MGET",
+                &["alpha", "bravo"],
+                MGET_REPLY,
+                "array",
+            ),
+            exchange(
+                Uuid::new_v4(),
+                "MGET",
+                &["charlie", "delta"],
+                MGET_REPLY,
+                "array",
+            ),
+        ])
+        .await?;
+    let (mut waiter, waiting) = fixture.connect().await?;
+    let (mut source, serving) = fixture.connect().await?;
+    waiter
+        .write_all(&encode_array(&[b"MGET", b"charlie", b"bravo"]))
+        .await?;
+    let first = wait_for_comparison(&fixture, 1, 0).await?;
+    assert_eq!(first["comparison"]["positions"][0]["index"], 0);
+    source
+        .write_all(&encode_array(&[b"MGET", b"alpha", b"bravo"]))
+        .await?;
+    receive(&mut source, MGET_REPLY).await?;
+    let next = wait_for_comparison(&fixture, 4, 0).await?;
+    assert_eq!(
+        first["target_observation_id"],
+        next["target_observation_id"]
+    );
+    assert_eq!(next["comparison"]["positions"][0]["index"], 1);
+    assert_eq!(next["byte_changes"]["positions"][0]["index"], 1);
+    assert_eq!(fixture.timeline.expected().unwrap().sequence, 4);
+    fixture.timeline.abort();
+    drop((waiter, source));
+    let _ = waiting.await?;
     let _ = serving.await?;
     Ok(())
 }

@@ -86,6 +86,7 @@ pub(in crate::replay) struct Observed<'a> {
     protocol: ProtocolId,
     endpoint: &'a Endpoint,
     input: Input<'a>,
+    comparisons: Option<Arc<CandidateDiagnostics>>,
 }
 
 enum Input<'a> {
@@ -109,6 +110,7 @@ impl<'a> Observed<'a> {
             retained,
             protocol: request.protocol,
             endpoint: &request.endpoint,
+            comparisons: request.diagnostics.clone(),
             input: Input::Rejected {
                 request,
                 session_step_mismatch,
@@ -129,6 +131,7 @@ impl<'a> Observed<'a> {
             protocol,
             endpoint,
             input: Input::Command(command),
+            comparisons: None,
         }
     }
 
@@ -139,6 +142,7 @@ impl<'a> Observed<'a> {
             protocol: entry.protocol,
             endpoint: &entry.endpoint,
             input: Input::Pending(entry.candidate.as_ref()?, stage),
+            comparisons: entry.comparisons.upgrade(),
         })
     }
 }
@@ -282,20 +286,16 @@ impl PendingRequests {
                 same_endpoint == Some(true),
                 owner,
             );
-            let index = samples.partition_point(|(priority, _, _)| *priority <= rank);
+            let index = samples.partition_point(|(priority, _, _, _)| *priority <= rank);
             if index >= LIMIT {
                 continue;
             }
-            let mut comparison = None;
             let mut rejection = None;
             let request = match row.input {
                 Input::Rejected {
                     request,
                     session_step_mismatch,
                 } => {
-                    comparison = exchange
-                        .and_then(|e| request.diagnostics.for_exchange(e))
-                        .map(|candidate| Comparison::new(candidate, schema));
                     rejection = session_step_mismatch.then_some(Rejection::SessionStep);
                     RequestInfo::new(row.protocol, request.message.as_ref())
                 }
@@ -314,10 +314,10 @@ impl PendingRequests {
                 owner,
                 target_observation_id: row.retained.then_some(row.id),
                 rejection,
-                comparison,
+                comparison: None,
                 byte_changes: None,
             };
-            samples.insert(index, (rank, info, projection.cloned()));
+            samples.insert(index, (rank, info, projection.cloned(), row.comparisons));
             samples.truncate(LIMIT);
         }
         drop(queue);
@@ -325,7 +325,12 @@ impl PendingRequests {
             .source
             .as_ref()
             .and_then(|info| info.operation.as_ref());
-        for (_, mut arrival, projection) in samples {
+        for (_, mut arrival, projection, diagnostics) in samples {
+            arrival.comparison = diagnostics
+                .as_ref()
+                .zip(exchange)
+                .and_then(|(diagnostics, exchange)| diagnostics.for_exchange(exchange))
+                .map(|candidate| Comparison::new(candidate, schema));
             if arrival.same_endpoint == Some(true)
                 && matches!(arrival.owner, Owner::Compatible | Owner::Unknown)
                 && operation.is_some()
