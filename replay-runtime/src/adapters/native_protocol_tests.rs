@@ -22,15 +22,22 @@ use traffic_policy_value::{MessageSide, RuleBinding, ValueRule};
 #[path = "compact_redis_test.rs"]
 mod compact_redis;
 
+mod isolated_codec;
+
 const NATIVE: &str = traffic_protocol_fixture::NAME;
 
-fn providers() -> Arc<DependencyProviders> {
+fn providers(isolated: bool) -> Arc<DependencyProviders> {
     let mut providers = crate::protocols::default_providers().as_ref().clone();
     if providers.provider(DependencyProtocol::new(NATIVE)).is_err() {
         providers
             .register(Arc::new(traffic_protocol_fixture::Provider))
             .unwrap();
     }
+    let codec = if isolated {
+        isolated_codec::install(&mut providers)
+    } else {
+        Codec::Json
+    };
     let rule = Arc::new(ValueRule {
         id: "generated_entity".into(),
         contract: FieldContract::Identity {
@@ -47,7 +54,7 @@ fn providers() -> Arc<DependencyProviders> {
                 RuleBinding {
                     rule: rule.clone(),
                     selector: json!({"kind":"document"}),
-                    codec: Codec::Json,
+                    codec: codec.clone(),
                     pointer: "/id".into(),
                 },
                 false,
@@ -81,6 +88,7 @@ async fn record_with_value(startup: bool, fixed: &'static str) -> Recording {
 enum Capture {
     Detect,
     ExplicitAlias,
+    IsolatedCodec,
     Notifications,
 }
 
@@ -92,7 +100,7 @@ async fn record_scenario(startup: bool, fixed: &'static str, mode: Capture) -> R
     let native_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let native_address = native_proxy.local_addr().unwrap();
     let primary_source = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let providers = providers();
+    let providers = providers(matches!(mode, Capture::IsolatedCodec));
     let mut config = crate::AppConfig::from_yaml_with_providers(
         "capture: {ingress: [http], dependencies: [fixture-wire]}",
         &providers,
@@ -407,7 +415,7 @@ impl Replay {
             allowed_unused_http: None,
         };
         let providers = recording.providers.clone();
-        let task = tokio::spawn(crate::run_replay_with_providers(
+        let mut task = tokio::spawn(crate::run_replay_with_providers(
             config,
             ReplayLifecycleConfig {
                 stream_timing,
@@ -420,7 +428,10 @@ impl Replay {
             None,
             providers,
         ));
-        let ready = control(&session, "wait_ready", None).await;
+        let ready = tokio::select! {
+            result = &mut task => panic!("Replay exited before readiness: {result:?}"),
+            ready = control(&session, "wait_ready", None) => ready,
+        };
         assert_eq!(ready["ok"], true);
         let address: SocketAddr = ready["session"]["tcp_listen"]
             .as_str()
@@ -493,8 +504,12 @@ async fn control(session: &Path, command: &str, case: Option<&str>) -> Value {
 
 #[tokio::test]
 async fn registered_protocol_records_seals_loads_matches_renders_and_delivers_with_shared_rules() {
+    assert_round_trip(Capture::ExplicitAlias).await;
+}
+
+async fn assert_round_trip(mode: Capture) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let recording = record_scenario(false, "original", Capture::ExplicitAlias).await;
+        let recording = record_scenario(false, "original", mode).await;
         for lazy in [false, true] {
             let replay = Replay::start(&recording, lazy).await;
             let mut target = TcpStream::connect(replay.address).await.unwrap();

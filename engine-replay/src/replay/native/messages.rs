@@ -90,10 +90,11 @@ impl MessagePreparation<'_> {
         let prepared_request = exchange
             .request()
             .map(|request| -> Result<_> {
-                let mut prepared = crate::value_extensions::prepare_message_with_policy(
+                let mut prepared = PreparedMessage::compile_with_policy(
                     request,
                     &request_bindings,
                     request_policy,
+                    self.providers.bindings().codecs(),
                 )?;
                 if exchange.reference.protocol() == "redis"
                     && let Some(fallback) = redis_expiration::Fallback::select(request, contracts)
@@ -236,7 +237,7 @@ pub(super) fn prepare_response(
             response,
             &[],
             None,
-            crate::value_extensions::codecs(),
+            providers.bindings().codecs(),
             true,
         );
     }
@@ -253,7 +254,7 @@ pub(super) fn prepare_response(
         response,
         &bindings,
         policy,
-        crate::value_extensions::codecs(),
+        providers.bindings().codecs(),
         event_session,
     )?
     .with_response_time_rebases(time_rebases))
