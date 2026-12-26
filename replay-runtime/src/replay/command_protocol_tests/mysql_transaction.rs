@@ -19,10 +19,26 @@ struct Fixture {
 
 impl Fixture {
     async fn new(exchanges: &[(&str, u16, u16)], lazy_cases: bool) -> Self {
+        Self::load(exchanges, lazy_cases, false).await
+    }
+
+    async fn load(exchanges: &[(&str, u16, u16)], lazy_cases: bool, with_policy: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let recorder = crate::Recorder::new(directory.path().join("recordings"))
-            .await
-            .unwrap();
+        let local = directory.path().join(".traffic-e2e/local");
+        let policy_path = with_policy.then(|| {
+            let key = local.join(crate::test_support::LOCAL_ENCRYPTION_KEY_FROM_LOCAL);
+            std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+            std::fs::write(key, crate::test_support::generate_encryption_key().unwrap()).unwrap();
+            let path = directory.path().join(".traffic-e2e/policy.yaml");
+            std::fs::write(&path, "format: traffic-policy/v3\nrules: []\n").unwrap();
+            path
+        });
+        let root = if with_policy {
+            local
+        } else {
+            directory.path().to_owned()
+        };
+        let recorder = crate::Recorder::new(root.join("recordings")).await.unwrap();
         recorder
             .observe_accessed_endpoint("mysql.test", 3306)
             .await
@@ -120,7 +136,7 @@ impl Fixture {
                 control_socket_path: None,
                 ca_cert_path: Some(directory.path().join("ca.pem")),
                 ca_key_path: Some(directory.path().join("ca-key.pem")),
-                policy_path: None,
+                policy_path,
                 http_ignore_query_params: vec![],
                 process_owned_dependencies: vec![],
                 allowed_unused_http: None,
@@ -242,6 +258,39 @@ async fn select_status(client: &mut TcpStream, sql: &str) -> u16 {
     let end = packet(client).await.unwrap().payload;
     assert_eq!(end[0], 0xfe);
     u16::from_le_bytes(end[3..5].try_into().unwrap())
+}
+
+#[tokio::test]
+async fn authenticated_dependency_observation_uses_the_case_request_clock() -> anyhow::Result<()> {
+    use crate::policy_evidence::{self, WitnessManifest};
+    for lazy in [false, true] {
+        let fixture = Fixture::load(&[(WRITE, 2, 2)], lazy, true).await;
+        let (mut client, task) = fixture.connect().await;
+        assert_eq!(ok_status(&mut client, WRITE).await & 3, 2);
+        drop(client);
+        task.await??;
+        fixture.control("end").await;
+        fixture.control("finalize").await;
+        let path = fixture.runtime.report_path.as_ref().unwrap();
+        let mut report: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let clock = report["cases"][0]["target_request_started_at"]
+            .as_str()
+            .unwrap();
+        let manifest: WitnessManifest = serde_json::from_value(report["policy_witnesses"].clone())?;
+        let artifact = policy_evidence::verify(path, &manifest)?;
+        let targets = &manifest.graph().unwrap().targets;
+        assert_eq!(targets.len(), 1);
+        let metadata = &targets[0].metadata;
+        assert_eq!(metadata.case_id, fixture.case);
+        assert_eq!(metadata.clocks.case.target, Some(clock.parse()?));
+        assert!(metadata.clocks.case.source.is_none());
+        let context = Path::new(report["target_observation_key_context"].as_str().unwrap());
+        assert!(!policy_evidence::read_target(&artifact, &manifest, 0, context)?.is_empty());
+        report["cases"][0]["target_request_started_at"] = json!("2020-01-01T00:00:00Z");
+        std::fs::write(path, serde_json::to_vec(&report)?)?;
+        assert!(policy_evidence::verify(path, &manifest).is_err());
+    }
+    Ok(())
 }
 
 #[tokio::test]

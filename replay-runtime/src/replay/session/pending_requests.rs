@@ -1,5 +1,6 @@
 //! Live Target observations and their bounded arbitration at one Source slot.
 pub(super) mod evidence;
+use crate::replay::target_observation::ObservationScope;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, Weak},
@@ -42,12 +43,6 @@ struct Grace {
     runtime: Weak<SequenceRuntime>,
 }
 
-#[derive(Clone, Default)]
-pub(in crate::replay) struct ObservationScope {
-    pub case: Option<String>,
-    pub epoch: u64,
-}
-
 struct Arrival {
     at: Instant,
     entry: Entry,
@@ -79,11 +74,8 @@ impl std::fmt::Debug for PendingRequests {
 }
 
 impl PendingRequests {
-    pub(in crate::replay) fn set_scope(&self, case: Option<&str>, epoch: u64) {
-        self.queue.lock().expect("pending requests").scope = ObservationScope {
-            case: case.map(str::to_owned),
-            epoch,
-        };
+    pub(in crate::replay) fn set_scope(&self, scope: ObservationScope) {
+        self.queue.lock().expect("pending requests").scope = scope;
     }
 
     // The issuing future owns the input. Publication keeps its projected

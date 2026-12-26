@@ -230,12 +230,13 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
             if state.finalized_at.is_some() || state.managed_acceptance_ended() {
                 return Ok(command.reason(None));
             }
-            let case = state.active_case_id.clone();
+            let scope = state.observation_scope();
+            let case = scope.case.as_deref();
             let expected = self.session_owner(Some(&session)).ok().and_then(|owner| {
                 state
                     .native
                     .core
-                    .expected_request(self.protocol, &self.endpoint, case.as_deref(), &session)
+                    .expected_request(self.protocol, &self.endpoint, case, &session)
                     .filter(|exchange| {
                         owner.as_ref().is_none_or(|owner| {
                             owner
@@ -261,11 +262,11 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                 }),
                 ..Default::default()
             };
-            let event = state.native.order.reserve(case.as_deref());
+            let event = state.native.order.reserve(case);
             let id = Uuid::new_v4();
             let retention = state.target_observations.record(
                 id,
-                case.as_deref(),
+                &scope,
                 None,
                 self.protocol.as_str(),
                 observed,
@@ -278,7 +279,7 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
             state.native.record_failure(
                 self.protocol,
                 &self.endpoint,
-                case,
+                scope.case,
                 (Some(event), observation),
                 &reason,
                 diagnostics,

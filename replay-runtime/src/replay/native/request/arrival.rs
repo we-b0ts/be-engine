@@ -2,8 +2,8 @@
 use super::*;
 use crate::policy_evidence::ObservationRetention;
 use crate::replay::{
-    session::pending_requests::{ArrivingRequest, ObservationScope, PendingRequests},
-    target_observation::TargetObservations,
+    session::pending_requests::{ArrivingRequest, PendingRequests},
+    target_observation::{ObservationScope, TargetObservations},
 };
 use tokio::time::Instant;
 
@@ -30,7 +30,7 @@ impl Arrivals {
             .arrive(id, request.protocol, &request.endpoint, |s| {
                 arbitration::candidate(request, s.case.as_deref(), s.epoch)
             });
-        let retention = persist(request, &self.observations, id, scope.case.as_deref());
+        let retention = persist(request, &self.observations, id, &scope);
         Observation {
             id,
             scope,
@@ -62,12 +62,12 @@ fn persist(
     request: &mut Request,
     observations: &TargetObservations,
     id: Uuid,
-    case: Option<&str>,
+    scope: &ObservationScope,
 ) -> Result<ObservationRetention> {
     let bytes = encode(request)?;
     observations.record(
         id,
-        case,
+        scope,
         None,
         request.protocol.as_str(),
         request.observed,
@@ -108,14 +108,11 @@ pub(super) fn observe<P: ReplayProtocolSet>(
     }
     let observation = prepared.unwrap_or_else(|| {
         let id = Uuid::new_v4();
-        let case = state.active_case_id.as_deref();
-        let retention = persist(request, &state.target_observations, id, case);
+        let scope = state.observation_scope();
+        let retention = persist(request, &state.target_observations, id, &scope);
         Observation {
             id,
-            scope: ObservationScope {
-                case: state.active_case_id.clone(),
-                epoch: state.admission_epoch,
-            },
+            scope,
             retention,
             _arriving: None,
         }
