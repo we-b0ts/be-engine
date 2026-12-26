@@ -93,9 +93,7 @@ pub(crate) trait ReplayProtocolSet:
     ) -> Result<Value>;
     type SourceRecord: dependencies::SourceRecord;
     fn validate_source_record(value: &Value) -> Result<()> {
-        dependencies::validate_outcome(value)?;
-        Self::SourceRecord::try_from(value.clone())?;
-        Ok(())
+        <Self::SourceRecord as dependencies::SourceRecord>::validate(value)
     }
 
     type SourceAppend;

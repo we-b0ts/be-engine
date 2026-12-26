@@ -41,9 +41,7 @@ fn validate_installed_provider(
 }
 
 pub fn validate_index_record(value: &Value) -> Result<()> {
-    replay::dependencies::validate_outcome(value)?;
-    DependencyRecord::try_from(value.clone())?;
-    Ok(())
+    <DependencyRecord as replay::dependencies::SourceRecord>::validate(value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -63,6 +61,7 @@ pub fn register_dependency_records(
         "incomplete cleanup exchanges require an installed native lifecycle capability"
     );
     let plans = prepare_replay_scopes(&records, skip, source, native)?;
+    let secrets = crate::request_headers::SourceSecrets::new(path);
     for (line, record) in records {
         if skip.contains(&line) {
             continue;
@@ -75,22 +74,14 @@ pub fn register_dependency_records(
                     continue;
                 }
                 let step = plans.steps.get(&line).cloned();
-                native.register_scoped(
-                    &event,
-                    source,
-                    case,
-                    line,
-                    targets,
-                    &crate::request_headers::SourceSecrets::new(path),
-                    step,
-                )?;
+                native.register_scoped(&event, source, case, line, targets, &secrets, step)?;
             }
             DependencyRecord::ProxyError(error) => anyhow::bail!(
                 "unsafe dependency proxy error for {}: {}",
                 error.protocol,
                 error.error
             ),
-            DependencyRecord::ConnectFailure => {}
+            DependencyRecord::ConnectFailure(_) => {}
         }
     }
     Ok(())

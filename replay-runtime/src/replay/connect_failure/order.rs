@@ -36,22 +36,19 @@ fn endpoint(
         }))
 }
 
-pub(super) async fn prepare(
+pub(super) fn prepare<'a>(
     inventory: &mut Inventory,
-    case: &str,
-    path: &Path,
+    start: usize,
+    events: impl Iterator<Item = &'a Value>,
     evidence: &traffic_protocol::evidence::EvidenceRegistry,
 ) -> Result<()> {
     let selected = inventory
         .entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.case_id == case)
+        .skip(start)
         .map(|(index, entry)| (index, entry.record.clone()))
         .collect::<Vec<_>>();
-    if selected.is_empty() {
-        return Ok(());
-    }
     let mut histories = selected
         .iter()
         .map(|(_, record)| {
@@ -64,15 +61,9 @@ pub(super) async fn prepare(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let bytes = crate::dependency_index::scoped::read_bytes_for_replay(path)?;
-    let mut lines = tokio::io::BufReader::new(bytes.as_slice()).lines();
     let mut normal_count = 0usize;
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let event: Value = serde_json::from_str(&line)?;
-        let Some(key) = endpoint(&event, evidence)? else {
+    for event in events {
+        let Some(key) = endpoint(event, evidence)? else {
             continue;
         };
         let Some(history) = histories.get_mut(&key) else {
@@ -83,10 +74,7 @@ pub(super) async fn prepare(
             history.connected |= event["error"].is_null() && event["replay_safe"] != false;
             continue;
         }
-        if kind == "dependency_connect_failure" {
-            continue;
-        }
-        let Some(reference) = recorded_reference(&event, evidence).with_context(|| {
+        let Some(reference) = recorded_reference(event, evidence).with_context(|| {
             format!(
                 "cannot prove normal connection ordering before a failed connect at {}:{}",
                 key.host, key.port

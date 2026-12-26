@@ -1,7 +1,7 @@
 //! Finite case-owned upstream connection failures, before protocol exchange.
 use super::*;
 use crate::dependency::termination::ConnectionControl;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+use tokio::io::AsyncReadExt;
 
 const MAX_FAILURES: usize = 100_000;
 #[allow(dead_code)]
@@ -45,30 +45,29 @@ struct Observation {
     record: RecordedFailure,
 }
 
+/// Case indexes retain every transport failure in the proof inventory.
+/// An incomplete index cannot establish absence.
+pub(super) fn needs_history(index: &crate::dependency_index::FileIndex) -> bool {
+    index.proof_records.as_ref().is_none_or(|rows| {
+        rows.iter()
+            .any(|row| row.selector["event_type"] == "dependency_connect_failure")
+    })
+}
+
 impl Inventory {
-    pub(super) async fn load(
+    pub(super) fn register<R: dependencies::SourceRecord>(
         &mut self,
         case_id: &str,
-        path: &Path,
+        records: &[(usize, R)],
+        cleanup: &BTreeSet<control::dependency_tail::RecordedReference>,
         targets: &mut BTreeMap<TargetKey, ReplayTarget>,
         providers: &crate::protocols::DependencyProviders,
     ) -> Result<()> {
-        let cleanup = super::lifecycle_cleanup::load_refs(
-            &crate::dependency_index::scoped::case_directory(path)?,
-        )
-        .await?;
-        let bytes = crate::dependency_index::scoped::read_bytes_for_replay(path)?;
-        let mut lines = tokio::io::BufReader::new(bytes.as_slice()).lines();
-        while let Some(line) = lines.next_line().await? {
-            if !line.contains("dependency_connect_failure") {
-                continue;
-            }
-            let event: Value = serde_json::from_str(&line)?;
-            if event["event_type"] != "dependency_connect_failure" {
-                continue;
-            }
-            let record: RecordedFailure = serde_json::from_value(event)?;
-            record.validate()?;
+        let start = self.entries.len();
+        for record in records
+            .iter()
+            .filter_map(|(_, row)| row.connection_failure())
+        {
             let protocol = ReplayProtocol::resolve(
                 if record.protocol == "tcp" {
                     "auto"
@@ -103,12 +102,15 @@ impl Inventory {
             self.by_id.insert(record.id, self.entries.len());
             self.entries.push(Entry {
                 case_id: case_id.into(),
-                record,
+                record: record.clone(),
                 status: ReplayExchangeStatus::Available,
                 predecessors: Vec::new(),
             });
         }
-        order::prepare(self, case_id, path, providers.evidence()).await?;
+        if self.entries.len() > start {
+            let events = records.iter().filter_map(|(_, row)| row.native_event());
+            order::prepare(self, start, events, providers.evidence())?;
+        }
         Ok(())
     }
 

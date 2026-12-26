@@ -256,15 +256,9 @@ async fn load_state<P: ReplayProtocolSet>(
     let mut prepared_scopes = BTreeMap::new();
     let mut eager_source_facts = BTreeMap::new();
     for (index, case) in cases.values().enumerate() {
-        let cleanup = lifecycle_cleanup::load_refs(&case.dir).await?;
-        connect_failures
-            .load(
-                &case.id,
-                &case.dependencies_path,
-                &mut resources.targets,
-                &providers,
-            )
-            .await?;
+        let source_directory =
+            crate::dependency_index::scoped::case_directory(&case.dependencies_path)?;
+        let cleanup = lifecycle_cleanup::load_refs(&source_directory).await?;
         let case_index = if lazy && source_inventory_id.is_some() {
             let path = case.dependencies_path.clone();
             tokio::task::spawn_blocking(move || {
@@ -303,6 +297,18 @@ async fn load_state<P: ReplayProtocolSet>(
                 })
                 .await
                 .context("case startup index task failed")??;
+            if connect_failure::needs_history(&file_index) {
+                let history =
+                    dependencies::read_dependency_file::<P::SourceRecord>(&case.dependencies_path)
+                        .await?;
+                connect_failures.register(
+                    &case.id,
+                    &history.records,
+                    &cleanup,
+                    &mut resources.targets,
+                    &providers,
+                )?;
+            }
             deferred::register_index_targets(&file_index, &mut resources.targets, &providers)?;
             let mut skip: BTreeSet<_> = startup.iter().map(|(line, _)| *line).collect();
             skip.extend(shared_lines);
@@ -334,9 +340,13 @@ async fn load_state<P: ReplayProtocolSet>(
                 facts,
             } = dependencies::read_dependency_file::<P::SourceRecord>(&case.dependencies_path)
                 .await?;
-            let source_directory =
-                crate::dependency_index::scoped::case_directory(&case.dependencies_path)?;
-            let cleanup = lifecycle_cleanup::load_refs(&source_directory).await?;
+            connect_failures.register(
+                &case.id,
+                &records,
+                &cleanup,
+                &mut resources.targets,
+                &providers,
+            )?;
             loader.register_source(
                 dependencies::SourceBatch {
                     path: &case.dependencies_path,

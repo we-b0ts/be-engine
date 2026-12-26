@@ -127,7 +127,17 @@ impl RecordStream {
     /// Index builders keep the canonical materialized bytes for existing hashes,
     /// while using the decoded value directly for projection.
     pub fn next_value(&mut self) -> Result<Option<DecodedRow<'_>>> {
-        let Some(location) = self.next_row(true)? else {
+        self.decode_next(true)
+    }
+
+    /// Return a decoded event alongside the exact scope-hash input. As with
+    /// next(), a replay-only cursor need not compute a separate row checksum.
+    pub fn next_replay_value(&mut self) -> Result<Option<DecodedRow<'_>>> {
+        self.decode_next(self.verify)
+    }
+
+    fn decode_next(&mut self, record_digest: bool) -> Result<Option<DecodedRow<'_>>> {
+        let Some(location) = self.next_row(record_digest)? else {
             return Ok(None);
         };
         if let Some(compact) = &self.compact {
