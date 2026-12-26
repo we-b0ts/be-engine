@@ -2,6 +2,15 @@
 use std::collections::BTreeMap;
 
 pub use traffic_engine::*;
+// Only the application links both the managed coordinator and live recording
+// gateways. Repository initialization uses the shared capture contracts.
+pub use traffic_engine_recording::{
+    AppState, Recorder, RecordingReadiness, RecordingWaitConfig, active_case, dns_mock, gateway,
+    http, interaction, local_interception, network_probe, proxy, record_service, recorder,
+    recording_case, recording_completion, recording_control, recording_dispatch, recording_network,
+    recording_runtime, recording_stream_tail, recording_upstream, tcp_gateway, tcp_listener,
+    udp_gateway, wait_for_recording_listeners, wait_for_recording_ready,
+};
 pub use traffic_replay_runtime::ReplayTimerConfig;
 pub use traffic_replay_runtime::{direct_http_addresses, run_session_replay};
 pub use traffic_rewrite::*;

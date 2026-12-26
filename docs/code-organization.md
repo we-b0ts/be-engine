@@ -28,7 +28,11 @@ Workspace members use short directory names beside `src/`. For example,
 `engine-replay/` contains the `traffic-engine-replay` package. Version
 requirements and shared paths live in `[workspace.dependencies]`. Each member
 declares the features it uses.
-`traffic-e2e-app` owns default composition and compatibility wrappers.
+`traffic-e2e-app` owns default composition. It links live recording gateways
+alongside Replay and rewrite services for the three CLI entrypoints.
+`traffic-engine` and the rewrite packages use the recording model and
+evidence readers directly. A change to a recording gateway only rebuilds
+the recording implementation and its application consumers.
 `be-replay` calls the managed Source session and evidence services
 through the shared application facade. `traffic-rewrite` retains the Case
 workflow library, including assignment coordination, policy transactions,

@@ -3061,6 +3061,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "traffic-engine",
+ "traffic-engine-recording",
  "traffic-replay-runtime",
  "traffic-rewrite",
 ]
@@ -3109,6 +3110,7 @@ dependencies = [
  "traffic-protocol-mysql",
  "traffic-protocol-redis",
  "traffic-recorder",
+ "traffic-recording-model",
  "traffic-recording-store",
  "url",
  "uuid",

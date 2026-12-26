@@ -153,6 +153,11 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
             &["traffic-engine-verification"][..],
         ),
         ("traffic-engine-e2e-run", &["traffic-engine-recording"]),
+        ("traffic-engine", &["traffic-engine-recording"]),
+        (
+            "traffic-rewrite",
+            &["traffic-engine-recording", "traffic-replay-runtime"],
+        ),
         (
             "traffic-replay-runtime",
             &[

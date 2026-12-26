@@ -4,12 +4,12 @@ mod replay_exports;
 pub use replay_exports::*;
 pub use traffic_engine_config::access_policy;
 pub use traffic_engine_config::breeze;
+pub use traffic_engine_config::{dns_mock, http};
 pub use traffic_engine_e2e_run::build_info;
 pub use traffic_engine_environment::command_output;
 pub use traffic_engine_evidence::api_trigger;
 pub use traffic_engine_evidence::artifact_owner;
 pub use traffic_engine_evidence::case_group;
-pub use traffic_engine_recording::active_case;
 pub mod config;
 pub use api_trigger::mysql_plan::{ApiTriggeredMysqlSelector, plan_api_triggered_mysql};
 pub use api_trigger::plan::{
@@ -43,16 +43,10 @@ pub use traffic_engine_environment::engine_binary;
 pub use traffic_engine_environment::internal_runtime;
 pub use traffic_engine_evidence::attribution_defaults;
 pub use traffic_engine_evidence::attribution_review;
-pub use traffic_engine_recording::dns_mock;
-pub use traffic_engine_recording::gateway;
-pub use traffic_engine_recording::http;
-pub use traffic_engine_recording::interaction;
 
 pub use traffic_engine_config::mysql;
 pub use traffic_engine_config::path_pattern;
 pub use traffic_engine_e2e_run::platform;
-pub use traffic_engine_recording::local_interception;
-pub use traffic_engine_recording::network_probe;
 pub mod policy;
 pub use traffic_engine_config::protocol_contract;
 pub use traffic_engine_evidence::policy_evidence;
@@ -68,20 +62,11 @@ pub use traffic_engine_environment::source_snapshot;
 pub use traffic_engine_environment::startup;
 pub use traffic_engine_evidence::request_headers;
 pub use traffic_engine_evidence::verification_progress;
-pub use traffic_engine_recording::proxy;
-pub use traffic_engine_recording::record_service;
-pub use traffic_engine_recording::recorder;
-pub use traffic_engine_recording::recording_case;
-pub use traffic_engine_recording::recording_completion;
-pub use traffic_engine_recording::recording_control;
-pub use traffic_engine_recording::recording_dispatch;
-pub use traffic_engine_recording::recording_network;
-pub use traffic_engine_recording::recording_runtime;
-pub use traffic_engine_recording::recording_stream_tail;
-pub use traffic_engine_recording::recording_upstream;
-pub use traffic_engine_recording::tcp_gateway;
-pub use traffic_engine_recording::tcp_listener;
-pub use traffic_engine_recording::udp_gateway;
+pub mod recorder {
+    #[cfg(any(test, feature = "test-support"))]
+    pub use traffic_engine_recording::recorder::{Recorder, test_io};
+    pub use traffic_engine_replay::recorder::*;
+}
 pub use traffic_engine_replay::replay;
 pub use traffic_engine_replay::tls;
 pub use traffic_engine_replay::value_extensions;
@@ -89,13 +74,13 @@ pub use traffic_engine_verification::recorded_request;
 pub use traffic_engine_verification::request_rules;
 pub use traffic_engine_verification::value_codec;
 pub use traffic_engine_verification::value_contract;
+pub use traffic_recording_model::network_probe;
 
 pub use artifact_owner::ArtifactOwner;
 pub use build_info::BINARY_VERSION;
 pub use traffic_engine_environment::{
     TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID, TRAFFIC_PROCESS_USER,
 };
-pub use traffic_engine_recording::AppState;
 
 pub use crate::protocols::recording::events::{
     AccessPolicyAllowEvent, CaseBodyCapture, DependencyConnectFailureEvent, HeaderMapSnapshot,
@@ -166,10 +151,6 @@ pub use e2e_run::{
     recover_e2e_run, resolve_e2e_response_rule_evidence, resolve_single_e2e_response_rule_evidence,
     run_e2e_api, run_e2e_round, startup_mount_exists, status_e2e_run, upgrade_source_snapshot,
 };
-pub use http::stream::{ResponseChunk as HttpResponseChunk, ResponseStream as HttpResponseStream};
-pub use interaction::policy::{
-    CompletionRule, CorrelationRule, EventCompletion, InteractionPolicy, StreamTerminal,
-};
 pub use mysql::operation::MysqlWriteOperation;
 pub use network_probe::PreflightProbeKind;
 pub use platform::{
@@ -180,12 +161,13 @@ pub use platform::{
     ReplayDirectEgressProbeResult, ReplayNegativeProbeResult, ReplayPositiveProbeResult,
     run_managed_recording_preflight,
 };
-pub use recorder::{
-    BodyCapture, CaseContext, Recorder, capture_body, capture_body_with_original_len,
-};
+pub use recorder::{BodyCapture, CaseContext, capture_body, capture_body_with_original_len};
 pub use recording_api::RecordingApi;
-pub use recording_control::{
-    RecordingReadiness, RecordingWaitConfig, wait_for_recording_listeners, wait_for_recording_ready,
+pub use traffic_protocol_http::interaction::policy::{
+    CompletionRule, CorrelationRule, EventCompletion, InteractionPolicy, StreamTerminal,
+};
+pub use traffic_protocol_http::stream::{
+    ResponseChunk as HttpResponseChunk, ResponseStream as HttpResponseStream,
 };
 
 pub use runtime_output::RuntimeOutputLocation;
@@ -213,4 +195,4 @@ pub use tls::MitmCa;
 pub use traffic_engine_e2e_run::TargetImage;
 
 #[cfg(any(test, feature = "test-support"))]
-pub use traffic_engine_recording::test_support;
+pub use traffic_engine_recording::{AppState, Recorder, test_support};
