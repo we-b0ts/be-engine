@@ -35,18 +35,38 @@ pub fn source_case_work(
     let mut found_frontier = false;
     let last_evidence = interested.last().copied().unwrap_or(frontier).max(frontier);
     let mut focused_dependencies = BTreeSet::new();
+    let mut legacy_starts = BTreeMap::new();
     while input.read_until(b'\n', &mut row)? > 0 {
         let event = event_format::Row::parse(&row)?;
         let seq = event.sequence;
         let kind = event.kind;
         let fields = event.payload();
-        if seq > last_evidence && focused_dependencies.is_empty() {
+        let past_window = seq > last_evidence && focused_dependencies.is_empty();
+        if past_window && legacy_starts.is_empty() {
             break;
+        }
+        // Current seals index cancellations, including those published long
+        // after the terminal receipt. Older ledgers need to inspect the tail.
+        if kind == b"wire_output_cancelled" && !legacy_starts.is_empty() {
+            let (dependency, start) = output_cancellation(fields)?;
+            if legacy_starts.get(&start) == Some(&dependency) {
+                legacy_starts.remove(&start);
+                work.owners.remove(&start);
+            }
+        }
+        if past_window {
+            row.clear();
+            continue;
         }
         found_frontier |= seq == frontier;
         scanner.observe(event)?;
         if found_frontier {
             work.through_sequence = seq;
+        }
+        // Stop ends pending business deliveries. Post-stop receipts belong
+        // to cleanup and must not extend the implementer's assignment.
+        if scanner.source_stopped {
+            focused_dependencies.clear();
         }
         let lifecycle = if matches!(
             kind,
@@ -58,10 +78,14 @@ pub fn source_case_work(
         };
         if (interested.contains(&seq)
             || lifecycle.is_some_and(|(dependency, _)| focused_dependencies.contains(&dependency)))
+            && !scanner.cancelled_starts.contains(&seq)
             && let Some(owner) = scanner.case_work_owner(seq, kind, fields)?
         {
             if let CaseWorkOwner::Dependency { sequence, .. } = owner {
                 focused_dependencies.insert(sequence);
+                if kind == b"wire_output_started" && scanner.legacy_starts.is_some() {
+                    legacy_starts.insert(seq, sequence);
+                }
                 work.owners.entry(sequence).or_insert_with(|| owner.clone());
             }
             work.owners.insert(seq, owner);
@@ -156,10 +180,7 @@ impl WindowScanner {
             None if kind == b"capture_started" => seq,
             None if matches!(
                 kind,
-                b"wire_output_started"
-                    | b"wire_output"
-                    | b"wire_output_cancelled"
-                    | b"capture_terminated"
+                b"wire_output_started" | b"wire_output" | b"capture_terminated"
             ) =>
             {
                 parse(first_field(fields), "dependency sequence")?

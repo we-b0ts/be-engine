@@ -669,6 +669,19 @@ mod tests {
                 },
             )
             .await?;
+        ledger
+            .append_event(
+                &mut files,
+                &RecordedEvent {
+                    sequence: 18,
+                    offset_micros: 60_000_064,
+                    event: CaptureEvent::Output {
+                        dependency_sequence: 6,
+                        output: OutputKind::End,
+                    },
+                },
+            )
+            .await?;
         let decisions = vec![session_schedule::SessionDecision {
             sequence: 11,
             step: None,
@@ -676,6 +689,14 @@ mod tests {
         }];
         let identities = ledger.seal_with_schedule(&mut files, decisions).await?;
         write_session_manifest(root, epoch, process, identities)?;
+
+        let pending = source_case_work(root, 6, &BTreeSet::from([6]))?;
+        assert_eq!(pending.through_sequence, 16);
+        assert_eq!(
+            pending.owners.keys().copied().collect::<Vec<_>>(),
+            [6],
+            "post-stop cleanup cannot create business work"
+        );
 
         let work = source_case_work(root, 13, &[12, 13].into_iter().collect())?;
         assert!(matches!(work.owners[&13], CaseWorkOwner::Startup));
@@ -818,6 +839,13 @@ mod tests {
         let identities = ledger.seal_with_schedule(&mut files, decisions).await?;
         write_session_manifest(root, epoch, process, identities)?;
 
+        let work = source_case_work(root, 2, &BTreeSet::from([2, 12]))?;
+        assert_eq!(work.through_sequence, 13);
+        assert_eq!(
+            work.owners.keys().copied().collect::<Vec<_>>(),
+            [2, 3, 4, 6, 12, 13],
+            "a cancelled write and its storage terminal must not reappear as Case work"
+        );
         let window = primary_dispatch_window(root, 3, 60_000_000, 0)?;
         assert_eq!(window.through_sequence, 13);
         assert_eq!(window.dependencies, [(12, None)].into());
