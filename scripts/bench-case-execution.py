@@ -10,8 +10,7 @@ DNS interception, iptables or external dependency is used.
 
 Coverage is intentionally finite: MySQL UPDATE/OK and Redis GET/bulk, plus MySQL
 JSON literals and Redis SET JSON with authored UUID/time formats. PB, Motan,
-complex stateful rules and pre-match
-costs remain separate integration/performance workloads. This is an independent
+complex stateful rules and pre-match costs remain separate integration/performance workloads. This is an independent
 primary HTTP assertion, not the complete managed E2E assertion adapter matrix.
 """
 import argparse
@@ -36,6 +35,7 @@ import uuid
 # Imported development helpers must not leave runtime artifacts in the checkout.
 sys.dont_write_bytecode = True
 from case_execution_benchmark_fixtures import WORKLOADS, create_fixture, input_hashes, json_bytes
+from case_execution_evidence import semantic_evidence
 
 
 def wire_helpers():
@@ -184,107 +184,14 @@ def resources(path):
     return {"cpu_ms": (float(user) + float(system)) * 1000, "cpu_resolution_ms": 10, "peak_rss_kib": int(rss)}
 
 
-def source_locations(root):
-    locations, offset = [], 0
-    with (root / "dependencies.jsonl").open("rb") as stream:
-        for line, raw in enumerate(stream, 1):
-            event = json.loads(raw)
-            capture = event["capture"]
-            locations.append({
-                "index": len(locations), "case_id": capture["attribution"]["origin_case_id"],
-                "event": event, "locator": {"line": line, "offset": offset, "length": len(raw),
-                    "sha256": hashlib.sha256(raw).hexdigest(), "exchange_id": capture["exchange_id"],
-                    "effect_index": capture["effect_index"]},
-            })
-            offset += len(raw)
-    return locations
-
-
-def semantic_evidence(report, root, workload, expected_count, clock_window):
-    """Bind every selected native position back to its exact original physical fact."""
-    locations = source_locations(root)
-    mysql = workload.startswith("mysql-")
-    section = report if mysql else report["redis"]
-    rows = report["matched_queries"] if mysql else section.get("matched", [])
-    count = report["matched_query_count"] if mysql else section["matched_count"]
-    unmatched = report["unmatched_queries"] if mysql else section.get("unmatched", [])
-    unused = report["unused_case_exchanges"] if mysql else section.get("unused_case", [])
-    if count != expected_count or len(rows) != expected_count or unmatched or unused:
-        raise RuntimeError("Synthetic Case lost complete native matches/consumption or gained a mismatch")
-    if not report["complete"] or not report["finalized"]:
-        raise RuntimeError("Synthetic Replay did not complete and finalize")
-    if report.get("batch_reconciliation", {}).get("dependency_inventory_verified") is not True:
-        raise RuntimeError("Synthetic Replay did not verify the complete original dependency inventory")
-    witnesses = report.get("policy_witnesses") or {}
-    if witnesses.get("complete") is not True or witnesses.get("omitted") != 0:
-        raise RuntimeError("Synthetic Case lost complete policy evidence coverage")
-    if report.get("dependency_pre_matches") or report.get("dependency_hypothesis_coverage_error"):
-        raise RuntimeError("Authored/strict benchmark unexpectedly used provisional hypotheses")
-    if report.get("target_observation_coverage_error"):
-        raise RuntimeError("Independent Target observation coverage is incomplete")
-    unrelated_rejections = sum(len(report.get(name, [])) for name in (
-        "unsupported_commands", "unmatched_http_requests", "unsupported_http_exchanges", "unrecorded_targets", "case_execution_failures"))
-    if unrelated_rejections or section.get("unsupported") or section.get("unsafe_events"):
-        raise RuntimeError("Synthetic Replay contains an unexpected rejection outside the measured native matches")
-    decisions = []
-    selected = set()
-    for ordinal, row in enumerate(rows):
-        index = row["index"]
-        if not 0 <= index < len(locations) or index in selected:
-            raise RuntimeError("Native selection duplicated or escaped the physical Source inventory")
-        if index != ordinal:
-            raise RuntimeError("The sequential synthetic HTTP program selected a different original Source ordinal")
-        selected.add(index)
-        original, event = locations[index], locations[index]["event"]
-        if row["case_id"] != original["case_id"] or row["source"] != "case" or row["command"] != event["command"]:
-            raise RuntimeError("Native selection changed original Source ownership/operation")
-        if mysql:
-            if row["status"] != event["response"]["status"]:
-                raise RuntimeError("MySQL selected a different physical SQL contract or did not consume it")
-            if workload == "mysql-json":
-                prefix, suffix = "UPDATE benchmark_entries SET payload='", f"' WHERE item={ordinal}"
-                actual_sql = row["sql"]
-                if not actual_sql.startswith(prefix) or not actual_sql.endswith(suffix):
-                    raise RuntimeError("MySQL changed a protected SQL statement or predicate")
-                payload = json.loads(actual_sql[len(prefix):-len(suffix)])
-                if (set(payload) != {"ordinal", "request_id", "created_at"}
-                        or type(payload["ordinal"]) is not int or payload["ordinal"] != ordinal
-                        or payload["request_id"] != str(uuid.UUID(int=0x200000 + ordinal, version=4))
-                        or type(payload["created_at"]) is not int
-                        or not int(clock_window[0]) - 1 <= payload["created_at"] <= int(clock_window[1]) + 1):
-                    raise RuntimeError("MySQL JSON changed protected values or failed independent UUID/time checks")
-            elif row["sql"] != event["sql"]:
-                raise RuntimeError("MySQL changed its strict SQL request")
-            if row.get("source_connection_id") != event["connection_id"] or row.get("source_query_sequence") != event["query_sequence"]:
-                raise RuntimeError("MySQL selected a different physical Source connection/sequence")
-        elif row["connection_id"] != event["connection_id"] or row["sequence"] != event["sequence"]:
-            raise RuntimeError("Redis selected a different physical lane/sequence")
-        fields = ("case_id", "source", "index", "target", "command", "status", "sql", "params", "database", "username", "connection_id", "sequence", "source_connection_id", "source_query_sequence")
-        decision = {field: row[field] for field in fields if field in row}
-        if workload == "mysql-json":
-            # Raw Target SQL and its exact clocks remain in the original report.
-            # Compare the physical Source selection and independently checked
-            # semantics across runs whose permitted timestamps may differ.
-            decision["sql"] = event["sql"]
-            decision["target_generated_fields_verified"] = ["request_id:uuid", "created_at:unix_seconds"]
-        decisions.append({"decision": decision, "source": original["locator"]})
-    if selected != set(range(len(locations))):
-        raise RuntimeError("Synthetic Source physical coverage is incomplete")
-    coverage = {key: witnesses.get(key) for key in ("complete", "sealed", "omitted", "observed", "recorded")}
-    semantic = {
-        "complete": report["complete"], "finalized": report["finalized"],
-        "cases": [{"case_id": case["case_id"], "status": case["status"]} for case in report["cases"]],
-        "matched": decisions, "unmatched": unmatched, "unused": unused, "coverage": coverage,
-        "dependency_inventory_verified": True,
-        "hypotheses_used": len(report.get("dependency_pre_matches", [])),
-    }
-    return semantic, hashlib.sha256(json_bytes(semantic)).hexdigest()
-
-
 def run(binary, label, repeat, fixture, args):
     started_wall = time.time()
     locations = fixture["copies"][label]
     project, source = Path(locations["project"]), Path(locations["source"])
+    manifest = json.loads((source / "dependency-manifest.json").read_text())
+    case_paths = {item["case_id"]: source / item["path"] for item in manifest["inputs"] if item["complete"]}
+    if len(manifest["inputs"]) != fixture["cases"] or set(case_paths) != set(fixture["case_ids"]):
+        raise RuntimeError("Incomplete synthetic Case inventory")
     output = project / ".traffic-e2e/local/runtime" / f"sample-{repeat}"
     report_dir = output / "replay"
     report_dir.mkdir(parents=True)
@@ -320,7 +227,7 @@ def run(binary, label, repeat, fixture, args):
             target_ready = time.perf_counter()
             for case_id in fixture["case_ids"]:
                 case_started = time.perf_counter()
-                oracle = json.loads((source / case_id / "expected-response.json").read_text())
+                oracle = json.loads((case_paths[case_id] / "expected-response.json").read_text())
                 expected_body = base64.b64decode(oracle["body"]["data"])
                 oracle_done = time.perf_counter()
                 prefetch_started = oracle_done
@@ -391,8 +298,7 @@ def run(binary, label, repeat, fixture, args):
     finished = time.perf_counter()
     value = json.loads(report.read_text())
     try:
-        semantic, fingerprint = semantic_evidence(value, source, fixture["workload"],
-            fixture["cases"] * fixture["queries"], (started_wall, time.time()))
+        semantic, fingerprint = semantic_evidence(value, report, fixture, (started_wall, time.time()))
     except Exception as error:
         WIRE.write_json(output / "failure.json", {"error": str(error), "case_samples": case_samples,
             "report": str(report), "source": str(source)})
@@ -436,15 +342,13 @@ def main():
     parser.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=list(WORKLOADS))
     parser.add_argument("--case-counts", nargs="+", type=int, default=[1, 16, 128])
     parser.add_argument("--queries", type=int, default=16,
-                        help="1..100 dependency calls per Case, retaining complete native report details")
+                        help="Serial dependency calls per Case, verified against protected Target observations")
     parser.add_argument("--repeats", type=int, default=3, help="Measured repeats after the initial persistent-cache build")
     parser.add_argument("--lazy-cases", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--prefetch", action="store_true", help="Request prefetch inside each timed Case before begin")
     args = parser.parse_args()
     if min(*args.case_counts, args.queries, args.repeats) < 1:
         parser.error("case counts, queries and repeats must be positive")
-    if args.queries > 100:
-        parser.error("queries must not exceed the per-Case successful-detail limit of 100; every selected Source fact is compared")
     if len(set(args.workloads)) != len(args.workloads) or len(set(args.case_counts)) != len(args.case_counts):
         parser.error("workloads and case counts must not contain duplicates")
     if not Path("/usr/bin/time").is_file():
@@ -455,12 +359,12 @@ def main():
         parser.error("Use an empty work directory to preserve cache-state provenance")
     binaries = {label: path.resolve(strict=True) for label, path in (("baseline", args.baseline), ("candidate", args.candidate))}
     result = {
-        "schema": "traffic-case-execution-benchmark/v1",
+        "schema": "traffic-case-execution-benchmark/v2",
         "settings": vars(args) | {"baseline": str(binaries["baseline"]), "candidate": str(binaries["candidate"]), "work_dir": str(work)},
         "binary_sha256": {label: WIRE.checksum(path) for label, path in binaries.items()},
         "versions": {label: subprocess.check_output([str(path), "--version"], text=True).strip() for label, path in binaries.items()},
         "coverage": ["HTTP primary exact status/content-type/body", "MySQL UPDATE/OK", "MySQL JSON literals authored UUID/time", "Redis GET/bulk", "Redis SET JSON authored UUID/time"],
-        "limitations": ["No PB/Motan or complex stateful rule matrix", "No pre-match cost measurement", "No managed E2E assertion-adapter matrix", "OS page-cache state is uncontrolled"],
+        "limitations": ["Serial Target observations, no per-match Source receipt mapping", "No PB/Motan or complex stateful rule matrix", "No pre-match cost measurement", "No managed E2E assertion-adapter matrix", "OS page-cache state is uncontrolled"],
         "samples": [], "summaries": [],
     }
     fixtures = []
@@ -470,6 +374,8 @@ def main():
             with socket.socket() as port_socket:
                 port_socket.bind(("127.0.0.1", 0))
                 target_port = port_socket.getsockname()[1]
+                if replay_port == target_port:
+                    replay_port = WIRE.free_port()
             fixture = create_fixture(work, workload, count, args.queries, replay_port, target_port)
             fixture["input_hashes"] = input_hashes(fixture, WIRE.checksum)
             fixtures.append(fixture)
@@ -493,7 +399,7 @@ def main():
                     raise RuntimeError("Replay changed immutable synthetic Source inputs")
                 peers = [row for row in result["samples"] if row["workload"] == fixture["workload"] and row["cases"] == fixture["cases"]]
                 if len({row["semantic_sha256"] for row in peers}) != 1:
-                    raise RuntimeError("Case Source selection, consumption or evidence coverage changed")
+                    raise RuntimeError("Case Source/Target verification or evidence coverage changed")
                 WIRE.write_json(result_path, result)
                 print(json.dumps(sample), flush=True)
     for fixture in fixtures:

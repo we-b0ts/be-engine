@@ -1,18 +1,16 @@
 """Explicitly synthetic central-only inputs for the HTTP Case benchmark."""
 import base64
-from datetime import datetime
+from functools import cache
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import uuid
-
-from replay_benchmark_fixtures import central_fixture
 
 
 WORKLOADS = ("mysql-strict", "mysql-json", "redis-strict", "redis-json")
-STAMP = "2026-10-17T00:00:00Z"
-SOURCE_SECONDS = int(datetime.fromisoformat(STAMP.replace("Z", "+00:00")).timestamp())
 
 
 def encoded(value):
@@ -28,6 +26,22 @@ def write_json(path, value):
     path.write_bytes(json_bytes(value) + b"\n")
 
 
+@cache
+def fixture_tool():
+    """Compile once, outside measurement, with Cargo's actual output directory."""
+    command = [
+        "cargo", "build", "--locked", "--message-format=json-render-diagnostics",
+        "-p", "traffic-engine-recording",
+        "--example", "bench-case-fixture",
+    ]
+    output = subprocess.check_output(command, cwd=Path(__file__).resolve().parents[1], text=True)
+    for line in output.splitlines():
+        message = json.loads(line)
+        if message.get("target", {}).get("name") == "bench-case-fixture" and message.get("executable"):
+            return message["executable"]
+    raise RuntimeError("Cargo did not produce the synthetic recording tool")
+
+
 def create_fixture(work, workload, cases, queries, replay_port, target_port):
     """Build once, then copy identical sealed input bytes to both binary projects.
 
@@ -37,7 +51,6 @@ def create_fixture(work, workload, cases, queries, replay_port, target_port):
     builder = work / "synthetic-build" / f"{workload}-{cases}"
     root = builder / ".traffic-e2e/local/artifacts/recordings" / f"{workload}-{cases}"
     root.mkdir(parents=True)
-    write_json(root / "synthetic-benchmark.json", {"kind": "traffic-e2e-synthetic-benchmark"})
     host = "sql.case-benchmark.invalid" if workload.startswith("mysql-") else "redis.case-benchmark.invalid"
     identifiers, programs = [], {}
     for ordinal in range(cases):
@@ -47,67 +60,38 @@ def create_fixture(work, workload, cases, queries, replay_port, target_port):
         case.mkdir()
         write_json(case / "request.json", {
             "method": "GET", "uri": f"/case/{case_id}", "headers": {},
-            "body": encoded(b""), "request_started_at": STAMP,
+            "body": encoded(b""), "request_started_at": datetime.now(timezone.utc).isoformat(),
         })
-        connection = str(uuid.UUID(int=0x50000 + ordinal))
-        records, calls, results = [], [], []
+        calls, results = [], []
         for number in range(queries):
             identity = ordinal * queries + number
-            if workload.startswith("mysql-"):
-                if workload == "mysql-json":
-                    value = json_bytes({
-                        "request_id": str(uuid.UUID(int=0x100000 + identity, version=4)),
-                        "created_at": SOURCE_SECONDS, "ordinal": identity,
-                    }).decode()
-                    sql = f"UPDATE benchmark_entries SET payload='{value}' WHERE item={identity}"
-                    calls.append({"ordinal": identity})
-                else:
-                    sql = f"UPDATE benchmark_entries SET value=1 WHERE case_ordinal={ordinal} AND item={number}"
-                    calls.append({"sql": sql})
-                records.append({
-                    "event_type": "mysql_exchange", "connection_id": connection,
-                    "query_sequence": number + 1, "target_host": host, "target_port": replay_port,
-                    "database": "benchmark", "username": "root", "command": "COM_QUERY", "sql": sql,
-                    "timestamp": STAMP, "request_started_at": STAMP, "duration_ms": 0,
-                    "response": {"status": "ok", "affected_rows": 1, "last_insert_id": 0},
-                })
+            key = f"case-benchmark:{ordinal}:item:{number}"
+            if workload == "mysql-strict":
+                calls.append({"sql": f"UPDATE benchmark_entries SET value=1 WHERE case_ordinal={ordinal} AND item={number}"})
                 results.append(1)
+            elif workload == "mysql-json":
+                calls.append({"ordinal": identity})
+                results.append(1)
+            elif workload == "redis-strict":
+                calls.append({"command": "GET", "key": key})
+                results.append(f"value-{ordinal}-{number}")
+            elif workload == "redis-json":
+                calls.append({"command": "SET", "key": key, "ordinal": identity})
+                results.append("OK")
             else:
-                key = f"case-benchmark:{ordinal}:item:{number}"
-                if workload == "redis-strict":
-                    value = f"value-{ordinal}-{number}"
-                    command, args = "GET", [key]
-                    response = f"${len(value)}\r\n{value}\r\n".encode()
-                    calls.append({"command": command, "key": key})
-                    results.append(value)
-                else:
-                    value = json_bytes({
-                        "request_id": str(uuid.UUID(int=0x100000 + identity, version=4)),
-                        "created_at": SOURCE_SECONDS, "ordinal": identity,
-                    }).decode()
-                    command, args = "SET", [key, value]
-                    response = b"+OK\r\n"
-                    calls.append({"command": command, "key": key, "ordinal": identity})
-                    results.append("OK")
-                records.append({
-                    "event_type": "redis_exchange", "connection_id": connection,
-                    "sequence": number + 1, "target_host": host, "target_port": replay_port,
-                    "database": 0, "username": None, "resp_version": 2,
-                    "command": command, "args": [encoded(arg.encode()) for arg in args],
-                    "response": encoded(response), "response_kind": "bulk_string" if command == "GET" else "simple_string",
-                    "timestamp": STAMP, "request_started_at": STAMP,
-                    "duration_ms": 0, "replay_safe": True,
-                })
-        (case / "dependencies.jsonl").write_bytes(b"".join(json_bytes(record) + b"\n" for record in records))
+                raise ValueError(f"Unknown workload {workload}")
         write_json(case / "expected-response.json", {
             "status": 200, "headers": {"content-type": ["application/json"]},
             "body": encoded(json_bytes({"case_id": case_id, "completed": queries, "results": results})),
         })
         programs[case_id] = {"calls": calls}
-    write_json(root / "recording-network.json", {
-        "version": 1, "resolved_domains": [host],
-        "accessed_endpoints": [{"host": host, "port": replay_port}],
+    write_json(root / "synthetic-benchmark.json", {
+        "kind": "traffic-e2e-synthetic-benchmark", "cases": identifiers,
+        "queries": queries, "host": host, "port": replay_port, "workload": workload,
     })
+    # Use the installed Recorder implementation. The measured binaries read
+    # copies of the same sealed directory and never depend on test features.
+    central = Path(subprocess.check_output([fixture_tool(), "record", root], text=True).strip())
     policy = builder / ".traffic-e2e/policy.yaml"
     policy.write_text(
         "format: traffic-policy/v3\nrules: []\n" +
@@ -118,7 +102,6 @@ def create_fixture(work, workload, cases, queries, replay_port, target_port):
     secret.parent.mkdir(parents=True)
     secret.write_bytes(base64.b64encode(os.urandom(32)))
     secret.chmod(0o600)
-    central, *_ = central_fixture((root, identifiers, [], replay_port, policy), builder)
     specification = work / "synthetic-inputs" / f"{workload}-{cases}" / "target-program.json"
     write_json(specification, {
         "kind": "traffic-e2e-synthetic-http-target/v1", "workload": workload,
@@ -141,11 +124,12 @@ def create_fixture(work, workload, cases, queries, replay_port, target_port):
         "workload": workload, "cases": cases, "queries": queries, "case_ids": identifiers,
         "replay_port": replay_port, "target_port": target_port,
         "program": str(specification), "copies": copies,
+        "locations": str(root / "source-locations.jsonl"),
     }
 
 
 def input_hashes(fixture, checksum):
-    inputs = {"program": checksum(Path(fixture["program"]))}
+    inputs = {field: checksum(Path(fixture[field])) for field in ("program", "locations")}
     for label, locations in fixture["copies"].items():
         root = Path(locations["source"])
         files = {str(path.relative_to(root)): checksum(path) for path in root.rglob("*") if path.is_file()}
