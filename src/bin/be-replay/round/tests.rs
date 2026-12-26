@@ -1,6 +1,7 @@
 use std::process::Command;
 
 use super::*;
+use crate::handoff::coordinator::{ActionContext, Decision};
 
 fn git(root: &Path, args: &[&str]) {
     let output = Command::new("git")
@@ -184,7 +185,13 @@ fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> 
     repo.branch = Some(branch.into());
     let lock = repo.lock()?;
     let path = repo.round_path(branch);
-    let scope = "20261125131020/run";
+    let context = ActionContext {
+        branch,
+        recording_id: "20261125131020",
+        run_key: "run",
+        head: &repo.head,
+        attempt: None,
+    };
     let mut snapshot = serde_json::json!({
         "branch": branch,
         "pr_base": repo.pr_base,
@@ -199,27 +206,25 @@ fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> 
     let mut cache = RoundInspectionCache::default();
     let (round, _) = repo.inspect_round(None, &mut cache)?;
     let round = round.unwrap();
-    let original_cursor = round.workflow.coordinator.cursor(scope);
+    let original_cursor = round.workflow.coordinator.cursor();
     cache.retain(round);
     assert!(repo.status_checkpoint(None)?.is_none());
 
     let mut updated = repo.read_round()?.unwrap();
     updated.workflow.coordinator.publish(
-        scope,
-        &serde_json::json!({"kind":"submit_delivery"}),
-        &serde_json::Value::Null,
-        &repo.head,
+        &context,
+        &Decision::Action(serde_json::json!({"kind":"submit_delivery"})),
     )?;
-    let updated_cursor = updated.workflow.coordinator.cursor(scope);
+    let updated_cursor = updated.workflow.coordinator.cursor();
     assert_ne!(original_cursor, updated_cursor);
     repo.publish_actions(&lock, &updated, StatusDecisions::default())?;
 
     let (read, _) = repo.inspect_round(None, &mut cache)?;
     let read = read.unwrap();
-    assert_eq!(read.workflow.coordinator.cursor(scope), updated_cursor);
+    assert_eq!(read.workflow.coordinator.cursor(), updated_cursor);
     cache.retain(read);
     let checkpoint = repo.status_checkpoint(None)?.unwrap();
-    assert_eq!(checkpoint.coordinator.cursor(scope), updated_cursor);
+    assert_eq!(checkpoint.coordinator.cursor(), updated_cursor);
 
     snapshot["base_commit"] = serde_json::json!("replacement");
     persist(&path, &snapshot)?;
@@ -227,7 +232,7 @@ fn round_watch_reloads_after_a_coordinator_receipt_or_snapshot_replacement() -> 
     let (read, _) = repo.inspect_round(None, &mut cache)?;
     let read = read.unwrap();
     assert_eq!(read.base_commit, "replacement");
-    assert_eq!(read.workflow.coordinator.cursor(scope), original_cursor);
+    assert_eq!(read.workflow.coordinator.cursor(), original_cursor);
     Ok(())
 }
 
@@ -263,25 +268,20 @@ fn running_status_checkpoint_publishes_worker_actions_without_reading_workflow()
     assert_eq!(action["kind"], "dispatch_agent");
     assert_eq!(action["task_id"], assignment_id.simple().to_string());
     let raw = serde_json::json!({"kind":"wait_required"});
-    assert_eq!(action, round.workflow.coordinator_action(&raw));
-    let scope = "20261125131020/run";
-    let attempt = serde_json::json!("attempt");
-    assert!(
-        checkpoint
-            .coordinator
-            .publish(scope, &action, &attempt, &repo.head)?
-    );
+    let decision = round.workflow.coordinator_action(&raw);
+    assert!(matches!(&decision, Decision::Action(actual) if actual == &action));
+    let context = ActionContext {
+        branch,
+        recording_id: "20261125131020",
+        run_key: "run",
+        head: &repo.head,
+        attempt: Some("attempt"),
+    };
+    assert!(checkpoint.coordinator.publish(&context, &decision)?);
     repo.publish_checkpoint_actions(&lock, &checkpoint)?;
     let mut reread = repo.status_checkpoint(None)?.unwrap();
     assert_eq!(reread.next_worker().unwrap(), action);
-    assert_eq!(
-        reread.coordinator.cursor(scope),
-        checkpoint.coordinator.cursor(scope)
-    );
-    assert!(
-        !reread
-            .coordinator
-            .publish(scope, &action, &attempt, &repo.head)?
-    );
+    assert_eq!(reread.coordinator.cursor(), checkpoint.coordinator.cursor());
+    assert!(!reread.coordinator.publish(&context, &decision)?);
     Ok(())
 }

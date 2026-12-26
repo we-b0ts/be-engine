@@ -35,7 +35,7 @@ struct Cli {
     #[arg(long, global = true)]
     pretty: bool,
     /// Target repository root.
-    #[arg(long, default_value = ".")]
+    #[arg(long, global = true, default_value = ".")]
     target_root: PathBuf,
     /// Select a sealed Source recording for a run or evidence query.
     #[arg(long, global = true)]

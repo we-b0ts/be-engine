@@ -740,9 +740,9 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let mut failure: Value = serde_json::from_slice(&fs::read(&terminal).unwrap()).unwrap();
     failure["events"]["failure"]["request_context"] = json!({
         "total":3,"same_endpoint":2,"arrivals":[
-            {"target_observation_id":"one","owner":"different_scope"},
-            {"target_observation_id":"two","owner":"missing_metadata"},
-            {"target_observation_id":"three","owner":"compatible"}
+            {"target_observation_id":uuid::Uuid::from_u128(11),"owner":"different_scope"},
+            {"target_observation_id":uuid::Uuid::from_u128(12),"owner":"missing_metadata"},
+            {"target_observation_id":uuid::Uuid::from_u128(13),"owner":"compatible"}
         ]
     });
     let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
@@ -757,7 +757,13 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     assert_eq!(status["failure"]["seq"], 8);
     assert_eq!(
         status["failure"]["queries"]["case"],
-        json!(["sequences", "--case-request-seq", "8"])
+        json!([
+            "sequences",
+            "--case-request-seq",
+            "8",
+            "--recording-run-id",
+            RECORDING_ID
+        ])
     );
     assert_eq!(status["case_review"]["owner"]["group"], "one");
     assert_eq!(status["case_review"]["phase"], "findings");
@@ -776,7 +782,10 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
         task["failure"]["request_context"]["arrivals"][2]["owner"],
         "compatible"
     );
-    assert_eq!(task["failure"]["queries"]["other_targets"][1][3], "two");
+    assert_eq!(
+        task["failure"]["queries"]["other_targets"][1][3],
+        json!(uuid::Uuid::from_u128(12))
+    );
     assert_eq!(task["response_repairs"]["first_sequence"], 13);
     assert_eq!(status["action"]["role"], "api-implementer");
     assert_eq!(status["action"]["group"], "one");

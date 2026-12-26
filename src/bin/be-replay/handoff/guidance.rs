@@ -103,49 +103,22 @@ pub(crate) fn guide(view: &mut Value, progress: Option<&CaseProgress>) {
     if let Some(progress) = progress {
         view["case_review"] = json!(progress);
     }
-    let attempt = view
-        .get("attempt_id")
-        .unwrap_or(&view["session"]["attempt_id"])
-        .clone();
-    let Some(failure) = view.get_mut("failure") else {
+    let Some(seq) = view["failure"]["seq"].as_u64().filter(|seq| *seq > 0) else {
         return;
     };
-    let Some(seq) = failure["seq"].as_u64() else {
-        return;
-    };
-    let mut queries = json!({"event":["events","--seq",seq.to_string()]});
     if let Some(owner) = progress
         .and_then(|p| p.owner.as_ref())
         .filter(|o| o.seq == seq)
         && let Some(request) = owner.case_request_seq
     {
-        queries["case"] = json!(["sequences", "--case-request-seq", request.to_string()]);
+        view["failure"]["queries"]["case"] = json!([
+            "sequences",
+            "--case-request-seq",
+            request.to_string(),
+            "--recording-run-id",
+            view["recording_id"]
+        ]);
     }
-    if let Some(admission) = failure["expected"]["dependency_sequence"].as_u64() {
-        queries["dependency"] = json!(["dependency", admission.to_string()]);
-    }
-    if let Some(id) = failure["target_observation_id"].as_str()
-        && attempt.is_string()
-    {
-        queries["target"] = json!(["target", "--attempt", attempt, id]);
-    }
-    if let Some(later) = failure["later_source_seq"].as_u64() {
-        queries["later"] = json!(["events", "--seq", later.to_string()]);
-    }
-    if let Some(arrivals) = failure["request_context"]["arrivals"].as_array() {
-        let targets: Vec<_> = arrivals
-            .iter()
-            .filter_map(|item| item["target_observation_id"].as_str())
-            .filter(|id| {
-                attempt.is_string() && Some(*id) != failure["target_observation_id"].as_str()
-            })
-            .map(|id| json!(["target", "--attempt", attempt, id]))
-            .collect();
-        if !targets.is_empty() {
-            queries["other_targets"] = json!(targets);
-        }
-    }
-    failure["queries"] = queries;
 }
 
 pub(super) fn worker_guide(id: &str, group: &Value) -> Value {

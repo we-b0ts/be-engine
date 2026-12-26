@@ -1,6 +1,6 @@
 //! Scoped specialist task identities and dispatch-to-delivery transitions.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::policy_evidence;
@@ -17,6 +17,41 @@ pub(crate) struct Registration {
 pub(crate) enum DispatchState {
     Started,
     Exited,
+}
+
+pub(super) fn valid_agent_handle(handle: &str) -> bool {
+    let trimmed = handle.trim();
+    !trimmed.is_empty()
+        && handle.len() <= 4096
+        && !handle.chars().any(char::is_control)
+        && !(trimmed.starts_with('<') && trimmed.ends_with('>'))
+}
+
+impl super::Workflow {
+    pub(super) fn register_specialist(
+        &mut self,
+        task: &Task,
+        binding: Registration,
+        state: DispatchState,
+    ) -> Result<()> {
+        let registration = if task.is_lookahead() {
+            &mut self
+                .window
+                .as_mut()
+                .context("no active assignment batch")?
+                .registration
+        } else {
+            &mut self.task_registration
+        };
+        let existing = registration.as_ref() == Some(&binding);
+        task.register(registration, binding.clone(), state)?;
+        // A repeated start cannot undo a later delivery from that handle.
+        if !existing || matches!(state, DispatchState::Exited) {
+            self.coordinator
+                .dispatched(binding.task_id, binding.agent_handle, state);
+        }
+        Ok(())
+    }
 }
 
 enum Requirement {
@@ -303,9 +338,7 @@ impl Task {
             "dispatch receipt is for a stale task"
         );
         ensure!(
-            !update.agent_handle.trim().is_empty()
-                && update.agent_handle.len() <= 4096
-                && !update.agent_handle.chars().any(char::is_control),
+            valid_agent_handle(&update.agent_handle),
             "invalid specialist agent_handle"
         );
         let registered = self.matching(current.as_ref());

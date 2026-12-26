@@ -126,7 +126,15 @@ fn read(round_path: &Path) -> Result<Option<StoredCheckpoint>> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
     };
-    parse_round(&bytes, &path).map(Some)
+    // The branch snapshot holds every accepted receipt. A partial or
+    // obsolete projection must never prevent re-reading that snapshot.
+    match serde_json::from_slice(&bytes) {
+        Ok(checkpoint) => Ok(Some(checkpoint)),
+        Err(error) => {
+            tracing::debug!(%error, path=%path.display(), "rebuilding Replay action checkpoint");
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn load(round_path: &Path, stamp: &SnapshotStamp, round: &mut Round) -> Result<()> {

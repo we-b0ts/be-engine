@@ -505,31 +505,14 @@ impl Workflow {
             } => {
                 let task = current_task
                     .context("no delegated task is currently required; inspect status")?;
-                let registration = if task.is_lookahead() {
-                    &mut self
-                        .window
-                        .as_mut()
-                        .context("no active assignment batch")?
-                        .registration
-                } else {
-                    &mut self.task_registration
-                };
-                let existing = registration.as_ref()
-                    == Some(&Registration {
-                        task_id: task_id.clone(),
-                        agent_handle: agent_handle.clone(),
-                    });
-                task.register(
-                    registration,
+                self.register_specialist(
+                    task,
                     Registration {
-                        task_id: task_id.clone(),
-                        agent_handle: agent_handle.clone(),
+                        task_id,
+                        agent_handle,
                     },
                     state,
                 )?;
-                if !existing || matches!(state, DispatchState::Exited) {
-                    self.coordinator.dispatched(task_id, agent_handle, state);
-                }
                 Ok(Vec::new())
             }
             Receipt::TaskStatus {
@@ -545,6 +528,9 @@ impl Workflow {
                 };
                 self.require_task_delivery(task, &binding)?;
                 self.coordinator.observed(&binding, state, artifact)?;
+                if state == coordinator::AgentState::Exited {
+                    self.register_specialist(task, binding, DispatchState::Exited)?;
+                }
                 Ok(Vec::new())
             }
             Receipt::AssignmentNotified {

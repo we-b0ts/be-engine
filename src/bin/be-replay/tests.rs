@@ -119,7 +119,7 @@ fn target_evidence_requires_one_report_selector() {
     assert!(matches!(
         command,
         RewriteCommand::Source(event_session::SourceCommand::Target {
-            attempt: Some(id), report: None, observation_id,
+            attempt: Some(id), run_key: None, report: None, observation_id,
         }) if id == attempt && observation_id == observation
     ));
     assert!(
@@ -132,9 +132,43 @@ fn target_evidence_requires_one_report_selector() {
         ])
         .is_ok()
     );
+    let scoped = Cli::try_parse_from([
+        "test",
+        "target",
+        "--attempt",
+        &attempt_id,
+        &observation_id,
+        "--run-key",
+        "old",
+        "--recording-run-id",
+        "20261223112233",
+        "--target-root",
+        "/tmp/target with spaces",
+    ])
+    .unwrap();
+    assert_eq!(
+        scoped.target_root,
+        std::path::Path::new("/tmp/target with spaces")
+    );
+    assert_eq!(scoped.recording_run_id.as_deref(), Some("20261223112233"));
+    assert!(matches!(
+        scoped.command,
+        RewriteCommand::Source(event_session::SourceCommand::Target {
+            attempt: Some(id), run_key: Some(key), report: None, observation_id,
+        }) if id == attempt && observation_id == observation && key=="old"
+    ));
     for selection in [
         vec![],
         vec!["--attempt", "invalid"],
+        vec!["--attempt", &attempt_id, "--run-key", "old"],
+        vec![
+            "--report",
+            "evidence.json",
+            "--run-key",
+            "old",
+            "--recording-run-id",
+            "20261223112233",
+        ],
         vec!["--attempt", &attempt_id, "--report", "evidence.json"],
     ] {
         let args = ["test", "target"]

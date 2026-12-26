@@ -307,9 +307,20 @@ a `reason` and its origin. Expanded status adds the expected event and Target ob
 `action.query` reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
 Current status gives one action and an opaque `action_cursor`. Execute the
-action, send its conditional receipt, then read bare `status`. When idle,
-`status --after CURSOR --wait 30s` waits for a new action. Ordinary sequence
-progress leaves the cursor unchanged. A timeout sets `timed_out: true`.
+action, send its conditional receipt, then read bare `status`. A change of
+action or waiting reason advances the cursor. Ordinary sequence progress
+leaves it unchanged. When idle use `watch.command`, usually
+`status --after CURSOR --wait 30s`. A timeout sets `timed_out: true`.
+
+- `replay_running` and `awaiting_work` allow monitoring alongside worker notifications.
+- `awaiting_agent` names the registered specialist. Collect its result or
+  wait for `check_agent`. At `delivery_held` the result is recorded and the
+  engine will issue `submit_delivery` when ready.
+- `unchanged_action` on timeout means a pending operation was already shown.
+  Read bare `status` and check for an existing handle before acting again.
+- A historical query or warning about a missing Case index has no watch.
+  Inspect the selected evidence or repair the missing index before continuing.
+
 When the running executable is replaced in place, the watch resumes with the
 new engine and the remaining wait budget.
 If `be-replay` and its sibling `traffic-e2e` report different engine revisions,
@@ -663,7 +674,10 @@ specific protected event when needed. Keep all evidence private.
 Use `be-replay dependency <seq>` for the protected request and result
 associated with a dependency admission. Use `be-replay target --attempt ID
 OBSERVATION_ID` for the authenticated Target observation named by `failure`.
-Explicit `--report` remains available for reading a specific report file.
+For historical attempts, add both `--run-key KEY` and `--recording-run-id ID`.
+The commands in `failure.queries` include their original selectors and
+remain scoped after changing the active recording. Explicit `--report`
+remains available for reading a specific report file.
 
 When the report says a Target dependency request is missing Replay ownership
 metadata at a Source sequence, inspect that dependency with `be-replay

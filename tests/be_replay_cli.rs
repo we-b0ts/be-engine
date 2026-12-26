@@ -11,6 +11,8 @@ mod coordinator;
 mod delegation;
 #[path = "be_replay_cli/pre_final.rs"]
 mod pre_final;
+#[path = "be_replay_cli/recovery.rs"]
+mod recovery;
 #[path = "be_replay_cli/timeline.rs"]
 mod timeline;
 #[path = "be_replay_cli/timer_corrections.rs"]

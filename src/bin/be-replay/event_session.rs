@@ -144,7 +144,10 @@ pub(super) enum SourceCommand {
     },
     /// Inspect a protected Target observation from the failed attempt.
     Target {
-        /// UUID of a Replay attempt for the active recording.
+        /// Select a registered historical attempt without switching the active round.
+        #[arg(long, requires_all = ["attempt", "recording_run_id"], conflicts_with = "report")]
+        run_key: Option<String>,
+        /// UUID of a Replay attempt for the active or explicitly selected recording.
         #[arg(long, required_unless_present = "report", conflicts_with = "report")]
         attempt: Option<uuid::Uuid>,
         /// Path to an explicitly supplied Replay report.
@@ -377,11 +380,19 @@ pub(super) async fn run(
             }
         }
         SourceCommand::Target {
+            run_key,
             attempt,
             report,
             observation_id,
         } => super::print_json(
-            &target::observation(&target_root, id, attempt, report, observation_id)?,
+            &target::observation(
+                &target_root,
+                id,
+                run_key.as_deref(),
+                attempt,
+                report,
+                observation_id,
+            )?,
             pretty,
         ),
     }

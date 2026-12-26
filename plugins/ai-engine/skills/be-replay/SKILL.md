@@ -39,8 +39,8 @@ Start with `be-replay status` in the canonical Target. Use the
    Implement missing branches together. Check [recorded job kinds](references/scheduler.md)
    and [timer transitions](references/target-timers.md#find-a-recorded-wait).
 2. **Running.** Monitor progress. Deferred differences accumulate until stop.
-   When action is null, use `be-replay status --after CURSOR --wait 30s`
-   alongside worker notifications.
+   When idle, follow `watch.command` alongside worker notifications.
+   Read `watch.reason` before resuming. A historical result has no watch.
 3. **Blocked.** Use `case_review.owner` and `failure.queries` to
    [diagnose the first divergence](references/api-implementer-diagnosis.md).
    Route the failed Case or task and retained findings to their implementers.

@@ -98,9 +98,20 @@ invocation. Run `command_after_approval` after caller approval. `action.query`
 reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
 Current status gives one action and an opaque `action_cursor`. Execute the
-action, send its conditional receipt, then read bare `status`. When idle,
-`status --after CURSOR --wait 30s` waits for a new action. Ordinary sequence
-progress leaves the cursor unchanged. A timeout sets `timed_out: true`.
+action, send its conditional receipt, then read bare `status`. A change of
+action or waiting reason advances the cursor. Ordinary sequence progress
+leaves it unchanged. When idle use `watch.command`, usually
+`status --after CURSOR --wait 30s`. A timeout sets `timed_out: true`.
+
+- `replay_running` and `awaiting_work` allow monitoring alongside worker notifications.
+- `awaiting_agent` names the registered specialist. Collect its result or
+  wait for `check_agent`. At `delivery_held` the result is recorded and the
+  engine will issue `submit_delivery` when ready.
+- `unchanged_action` on timeout means a pending operation was already shown.
+  Read bare `status` and check for an existing handle before acting again.
+- A historical query or warning about a missing Case index has no watch.
+  Inspect the selected evidence or repair the missing index before continuing.
+
 `run` starts a detached process and returns one JSON receipt when the attempt
 is queryable. A gated start returns `accepted: false`. Both point to
 `next.command: ["status"]`. Use `run --wait` for the foreground final report.
@@ -186,9 +197,11 @@ of the currently displayed action.
 ```
 
 For `check_agent`, copy the issued receipt and report the actual runtime state.
-Add `artifact` for a delivered specialist. `submit_delivery` supplies the
-command for the returned file when the attempt is ready. Report a confirmed
-exit to make the task eligible for dispatch again.
+Use the runtime's actual handle and include an absolute `artifact` path only
+for a delivered specialist. `submit_delivery` supplies the command for the
+returned file when the attempt is ready. An exit before delivery releases
+the registration. After delivery, a late exit or a different artifact is
+rejected. A duplicate submission of the same conditional receipt is safe.
 [Delivery formats](#plan-implement-and-verify)
 
 ## Diagnose the first failure
@@ -270,7 +283,10 @@ or provide `--target-root /absolute/target`.
   bounds, until `request` is `null`.
 - `target --attempt UUID OBSERVATION_ID` reads an authenticated Target
   observation for the active recording using the exact attempt and observation
-  ID. Use `--report /absolute/report.json` to read a specific report file.
+  ID. For another run, append `--run-key KEY --recording-run-id ID` to
+  select the registered attempt without changing the active round.
+  `failure.queries` already includes the selectors. Pass them through unchanged.
+  Use `--report /absolute/report.json` to read a specific report file.
 
 Use the exact event link or relevant Source call path when confirming
 ownership. For diagnosis, implementers trace assigned events to the observed

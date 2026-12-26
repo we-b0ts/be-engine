@@ -366,9 +366,7 @@ impl Groups {
                 worker.group
             );
             ensure!(
-                !worker.agent_handle.trim().is_empty()
-                    && worker.agent_handle.len() <= 4096
-                    && !worker.agent_handle.chars().any(char::is_control),
+                super::delegation::valid_agent_handle(&worker.agent_handle),
                 "invalid implementer agent_handle"
             );
             self.active(&worker.group, worker.assignment_id)?;
