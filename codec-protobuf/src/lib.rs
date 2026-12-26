@@ -12,6 +12,8 @@ use traffic_value::{
 };
 
 pub use traffic_codec_protobuf_schema::{ProtobufCodec, ProtobufField, ProtobufType};
+#[cfg(test)]
+mod merge_tests;
 mod wire_document;
 
 use traffic_value::path::{escape, matches as pointer_matches};
@@ -51,31 +53,31 @@ impl CodecProvider for ProtobufProvider {
             schema: wire_document::schema(&configuration)?,
         }))
     }
+
     fn merge(&self, configurations: &[&Value]) -> Result<Value> {
-        let first = configurations
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("Protobuf merge has no schemas"))?;
-        let mut merged: ProtobufCodec = serde_json::from_value(serde_json::to_value(first)?)?;
-        for configuration in configurations.iter().skip(1) {
+        use std::collections::btree_map::Entry;
+        ensure!(!configurations.is_empty(), "Protobuf merge has no schemas");
+        let mut merged = ProtobufCodec {
+            fields: BTreeMap::new(),
+        };
+        for configuration in configurations {
             let next: ProtobufCodec = serde_json::from_value(serde_json::to_value(configuration)?)?;
             for (path, field) in next.fields {
-                if let Some(current) = merged.fields.get(&path) {
-                    ensure!(
-                        current == &field,
+                match merged.fields.entry(path) {
+                    Entry::Occupied(entry) => ensure!(
+                        entry.get() == &field,
                         "selected rules disagree on a typed Protobuf field"
-                    );
-                } else {
-                    ensure!(
-                        merged
-                            .fields
-                            .values()
-                            .all(|current| current.field_path != field.field_path),
-                        "selected rules alias a Protobuf wire field"
-                    );
-                    merged.fields.insert(path, field);
+                    ),
+                    Entry::Vacant(entry) => {
+                        entry.insert(field);
+                        merged.check_binding_limit()?;
+                    }
                 }
             }
         }
+        // Only the union has all parent declarations. The checked layout detects
+        // wire aliases and invalid nesting, and is reused by prepare on this thread.
+        wire_document::schema(&merged)?;
         Ok(serde_json::from_value(serde_json::to_value(merged)?)?)
     }
 }

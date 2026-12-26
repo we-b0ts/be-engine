@@ -69,11 +69,17 @@ impl FieldLayout {
 }
 
 impl ProtobufCodec {
-    pub fn layout(&self) -> Result<FieldLayout> {
+    /// Bound a growing union before allocating a complete wire layout.
+    pub fn check_binding_limit(&self) -> Result<()> {
         ensure!(
             self.fields.len() <= 256,
             "Protobuf accepts at most 256 typed bindings"
         );
+        Ok(())
+    }
+
+    pub fn layout(&self) -> Result<FieldLayout> {
+        self.check_binding_limit()?;
         let mut root = FieldLayout::default();
         for (alias, field) in &self.fields {
             ensure!(
