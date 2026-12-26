@@ -494,6 +494,7 @@ async fn case_dispatch_only_reopens_evidence_owners_even_across_minutes() {
             frontier,
             &findings,
             &root.join("report.json"),
+            None,
         )
         .unwrap()
         .cases
@@ -940,7 +941,15 @@ async fn case_dispatch_uses_only_effective_owners_for_corrected_dependencies() {
     )
     .unwrap();
     let dispatch = |sequences| {
-        case_dispatch(root, &recording, 10, &sequences, &root.join("report.json")).unwrap()
+        case_dispatch(
+            root,
+            &recording,
+            10,
+            &sequences,
+            &root.join("report.json"),
+            None,
+        )
+        .unwrap()
     };
     let corrected = dispatch([10].into());
     assert_eq!(
@@ -957,7 +966,7 @@ async fn case_dispatch_uses_only_effective_owners_for_corrected_dependencies() {
     assert_eq!(both.cases.len(), 2);
     assert_eq!(both.cases[1].findings, [12].into());
     let report = root.join("report.json");
-    let earlier = case_dispatch(root, &recording, 5, &[5].into(), &report).unwrap();
+    let earlier = case_dispatch(root, &recording, 5, &[5].into(), &report, None).unwrap();
     assert_eq!(earlier.through_sequence, 7);
     assert_eq!(earlier.cases[0].request_seq, 8);
     assert_eq!(earlier.cases[0].findings, [5, 7].into());
@@ -969,5 +978,5 @@ async fn case_dispatch_uses_only_effective_owners_for_corrected_dependencies() {
         serde_json::to_vec(&foreign).unwrap(),
     )
     .unwrap();
-    assert!(case_dispatch(root, &recording, 10, &[10].into(), &report).is_err());
+    assert!(case_dispatch(root, &recording, 10, &[10].into(), &report, None).is_err());
 }

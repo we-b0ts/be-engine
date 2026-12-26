@@ -670,6 +670,15 @@ fn reached_sequence(last_seq: Option<u64>, complete: bool, end_seq: Option<u64>)
 }
 
 pub(super) fn timer_review_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {
+    if attempt
+        .events
+        .failure
+        .as_ref()?
+        .get("generated_context")
+        .is_some()
+    {
+        return None;
+    }
     let frontier = mismatch_sequence(attempt)?;
     mismatch(attempt)
         .map(|(_, seq)| seq)
@@ -680,8 +689,14 @@ pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> 
     if is_engine_failure(attempt) {
         return None;
     }
+    // Keep the actual blocked cursor in the report. Route generated draws
+    // by their own Case, even if verified only at the Source exit.
     mismatch(attempt)
-        .map(|(_, seq)| seq)
+        .map(|(_, seq)| {
+            session::generated_failure(attempt.events.failure.as_ref())
+                .and_then(|failure| failure.focus.case_request_seq)
+                .unwrap_or(seq)
+        })
         .or_else(|| attempt.events.first_deferred_sequence())
 }
 

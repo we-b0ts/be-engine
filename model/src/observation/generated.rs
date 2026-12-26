@@ -1,5 +1,6 @@
 //! Non-secret, external inputs sampled at an application-defined generation site.
 mod capture;
+pub mod diagnosis;
 use anyhow::{Context, Result, ensure};
 pub use capture::{
     Recorded, Reference, RequestReference, ResponseReference, extraction, validate_pointer,

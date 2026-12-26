@@ -49,6 +49,8 @@ enum FailureContext {
     Request(pending_requests::evidence::RequestContext),
     #[serde(rename = "response_context")]
     Response(ResponseBlocker),
+    #[serde(rename = "generated_context")]
+    Generated(Box<traffic_model::observation::generated::diagnosis::Failure>),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -210,6 +212,13 @@ impl Session {
 
     pub(super) fn fail(&mut self, sequence: Option<u64>, observation: Option<Uuid>, reason: &str) {
         self.record_failure(sequence, observation, reason, None, None, None);
+    }
+
+    fn fail_with_context(&mut self, sequence: Option<u64>, error: &anyhow::Error) {
+        let context = error
+            .downcast_ref::<generated::Rejected>()
+            .map(|err| FailureContext::Generated(err.context.clone()));
+        self.record_failure(sequence, None, &error.to_string(), None, None, context);
     }
 
     pub(super) fn fail_request(
@@ -512,6 +521,33 @@ async fn control_result<P: ReplayProtocolSet>(
             }
         };
     }
+    // A Target can exit as the final SDK reply is being written. Let the
+    // sender publish the receipt without holding the session mutex.
+    if request.command == "session_commit"
+        && let Some(session) = locked.session_events.as_ref()
+        && let Some(receipts) = session.generated.outstanding()
+        && session.first_failure.is_none()
+        && session.runtime.expected().is_some_and(|event| {
+            event.sequence == sequence && event.kind == EventKind::SessionSourceExit
+        })
+    {
+        let timeout = session.no_progress_timeout;
+        drop(locked);
+        let timed_out = tokio::time::timeout(timeout, receipts.settle())
+            .await
+            .is_err();
+        locked = state.lock().await;
+        if timed_out {
+            if let Some(session) = locked.session_events.as_mut() {
+                session.fail(
+                    Some(sequence),
+                    None,
+                    "generated input delivery timed out before Source exit",
+                );
+            }
+            return Ok(());
+        }
+    }
     let RuntimeState {
         native,
         timers,
@@ -616,7 +652,7 @@ async fn control_result<P: ReplayProtocolSet>(
                     session.policy_inferences.merge(trace);
                 }
             }
-            Err(error) => session.fail(Some(sequence), None, &error.to_string()),
+            Err(error) => session.fail_with_context(Some(sequence), &error),
         }
         return Ok(());
     }

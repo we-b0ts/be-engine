@@ -106,9 +106,12 @@ pub(crate) fn guide(view: &mut Value, progress: Option<&CaseProgress>) {
     let Some(seq) = view["failure"]["seq"].as_u64().filter(|seq| *seq > 0) else {
         return;
     };
+    let repair_seq = view["failure"]["generated_context"]["focus"]["case_request_seq"]
+        .as_u64()
+        .unwrap_or(seq);
     if let Some(owner) = progress
         .and_then(|p| p.owner.as_ref())
-        .filter(|o| o.seq == seq)
+        .filter(|o| o.seq == repair_seq)
         && let Some(request) = owner.case_request_seq
     {
         view["failure"]["queries"]["case"] = json!([
@@ -126,7 +129,7 @@ pub(super) fn worker_guide(id: &str, group: &Value) -> Value {
         "sequences":["sequences","--assignment-id",id],
         "verify":"Use task.guide.findings when present. Follow next and group assigned locations by producer. Use failure.queries for the blocker. Compare owner, operation, rejection and order first. On each arrival, comparison covers failed checks and byte_changes suggests related positions to inspect. Inspect the rest of each limited response and follow the Case or task through post-response work. Fix related branches together.",
         "diagnosis":"references/api-implementer-diagnosis.md",
-        "generated_inputs":"See references/generated-inputs.md. Trace the first differing field back to its producer. Check request_context.generated_inputs for recent Source observation numbers and counts by site, then compare owner, site and draw order. Instrument omitted Source inputs for future captures. Compare derived values exactly.",
+        "generated_inputs":"See references/generated-inputs.md. Trace the first differing field back to its producer. For a generated_context failure check focus and kind. Only unconsumed makes other_sites separate failures. For a request mismatch, request_context.generated_inputs gives recent sites. Compare owner, format and draw order. Only evidence_seq numbers belong to the traffic timeline. Instrument omitted Source inputs for future captures. Compare derived values exactly.",
         "deliver":"Return receipt files to the coordinator. Use confirmed for unchanged sequences, fixes for tested commits, or a rule plan for proven value semantics. Keep private recording corrections local. Cover every member before or with its Case request.",
         "confirmed":{"kind":"confirmed","assignment_id":id,"group":group,"format":"matches","sequences_file":"<matched-seqs.txt>"},
         "fixes":{"kind":"fixes","fixes":[{"group":group,"assignment_id":id,"sequences_file":"<repaired-seqs.txt>","commit":"<full-commit>","checks":["<focused test and result>"]}]},

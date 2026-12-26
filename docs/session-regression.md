@@ -649,6 +649,24 @@ Follow `failure.queries` for protected payloads and use expanded status or
 the assigned task to compare planned and optimistic timer wakes.
 [Diagnosis by symptom](../plugins/ai-engine/skills/be-replay/references/api-implementer-diagnosis.md)
 
+### Generated input failures
+
+`failure.generated_context` describes the failed SDK call and the Source
+stream at `focus`. The published traffic cursor is still the event awaiting
+progress. The coordinator follows the stream's Case request or named task
+when known. The recording epoch must resolve the claimed Case request.
+A rejected draw leaves the next sample available. A reserved draw needs a
+successful SDK write before the Source exit can commit. Dropping a sender
+or failing that write fails Replay.
+
+At exit `kind: unconsumed` includes up to eight outstanding streams.
+The coordinator reopens each represented Case. During execution, related
+sites describe the same owner's recent work only. A correction retry for
+`missing_site` or `extra_draw` must supply evidence to the failed owner
+and site. Other SDK errors keep their own diagnosis. Observation numbers
+belong to the sealed sidecar. Numbers ending in `evidence_seq` belong to the
+Source timeline. See [generated inputs](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#diagnose-the-first-divergence).
+
 ## Missing HTTP Case ID
 
 Managed HTTP dependencies carry the Case ID, task ID and operation ID. Source

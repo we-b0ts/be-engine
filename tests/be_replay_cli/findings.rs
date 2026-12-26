@@ -286,3 +286,99 @@ async fn blocked_primary_differences_and_prior_findings_stay_distinct_in_the_tas
     assert_eq!(own["rows"].as_array().unwrap().len(), 1);
     assert_eq!(own["rows"][0]["sequence"], 9);
 }
+
+#[tokio::test]
+async fn generated_exit_failures_keep_the_blocked_seq_and_assign_the_actual_cases() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    fs::write(
+        root.join(".traffic-e2e/apis.yaml"),
+        "items: [/items]\nchecks: [/checks]\n",
+    )
+    .unwrap();
+    commit_catalog(root);
+    let recording = recording_dir(root);
+    seal_event_fixture(
+        &recording,
+        &[(800, "GET", "/items"), (900, "GET", "/checks")],
+        &[],
+        true,
+    )
+    .await;
+    let (_, manifest) = traffic_recording_store::source::recording::manifest(&recording).unwrap();
+    let mut registered = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    let expected = json!({"sequence":14,"kind":"session_source_exit"});
+    let pending = |case: u64, observation: u64| {
+        json!({
+            "scope":{"kind":"case","case_id":traffic_model::recording::identity::IdentityKind::Case.bridge(manifest.run_epoch,case)},
+            "case_request_seq":case,"site":format!("claim.clock.{case}"),"consumed":0,"remaining":1,
+            "next_observation":observation,"next_format":"unix_seconds"
+        })
+    };
+    let context = json!({"kind":"unconsumed","focus":pending(8,786),"total_pending":2,"other_sites":[pending(9,799)]});
+    registered["phase"] = json!("replaying");
+    registered["events"] = json!({
+        "total":14,"matched":13,"complete":false,"last_sequence":13,"expected":expected,
+        "failure":{"expected":expected,"reported_sequence":14,"generated_context":context,"reason":"two missing clock reads"}
+    });
+    persist_attempt(&registered);
+    let status = successful(command(root, &["status"]));
+    assert_eq!(status["failure"]["seq"], 14);
+    assert_eq!(status["case_review"]["owner"]["group"], "items", "{status}");
+    assert_eq!(status["case_review"]["owner"]["case_request_seq"], 8);
+    assert_eq!(status["case_review"]["pending_cases"], 2);
+    assert_eq!(status["case_review"]["pending_sequences"], 2);
+    assert_eq!(status["failure"]["generated_context"], context);
+    let event = query(root, &status["failure"]["queries"]["event"]);
+    assert_eq!(event["events"][0]["sequence"], 14);
+    let case = command(root, &arguments(&status["failure"]["queries"]["case"]));
+    assert!(case.status.success());
+    assert_eq!(case.stdout, b"8\n");
+    let task = query(root, &status["action"]["query"]);
+    assert_eq!(task["failure"]["generated_context"], context);
+    assert_eq!(task["failure"]["seq"], 14);
+}
+
+#[tokio::test]
+async fn generated_named_task_preempts_the_unrelated_expected_api_and_ignores_recent_sites() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut registered = attempt(root).await;
+    let (_, manifest) =
+        traffic_recording_store::source::recording::manifest(&recording_dir(root)).unwrap();
+    let report = Path::new(registered["report"].as_str().unwrap());
+    let task_id = uuid::Uuid::new_v4();
+    let scope = json!({"kind":"process"});
+    fs::write(
+        report.with_file_name("replay-dependency-ownership.json"),
+        serde_json::to_vec(&json!({
+            "recording_id":manifest.run_id,"recording_epoch":manifest.run_epoch,"dependencies":{},
+            "task_paths":[{"scope":scope,"task_id":task_id,"path":"renewal/scan"}],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let expected = json!({"sequence":9,"kind":"request","dependency_sequence":9});
+    let context = json!({"kind":"wrong_format","focus":{"site":"renewal.clock",
+        "scope":scope,"source_task_id":task_id,"remaining":2,"consumed":1,"next_format":"unix_seconds",
+        "next_evidence_seq":5},"target_task_id":uuid::Uuid::new_v4(),"target_format":"integer",
+        "total_pending":3,"other_sites":[{"site":"renewal.worker","scope":scope,"source_task_id":task_id,
+        "consumed":1,"remaining":1,"next_observation":10}]});
+    registered["phase"] = json!("replaying");
+    registered["events"] = json!({"total":13,"matched":8,"complete":false,"last_sequence":8,
+        "expected":expected,"failure":{"expected":expected,"generated_context":context,"reason":"clock units"}});
+    persist_attempt(&registered);
+    let status = successful(command(root, &["status"]));
+    assert_eq!(status["failure"]["generated_context"], context, "{status}");
+    assert_eq!(
+        status["case_review"]["owner"]["group"], "task.renewal",
+        "{status}"
+    );
+    assert_eq!(status["case_review"]["pending_cases"], 0);
+    assert_eq!(status["case_review"]["pending_sequences"], 1);
+    assert!(status["failure"]["queries"].get("case").is_none());
+}

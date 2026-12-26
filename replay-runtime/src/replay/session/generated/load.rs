@@ -32,7 +32,7 @@ impl Inputs {
                 site.observation
             );
         }
-        traffic_recording_store::observations::visit(root, |row| {
+        let epoch = traffic_recording_store::observations::visit(root, |row| {
             let event = row.event;
             let Some(sample) = event.generated_value else {
                 return Ok(());
@@ -95,6 +95,7 @@ impl Inputs {
             }
             Ok(())
         })?;
+        inputs.epoch = Some(epoch);
         ensure!(
             sites.is_empty(),
             "missing generated observation for site correction"
@@ -118,7 +119,10 @@ impl Inputs {
         let mut resolved = references.load(root, providers)?;
         for (owner, sequence, offset, site, draw) in protected {
             ensure!(
-                !inputs.streams.contains_key(&(owner, site.clone())),
+                !inputs
+                    .streams
+                    .get(&owner)
+                    .is_some_and(|sites| sites.contains_key(&site)),
                 "duplicate or conflicting generated reference at observation {sequence}"
             );
             let sample = resolved
@@ -161,9 +165,9 @@ impl Inputs {
                 continue;
             }
             ensure!(
-                !inputs.streams.keys().any(|((s, task), site)| *s == owner.0
+                !inputs.streams.iter().any(|((s, task), sites)| *s == owner.0
                     && (owner.1.is_none() || *task == owner.1)
-                    && site == &sample.site),
+                    && sites.contains_key(&sample.site)),
                 "cannot override recorded input {}",
                 sample.site
             );

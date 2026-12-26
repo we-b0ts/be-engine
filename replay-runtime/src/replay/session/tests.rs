@@ -23,6 +23,7 @@ use traffic_recording_store::{
 
 use super::{EventKind, Instant, SequenceRuntime, plan};
 
+mod generated;
 mod http_headers;
 
 #[test]

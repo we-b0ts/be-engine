@@ -277,7 +277,31 @@ async fn mixed_providers_and_frozen_corrections_share_the_same_contract() -> Res
         ("correction.extension", "generated-token"),
     ] {
         assert!(inputs.take(request(other, site, "generated-new")).is_err());
-        assert!(inputs.take(request(case, site, "invalid")).is_err());
+        let invalid = inputs
+            .take(request(case, site, "private-raw-candidate"))
+            .err()
+            .unwrap();
+        let detail = &invalid.downcast_ref::<Rejected>().unwrap().context;
+        assert_eq!(detail.kind, Problem::InvalidCandidate);
+        assert_eq!(detail.focus.case_request_seq, Some(2));
+        assert_eq!(detail.focus.next_format, Some(Format::Text));
+        assert_eq!(detail.focus.consumed, 0);
+        assert_eq!(detail.focus.remaining, 1);
+        assert_eq!(
+            detail.focus.next_observation.is_some(),
+            site.starts_with("example.")
+        );
+        assert_eq!(
+            detail.focus.next_evidence_seq.is_some(),
+            site.starts_with("correction.")
+        );
+        assert_eq!(detail.other_sites.len(), 4);
+        let report = serde_json::to_string(detail)?;
+        assert!(
+            !report.contains(value)
+                && !report.contains("private-raw-candidate")
+                && !report.contains("sha256")
+        );
         assert!(
             matches!(inputs.take(request(case,site,"generated-new"))?,Input::Text(actual) if actual==value)
         );

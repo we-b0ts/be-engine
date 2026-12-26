@@ -227,12 +227,27 @@ Observation numbers are local to the sealed sidecar, separate from traffic seq.
 
 ## Diagnose the first divergence
 
-Read `be-replay status` and the assigned `be-replay task TASK_ID`. Compare
-`failure.request_context.source` with all `arrivals`. Check missing context
-and owner first, then the earliest unequal field. Read the entire Case/task.
-When available, `request_context.generated_inputs` lists up to four sites for
-the expected owner with consumption counts and last/next observation numbers.
-It is a diagnostic hint. An earlier draw may still affect later work.
+Read `be-replay status` and the assigned `be-replay task TASK_ID`. When
+`failure.generated_context` is present, start with `kind` and `focus`.
+Use `case_request_seq` or `source_task_id` to find the producer. Compare
+`target_task_id` and `target_format` with that owner's binding and
+`next_format`. The traffic cursor in `failure.seq` may point at another
+request or at process exit. `failure.queries.case` follows the input owner.
+
+- `last_observation` and `next_observation` are Source observation numbers.
+  `last_evidence_seq` and `next_evidence_seq` are traffic evidence for
+  corrections. Keep those number spaces separate.
+- For `unconsumed`, group `focus` plus `other_sites` by owner. Every listed
+  stream has a missing call. Up to eight streams appear. `total_pending`
+  counts draws, `omitted_sites` counts additional streams. Inspect each
+  affected producer and its callers before retrying.
+- For any other `kind`, `other_sites` gives up to four nearby streams for
+  the same owner. Their remaining draws may still be valid future work.
+  For `delivery_failed` check the SDK connection and Target exit first.
+- For a dependency blocker, compare `failure.request_context.source` with
+  all `arrivals`. Use `request_context.generated_inputs` to find recent
+  draws for that owner. Follow the entire Case or task from the earliest
+  differing input to the affected operation.
 
 ```sh
 be-replay sequences --assignment-id "$assignment"
@@ -246,10 +261,10 @@ jq -c 'select(.event.generated_value) | [.sequence,.event.context.scope,.event.c
 | --- | --- |
 | No arrival | Trace the preceding branch, task start, cache decision, timer or missing dependency reply. |
 | Wrong owner or unbound process task | Check BrzCtx across thread, spawn, callback and scheduler boundaries and the full registered path. |
-| No Source event | Check scope, site and recording build. If Source omitted the draw, instrument and re-record. Never edit sealed evidence. |
-| Extra or unconsumed input | Compare call counts, memoization, retries and exits. Find the first skipped or repeated call, including shutdown work. |
-| Format mismatch | Check clock units, precision and the typed SDK function. |
-| Invalid candidate | Inspect Source constraint and native Target generator, including UUID variant, spelling and length. The failed draw is not consumed. Keep both values out of reports. |
+| `missing_site` | Check scope, site and recording build. If Source omitted the draw, instrument and re-record. Never edit sealed evidence. |
+| `extra_draw` or `unconsumed` | Compare call counts, memoization, retries and exits. Find the first skipped or repeated call, including shutdown work. |
+| `wrong_format` | Check clock units, precision and the typed SDK function. |
+| `invalid_candidate` | Inspect Source constraint and native Target generator, including UUID variant, spelling and length. The failed draw is not consumed. Keep both values out of reports. |
 | Input consumed but output differs | Check reuse, arithmetic, serialization, ordering and authentication. Fix the implementation. Adding a mapping would hide the defect. |
 
 Deliver the owner, site, occurrence, Source symbol, first divergent seq,

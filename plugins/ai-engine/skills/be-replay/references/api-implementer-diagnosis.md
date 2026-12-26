@@ -10,6 +10,12 @@ Group your assigned differences by their earliest shared cause. The blocking
 `failure.seq` can belong to another group. A `first_finding` sequence was
 already reached. Trace the reported assertion there.
 
+If `failure.generated_context` is present, follow the
+[input owner and occurrence](generated-inputs.md#diagnose-the-first-divergence)
+first. `failure.queries.event` still shows the actual blocked traffic event.
+At exit inspect all `unconsumed` sites in your assignment. Otherwise the
+neighboring sites are context for tracing the failed call.
+
 1. **What is missing?** Run the command arrays in `failure.queries` with
    `be-replay`. `event` describes the expected event. `dependency` retrieves
    its admission. A response write or delivery receipt can block after the

@@ -13,7 +13,10 @@ pub use events::{SessionEventPage, SessionEventQuery, events};
 mod api_cases;
 mod case_dispatch;
 pub use api_cases::{ApiCase, complete_window_api_cases, representative_api_cases};
-pub use case_dispatch::{CaseAssignment, CaseDispatch, case_dispatch};
+pub use case_dispatch::{
+    CaseAssignment, CaseDispatch, GeneratedFailure, GeneratedProblem, case_dispatch,
+    generated_failure,
+};
 mod dispatch_window;
 pub use dispatch_window::{
     DispatchWindow, WindowApi, WindowMatch, WindowMatchKind, WindowOwner, dispatch_window,

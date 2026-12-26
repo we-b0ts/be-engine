@@ -50,17 +50,21 @@ async fn generated_values_are_single_use_and_preserve_the_recorded_spelling() ->
         panic!("duplicate read accepted")
     };
     assert!(message.contains("extra generated input") && !message.contains(&id));
-    assert!(
-        fixture
-            .runtime
-            .state
-            .lock()
-            .await
-            .session_events
-            .as_ref()
-            .unwrap()
-            .report()
-            .failed()
-    );
+    let state = fixture.runtime.state.lock().await;
+    let report = state.session_events.as_ref().unwrap().report();
+    assert!(report.failed());
+    let failure = &serde_json::to_value(report)?["failure"];
+    let context = &failure["generated_context"];
+    assert_eq!(context["kind"], "extra_draw");
+    assert_eq!(context["focus"]["scope"], json!(case));
+    assert_eq!(context["focus"]["site"], "auth.nonce");
+    assert_eq!(context["focus"]["consumed"], 1);
+    assert_eq!(context["focus"]["last_observation"], 3);
+    assert_eq!(context["target_task_id"], json!(task));
+    assert_eq!(context["target_format"], "uuid_v4");
+    assert_eq!(failure["expected"]["sequence"], 20);
+    assert!(failure["reported_sequence"].is_null());
+    let evidence = failure.to_string();
+    assert!(!evidence.contains(&id) && !evidence.contains(request["candidate"].as_str().unwrap()));
     Ok(())
 }

@@ -36,8 +36,8 @@ pub(in crate::event_session) fn attach_evidence<'a>(
     detail: AssignmentDetail,
 ) -> Option<Failure<'a>> {
     super::super::findings::attach(view, recording_id, attempt);
-    let failure = failure_view(attempt);
-    if let Some(failure) = failure {
+    let mut failure = failure_view(attempt);
+    if let Some(failure) = &mut failure {
         view["failure"] = failure.render(recording_id, attempt, detail);
     }
     for (key, summary) in [
@@ -56,7 +56,7 @@ pub(in crate::event_session) fn attach_evidence<'a>(
 
 impl Failure<'_> {
     fn render(
-        mut self,
+        &mut self,
         id: &str,
         attempt: &E2eEventSessionResult,
         detail: AssignmentDetail,
@@ -135,7 +135,7 @@ fn visible_context(context: &Value, detail: AssignmentDetail) -> Value {
     }
     context.clone()
 }
-#[derive(Clone, Copy, Serialize)]
+#[derive(Serialize)]
 pub(in crate::event_session) struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) seq: Option<u64>,
@@ -147,6 +147,8 @@ pub(in crate::event_session) struct Failure<'a> {
     request_context: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_context: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generated_context: Option<traffic_e2e::session::GeneratedFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,6 +206,7 @@ pub(super) fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_
         expected,
         request_context: failure.and_then(|f| f.get("request_context")),
         response_context: failure.and_then(|f| f.get("response_context")),
+        generated_context: traffic_e2e::session::generated_failure(failure),
         optimistic_timer_wakes: failure.and_then(|failure| failure.get("optimistic_timer_wakes")),
         planned_timer_wakes: failure.and_then(|failure| failure.get("planned_timer_wakes")),
         reason: failure

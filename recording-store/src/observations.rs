@@ -8,7 +8,12 @@ use std::{
 };
 use traffic_model::observation::source::{MAX_FRAME_BYTES, Row, SOURCE_OBSERVATIONS};
 
-pub fn visit(recording_root: &Path, mut visit: impl FnMut(Row) -> Result<()>) -> Result<()> {
+/// Return the run epoch from the seal so callers can resolve Case numbers
+/// without reopening the manifest.
+pub fn visit(
+    recording_root: &Path,
+    mut visit: impl FnMut(Row) -> Result<()>,
+) -> Result<uuid::Uuid> {
     let (root, manifest) = crate::source::recording::manifest(recording_root)?;
     let identity = manifest
         .files
@@ -17,7 +22,7 @@ pub fn visit(recording_root: &Path, mut visit: impl FnMut(Row) -> Result<()>) ->
     let file = match File::open(root.join(SOURCE_OBSERVATIONS)) {
         Ok(file) => file,
         Err(error) if identity.is_none() && error.kind() == ErrorKind::NotFound => {
-            return Ok(());
+            return Ok(manifest.run_epoch);
         }
         Err(error) => return Err(error).context("open sealed Source observations"),
     };
@@ -65,5 +70,5 @@ pub fn visit(recording_root: &Path, mut visit: impl FnMut(Row) -> Result<()>) ->
     } else {
         ensure!(bytes == 0, "Source observations are not sealed");
     }
-    Ok(())
+    Ok(manifest.run_epoch)
 }

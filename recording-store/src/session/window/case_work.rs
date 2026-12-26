@@ -38,6 +38,7 @@ impl CaseWorkItem {
 
 #[derive(Default)]
 pub struct SourceCaseWork {
+    pub recording_epoch: Uuid,
     pub through_sequence: u64,
     pub requests: BTreeMap<u64, PrimaryRoute>,
     pub items: BTreeMap<u64, CaseWorkItem>,
@@ -59,7 +60,10 @@ pub fn source_case_work(
         );
     }
     let (mut scanner, mut input) = open_scanner_with(&root, &manifest)?;
-    let mut work = SourceCaseWork::default();
+    let mut work = SourceCaseWork {
+        recording_epoch: manifest.run_epoch,
+        ..Default::default()
+    };
     let mut row = Vec::new();
     let mut found_frontier = false;
     let last_evidence = interested.last().copied().unwrap_or(frontier).max(frontier);

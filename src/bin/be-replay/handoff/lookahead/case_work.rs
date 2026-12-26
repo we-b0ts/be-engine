@@ -140,13 +140,31 @@ impl Workflow {
         let attempt_id = super::super::attempt_uuid(attempt)?;
         let same_failure = self.failure_observed(attempt, seq);
         let mut observed = BTreeSet::from([seq]);
+        let generated = session::generated_failure(attempt.events.failure.as_ref());
+        if let Some(failure) = &generated
+            && failure.kind == session::GeneratedProblem::Unconsumed
+        {
+            observed.extend(
+                failure
+                    .other_sites
+                    .iter()
+                    .filter_map(|site| site.case_request_seq),
+            );
+        }
         for summary in attempt.events.deferred_repairs() {
             summary.require_attempt(&attempt.progress)?;
             observed.extend(summary.sequences()?);
         }
         let mut findings = self.pending_case_deliveries();
         findings.extend(&observed);
-        let batch = case_dispatch(target, recording, seq, &findings, &attempt.report)?;
+        let batch = case_dispatch(
+            target,
+            recording,
+            seq,
+            &findings,
+            &attempt.report,
+            generated.as_ref(),
+        )?;
         let policy = self.policy_findings.pending_sequences();
         self.groups.retain_lookahead(|seq| policy.contains(&seq));
         self.api_cases = None;
