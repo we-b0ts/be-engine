@@ -50,6 +50,7 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+traffic-protocol-http-client = { workspace = true }
 hyper-rustls = { workspace = true, features = ["http1", "webpki-roots"] }
 serde_yaml = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }

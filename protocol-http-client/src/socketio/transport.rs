@@ -17,10 +17,10 @@ use tokio_tungstenite::{
 };
 
 use super::super::HttpClient;
-use crate::events::HeaderMapSnapshot;
-use crate::interaction::model::ClientTransportEnd;
-use crate::interaction::model::{MessageKind, WireMessage};
-use crate::response_headers;
+use traffic_protocol_http::events::HeaderMapSnapshot;
+use traffic_protocol_http::interaction::model::ClientTransportEnd;
+use traffic_protocol_http::interaction::model::{MessageKind, WireMessage};
+use traffic_protocol_http::response_headers;
 
 mod termination;
 
@@ -346,7 +346,10 @@ impl Transport {
             .sid
             .as_deref()
             .context("Engine.IO upgrade requires Target OPEN")?;
-        let uri = with_sid(&crate::uri::target_uri(&self.origin, uri)?, sid)?;
+        let uri = with_sid(
+            &traffic_protocol_http::uri::target_uri(&self.origin, uri)?,
+            sid,
+        )?;
         ensure!(
             query_parameter(&uri, "transport").as_deref() == Some("websocket"),
             "Engine.IO upgrade URI must select websocket transport"

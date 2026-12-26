@@ -1,8 +1,8 @@
 use super::*;
-use crate::interaction::client::timing::{Advance, InputTiming};
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
 use tokio::sync::watch;
+use traffic_protocol_http::interaction::input::timing::{Advance, InputTiming};
 
 struct CloseInput {
     prefix: watch::Receiver<bool>,
@@ -57,7 +57,7 @@ async fn shared_input_close_resets_real_primary_transport_before_acknowledgement
         let client=Client::builder(TokioExecutor::new()).build_http();
         let started=Instant::now();
         let response=execute_with_feedback(&client,request,&input,Duration::from_secs(1),100000,
-            crate::interaction::client::Feedback {input_timing:Some(Arc::new(CloseInput {prefix:ready,peer_closed:observed})),..Default::default()})
+            traffic_protocol_http::interaction::input::Feedback {input_timing:Some(Arc::new(CloseInput {prefix:ready,peer_closed:observed})),..Default::default()})
             .await.unwrap();
         assert!(started.elapsed()<Duration::from_secs(1));
         assert_eq!(response.observation.end.reason,EndReason::ClientClose);

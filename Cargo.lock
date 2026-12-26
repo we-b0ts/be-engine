@@ -3349,6 +3349,7 @@ dependencies = [
  "traffic-model",
  "traffic-protocol",
  "traffic-protocol-http",
+ "traffic-protocol-http-client",
  "traffic-protocol-http-recording",
  "traffic-protocol-mysql",
  "traffic-recorder",
@@ -3463,6 +3464,7 @@ dependencies = [
  "traffic-policy-value",
  "traffic-protocol",
  "traffic-protocol-http",
+ "traffic-protocol-http-client",
  "traffic-protocol-mysql",
  "traffic-protocol-redis",
  "traffic-recording-model",
@@ -3781,6 +3783,26 @@ dependencies = [
  "traffic-replay",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "traffic-protocol-http-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "traffic-protocol",
+ "traffic-protocol-http",
+ "url",
 ]
 
 [[package]]

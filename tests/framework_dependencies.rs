@@ -326,3 +326,21 @@ fn replay_and_source_readers_build_without_recording_http_clients() {
         );
     }
 }
+
+#[test]
+fn scheduling_and_recording_build_without_the_target_input_driver() {
+    assert_dependency_tree_excludes(
+        "traffic-protocol-http",
+        "normal,build",
+        &["traffic-protocol-http-client", "tower-service"],
+    );
+    for package in [
+        "traffic-engine-config",
+        "traffic-engine-evidence",
+        "traffic-engine-recording",
+        "traffic-engine-replay",
+        "traffic-protocol-http-recording",
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build", &["traffic-protocol-http-client"]);
+    }
+}

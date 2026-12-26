@@ -20,8 +20,8 @@ traffic-protocol = { workspace = true }
 traffic-codec-json = { workspace = true }
 anyhow = { workspace = true }
 httparse = { workspace = true }
-hyper = { workspace = true, features = ["server", "client", "http1"] }
-hyper-util = { workspace = true, features = ["client-legacy", "client", "http1", "tokio"] }
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
 form_urlencoded = { workspace = true }
@@ -32,7 +32,7 @@ serde = { workspace = true, features = ["derive"] }
 url = { workspace = true }
 
 futures-util = { workspace = true, features = ["sink"] }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
 traffic-replay = { workspace = true }

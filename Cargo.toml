@@ -36,6 +36,7 @@ members = [
     "protocol-catalog",
     "protocol-fixture",
     "protocol-http",
+    "protocol-http-client",
     "protocol-http-recording",
     "protocol-http-rules",
     "protocol-mysql",
@@ -98,6 +99,7 @@ default-members = [
     "protocol-catalog",
     "protocol-fixture",
     "protocol-http",
+    "protocol-http-client",
     "protocol-http-recording",
     "protocol-http-rules",
     "protocol-mysql",
@@ -166,6 +168,7 @@ traffic-protocol = { path = "protocol" }
 traffic-protocol-catalog = { path = "protocol-catalog", default-features = false }
 traffic-protocol-fixture = { path = "protocol-fixture" }
 traffic-protocol-http = { path = "protocol-http" }
+traffic-protocol-http-client = { path = "protocol-http-client" }
 traffic-protocol-http-recording = { path = "protocol-http-recording" }
 traffic-protocol-http-rules = { path = "protocol-http-rules" }
 traffic-protocol-mysql = { path = "protocol-mysql" }

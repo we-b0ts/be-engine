@@ -1,12 +1,12 @@
 use super::*;
-use crate::interaction::{
-    model::{InputAction, Protocol, WireMessage},
-    policy::{InteractionPolicy, StreamTerminal},
-};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
+};
+use traffic_protocol_http::interaction::{
+    model::{InputAction, Protocol, WireMessage},
+    policy::{InteractionPolicy, StreamTerminal},
 };
 
 mod input_timeline;
@@ -507,7 +507,8 @@ async fn subscription_input_cannot_bypass_post_response_completion() {
     let mut profile = policy();
     profile.stream_terminal = None;
     let mut input = InputTranscript::new(Protocol::Sse, profile);
-    input.http_stream_mode = crate::interaction::model::HttpStreamMode::Subscription;
+    input.http_stream_mode =
+        traffic_protocol_http::interaction::model::HttpStreamMode::Subscription;
     let client = Client::builder(TokioExecutor::new()).build_http();
     let request = Request::builder()
         .method("POST")

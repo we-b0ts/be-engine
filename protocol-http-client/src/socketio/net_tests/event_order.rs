@@ -1,5 +1,5 @@
 use super::*;
-use crate::interaction::client::{
+use traffic_protocol_http::interaction::input::{
     event_order::{Checkpoint, EventKey, Order},
     timing::InputTiming,
 };
@@ -186,10 +186,12 @@ async fn missing_event_ends_the_session_without_sending_the_blocked_input() {
     assert_eq!(actual.end.reason, EndReason::MissingPredecessor);
     assert_eq!(
         actual.end.missing_predecessor,
-        Some(crate::interaction::model::MissingPredecessor {
-            input_sequence: 3,
-            output_sequence: 3,
-        })
+        Some(
+            traffic_protocol_http::interaction::model::MissingPredecessor {
+                input_sequence: 3,
+                output_sequence: 3,
+            }
+        )
     );
     assert!(actual.end.offset_ms >= 5_000 && actual.end.offset_ms < 6_000);
     assert_eq!(

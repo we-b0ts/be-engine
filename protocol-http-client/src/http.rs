@@ -7,7 +7,7 @@ use tokio::time::{Duration, Instant, sleep_until};
 mod transport;
 
 use super::{HttpClient, ReplayResponse, elapsed_ms};
-use crate::interaction::{
+use traffic_protocol_http::interaction::{
     lifecycle::{InteractionLifecycle, LifecycleDecision},
     model::{
         CloseObservation, EndReason, HttpStreamMode, InputActionKind, InputTranscript, OutputEvent,
@@ -15,7 +15,7 @@ use crate::interaction::{
     },
     stream::{StreamDecoder, StreamMessage},
 };
-use crate::response_headers;
+use traffic_protocol_http::response_headers;
 
 pub(super) async fn execute_with_feedback(
     _client: &HttpClient,
@@ -82,7 +82,7 @@ pub(super) async fn execute_with_feedback(
     );
     let status = response.status();
     ensure!(
-        crate::interaction::stream::response_protocol(response.headers())
+        traffic_protocol_http::interaction::stream::response_protocol(response.headers())
             == Some(transcript.protocol),
         "Target stream protocol differs from response content type"
     );

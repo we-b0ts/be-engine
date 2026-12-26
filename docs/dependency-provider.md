@@ -391,6 +391,7 @@ Replay 直接复用解析结果。更大的表在推进时重新打开并顺序�
 | `traffic-protocol` | Provider contract、识别注册与统一有界帧读取 |
 | `traffic-protocol-http-rules` | HTTP 路径、请求和响应头声明、查询参数定位与静态校验 |
 | `traffic-protocol-http` | Hyper connection driver、响应流模型和媒体类型识别、body capture 与 content coding |
+| `traffic-protocol-http-client` | 按已录制输入驱动 Target HTTP 流、WebSocket 和 Socket.IO，会话调度只依赖共享时序与反馈接口 |
 | `traffic-protocol-http-recording` | 录制上游代理、转发、连接终止观测、增量流捕获和实际写回执 |
 | `traffic-protocol-mysql` | MySQL wire、continuation、SQL 解析、录制 FIFO、结果投影与原生响应边界 |
 | `traffic-protocol-redis` | RESP framing、命令解释、录制会话及确认后的订阅状态 |

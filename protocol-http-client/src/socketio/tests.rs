@@ -1,12 +1,12 @@
 use super::*;
-use crate::interaction::model::InputActionKind;
+use traffic_protocol_http::interaction::model::InputActionKind;
 
 #[test]
 fn future_recorded_input_uses_session_budget_then_restores_business_idle() {
     let started = Instant::now();
     let mut input = InputTranscript::new(
         Protocol::SocketIo,
-        crate::interaction::policy::InteractionPolicy::default(),
+        traffic_protocol_http::interaction::policy::InteractionPolicy::default(),
     );
     input.actions.push(InputAction {
         sequence: 1,

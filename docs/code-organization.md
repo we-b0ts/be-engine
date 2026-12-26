@@ -301,9 +301,10 @@ authenticated key material through `VerificationKey`. The application retains
 key resolution, immutable evidence checks, Case reports and result publication.
 Opaque body declarations and automatic diagnostic recognition delegate to this
 content owner. These pure entrypoints also serve Source preflight.
-Native HTTP interaction framing, Source transcripts, namespace-session facts and
-client execution live under `traffic-protocol-http::interaction`. Client drivers
-receive timing and actual-observation ports from their host. Authenticated Source
+`traffic-protocol-http::interaction` owns native framing, Source transcripts and
+namespace-session facts. Its `input` module supplies event order, timing and
+observation contracts to the scheduler and the `traffic-protocol-http-client`
+Target driver. Configuration and scheduling build without that driver. Authenticated Source
 loading, Case admission, persistence and dependency cleanup remain application
 responsibilities. Its `verification` module owns transport identity, native ACK
 correlation, stream envelopes and complete interaction closure. `ValueComparator`
@@ -789,7 +790,7 @@ files follow the same responsibility and 1000-line requirements as the root
   and an independently observed live SID, then queues the original notification
   without changing Global ownership. `control/native_event` admits bounded
   metadata from the trusted transport driver within the active request epoch;
-  `traffic-protocol-http::interaction::client/feedback` carries that observation interface separately
+  `traffic-protocol-http::interaction::input/feedback` carries that observation interface separately
   from protocol parsing and control transport. No expected output enters the
   input executor, and recorded ACK payloads retain their existing references.
   `replay/global/notifications` exposes authenticated Unattributed notification
@@ -843,7 +844,7 @@ files follow the same responsibility and 1000-line requirements as the root
   `replay/control/input_timing/fast` owns ordered Socket.IO cuts using original
   Case request identities, actual native admission and the stream interval cap.
   It projects clean tail timing, frame counts and native ACK receipt identities
-  separately from payloads. `traffic-protocol-http::interaction::client/heartbeat_tail` recognizes
+  separately from payloads. `traffic-protocol-http::interaction::input/heartbeat_tail` recognizes
   Source heartbeat-timeout candidates from the Engine.IO handshake, wire tail
   and paired ACKs. The Socket.IO executor uses real outputs and dependency
   delivery before cutting an eligible tail. Response assertion keeps comparing
@@ -875,7 +876,7 @@ files follow the same responsibility and 1000-line requirements as the root
   `traffic-engine-evidence::interaction::private` reads historical encrypted input
   and output envelopes; its old writers exist only as compatibility test fixtures.
   New initial and upgrade request headers reuse Recorder's configured header capture.
-  `traffic-protocol-http::interaction::client/timing` owns the replay timing choice, monotonic Source-offset
+  `traffic-protocol-http::interaction::input/timing` owns the replay timing choice, monotonic Source-offset
   mapping and metadata feedback interface. `replay/control/input_timing` admits
   active-case timing queries from immutable inputs and finite dependency facts;
   its Source reader never opens expected outputs. Redis adapters project exact
@@ -888,11 +889,11 @@ files follow the same responsibility and 1000-line requirements as the root
   await the input driver's actual transport cancellation, without changing
   response completion or finite dependency consumption.
   `recorded_request/socketio_order` projects the recorded server event and ACK
-  identities and offsets before execution. `traffic-protocol-http::interaction::client/event_order`
+  identities and offsets before execution. `traffic-protocol-http::interaction::input/event_order`
   tracks their live arrivals across namespaces. Ordered fast dispatch requires
   both the preceding server events and admission of the proven Redis, MySQL,
   and HTTP Case request prefix. Ambiguous timestamps keep conservative timing
-  and cannot create a request barrier. `traffic-protocol-http::interaction::client/socketio/dispatch` supplies readiness
+  and cannot create a request barrier. `traffic-protocol-http-client::socketio/dispatch` supplies readiness
   and diagnostic feedback. The driver bounds each dispatch, including its wire
   send, to five seconds after the previous actual send. `input_timing/fast`
   owns the existing compression cap and commits clock cuts only after both
@@ -901,7 +902,7 @@ files follow the same responsibility and 1000-line requirements as the root
   Native coalescing/retiming retains native ownership; successful native completion
   projects exact covered Source references into the delivery journal for compression.
   `heartbeat` records and validates the input program's causal PING/PONG bindings;
-  `traffic-protocol-http::interaction::client/socketio/heartbeat` schedules those responses from actual
+  `traffic-protocol-http-client::socketio/heartbeat` schedules those responses from actual
   Target PING packets, separately from business completion barriers. Explicit
   peer Close observations retain pending business identities without inventing
   completion or accepting unobserved transport truncation.
@@ -976,10 +977,10 @@ files follow the same responsibility and 1000-line requirements as the root
   `recording_case` wires these case lifecycle operations into application state;
   its `interaction` child owns the lease/publication barrier. `record_service/proxy` owns
   external admission lease scheduling and transparent ingress transport; the
-  gateway SDK owns atomic Redis reservation operations. `traffic-protocol-http::interaction::client`
-  drives only recorded inputs against fresh Target connections; response assertion
+  gateway SDK owns atomic Redis reservation operations. `traffic-protocol-http-client`
+  drives recorded inputs against fresh Target connections. Response assertion
   compares independent output observations.
-  `traffic-protocol-http::interaction::client/socketio/transport` retains its reader through normal
+  `traffic-protocol-http-client::socketio/transport` retains its reader through normal
   peer-close completion, so flushing a client close cannot release the Case
   while the peer is processing an earlier namespace disconnect. The scheduler
   bounds that close I/O and interrupts it on an actual dependency rejection;

@@ -17,7 +17,6 @@ async fn terminal_ping_keeps_an_active_native_prefix_alive_without_a_business_fr
 }
 
 async fn assert_target_times_out_after_terminal_ping(business_output: bool, native_prefix: bool) {
-    use crate::interaction::client::timing::{FastTail, InputTiming};
     use futures_util::future::BoxFuture;
     use std::sync::{
         Arc,
@@ -25,6 +24,7 @@ async fn assert_target_times_out_after_terminal_ping(business_output: bool, nati
     };
     use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    use traffic_protocol_http::interaction::input::timing::{FastTail, InputTiming};
 
     struct Timing {
         native_prefix: bool,
@@ -205,7 +205,7 @@ async fn legacy_unproven_gaps_keep_offsets_and_actual_ack_rebinding() {
     input.actions[1].compressible_gap = false;
     input.actions[1].gap_start_ms = None;
     input.actions[1].offset_ms = 120;
-    input.actions[1].ack_ref = Some(crate::interaction::model::AckReference {
+    input.actions[1].ack_ref = Some(traffic_protocol_http::interaction::model::AckReference {
         namespace: "/".into(),
         server_event_ordinal: 1,
     });
@@ -277,7 +277,7 @@ async fn dependency_rejection_ends_a_blocked_ack_without_synthesizing_output() {
     input.actions[1].after.clear();
     input.actions[1].compressible_gap = false;
     input.actions[1].gap_start_ms = None;
-    input.actions[1].ack_ref = Some(crate::interaction::model::AckReference {
+    input.actions[1].ack_ref = Some(traffic_protocol_http::interaction::model::AckReference {
         namespace: "/".into(),
         server_event_ordinal: 1,
     });
@@ -357,13 +357,17 @@ async fn uncompressed_close_retains_missing_heartbeat_evidence() {
             message: WireMessage::text("1"),
         },
     });
-    input.socket_io_heartbeat = Some(crate::interaction::model::SocketIoHeartbeats {
-        responses: vec![crate::interaction::model::HeartbeatResponse {
-            input_sequence: 2,
-            ping_ordinal: 1,
-            delay_ms: 0,
-        }],
-    });
+    input.socket_io_heartbeat = Some(
+        traffic_protocol_http::interaction::model::SocketIoHeartbeats {
+            responses: vec![
+                traffic_protocol_http::interaction::model::HeartbeatResponse {
+                    input_sequence: 2,
+                    ping_ordinal: 1,
+                    delay_ms: 0,
+                },
+            ],
+        },
+    );
     let origin = format!("http://{address}");
     let client = Client::builder(TokioExecutor::new()).build_http();
     let request = Request::builder()
@@ -385,13 +389,17 @@ async fn uncompressed_close_retains_missing_heartbeat_evidence() {
 #[test]
 fn fast_pong_is_capped_and_uses_the_live_ping_payload() {
     let mut input = program();
-    input.socket_io_heartbeat = Some(crate::interaction::model::SocketIoHeartbeats {
-        responses: vec![crate::interaction::model::HeartbeatResponse {
-            input_sequence: 2,
-            ping_ordinal: 1,
-            delay_ms: 300,
-        }],
-    });
+    input.socket_io_heartbeat = Some(
+        traffic_protocol_http::interaction::model::SocketIoHeartbeats {
+            responses: vec![
+                traffic_protocol_http::interaction::model::HeartbeatResponse {
+                    input_sequence: 2,
+                    ping_ordinal: 1,
+                    delay_ms: 300,
+                },
+            ],
+        },
+    );
     let started = tokio::time::Instant::now();
     for (cap, delay) in [(None, 300), (Some(Duration::from_millis(5)), 5)] {
         let mut heartbeats = super::super::heartbeat::Heartbeats::new(&input, false, cap);

@@ -1,11 +1,10 @@
 //! Target input execution. This owner never opens expected-response evidence.
-pub mod event_order;
-mod feedback;
-pub mod heartbeat_tail;
 mod http;
 mod socketio;
-pub mod timing;
-pub use feedback::{Feedback, NativeEvent, NativeEventSink};
+
+use traffic_protocol_http::interaction::input::{
+    Feedback, NativeEvent, NativeEventSink, event_order, timing,
+};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -14,8 +13,8 @@ use hyper::{Request, StatusCode};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use std::time::Duration;
 
-use super::model::{InputTranscript, OutputObservation, Protocol};
-use crate::events::HeaderMapSnapshot;
+use traffic_protocol_http::events::HeaderMapSnapshot;
+use traffic_protocol_http::interaction::model::{InputTranscript, OutputObservation, Protocol};
 
 type HttpClient = Client<HttpConnector, Full<Bytes>>;
 
@@ -64,6 +63,6 @@ pub async fn execute(
     }
 }
 
-pub(super) fn elapsed_ms(started: tokio::time::Instant) -> u64 {
+fn elapsed_ms(started: tokio::time::Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }

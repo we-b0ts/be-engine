@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result};
 use tokio::time::{Duration, Instant};
 
-use crate::interaction::{
+use traffic_protocol_http::interaction::{
     model::{InputAction, InputTranscript, MessageKind, WireMessage},
     socketio::{EngineIoPacket, decode_engine_io_text},
 };

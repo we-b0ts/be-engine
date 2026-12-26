@@ -72,7 +72,7 @@ pub struct ReplayProjectConfig {
     #[serde(default = "pre_match_default")]
     pub pre_match: bool,
     #[serde(default)]
-    pub socketio_timing: crate::interaction::replay::timing::SocketIoTiming,
+    pub socketio_timing: crate::interaction::SocketIoTiming,
     #[serde(default = "default_replay_case_no_progress_timeout_ms")]
     pub case_no_progress_timeout_ms: u64,
     #[serde(default = "default_replay_startup_timeout_seconds")]
@@ -175,7 +175,7 @@ pub struct ResolvedProjectConfig {
     pub replay_pre_match: bool,
     pub replay_stream_timing: Option<crate::replay::ReplayStreamTiming>,
     pub replay_stream_interval_cap_ms: u64,
-    pub replay_socketio_timing: crate::interaction::replay::timing::SocketIoTiming,
+    pub replay_socketio_timing: crate::interaction::SocketIoTiming,
     pub replay_case_no_progress_timeout: Duration,
     pub replay_loading: crate::replay::ReplayDependencyLoading,
     pub target_dockerfile: PathBuf,

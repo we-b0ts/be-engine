@@ -4,7 +4,7 @@ use super::*;
 #[derive(Default)]
 struct NamespaceReceipts(std::sync::Mutex<Vec<(String, Option<String>)>>);
 
-impl crate::interaction::client::NativeEventSink for NamespaceReceipts {
+impl traffic_protocol_http::interaction::input::NativeEventSink for NamespaceReceipts {
     fn observe(&self, _: NativeEvent) -> futures_util::future::BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
@@ -268,7 +268,7 @@ async fn actual_server_event_ack_remains_available_during_namespace_admission() 
     let mut input = program();
     input.actions[1].after.clear();
     input.actions[1].compressible_gap = false;
-    input.actions[1].ack_ref = Some(crate::interaction::model::AckReference {
+    input.actions[1].ack_ref = Some(traffic_protocol_http::interaction::model::AckReference {
         namespace: "/".into(),
         server_event_ordinal: 1,
     });

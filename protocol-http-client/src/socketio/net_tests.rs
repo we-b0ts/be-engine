@@ -1,12 +1,12 @@
 use super::*;
-use crate::interaction::{
-    model::{InputTranscript, Protocol},
-    policy::{CompletionRule, EventCompletion, InteractionPolicy},
-};
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
+use traffic_protocol_http::interaction::{
+    model::{InputTranscript, Protocol},
+    policy::{CompletionRule, EventCompletion, InteractionPolicy},
+};
 
 mod cancellation_timing;
 mod close_completion;
@@ -263,7 +263,7 @@ async fn server_ack_reference_waits_for_live_target_event_and_rebinds_its_genera
     transcript.actions[1].after.clear();
     transcript.actions[1].compressible_gap = false;
     transcript.actions[1].gap_start_ms = None;
-    transcript.actions[1].ack_ref = Some(crate::interaction::model::AckReference {
+    transcript.actions[1].ack_ref = Some(traffic_protocol_http::interaction::model::AckReference {
         namespace: "/".into(),
         server_event_ordinal: 1,
     });
@@ -310,9 +310,11 @@ async fn generic_websocket_uses_explicit_terminal_without_injecting_engine_io_pa
     let mut transcript = InputTranscript::new(
         Protocol::WebSocket,
         InteractionPolicy {
-            stream_terminal: Some(crate::interaction::policy::StreamTerminal::Text {
-                value: "done".into(),
-            }),
+            stream_terminal: Some(
+                traffic_protocol_http::interaction::policy::StreamTerminal::Text {
+                    value: "done".into(),
+                },
+            ),
             ..policy()
         },
     );
@@ -368,9 +370,11 @@ async fn server_websocket_close_code_and_reason_are_observed_independently() {
     let transcript = InputTranscript::new(
         Protocol::WebSocket,
         InteractionPolicy {
-            stream_terminal: Some(crate::interaction::policy::StreamTerminal::Text {
-                value: "done".into(),
-            }),
+            stream_terminal: Some(
+                traffic_protocol_http::interaction::policy::StreamTerminal::Text {
+                    value: "done".into(),
+                },
+            ),
             ..policy()
         },
     );
@@ -391,10 +395,12 @@ async fn server_websocket_close_code_and_reason_are_observed_independently() {
     .unwrap();
     assert_eq!(
         response.observation.end.close,
-        Some(crate::interaction::model::CloseObservation {
-            code: Some(1008),
-            reason: "private auth detail".into(),
-        })
+        Some(
+            traffic_protocol_http::interaction::model::CloseObservation {
+                code: Some(1008),
+                reason: "private auth detail".into(),
+            }
+        )
     );
     assert!(response.observation.end.clean);
     server.await.unwrap();
@@ -537,10 +543,12 @@ async fn server_engine_io_close_preserves_the_following_websocket_close_frame() 
     assert_eq!(response.observation.end.reason, EndReason::ServerEof);
     assert_eq!(
         response.observation.end.close,
-        Some(crate::interaction::model::CloseObservation {
-            code: Some(1001),
-            reason: "restart".into()
-        })
+        Some(
+            traffic_protocol_http::interaction::model::CloseObservation {
+                code: Some(1001),
+                reason: "restart".into()
+            }
+        )
     );
     assert!(response.observation.end.clean);
     server.await.unwrap();

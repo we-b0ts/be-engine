@@ -17,7 +17,7 @@ use super::timing::{
     ordered_input, transport_cancellation, websocket_action_due,
 };
 use super::{Feedback, HttpClient, NativeEvent, ReplayResponse, elapsed_ms};
-use crate::interaction::{
+use traffic_protocol_http::interaction::{
     lifecycle::LifecycleDecision,
     model::{
         ClientTransportEnd, DispatchStage, DispatchTimeout, EndReason, InputAction,
@@ -534,8 +534,8 @@ pub(super) async fn execute_with_feedback(
                         }
                         // Source heartbeats never drive the Target heartbeat clock.
                         let control = transcript.protocol == Protocol::SocketIo
-                            && message.kind == crate::interaction::model::MessageKind::Text
-                            && crate::interaction::socketio::decode_engine_io_text(&message.data, transcript.policy.max_message_bytes)?.is_heartbeat();
+                            && message.kind == traffic_protocol_http::interaction::model::MessageKind::Text
+                            && traffic_protocol_http::interaction::socketio::decode_engine_io_text(&message.data, transcript.policy.max_message_bytes)?.is_heartbeat();
                         if !control || heartbeats.recorded_pong(&message, transcript.policy.max_message_bytes)? {
                             let policy_deadline = started + Duration::from_millis(observed.next_deadline_ms());
                             let deadline = dispatch_deadline.map_or(policy_deadline, |deadline| deadline.min(policy_deadline));
@@ -556,7 +556,7 @@ pub(super) async fn execute_with_feedback(
                             }
                         }
                         if transcript.protocol == Protocol::SocketIo
-                            && message.kind == crate::interaction::model::MessageKind::Text
+                            && message.kind == traffic_protocol_http::interaction::model::MessageKind::Text
                             && message.data == "1"
                         {
                             next += 1;
@@ -824,9 +824,12 @@ async fn execute(
 
 fn is_control(protocol: Protocol, message: &WireMessage, limit: usize) -> Result<bool> {
     Ok(protocol == Protocol::SocketIo
-        && message.kind == crate::interaction::model::MessageKind::Text
-        && crate::interaction::socketio::decode_engine_io_text(&message.data, limit)?
-            .is_heartbeat())
+        && message.kind == traffic_protocol_http::interaction::model::MessageKind::Text
+        && traffic_protocol_http::interaction::socketio::decode_engine_io_text(
+            &message.data,
+            limit,
+        )?
+        .is_heartbeat())
 }
 
 fn note_completed(
@@ -871,9 +874,12 @@ fn rebind_ack(
     server_acks: &BTreeMap<(String, u64), u64>,
 ) -> Result<WireMessage> {
     let Some(reference) = &action.ack_ref else {
-        if message.kind == crate::interaction::model::MessageKind::Text
+        if message.kind == traffic_protocol_http::interaction::model::MessageKind::Text
             && let EngineIoPacket::Message(packet) =
-                crate::interaction::socketio::decode_engine_io_text(&message.data, usize::MAX)?
+                traffic_protocol_http::interaction::socketio::decode_engine_io_text(
+                    &message.data,
+                    usize::MAX,
+                )?
         {
             ensure!(
                 !matches!(packet.kind, SocketIoKind::Ack | SocketIoKind::BinaryAck),
@@ -885,8 +891,10 @@ fn rebind_ack(
     let id = server_acks
         .get(&(reference.namespace.clone(), reference.server_event_ordinal))
         .context("recorded client ACK has no corresponding actual Target server event")?;
-    let mut packet =
-        crate::interaction::socketio::decode_engine_io_text(&message.data, usize::MAX)?;
+    let mut packet = traffic_protocol_http::interaction::socketio::decode_engine_io_text(
+        &message.data,
+        usize::MAX,
+    )?;
     let EngineIoPacket::Message(ref mut packet) = packet else {
         anyhow::bail!("ACK reference is not a Socket.IO packet");
     };

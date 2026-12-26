@@ -6,8 +6,8 @@ use anyhow::Result;
 use futures_util::future::BoxFuture;
 use tokio::sync::watch;
 
-use crate::interaction::{
-    client::timing::{Advance, InputTiming},
+use traffic_protocol_http::interaction::{
+    input::timing::{Advance, InputTiming},
     model::{DispatchDependency, InputAction},
 };
 

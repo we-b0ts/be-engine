@@ -68,7 +68,7 @@ pub struct FastTail {
 }
 
 impl FastTail {
-    pub(super) fn business_idle_due(
+    pub fn business_idle_due(
         &self,
         ready: Instant,
         last_sent: Instant,
@@ -79,7 +79,7 @@ impl FastTail {
     }
 }
 
-pub(super) fn websocket_action_due(
+pub fn websocket_action_due(
     action: &InputAction,
     completed: &BTreeMap<u64, Instant>,
     last_offset: u64,

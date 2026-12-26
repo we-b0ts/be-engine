@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 
-use crate::interaction::{
+use traffic_protocol_http::interaction::{
     model::{InputAction, InputActionKind, MessageKind, WireMessage},
     socketio::{EngineIoPacket, SocketIoKind, decode_engine_io_text},
 };

@@ -1,8 +1,8 @@
 //! Recorded FIN/RST is a physical input, including while business awaits an ACK.
 use super::*;
-use crate::interaction::model::{ClientTransportEnd, SocketIoHeartbeats};
 use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+use traffic_protocol_http::interaction::model::{ClientTransportEnd, SocketIoHeartbeats};
 
 fn ended_program(socket_io: bool, end: ClientTransportEnd) -> InputTranscript {
     let mut input = if socket_io {
@@ -11,9 +11,11 @@ fn ended_program(socket_io: bool, end: ClientTransportEnd) -> InputTranscript {
         let mut input = InputTranscript::new(
             Protocol::WebSocket,
             InteractionPolicy {
-                stream_terminal: Some(crate::interaction::policy::StreamTerminal::Text {
-                    value: "done".into(),
-                }),
+                stream_terminal: Some(
+                    traffic_protocol_http::interaction::policy::StreamTerminal::Text {
+                        value: "done".into(),
+                    },
+                ),
                 ..policy()
             },
         );

@@ -6,7 +6,7 @@ use crate::interaction::{
     socketio::{SocketIoKind, SocketIoPacket},
 };
 
-pub(super) fn attachment(action: &InputAction) -> bool {
+pub fn attachment(action: &InputAction) -> bool {
     matches!(
         &action.action,
         InputActionKind::Message { message }
@@ -66,7 +66,7 @@ impl Order {
         }
     }
 
-    pub(super) fn observe(&mut self, packet: &SocketIoPacket) -> bool {
+    pub fn observe(&mut self, packet: &SocketIoPacket) -> bool {
         let Some(index) = EventKey::of(packet)
             .and_then(|key| self.occurrences.get_mut(&key))
             .and_then(VecDeque::pop_front)
@@ -83,7 +83,7 @@ impl Order {
         self.prefix > before
     }
 
-    pub(super) fn missing(&self, action: &InputAction) -> Option<MissingPredecessor> {
+    pub fn missing(&self, action: &InputAction) -> Option<MissingPredecessor> {
         let checkpoint = self.checkpoints.get(self.prefix)?;
         // Output timestamps are floor milliseconds. Equal timestamps cannot
         // prove that an output preceded this input, even with input offset_us.
