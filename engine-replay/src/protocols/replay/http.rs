@@ -7,7 +7,7 @@ pub use traffic_protocol_http::recorded::{
 };
 pub use traffic_protocol_http::{multipart, request_contract::uri_mismatch_reason};
 
-pub mod diagnosis;
+pub use traffic_protocol_http::uri::uri_path_only;
 pub mod request_headers {
     pub use traffic_protocol_http::headers::exact_contract_match;
 }

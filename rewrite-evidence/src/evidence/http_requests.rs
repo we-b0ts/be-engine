@@ -1,7 +1,9 @@
 //! Issue-bound cursors for protected HTTP request diagnostics and body pages.
 use super::*;
-use crate::protocols::replay::http_request_diagnosis::{self, Query};
+mod diagnosis;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+pub(crate) use diagnosis::source_summary;
+pub use diagnosis::{Query, Side};
 
 pub fn parse(
     state: &RewriteState,
@@ -28,8 +30,7 @@ pub fn facts(root: &Path, state: &RewriteState, issue: &RewriteIssue, id: &str) 
     let (query, binding) = parse(state, issue, id).context("HTTP evidence cursor is invalid")?;
     let evidence =
         crate::resolve_e2e_response_rule_evidence(e2e_context(root, state)?, group_id(state)?)?;
-    let mut facts =
-        http_request_diagnosis::query(&evidence.replay, &state.api, &query, binding.as_deref())?;
+    let mut facts = diagnosis::query(&evidence.replay, &state.api, &query, binding.as_deref())?;
     let binding = facts["report_sha256"]
         .as_str()
         .context("HTTP evidence report identity is missing")?

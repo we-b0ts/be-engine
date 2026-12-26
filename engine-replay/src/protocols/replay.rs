@@ -8,7 +8,6 @@ pub use http::contracts::{
 };
 pub use http::cross_case as http_cross_case;
 pub use http::cross_case::HttpCrossCaseSelector;
-pub use http::diagnosis as http_request_diagnosis;
 pub use traffic_protocol_redis::key_selector::RedisValueKeySelector;
 pub type RedisUnorderedField = traffic_protocol_redis::bindings::LegacyValueLocation<
     traffic_policy_schema::response::ProtobufFieldPath,

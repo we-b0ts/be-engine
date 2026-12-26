@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::policy_evidence::{self, WitnessManifest};
+use crate::protocols::replay::http;
 
 mod observations;
 #[cfg(test)]
@@ -45,7 +46,7 @@ pub enum Side {
     Target,
 }
 
-pub fn query(
+pub(super) fn query(
     report_path: &Path,
     api: &str,
     query: &Query,
@@ -122,10 +123,7 @@ impl Dataset<'_> {
                 .as_str()
                 .context("Source request URI is missing")?;
             if method.is_none_or(|m| request["method"] == m)
-                && crate::path_pattern::matches_path_pattern(
-                    path,
-                    &traffic_protocol_http::uri::uri_path_only(uri),
-                )
+                && crate::path_pattern::matches_path_pattern(path, &http::uri_path_only(uri))
             {
                 self.failures.push(index);
             }
@@ -334,7 +332,7 @@ impl Dataset<'_> {
 }
 
 fn body_bytes(envelope: &Value) -> Result<Vec<u8>> {
-    super::contracts::witness_value(
+    http::contracts::witness_value(
         &serde_json::to_vec(envelope)?,
         crate::policy::Surface::DependencyRequest,
     )?
@@ -347,22 +345,21 @@ fn envelope_summary(envelope: Option<&Value>, body: Option<&[u8]>) -> Value {
     };
     json!({"presence":"present","exchange_id":envelope["exchange_id"],"scheme":envelope["scheme"],
         "endpoint":envelope["endpoint"],"method":envelope["method"],
-        "path":envelope["uri"].as_str().map(traffic_protocol_http::uri::uri_path_only),
+        "path":envelope["uri"].as_str().map(http::uri_path_only),
         "request_started_at":envelope["request_started_at"],
         "content_type":envelope["request_headers"]["content-type"],
         "content_encoding":envelope["request_headers"]["content-encoding"],
         "body":{"original_len":body.map(<[u8]>::len),"sha256":body.map(policy_evidence::digest),"capture_truncated":false}})
 }
 
-pub fn source_summary(event: &Value) -> Result<Option<Value>> {
+pub(crate) fn source_summary(event: &Value) -> Result<Option<Value>> {
     if event["event_type"] != "http_exchange" {
         return Ok(None);
     }
-    let record: traffic_protocol_http::recorded::RecordedExchange =
-        serde_json::from_value(event.clone())?;
+    let record: http::RecordedHttpExchange = serde_json::from_value(event.clone())?;
     let (scheme, endpoint) = record.identity()?;
     Ok(Some(json!({"host":endpoint.host,"port":endpoint.port,
-        "scheme":scheme,"method":record.method,"path":traffic_protocol_http::uri::uri_path_only(&record.uri),
+        "scheme":scheme,"method":record.method,"path":http::uri_path_only(&record.uri),
         "exchange_id":record.id,"body_capture_truncated":record.request_body.truncated,
         "body_original_len":event["request_body"]["original_len"],
         "body_encoding":record.request_body.encoding})))
