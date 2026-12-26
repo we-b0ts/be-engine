@@ -244,6 +244,8 @@ async fn actual_server_event_ack_remains_available_during_namespace_admission() 
             socket.next().await.unwrap().unwrap().into_text().unwrap(),
             "40"
         );
+        // Deliver the live event after the recorded ACK send time.
+        tokio::time::sleep(Duration::from_millis(15)).await;
         socket
             .send(Message::Text("4277[\"setup\"]".into()))
             .await
@@ -256,14 +258,9 @@ async fn actual_server_event_ack_remains_available_during_namespace_admission() 
             .send(Message::Text("40{\"sid\":\"actual-namespace\"}".into()))
             .await
             .unwrap();
-        assert_eq!(
-            socket.next().await.unwrap().unwrap().into_text().unwrap(),
-            "1"
-        );
-        assert!(matches!(
-            socket.next().await.unwrap().unwrap(),
-            Message::Close(_)
-        ));
+        // End only after observing the ACK. An independent client close would
+        // be allowed to cancel the pending ACK before the event arrives.
+        socket.send(Message::Close(None)).await.unwrap();
     });
     let mut input = program();
     input.actions[1].after.clear();
@@ -275,18 +272,6 @@ async fn actual_server_event_ack_remains_available_during_namespace_admission() 
     input.actions[1].action = InputActionKind::Message {
         message: WireMessage::text("43123[]"),
     };
-    input.actions.push(InputAction {
-        sequence: 3,
-        offset_ms: 6,
-        offset_us: None,
-        after: vec![],
-        compressible_gap: false,
-        gap_start_ms: None,
-        ack_ref: None,
-        action: InputActionKind::Message {
-            message: WireMessage::text("1"),
-        },
-    });
     let origin = format!("http://{address}");
     let request = Request::builder()
         .uri(format!("{origin}/socket.io/?EIO=4&transport=websocket"))
@@ -296,7 +281,7 @@ async fn actual_server_event_ack_remains_available_during_namespace_admission() 
     let response = execute(&client, &origin, request, &input, Duration::from_secs(1))
         .await
         .unwrap();
-    assert_eq!(response.observation.end.reason, EndReason::ClientClose);
+    assert_eq!(response.observation.end.reason, EndReason::ServerEof);
     assert!(response.observation.end.clean);
     server.await.unwrap();
 }
