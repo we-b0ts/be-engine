@@ -388,7 +388,7 @@ async fn live_json_reuses_checked_headers_and_keeps_difference_evidence() -> Res
     .enumerate()
     {
         let direct = assertions
-            .verify_session_json(source.as_bytes(), target.as_bytes())
+            .verify_session_json("GET", "/example", source.as_bytes(), target.as_bytes())
             .expect("plain JSON is conclusive")?;
         assert_eq!(direct.len(), usize::from(index >= 2));
         let length = target.len();
@@ -422,7 +422,7 @@ fn completed_json_exposes_independent_sibling_and_optional_differences() -> Resu
         br#"{"a/b~":23,"items":[{"valid":true},{"price":56}],"note":null,"tag":"private"}"#;
     let target = br#"{"a/b~":42,"items":[{"valid":false},{"price":"USD"}],"extra":2}"#;
     let differences = assertions
-        .verify_session_json(source, target)
+        .verify_session_json("GET", "/example", source, target)
         .expect("plain JSON")?;
     assert_eq!(differences.len(), 6);
     let evidence = serde_json::to_string(&differences)?;
@@ -442,3 +442,79 @@ fn completed_json_exposes_independent_sibling_and_optional_differences() -> Resu
 }
 
 mod websocket;
+
+#[tokio::test]
+async fn registered_body_owner_and_other_routes_stay_independent_on_the_wire() -> Result<()> {
+    use crate::primary_protocol::assertion::ResponseBlocker;
+    let dir = tempfile::tempdir()?;
+    let policy = dir.path().join("policy.yaml");
+    std::fs::write(
+        &policy,
+        r#"format: traffic-policy/v3
+api:
+  GET /events/*:
+    response:
+      body:
+        codec:
+          kind: protobuf
+          fields:
+            /count: {field_path: [1], field_type: uint64}
+"#,
+    )?;
+    let assertions = ResponseAssertionRuntime::load_for_session(&policy)?;
+    let request_headers = Default::default();
+    for (method, uri, payload) in [
+        ("GET", "/items", false),
+        ("GET", "/events/7?format=bin", true),
+        ("POST", "http://test.local/events/7", false),
+    ] {
+        let request = json!({"method":method, "uri":uri, "timestamp":Utc::now()});
+        let id = Uuid::new_v4();
+        let sent = Utc::now();
+        let verification = || Verification {
+            id,
+            request: &request,
+            request_headers: &request_headers,
+            request_sent_at: sent,
+            source: dir.path(),
+            policy: &policy,
+            assertions: &assertions,
+        };
+        let (source, target): (&[u8], &[u8]) = if payload {
+            (&[8, 42], &[8, 128])
+        } else {
+            (br#"{"a":1,"b":2}"#, br#"{"a":3,"b":4}"#)
+        };
+        let mut wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            target.len()
+        )
+        .into_bytes();
+        wire.extend_from_slice(target);
+        let mut response = target_response(
+            wire.into(),
+            json!({
+                "status":200, "headers":{"content-length":[source.len().to_string()]}
+            }),
+            1024,
+        )
+        .await;
+        assert!(response.verify_headers(verification())?.is_empty());
+        response.part(1, source).await?;
+        response.end().await?;
+        let result = response.verify(verification(), &mut ResponseReferences::default());
+        if payload {
+            let error = result.err().context("invalid Protobuf was accepted")?;
+            let blocker = error.downcast::<ResponseBlocker>()?;
+            blocker.validate()?;
+            let evidence = serde_json::to_value(blocker)?;
+            assert_eq!(evidence["differences"][0]["kind"], "body_decode_failed");
+            assert_eq!(evidence["body_codec"], "protobuf");
+        } else {
+            let values = result?;
+            assert_eq!(values.findings.len(), 2, "{method} {uri}");
+            assert!(values.identities.is_empty());
+        }
+    }
+    Ok(())
+}

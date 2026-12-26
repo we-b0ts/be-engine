@@ -78,6 +78,14 @@ mapping. For a body mismatch, distinguish JSON null, absent fields, missing
 payloads and non-JSON responses. Trace the value to the dependency or cache
 that supplied it. Report missing evidence with the Source call site.
 
+Read `failure.response_context.body_codec` when present. For `body_decode_failed`,
+trace Target serialization against the selected Source layout. For
+`body_envelope_mismatch`, check the outer wrapper first, for example raw
+Protobuf versus Simple `byte[]`. A status failure at the response head may
+stop the timeline before body events arrive. Only report differences actually
+observed. If the recorded Source cannot decode, identify the recording,
+selected layout and Source writer for the coordinator before editing Target.
+
 ## Choose the repair and verification scope
 
 Establish the last shared effect, first expected seq, actual arrival or

@@ -334,10 +334,15 @@ impl Response {
             }
             if self.checked_headers.as_ref().is_some_and(|checked| {
                 checked.identities.is_empty() && checked.inferences.is_empty()
-            }) && let Some(findings) = verification
-                .assertions
-                .verify_session_json(&self.source_body, &self.actual_body)
-            {
+            }) && let (Some(method), Some(uri)) = (
+                verification.request["method"].as_str(),
+                verification.request["uri"].as_str(),
+            ) && let Some(findings) = verification.assertions.verify_session_json(
+                method,
+                uri,
+                &self.source_body,
+                &self.actual_body,
+            ) {
                 return Ok(ResponseValues {
                     findings: findings?,
                     ..Default::default()
@@ -396,7 +401,7 @@ impl Response {
             )?
         };
         if !proof.passed
-            && let Some(blocker) = ResponseBlocker::from_differences(&proof.differences)
+            && let Some(blocker) = ResponseBlocker::from_report(&proof)
         {
             return Err(blocker.into());
         }

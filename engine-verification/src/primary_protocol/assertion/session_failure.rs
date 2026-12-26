@@ -1,7 +1,9 @@
 //! A blocking HTTP assertion can prove more than one difference. Retain only
 //! its categories and bounded locations. Never send values or candidate rules
 //! to the Session control socket.
-use super::{ResponseDifference, ResponseDifferenceKind};
+use super::{
+    ResponseAssertionCaseReport, ResponseBodyCodec, ResponseDifference, ResponseDifferenceKind,
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -13,6 +15,8 @@ const MAX_PATH_BYTES: usize = 256;
 #[serde(deny_unknown_fields)]
 pub struct ResponseBlocker {
     pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_codec: Option<ResponseBodyCodec>,
     pub differences: Vec<BlockedLocation>,
 }
 
@@ -38,12 +42,21 @@ impl ResponseBlocker {
             .expect("one HTTP status difference")
     }
 
+    pub fn from_report(report: &ResponseAssertionCaseReport) -> Option<Self> {
+        let mut summary = Self::from_differences(&report.differences)?;
+        if report.body_codec != ResponseBodyCodec::Unknown {
+            summary.body_codec = Some(report.body_codec.clone());
+        }
+        Some(summary)
+    }
+
     pub fn from_differences(differences: &[ResponseDifference]) -> Option<Self> {
         if differences.is_empty() {
             return None;
         }
         Some(Self {
             count: differences.len(),
+            body_codec: None,
             differences: differences
                 .iter()
                 .take(MAX_LOCATIONS)
@@ -62,6 +75,12 @@ impl ResponseBlocker {
             self.count > 0 && self.differences.len() == self.count.min(MAX_LOCATIONS),
             "invalid blocking HTTP difference count"
         );
+        if let Some(ResponseBodyCodec::Registered(id)) = &self.body_codec {
+            ensure!(
+                !id.is_empty() && id.len() <= 128 && displayable(id),
+                "invalid blocking HTTP codec identity"
+            );
+        }
         for diff in &self.differences {
             ensure!(
                 diff.pointer.as_deref().is_none_or(displayable),

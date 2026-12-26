@@ -15,6 +15,8 @@ impl ResponseAssertionRuntime {
     /// the full assertion needs to evaluate the carrier or policy.
     pub fn verify_session_json(
         &self,
+        method: &str,
+        uri: &str,
         source: &[u8],
         target: &[u8],
     ) -> Option<Result<Vec<Finding>>> {
@@ -23,12 +25,20 @@ impl ResponseAssertionRuntime {
         if !plan.opaque_response_values()
             || !plan.fields.is_empty()
             || plan.infers_positional_identities()
-            || compiled
-                .native
-                .iter()
-                .any(|rule| rule.rule.effect.is_response_body())
             || !container(source)
         {
+            return None;
+        }
+        // An explicit codec for another API must not suppress independent
+        // findings. A potentially matching condition still needs full evaluation.
+        let mut path = None;
+        if compiled.native.iter().any(|rule| {
+            rule.rule.effect.is_response_body()
+                && rule
+                    .rule
+                    .selector
+                    .matches_route(method, path.get_or_insert_with(|| super::uri_path(uri)))
+        }) {
             return None;
         }
         if source == target {

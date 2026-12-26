@@ -90,7 +90,7 @@ async fn a_primary_blocker_matches_only_its_own_event_and_survives_later_reports
     }])?);
     runtime.state.lock().await.session_events =
         Some(Session::new(timeline, Duration::from_secs(1)));
-    let locations = json!({"count":2,"differences":[
+    let locations = json!({"count":2,"body_codec":"test.pair","differences":[
         {"pointer":"/a", "kind":"value_mismatch"},
         {"pointer":"/other", "kind":"array_length_mismatch"}
     ]});
@@ -106,6 +106,14 @@ async fn a_primary_blocker_matches_only_its_own_event_and_survives_later_reports
     for (seq, bad) in [
         (41, locations.clone()),
         (42, json!({"count":1,"differences":[]})),
+        (
+            42,
+            json!({"count":1,"body_codec":"x".repeat(129),"differences":[{"kind":"value_mismatch"}]}),
+        ),
+        (
+            42,
+            json!({"count":1,"body_codec":"invalid\nlabel","differences":[{"kind":"value_mismatch"}]}),
+        ),
         (
             42,
             json!({"count":1,"differences":[{"kind":"value_mismatch","pointer":"x".repeat(300)}]}),
