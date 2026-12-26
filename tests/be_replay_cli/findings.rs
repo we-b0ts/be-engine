@@ -255,3 +255,34 @@ async fn findings_require_the_selected_attempt_and_keep_reads_inside_it() {
         String::from_utf8_lossy(&failed.stderr).contains("outside the registered Replay attempt")
     );
 }
+
+#[tokio::test]
+async fn blocked_primary_differences_and_prior_findings_stay_distinct_in_the_task() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut registered = attempt(root).await;
+    let expected = json!({"sequence":11, "kind":"primary_response_end"});
+    let context = json!({"count":2,"differences":[
+        {"pointer":"/a","kind":"value_mismatch"},
+        {"pointer":"/nested/b","kind":"missing_actual"}
+    ]});
+    registered["phase"] = json!("replaying");
+    registered["events"] = json!({
+        "total":13,"matched":10,"complete":false,"last_sequence":10,"expected":expected,
+        "failure":{"expected":expected,"reported_sequence":11,"response_context":context,
+                   "reason":"Target primary HTTP response differs"}
+    });
+    persist_attempt(&registered);
+    add_deferred(&registered, &[9]);
+    let status = successful(command(root, &["status"]));
+    let task = query(root, &status["action"]["query"]);
+    for item in [&status, &task] {
+        assert_eq!(item["failure"]["response_context"], context);
+        assert_eq!(item["failure"]["seq"], 11);
+        assert!(item["failure"].get("seq_role").is_none());
+        assert_eq!(item["findings"]["count"], 1);
+    }
+    let own = query(root, &task["task"]["guide"]["findings"]);
+    assert_eq!(own["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(own["rows"][0]["sequence"], 9);
+}

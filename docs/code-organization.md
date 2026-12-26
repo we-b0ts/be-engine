@@ -1691,6 +1691,9 @@ files follow the same responsibility and 1000-line requirements as the root
   `primary_protocol/assertion/session_json` enumerates value-free locations
   for a completed managed response without authority to infer bindings.
   The JSON codec enforces the node budget while decoding.
+  Assertion `session_failure` projects bounded blocking differences for the
+  Session control channel. The runtime accepts them only on the current
+  primary response and keeps the first failure immutable.
   The `state` child registers attempts and reads status from attempt locks
   and snapshots. `engine-evidence::session` owns sealed Source evidence,
   protected Target observations, the sealed HTTP API inventory, and

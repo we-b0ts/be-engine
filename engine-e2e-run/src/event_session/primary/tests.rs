@@ -152,7 +152,13 @@ async fn run_cases() -> Result<()> {
         }
         let checked = driver.headers(seq + 1, id, head).await;
         if path == "/block" {
-            assert!(checked.unwrap_err().to_string().contains("503"));
+            let error = checked.unwrap_err();
+            let blocker = error
+                .downcast_ref::<crate::primary_protocol::assertion::ResponseBlocker>()
+                .unwrap();
+            assert_eq!(blocker.differences[0].expected_status, Some(200));
+            assert_eq!(blocker.differences[0].actual_status, Some(503));
+            assert!(error.to_string().contains("503"));
             break;
         }
         checked?;

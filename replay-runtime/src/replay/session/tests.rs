@@ -45,22 +45,14 @@ fn engine_failure_preserves_the_first_expected_event() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
-    use super::{
-        MysqlReplayConfig, ReplayControlRequest, ReplayRuntime, SequencePlan, Session, SourceEvent,
-        control, write_test_recording_network_manifest,
-    };
-    use traffic_contract::identity::IdentityPair;
-
-    let directory = tempfile::tempdir()?;
-    let root = directory.path();
+async fn empty_runtime(root: &std::path::Path) -> Result<super::ReplayRuntime> {
+    use super::{MysqlReplayConfig, ReplayRuntime, write_test_recording_network_manifest};
     let case = root.join("case");
     std::fs::create_dir(&case)?;
     std::fs::write(case.join("dependencies.jsonl"), "")?;
     write_test_recording_network_manifest(root);
     let address = "127.0.0.1:0".parse()?;
-    let runtime = ReplayRuntime::load(
+    ReplayRuntime::load(
         MysqlReplayConfig {
             case_dir: root.to_owned(),
             selected_case_ids: Vec::new(),
@@ -80,7 +72,75 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
         address,
         address,
     )
+    .await
+}
+
+#[tokio::test]
+async fn a_primary_blocker_matches_only_its_own_event_and_survives_later_reports() -> Result<()> {
+    use super::{ReplayControlRequest, SequencePlan, Session, SourceEvent, control};
+
+    let directory = tempfile::tempdir()?;
+    let runtime = empty_runtime(directory.path()).await?;
+    let timeline = SequenceRuntime::new(SequencePlan::compile([SourceEvent {
+        sequence: 42,
+        dependency_sequence: 0,
+        offset_micros: 0,
+        kind: EventKind::PrimaryResponseEnd,
+    }])?);
+    runtime.state.lock().await.session_events =
+        Some(Session::new(timeline, Duration::from_secs(1)));
+    let locations = json!({"count":2,"differences":[
+        {"pointer":"/a", "kind":"value_mismatch"},
+        {"pointer":"/other", "kind":"array_length_mismatch"}
+    ]});
+    let fail = |seq, context: serde_json::Value| {
+        let state = runtime.state.clone();
+        async move {
+            let request: ReplayControlRequest = serde_json::from_value(json!({
+                "command":"session_fail", "sequence":seq,"reason":"mismatch", "response_context":context
+            }))?;
+            Ok::<_, anyhow::Error>(control(&request, state).await)
+        }
+    };
+    for (seq, bad) in [
+        (41, locations.clone()),
+        (42, json!({"count":1,"differences":[]})),
+        (
+            42,
+            json!({"count":1,"differences":[{"kind":"value_mismatch","pointer":"x".repeat(300)}]}),
+        ),
+        (
+            42,
+            json!({"count":1,"differences":[{"kind":"value_mismatch","value":"secret"}]}),
+        ),
+    ] {
+        let rejected = fail(seq, bad).await?;
+        assert_eq!(rejected["ok"], false);
+        assert!(rejected["session_events"]["failure"].is_null());
+        assert_eq!(rejected["session_events"]["matched"], 0);
+    }
+    let blocked = fail(42, locations.clone()).await?;
+    let failure = &blocked["session_events"]["failure"];
+    assert_eq!(failure["expected"]["sequence"], 42);
+    assert!(failure.get("request_context").is_none());
+    assert_eq!(failure["response_context"], locations);
+    let another = fail(
+        42,
+        json!({"count":1,"differences":[{"pointer":"/second","kind":"type_mismatch"}]}),
+    )
     .await?;
+    assert_eq!(another["session_events"]["failure"], *failure);
+    Ok(())
+}
+
+#[tokio::test]
+async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
+    use super::{ReplayControlRequest, SequencePlan, Session, SourceEvent, control};
+    use traffic_contract::identity::IdentityPair;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let runtime = empty_runtime(root).await?;
     let timeline = SequenceRuntime::new(SequencePlan::compile(
         [
             EventKind::PrimaryResponseHeaders,

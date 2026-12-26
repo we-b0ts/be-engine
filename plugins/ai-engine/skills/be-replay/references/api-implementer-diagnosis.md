@@ -51,7 +51,10 @@ with the cause, proof, tested fix or remaining evidence gap.
 | Startup, local cache, rejected egress, or incomplete Replay | [Runtime diagnosis](api-implementer-runtime-diagnosis.md) |
 | Generated time, ID, or token | [Generated inputs](generated-inputs.md) |
 
-For a status mismatch, start with authentication, preconditions and error
+For a primary blocker, check `failure.response_context.differences` together
+before fixing the first field. `count` includes any additional locations beyond
+the eight shown. A missing pointer can mean the path exceeded the display
+bound. For a status mismatch, start with authentication, preconditions and error
 mapping. For a body mismatch, distinguish JSON null, absent fields, missing
 payloads and non-JSON responses. Trace the value to the dependency or cache
 that supplied it. Report missing evidence with the Source call site.

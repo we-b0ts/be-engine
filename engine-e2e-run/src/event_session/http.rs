@@ -212,7 +212,7 @@ impl<'a> Http<'a> {
             .context("recorded primary response has no HTTP status")?;
         ensure!(
             expected_status == actual,
-            "primary HTTP status differs (expected {expected_status}, observed {actual})"
+            crate::primary_protocol::assertion::ResponseBlocker::status(expected_status, actual)
         );
         if exchange.probe && actual == self.config.target_readiness_status {
             self.ready_probe_seen = true;

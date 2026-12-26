@@ -324,6 +324,12 @@ can carry `failure.seq_role` set to `first_finding`. The referenced position
 was reached and needs repair. A blocking failure can coexist with earlier
 findings and has its own evidence in `failure.queries`.
 
+A blocking primary HTTP assertion can include
+`failure.response_context.count` and up to eight `differences`.
+Use the kind and JSON Pointer together or check the expected and actual
+status. An oversized or non-printable path is left out. These diagnostics
+belong to the current blocking position. They carry no commit or binding.
+
 For a fully received primary response, plain JSON comparison can report
 multiple `response_body` findings. Each has a JSON Pointer and a change such
 as `value`, `type`, `missing`, `unexpected`, `array_length` or `array_order`.

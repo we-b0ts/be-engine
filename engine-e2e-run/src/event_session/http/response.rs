@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use traffic_session_findings::Finding;
 use uuid::Uuid;
 
-use crate::primary_protocol::assertion::{ResponseAssertionOptions, ResponseAssertionRuntime};
+use crate::primary_protocol::assertion::{
+    ResponseAssertionOptions, ResponseAssertionRuntime, ResponseBlocker,
+};
 
 use super::references::ResponseReferences;
 use super::{Connection, Opened, ResponseValues};
@@ -393,16 +395,10 @@ impl Response {
                 &Default::default(),
             )?
         };
-        if let Some(first) = proof.differences.first()
-            && !proof.passed
+        if !proof.passed
+            && let Some(blocker) = ResponseBlocker::from_differences(&proof.differences)
         {
-            let pointer: String = first.pointer.chars().take(256).collect();
-            anyhow::bail!(
-                "Target primary HTTP response differs ({} differences). First difference {:?} at {:?}.",
-                proof.differences.len(),
-                first.kind,
-                pointer,
-            );
+            return Err(blocker.into());
         }
         ensure!(proof.passed, "Target primary HTTP response differs");
         // The response head has its own Source sequence. Do not publish

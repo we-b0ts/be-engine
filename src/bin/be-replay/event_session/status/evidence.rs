@@ -145,6 +145,8 @@ pub(in crate::event_session) struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     request_context: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    response_context: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_observation_id: Option<&'a str>,
@@ -198,6 +200,7 @@ pub(super) fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_
         seq_role: repair.map(|_| "first_finding"),
         expected,
         request_context: failure.and_then(|f| f.get("request_context")),
+        response_context: failure.and_then(|f| f.get("response_context")),
         optimistic_timer_wakes: failure.and_then(|failure| failure.get("optimistic_timer_wakes")),
         reason: failure
             .and_then(|failure| failure["reason"].as_str())

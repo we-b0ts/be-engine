@@ -342,7 +342,7 @@ async fn run(
             && result.events.failure.is_none()
             && let Some(sequence) = expected_sequence(&result.events)
         {
-            let _ = control.fail(sequence, &short_error(error)).await;
+            let _ = control.fail(sequence, error).await;
             if let Ok(mut progress) = control.status().await {
                 progress.deferred_findings = result.events.deferred_findings.clone();
                 let _ = publish_result_progress(
@@ -555,7 +555,7 @@ async fn run_events(
         control.wait(sequence, response_case).await?;
         let handling = apply(config, control, sequence, target, http, event, live).await;
         if let Err(error) = handling {
-            if let Err(publication) = control.fail(sequence, &short_error(&error)).await {
+            if let Err(publication) = control.fail(sequence, &error).await {
                 tracing::warn!(%publication, sequence, "failed to publish first Replay event failure");
             }
             return Err(error)
@@ -592,11 +592,12 @@ async fn wait_for_dependency_tail(control: &SessionControl, budget: Duration) ->
             due = tokio::time::Instant::now() + budget;
         }
         if tokio::time::Instant::now() >= due {
-            let reason = "recorded dependency did not terminate after Target shutdown";
+            let error =
+                anyhow::anyhow!("recorded dependency did not terminate after Target shutdown");
             if let Some(sequence) = expected_sequence(&progress) {
-                let _ = control.fail(sequence, reason).await;
+                let _ = control.fail(sequence, &error).await;
             }
-            bail!(reason);
+            return Err(error);
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }

@@ -12,6 +12,7 @@ mod tests;
 use super::*;
 use std::time::Duration;
 use tokio::time::Instant;
+use traffic_engine_verification::primary_protocol::assertion::ResponseBlocker;
 use traffic_recording_store::{
     session::PrimaryEventKind,
     session_timeline::{self, SessionTimelineEvent},
@@ -42,10 +43,18 @@ pub(super) struct Session {
 }
 
 #[derive(Debug, Clone, Serialize)]
+enum FailureContext {
+    #[serde(rename = "request_context")]
+    Request(pending_requests::evidence::RequestContext),
+    #[serde(rename = "response_context")]
+    Response(ResponseBlocker),
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct Failure {
     expected: Option<SourceEvent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    request_context: Option<pending_requests::evidence::RequestContext>,
+    #[serde(flatten)]
+    context: Option<FailureContext>,
     reported_sequence: Option<u64>,
     target_observation_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,7 +167,7 @@ impl Session {
         let mut failure = self.first_failure.clone().or_else(|| {
             progress.failed.then(|| Failure {
                 expected: progress.expected,
-                request_context: None,
+                context: None,
                 reported_sequence: None,
                 target_observation_id: None,
                 observation_role: None,
@@ -224,8 +233,39 @@ impl Session {
             reason,
             None,
             later_source_seq,
-            context,
+            context.map(FailureContext::Request),
         );
+    }
+
+    fn fail_response(
+        &mut self,
+        sequence: u64,
+        reason: &str,
+        response: ResponseBlocker,
+    ) -> Result<()> {
+        if self.first_failure.is_some() {
+            return Ok(());
+        }
+        response.validate()?;
+        ensure!(
+            self.runtime.expected().is_some_and(|expected| {
+                expected.sequence == sequence
+                    && matches!(
+                        expected.kind,
+                        EventKind::PrimaryResponseEnd | EventKind::PrimaryResponseHeaders
+                    )
+            }),
+            "response evidence requires the expected primary HTTP response"
+        );
+        self.record_failure(
+            Some(sequence),
+            None,
+            reason,
+            None,
+            None,
+            Some(FailureContext::Response(response)),
+        );
+        Ok(())
     }
 
     pub(super) fn fail_engine(&mut self, sequence: Option<u64>, reason: &str) {
@@ -246,18 +286,17 @@ impl Session {
         reason: &str,
         origin: Option<FailureOrigin>,
         later_source_seq: Option<u64>,
-        request_context: Option<pending_requests::evidence::RequestContext>,
+        mut context: Option<FailureContext>,
     ) {
         if self.first_failure.is_some() {
             return;
         }
-        let mut request_context = request_context;
-        if let Some(context) = &mut request_context {
+        if let Some(FailureContext::Request(context)) = &mut context {
             context.attach_inputs(&self.generated);
         }
         self.first_failure = Some(Failure {
             expected: self.runtime.expected(),
-            request_context,
+            context,
             reported_sequence: sequence,
             target_observation_id: observation,
             observation_role: (observation.is_some()
@@ -475,6 +514,10 @@ async fn control_result<P: ReplayProtocolSet>(
             .and_then(traffic_value::Value::as_str)
             .filter(|reason| !reason.is_empty())
             .context("session failure requires a reason")?;
+        if let Some(context) = request.parameters.get("response_context") {
+            let blocker = serde_json::from_value(serde_json::to_value(context)?)?;
+            return session.fail_response(sequence, reason, blocker);
+        }
         session.fail_request(native, None, Some(sequence), None, reason, None);
         return Ok(());
     }

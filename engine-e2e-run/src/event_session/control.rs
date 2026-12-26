@@ -137,12 +137,23 @@ impl SessionControl {
         self.ordered_event(request, Some(COMMAND_TIMEOUT)).await
     }
 
-    pub(super) async fn fail(&self, sequence: u64, reason: &str) -> Result<()> {
-        let reply = self
-            .exchange(
-                json!({"command":"session_fail","sequence":sequence,"reason":reason}),
-                Some(COMMAND_TIMEOUT),
-            )
+    pub(super) async fn fail(&self, sequence: u64, error: &anyhow::Error) -> Result<()> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            command: &'static str,
+            sequence: u64,
+            reason: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            response_context: Option<&'a crate::primary_protocol::assertion::ResponseBlocker>,
+        }
+        let report = Report {
+            command: "session_fail",
+            sequence,
+            reason: super::short_error(error),
+            response_context: error.downcast_ref(),
+        };
+        let (reply, _) = self
+            .exchange_frame(report.command, &report, Some(COMMAND_TIMEOUT), None)
             .await?;
         ensure!(
             reply
@@ -295,6 +306,47 @@ impl SessionControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn primary_failure_transfers_known_locations_through_the_control_frame() -> Result<()> {
+        use crate::primary_protocol::assertion::{ResponseBlocker, ResponseDifference};
+        let temp = tempfile::tempdir()?;
+        let socket = temp.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let task = tokio::spawn(async move {
+            let mut first = ResponseDifference::body_value_mismatch();
+            first.pointer = "/bad".into();
+            let second = ResponseDifference::exact_body_mismatch();
+            let error =
+                anyhow::Error::new(ResponseBlocker::from_differences(&[first, second]).unwrap())
+                    .context("response end");
+            SessionControl::new(socket).fail(42, &error).await
+        });
+        let (stream, _) = listener.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await?;
+        let frame = serde_json::from_str::<Value>(&line)?;
+        assert_eq!(frame["command"], "session_fail");
+        assert_eq!(frame["sequence"], 42);
+        assert_eq!(frame["response_context"]["count"], 2);
+        let locations = &frame["response_context"]["differences"];
+        assert_eq!(
+            locations[0],
+            json!({"kind":"value_mismatch","pointer":"/bad"})
+        );
+        assert_eq!(
+            locations[1],
+            json!({"kind":"exact_body_mismatch","pointer":"$body"})
+        );
+        let reply = json!({"ok":false,"session_events":{"failure":{"reported_sequence":42}}});
+        stream
+            .get_mut()
+            .write_all(format!("{reply}\n").as_bytes())
+            .await?;
+        task.await??;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn session_status_preserves_streaming_totals_and_failure_evidence() {

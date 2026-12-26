@@ -52,12 +52,9 @@ impl ResponseAssertionRuntime {
             _ => {
                 let first = comparison?.differences.into_iter().next()?;
                 let diff = super::unified::contract_difference(first);
-                let pointer: String = diff.pointer.chars().take(256).collect();
-                Some(Err(anyhow::anyhow!(
-                    "Target primary HTTP response differs. First difference {:?} at {:?}.",
-                    diff.kind,
-                    pointer
-                )))
+                Some(Err(
+                    super::ResponseBlocker::from_differences(&[diff])?.into()
+                ))
             }
         }
     }
