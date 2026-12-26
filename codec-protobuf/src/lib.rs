@@ -11,8 +11,7 @@ use traffic_value::{
     codec::{CodecDescriptor, CodecProvider, Recognition, ValueCodec, ValueDocument},
 };
 
-mod types;
-pub use types::{ProtobufCodec, ProtobufField, ProtobufType};
+pub use traffic_codec_protobuf_schema::{ProtobufCodec, ProtobufField, ProtobufType};
 mod wire_document;
 
 use traffic_value::path::{escape, matches as pointer_matches};

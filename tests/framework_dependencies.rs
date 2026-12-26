@@ -362,3 +362,16 @@ fn configuration_tests_build_without_replay_or_evidence() {
         ],
     );
 }
+
+#[test]
+fn protobuf_policy_declarations_do_not_install_wire_decoders() {
+    for package in [
+        "traffic-policy-schema",
+        "traffic-policy-compiler",
+        "traffic-policy-content",
+        "traffic-policy-document",
+        "traffic-codec-protobuf-schema",
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build", &["traffic-codec-protobuf"]);
+    }
+}

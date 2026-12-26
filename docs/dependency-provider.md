@@ -400,6 +400,7 @@ Replay 直接复用解析结果。更大的表在推进时重新打开并顺序�
 | `traffic-recording-store` | 已封存 Source 的认证读取与派生索引 |
 | `traffic-replay` | 编译事件计划、通用候选索引、有限 claim、请求等待执行、pending 与真实回执 |
 | `traffic-value` | 逻辑值、字段类型、codec 注册和已准备的实现 |
+| `traffic-codec-protobuf-schema` | Protobuf 字段声明、逻辑别名与物理位置校验、不可变字段布局 |
 | `traffic-codec-*` | 各格式的识别、字段布局、解码、比较视图和重编码 |
 | `traffic-contract` | codec 声明和计划、字段契约类型、时间运算与共享身份提案和状态 |
 | `traffic-response-rewrite` | 纯声明式文档改写内核 |

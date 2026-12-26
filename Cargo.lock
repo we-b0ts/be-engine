@@ -2984,8 +2984,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
- "serde",
  "serde_json",
+ "traffic-codec-protobuf-schema",
+ "traffic-value",
+]
+
+[[package]]
+name = "traffic-codec-protobuf-schema"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
  "traffic-value",
 ]
 
@@ -3656,7 +3665,7 @@ dependencies = [
  "serde_path_to_error",
  "serde_yaml",
  "traffic-codec-json",
- "traffic-codec-protobuf",
+ "traffic-codec-protobuf-schema",
  "traffic-contract",
  "traffic-extensions",
  "traffic-jwt",

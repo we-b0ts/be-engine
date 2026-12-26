@@ -206,8 +206,10 @@ session snapshots include only active built-in execution inventories.
 `traffic-value` owns format-independent values, codec recognition, prepared
 document access and logical edit authorization. `traffic-codec-json` owns
 duplicate-rejecting decoding and token-preserving JSON rendering.
-`traffic-codec-protobuf` owns typed projections, schema preparation and original
-wire remainders. String and opaque-byte codecs retain independent implementations.
+`traffic-codec-protobuf-schema` owns typed field declarations, checks logical
+aliases against physical paths and resolves each relative projection once.
+`traffic-codec-protobuf` installs the provider, caches validated layouts and
+owns byte decoding, field positions and preservation of unknown wire data. String and opaque-byte codecs retain independent implementations.
 `traffic-policy` owns registered comparison, transformation and evidence-analysis
 contracts. Open policy definitions persist implementation identity, version and
 options. Implementations choose Source applicability and expose child-rule

@@ -4,6 +4,7 @@ members = [
     "codec-bytes",
     "codec-json",
     "codec-protobuf",
+    "codec-protobuf-schema",
     "codec-string",
     "contract",
     "e2e-app",
@@ -68,6 +69,7 @@ default-members = [
     "codec-bytes",
     "codec-json",
     "codec-protobuf",
+    "codec-protobuf-schema",
     "codec-string",
     "contract",
     "e2e-app",
@@ -138,6 +140,7 @@ edition = "2024"
 traffic-codec-bytes = { path = "codec-bytes" }
 traffic-codec-json = { path = "codec-json" }
 traffic-codec-protobuf = { path = "codec-protobuf" }
+traffic-codec-protobuf-schema = { path = "codec-protobuf-schema" }
 traffic-codec-string = { path = "codec-string" }
 traffic-contract = { path = "contract" }
 traffic-e2e-app = { path = "e2e-app" }

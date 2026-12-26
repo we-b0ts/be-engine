@@ -244,7 +244,7 @@ pub(super) fn convert(
                         selector: n::BodySelector::Protobuf {
                             field_path: field.field_path.0.clone(),
                             alias: alias(&field.display_path),
-                            element_type: protobuf(field.element_type),
+                            element_type: field.element_type,
                         },
                     },
                     &field.source_evidence,
@@ -365,26 +365,4 @@ pub(super) fn nonce(value: &crate::request_rules::JwtDynamicClaim) -> Result<n::
             },
         },
     })
-}
-#[allow(dead_code)]
-pub(super) fn protobuf(value: r::ProtobufRepeatedElementType) -> n::ProtobufElement {
-    use r::ProtobufRepeatedElementType as P;
-    match value {
-        P::Message => n::ProtobufElement::Message,
-        P::String => n::ProtobufElement::String,
-        P::Int32 => n::ProtobufElement::Int32,
-        P::Int64 => n::ProtobufElement::Int64,
-        P::Uint32 => n::ProtobufElement::Uint32,
-        P::Uint64 => n::ProtobufElement::Uint64,
-        P::Sint32 => n::ProtobufElement::Sint32,
-        P::Sint64 => n::ProtobufElement::Sint64,
-        P::Bool => n::ProtobufElement::Bool,
-        P::Enum => n::ProtobufElement::Enum,
-        P::Fixed32 => n::ProtobufElement::Fixed32,
-        P::Sfixed32 => n::ProtobufElement::Sfixed32,
-        P::Float => n::ProtobufElement::Float,
-        P::Fixed64 => n::ProtobufElement::Fixed64,
-        P::Sfixed64 => n::ProtobufElement::Sfixed64,
-        P::Double => n::ProtobufElement::Double,
-    }
 }

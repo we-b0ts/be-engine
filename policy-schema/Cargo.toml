@@ -23,7 +23,7 @@ traffic-protocol = { workspace = true }
 traffic-protocol-http-rules = { workspace = true }
 traffic-protocol-mysql-sql = { workspace = true }
 traffic-protocol-redis-rules = { workspace = true }
-traffic-codec-protobuf = { workspace = true }
+traffic-codec-protobuf-schema = { workspace = true }
 traffic-contract = { workspace = true }
 traffic-response-rewrite = { workspace = true }
 url = { workspace = true }
