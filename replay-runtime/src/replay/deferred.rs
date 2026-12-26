@@ -185,7 +185,7 @@ pub(crate) async fn prepare_case<P: ReplayProtocolSet>(
         let input = control::input_timing::PreparedSource::load(
             &recording,
             fast_cap,
-            Some(&raw),
+            Some(&records),
             &evidence,
         );
         Ok((inventory, raw, records, input))

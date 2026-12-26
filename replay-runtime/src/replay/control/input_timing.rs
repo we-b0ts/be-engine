@@ -12,14 +12,14 @@ pub use traffic_engine_replay::replay::control::input_timing::Query;
 #[derive(Debug)]
 pub(crate) struct PreparedSource {
     case: String,
-    plan: Result<source::Plan>,
+    plan: Result<Option<source::Plan>>,
 }
 
 impl PreparedSource {
-    pub(crate) fn load(
+    pub(crate) fn load<R: dependencies::SourceRecord>(
         recording: &ReplayCase,
         fast_cap: Option<u64>,
-        dependencies: Option<&[u8]>,
+        dependencies: Option<&[(usize, R)]>,
         evidence: &traffic_protocol::evidence::EvidenceRegistry,
     ) -> Self {
         Self {
@@ -50,7 +50,7 @@ pub(crate) async fn prepare_source<P: ReplayProtocolSet>(
         )
     };
     let prepared = tokio::task::spawn_blocking(move || {
-        PreparedSource::load(&recording, fast_cap, None, &evidence)
+        PreparedSource::load::<P::SourceRecord>(&recording, fast_cap, None, &evidence)
     })
     .await
     .context(SourcePlanUnavailable)?;
@@ -251,6 +251,7 @@ pub(super) async fn accept<P: ReplayProtocolSet>(
                 .filter(|prepared| prepared.case == case)
                 .context(SourcePlanUnavailable)?
                 .plan
+                .context(SourcePlanUnavailable)?
                 .context(SourcePlanUnavailable)?;
             let epoch = state
                 .protocols
