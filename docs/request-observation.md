@@ -57,12 +57,21 @@ diagnostic correlation in this version.
 ## Application instrumentation
 
 Managed recording can enable `TRAFFIC_E2E_SOURCE_OBSERVATIONS=true`. The
-Recorder provides a private Unix datagram socket to Source and writes received
-observations to `source-observations.jsonl`. Each row carries the application
-context, monotonic timestamp, and its order in this observation stream. Redis
-exchanges remain in the native dependency ledger. Both streams carry the
-same Case and task identities. The application event file is diagnostic
-evidence for this version.
+Recorder receives events on one private Unix datagram socket. Each row carries
+a unique observation sequence, recorder receipt time, application context
+and monotonic timestamp. The collector writes each event once. It seals
+`source-generated-inputs.jsonl` for generated values and references, and
+`source-observations.jsonl` for task, cache and other activity. Sequences
+are increasing within each log and gaps are expected. Keep both logs, even
+when empty. Re-record a capture with the former single observation log.
+Recordings with observation capture disabled have neither log.
+
+The manager reads task and cache activity. It also checks Case ownership in
+the generated log when a task correction needs cross-scope proof. Replay
+independently verifies the generated log before serving draws. Run
+`be-replay inputs --recording-run-id ID` to inspect their origins and formats.
+Native dependency admissions have a separate sequence space. Use the Case
+and task identities to relate an observation to a dependency.
 
 Put access to the ingress header in Source middleware and the Target
 `brz_replay` SDK. A task-local context carries scope and task identity.

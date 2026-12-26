@@ -1,4 +1,4 @@
-//! The Source observation socket and its sealed sidecar use one envelope.
+//! The Source observation socket and both sealed logs use one envelope.
 //! Sequence and receipt time are assigned by the recorder, never by the caller.
 use super::{
     RequestObservation, generated::Recorded, local_cache::LocalCacheEvent, task::NamedTask,
@@ -7,6 +7,25 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const SOURCE_OBSERVATIONS: &str = "source-observations.jsonl";
+pub const SOURCE_GENERATED_INPUTS: &str = "source-generated-inputs.jsonl";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Activity,
+    Generated,
+}
+
+impl Stream {
+    pub const ALL: [Self; 2] = [Self::Activity, Self::Generated];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Activity => SOURCE_OBSERVATIONS,
+            Self::Generated => SOURCE_GENERATED_INPUTS,
+        }
+    }
+}
+
 pub const MAX_FRAME_BYTES: usize = 4096;
 
 #[derive(Deserialize, Serialize)]
@@ -27,6 +46,13 @@ pub struct Event {
 }
 
 impl Event {
+    pub fn stream(&self) -> Stream {
+        match self.kind {
+            Kind::GeneratedValue => Stream::Generated,
+            _ => Stream::Activity,
+        }
+    }
+
     pub fn is_task_start(&self) -> bool {
         matches!((self.kind, self.phase), (Kind::Task, Phase::Start))
     }

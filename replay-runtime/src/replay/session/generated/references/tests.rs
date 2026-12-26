@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use traffic_model::{
     attribution::DependencyOwner,
-    observation::{RequestObservation, generated::ResponseReference, source::SOURCE_OBSERVATIONS},
+    observation::{RequestObservation, generated::ResponseReference},
     recording::{
-        CapturePhase, LedgerFileIdentity, MANIFEST_FILE, RecordingManifest,
-        SESSION_RECORDING_SCHEMA, SourceArtifactIdentity, identity::IdentityKind,
+        CapturePhase, MANIFEST_FILE, RecordingManifest, SESSION_RECORDING_SCHEMA,
+        SourceArtifactIdentity, identity::IdentityKind,
     },
     session::SessionEvent,
     trace::{CaptureEvent, RecordedEvent},
@@ -187,7 +187,7 @@ async fn record(root: &Path) -> Result<(Uuid, Uuid, Uuid)> {
             .await?;
     }
     let mut identities = ledger.seal(&mut files).await?;
-    let mut frames = Vec::new();
+    let mut observations = traffic_recording_store::observations::ObservationWriter::create(root)?;
     for (index, sample) in [
         json!({"site":"example.out","reference":Reference::Request(reference("https","generated-http"))}),
         json!({"site":"example.in","reference":Reference::Request(reference("redis","generated-redis"))}),
@@ -197,17 +197,10 @@ async fn record(root: &Path) -> Result<(Uuid, Uuid, Uuid)> {
         json!({"site":"example.ticket","reference":{"kind":"response","pointer":"/url","extract":"id=([a-z-]+)","pattern":"generated-[a-z]+"}}),
         json!({"site":"http_ref/plain","input":{"format":"unix_seconds","value":123}}),
     ].iter().enumerate() {
-        serde_json::to_writer(&mut frames,&json!({"sequence":index+1,"received_offset_micros":index+2,
-            "event":{"kind":"generated_value","phase":"complete","monotonic_ns":1,"context":context,"generated_value":sample}}))?;
-        frames.push(b'\n');
+        let event=serde_json::from_value(json!({"kind":"generated_value","phase":"complete","monotonic_ns":1,"context":context,"generated_value":sample}))?;
+        observations.append(event,index as u64+2).await?;
     }
-    std::fs::write(root.join(SOURCE_OBSERVATIONS), &frames)?;
-    identities.push(LedgerFileIdentity {
-        path: SOURCE_OBSERVATIONS.into(),
-        length: frames.len() as u64,
-        sha256: digest(&frames),
-        chunk_root: None,
-    });
+    identities.extend(observations.finish().await?.into_identities(root)?);
     let manifest = RecordingManifest {
         schema: SESSION_RECORDING_SCHEMA.into(),
         run_id: "test".into(),

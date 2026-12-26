@@ -240,3 +240,83 @@ async fn source_order_is_fixed_on_enqueue_through_output_cancellation_and_shutdo
     assert_eq!(manifest.coverage.terminal, 3);
     assert_eq!(manifest.coverage.capture_failures, 1);
 }
+
+#[tokio::test]
+async fn one_socket_sequence_is_partitioned_and_sealed_without_rehashing_files()
+-> anyhow::Result<()> {
+    use serde_json::json;
+    use traffic_model::observation::source::{SOURCE_GENERATED_INPUTS, Stream};
+    use traffic_recording_store::observations;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let epoch = Uuid::new_v4();
+    let writer = writer(root, epoch, Arc::default()).await;
+    let registry = ledger::CaptureRegistry::new(writer.clone(), epoch);
+    let mut output = ledger::ObservationWriter::create(root)?;
+    assert!(ledger::ObservationWriter::create(root).is_err());
+    let task = Uuid::new_v4();
+    for n in 1..=4 {
+        let ctx = json!({"scope":{"kind":"process"},"task_id":task,"operation_id":Uuid::new_v4()});
+        let mut event = json!({"kind":"wait","phase":"complete","monotonic_ns":n,"context":ctx});
+        if n % 2 == 0 {
+            event["kind"] = json!("generated_value");
+            event["generated_value"] =
+                json!({"site":"events.tick","input":{"format":"integer","value":n}});
+        }
+        assert_eq!(output.next_sequence(), n);
+        output
+            .append(serde_json::from_value(event)?, 10 * n)
+            .await?;
+    }
+    registry.finish_observations(output).await?;
+    // If seal read the file a second time, it would authenticate the
+    // replacement instead of the bytes the collector actually accepted.
+    let path = root.join(SOURCE_GENERATED_INPUTS);
+    let original = std::fs::read_to_string(&path)?;
+    let changed = original.replace("\"value\":2", "\"value\":8");
+    assert_ne!(changed, original);
+    std::fs::write(&path, &changed)?;
+    writer.seal(registry.coverage()).await?;
+    let (_, manifest) = traffic_recording_store::source::recording::manifest(root)?;
+    for stream in Stream::ALL {
+        assert_eq!(
+            manifest
+                .files
+                .iter()
+                .filter(|f| f.path == stream.name())
+                .count(),
+            1
+        );
+    }
+    let mut activity = Vec::new();
+    observations::visit_activity(root, false, |row| {
+        activity.push((row.sequence, row.received_offset_micros));
+        Ok(())
+    })?;
+    assert_eq!(activity, [(1, Some(10)), (3, Some(30))]);
+    assert!(observations::generated::visit(root, None, |_| Ok(())).is_err());
+    std::fs::write(&path, original)?;
+    let mut draws = Vec::new();
+    observations::generated::visit(root, None, |row| {
+        draws.push((
+            row.sequence,
+            row.received_offset_micros,
+            row.observed_task_id,
+        ));
+        Ok(())
+    })?;
+    assert_eq!(draws, [(2, Some(20), task), (4, Some(40), task)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unfinished_observation_capture_cannot_seal_a_passing_run() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let epoch = Uuid::new_v4();
+    let writer = writer(dir.path(), epoch, Arc::default()).await;
+    let registry = ledger::CaptureRegistry::new(writer.clone(), epoch);
+    drop(ledger::ObservationWriter::create(dir.path())?);
+    assert!(writer.seal(registry.coverage()).await.is_err());
+    Ok(())
+}

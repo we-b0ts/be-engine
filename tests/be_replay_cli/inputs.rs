@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use traffic_model::{
-    observation::source::SOURCE_OBSERVATIONS,
+    observation::source::{SOURCE_GENERATED_INPUTS, SOURCE_OBSERVATIONS},
     recording::{LedgerFileIdentity, MANIFEST_FILE, identity::IdentityKind},
 };
 use traffic_recording_store::{
@@ -54,9 +54,16 @@ async fn recorded(root: &Path) -> Fixture {
         &json!({"kind":"process"}),
         json!({"site":"maintenance.tick","input":{"format":"unix_seconds","value":1724167312}}),
     );
-    fs::write(recording.join(SOURCE_OBSERVATIONS), &frames).unwrap();
+    fs::write(recording.join(SOURCE_OBSERVATIONS), []).unwrap();
     manifest.files.push(LedgerFileIdentity {
         path: SOURCE_OBSERVATIONS.into(),
+        length: 0,
+        sha256: digest(&[]),
+        chunk_root: None,
+    });
+    fs::write(recording.join(SOURCE_GENERATED_INPUTS), &frames).unwrap();
+    manifest.files.push(LedgerFileIdentity {
+        path: SOURCE_GENERATED_INPUTS.into(),
         length: frames.len() as u64,
         sha256: digest(&frames),
         chunk_root: None,
@@ -103,6 +110,8 @@ async fn source_inputs_need_no_attempt_validate_the_entire_seal_and_page_exact_f
         "1",
     ];
     let first = successful(command(root, &args));
+    assert_eq!(first["matched_rows"], 2);
+    assert_eq!(first["matched_draws"], 2);
     assert_eq!(first["rows"][0]["observation"], 12);
     assert_eq!(
         first["rows"][0]["observed_task_id"],
@@ -128,7 +137,7 @@ async fn source_inputs_need_no_attempt_validate_the_entire_seal_and_page_exact_f
     let only = successful(command(root, &exact));
     no_values(&only);
     assert_eq!(only["rows"][0]["scope"]["kind"], "process");
-    let path = recording_dir(root).join(SOURCE_OBSERVATIONS);
+    let path = recording_dir(root).join(SOURCE_GENERATED_INPUTS);
     let frames = fs::read_to_string(&path)
         .unwrap()
         .replace("1724167312", "1724167313");
@@ -187,6 +196,8 @@ async fn frozen_input_query_keeps_task_inheritance_site_changes_and_evidence_dis
     assert_eq!(rows["rows"].as_array().unwrap().len(), 2);
     assert_eq!(rows["rows"][0]["observed_task_id"], child.to_string());
     assert_eq!(rows["rows"][0]["source_task_id"], task);
+    assert_eq!(rows["matched_rows"], 2);
+    assert_eq!(rows["matched_draws"], 4);
     assert_eq!(rows["rows"][1]["repeat"], 3);
     assert_eq!(rows["rows"][1]["evidence_seq"], 20);
     assert!(rows["rows"][1].get("observation").is_none());

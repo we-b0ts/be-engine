@@ -13,6 +13,7 @@ use traffic_model::trace::OutputKind;
 use super::writer::RecorderWriter;
 
 pub(crate) mod persistence;
+pub use traffic_recording_store::observations::ObservationWriter;
 
 pub use traffic_model::trace::CaptureEvent as LifecycleRecord;
 
@@ -130,6 +131,10 @@ impl CaptureRegistry {
     /// Timestamp sidecar observations on the same timeline as SessionStop.
     pub fn observation_offset_micros(&self) -> anyhow::Result<u64> {
         self.0.writer.clock.offset_micros()
+    }
+
+    pub async fn finish_observations(&self, output: ObservationWriter) -> anyhow::Result<()> {
+        self.0.writer.observations(output.finish().await?).await
     }
 
     pub fn task_start(

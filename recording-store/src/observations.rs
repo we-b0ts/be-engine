@@ -1,44 +1,90 @@
 //! Stream bounded Source observations and verify the seal before using the result.
 pub mod generated;
+#[cfg(test)]
+mod tests;
+mod writer;
+pub use writer::{ObservationFiles, ObservationWriter};
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, ErrorKind, Read},
+    io::{BufRead, BufReader, Read},
     path::Path,
 };
-use traffic_model::observation::source::{MAX_FRAME_BYTES, Row, SOURCE_OBSERVATIONS};
+use traffic_model::{
+    observation::source::{MAX_FRAME_BYTES, Row, Stream},
+    recording::LedgerFileIdentity,
+};
 
-/// Return the run epoch from the seal so callers can resolve Case numbers
-/// without reopening the manifest.
-pub fn visit(
+/// Task and cache planning needs to inspect the generated log only when
+/// checking a task correction against all observed Case scopes.
+pub fn visit_activity(
     recording_root: &Path,
+    include_generated: bool,
     mut visit: impl FnMut(Row) -> Result<()>,
-) -> Result<uuid::Uuid> {
-    visit_with(recording_root, None, |_, row| visit(row))
+) -> Result<()> {
+    let streams = if include_generated {
+        &Stream::ALL[..]
+    } else {
+        &[Stream::Activity][..]
+    };
+    visit_with(recording_root, None, streams, |_, row| visit(row)).map(|_| ())
 }
 
 fn visit_with(
     recording_root: &Path,
     ownership: Option<&crate::session::ownership::OwnershipOverrides>,
+    streams: &[Stream],
     mut visit: impl FnMut(uuid::Uuid, Row) -> Result<()>,
 ) -> Result<uuid::Uuid> {
     let (root, manifest) = crate::source::recording::manifest(recording_root)?;
     if let Some(plan) = ownership {
         plan.require_recording(&manifest)?;
     }
-    let identity = manifest
-        .files
-        .iter()
-        .find(|file| file.path == SOURCE_OBSERVATIONS);
-    let file = match File::open(root.join(SOURCE_OBSERVATIONS)) {
-        Ok(file) => file,
-        Err(error) if identity.is_none() && error.kind() == ErrorKind::NotFound => {
-            return Ok(manifest.run_epoch);
+    // Observation capture creates both logs even if one has zero rows.
+    // A single old mixed log must never silently drop generated obligations.
+    let [activity, generated] = Stream::ALL.map(|stream| {
+        manifest
+            .files
+            .iter()
+            .find(|file| file.path == stream.name())
+    });
+    match (activity, generated) {
+        (None, None) => {
+            for stream in Stream::ALL {
+                ensure!(
+                    !root.join(stream.name()).try_exists()?,
+                    "Source observations are not sealed"
+                );
+            }
         }
-        Err(error) => return Err(error).context("open sealed Source observations"),
-    };
+        (Some(activity), Some(generated)) => {
+            for &stream in streams {
+                let identity = match stream {
+                    Stream::Activity => activity,
+                    Stream::Generated => generated,
+                };
+                read_log(&root, stream, identity, |row| {
+                    visit(manifest.run_epoch, row)
+                })?;
+            }
+        }
+        _ => anyhow::bail!(
+            "Source recording requires separate sealed activity and generated input logs; record again"
+        ),
+    }
+    Ok(manifest.run_epoch)
+}
+
+fn read_log(
+    root: &Path,
+    stream: Stream,
+    identity: &LedgerFileIdentity,
+    mut visit: impl FnMut(Row) -> Result<()>,
+) -> Result<()> {
+    let file = File::open(root.join(stream.name()))
+        .with_context(|| format!("open sealed {}", stream.name()))?;
     let mut reader = BufReader::new(file);
     let mut hash = Sha256::new();
     let mut bytes = 0_u64;
@@ -72,16 +118,17 @@ fn visit_with(
             row.sequence > previous,
             "Source observations are out of order"
         );
-        previous = row.sequence;
-        visit(manifest.run_epoch, row)?;
-    }
-    if let Some(identity) = identity {
         ensure!(
-            identity.length == bytes && identity.sha256 == format!("{:x}", hash.finalize()),
-            "Source observations no longer match the sealed recording"
+            row.event.stream() == stream,
+            "Source observation {} is in the wrong log",
+            row.sequence
         );
-    } else {
-        ensure!(bytes == 0, "Source observations are not sealed");
+        previous = row.sequence;
+        visit(row)?;
     }
-    Ok(manifest.run_epoch)
+    ensure!(
+        identity.length == bytes && identity.sha256 == format!("{:x}", hash.finalize()),
+        "Source observations no longer match the sealed recording"
+    );
+    Ok(())
 }

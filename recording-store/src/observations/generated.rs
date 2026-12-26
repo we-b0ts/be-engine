@@ -6,6 +6,7 @@ use anyhow::{Result, ensure};
 use traffic_model::observation::{
     RequestScope,
     generated::{Recorded, validate_site},
+    source::Stream,
 };
 use uuid::Uuid;
 
@@ -47,7 +48,7 @@ pub fn visit(
             );
         }
     }
-    let epoch = super::visit_with(root, ownership, |epoch, row| {
+    let epoch = super::visit_with(root, ownership, &[Stream::Generated], |epoch, row| {
         let Some(mut sample) = row.event.generated_value else {
             return Ok(());
         };

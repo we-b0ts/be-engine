@@ -5,19 +5,15 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use tokio::{
-    io::{AsyncWriteExt, BufWriter},
-    net::UnixDatagram,
-    sync::oneshot,
-    task::JoinHandle,
-};
+use tokio::{net::UnixDatagram, sync::oneshot, task::JoinHandle};
 use traffic_model::observation::{
     RequestScope,
     generated::{Recorded, Reference},
-    source::{Event, MAX_FRAME_BYTES, Row, SOURCE_OBSERVATIONS},
+    source::{Event, MAX_FRAME_BYTES},
 };
 
 use crate::{AppState, TRAFFIC_PROCESS_GID, TRAFFIC_PROCESS_UID};
+use traffic_recorder::ledger::ObservationWriter;
 
 #[cfg(test)]
 mod tests;
@@ -55,14 +51,11 @@ impl Collector {
         let socket = UnixDatagram::bind(&path).context("bind Source observation socket")?;
         chown(&path, Some(TRAFFIC_PROCESS_UID), Some(TRAFFIC_PROCESS_GID))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200))?;
-        let file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(state.recorder().run_dir.join(SOURCE_OBSERVATIONS))?;
+        let output = ObservationWriter::create(&state.recorder().run_dir)?;
         let (stop, stopped) = oneshot::channel();
         let state = state.clone();
         let task = tokio::spawn(async move {
-            receive(&state, socket, tokio::fs::File::from_std(file), stopped)
+            receive(&state, socket, output, stopped)
                 .await
                 .inspect_err(|error| {
                     state.fail_session_recording(format_args!("Source observations: {error:#}"))
@@ -86,11 +79,9 @@ impl Collector {
 async fn receive(
     state: &AppState,
     socket: UnixDatagram,
-    file: tokio::fs::File,
+    mut output: ObservationWriter,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let mut output = BufWriter::new(file);
-    let mut sequence = 0_u64;
     let mut bytes = [0_u8; MAX_FRAME_BYTES];
     loop {
         let size = tokio::select! {
@@ -106,12 +97,12 @@ async fn receive(
         let event: Event = serde_json::from_slice(&bytes[..size]).map_err(|err| {
             anyhow::anyhow!(
                 "invalid Source observation {} at column {}",
-                sequence + 1,
+                output.next_sequence(),
                 err.column()
             )
         })?;
         validate_generated(&event, state.dependency_providers())
-            .with_context(|| format!("invalid Source observation {}", sequence + 1))?;
+            .with_context(|| format!("invalid Source observation {}", output.next_sequence()))?;
         if let RequestScope::Case { case_id } = event.context.scope {
             ensure!(
                 state.inner.session_ingress.has_admitted_case(case_id),
@@ -125,19 +116,7 @@ async fn receive(
                 event.parent_task_id,
             )?;
         }
-        sequence += 1;
-        let mut row = serde_json::to_vec(&Row {
-            sequence,
-            received_offset_micros: Some(received_offset_micros),
-            event,
-        })?;
-        row.push(b'\n');
-        ensure!(
-            row.len() <= bytes.len(),
-            "stored Source observation exceeds the frame limit"
-        );
-        output.write_all(&row).await?;
+        output.append(event, received_offset_micros).await?;
     }
-    output.flush().await?;
-    Ok(())
+    state.recorder().capture.finish_observations(output).await
 }

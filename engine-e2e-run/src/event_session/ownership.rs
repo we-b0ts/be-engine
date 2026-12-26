@@ -86,7 +86,11 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn corrected_task_ids(&self) -> BTreeSet<Uuid> {
-        self.task_ownership.keys().copied().collect()
+        self.task_ownership
+            .keys()
+            .copied()
+            .chain(self.task_parents.iter().map(|task| task.source_task_id))
+            .collect()
     }
 }
 
@@ -621,6 +625,19 @@ mod tests {
         assert_eq!(
             recording_correction(root.path(), &report, "42", 9, None, None)?,
             None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parent_corrections_check_case_scopes_even_without_a_whole_task_override() -> Result<()> {
+        let task = uuid::Uuid::new_v4();
+        let yaml = format!(
+            "version: 1\nrecordings:\n  '123':\n    task_parents:\n      - source_task_id: {task}\n        parent_path: jobs/poll\n        evidence_seq: 12\n"
+        );
+        assert_eq!(
+            plan(yaml.as_bytes(), "123")?.corrected_task_ids(),
+            [task].into()
         );
         Ok(())
     }

@@ -12,6 +12,11 @@ a local publication. A later `GET` likewise returns the recorded value.
 If a consumer sees a different ID, check the original generation site and
 owner before changing the consumer. Keep API output assertions in place.
 
+New recordings with observation capture enabled seal both
+`source-generated-inputs.jsonl` and `source-observations.jsonl`. Keep them
+together. Re-record older captures with a single mixed log. Check
+`be-replay inputs --recording-run-id ID` after sealing.
+
 ## Find the boundary before recording
 
 1. For each route, startup hook and job, walk **back** from branch conditions,

@@ -114,7 +114,7 @@ async fn write_with_different_ttl_fails_the_resource() -> Result<()> {
 
 #[test]
 fn replay_reads_only_sealed_local_cache_observations() -> Result<()> {
-    use traffic_model::observation::source::SOURCE_OBSERVATIONS;
+    use traffic_model::observation::source::{SOURCE_GENERATED_INPUTS, SOURCE_OBSERVATIONS};
 
     let root = tempfile::tempdir()?;
     let case = Uuid::new_v4();
@@ -174,6 +174,31 @@ fn replay_reads_only_sealed_local_cache_observations() -> Result<()> {
         chunk_root: None,
     });
     fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
+    // A lone old mixed log cannot be interpreted as an empty set of draws.
+    assert!(crate::source_observations::load(root.path(), &Default::default()).is_err());
+    let task = Uuid::new_v4();
+    let value = format!(
+        "{}\n",
+        json!({"sequence":6,"event":{"kind":"generated_value","phase":"complete","monotonic_ns":42,
+            "context":{"scope":{"kind":"case","case_id":case},"task_id":task,"operation_id":Uuid::new_v4()},
+            "generated_value":{"site":"events.tick","input":{"format":"integer","value":10}}
+        }})
+    );
+    let generated = root.path().join(SOURCE_GENERATED_INPUTS);
+    fs::write(&generated, &value)?;
+    manifest.files.push(LedgerFileIdentity {
+        path: SOURCE_GENERATED_INPUTS.into(),
+        length: value.len() as u64,
+        sha256: traffic_recording_store::source::digest(value.as_bytes()),
+        chunk_root: None,
+    });
+    fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
+    let corrected = crate::source_observations::load(root.path(), &[task].into())?;
+    assert_eq!(corrected.cases_by_task[&task], [case].into());
+    fs::write(&generated, b"malformed")?;
+    assert!(crate::source_observations::load(root.path(), &[task].into()).is_err());
+    // Ordinary planning does not touch the generated stream. The Replay
+    // process independently checks that log before consuming any sample.
     let plan = crate::source_observations::load(root.path(), &Default::default())?;
     assert_eq!(plan.cache.get(&key()).unwrap()[0].case_id, Some(case));
     fs::write(
