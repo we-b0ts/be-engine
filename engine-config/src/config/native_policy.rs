@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use crate::policy::native as n;
 use crate::policy::{CompiledNativeRule, Database};
 mod reverse;
+#[cfg(test)]
+mod tests;
 mod update;
 pub use update::{empty_policy, render_updated};
 

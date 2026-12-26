@@ -1,6 +1,5 @@
 //! Integrated authoring regressions use application-composed registries and admission.
 use crate::policy::native::*;
-use crate::policy::*;
 use anyhow::Result;
 use serde_yaml::{Mapping, Value};
 pub use traffic_policy_document::authoring::recording::*;

@@ -221,6 +221,9 @@ those correspondences to the original string through the shared value path.
 installs native protocol providers for configuration and evidence services.
 Their feature sets are independent so building a policy tool never installs a
 network driver through feature unification.
+Policy tests run with the same lower-level dependencies. Tests of recorder policy
+projection, bootstrap and application belong to `traffic-engine-config`. Tests
+of the resulting evidence digests belong to `traffic-engine-evidence`.
 Framework crates depend on the extension contracts and receive their execution
 owners through application composition.
 Native providers install their report codecs together with their connection and

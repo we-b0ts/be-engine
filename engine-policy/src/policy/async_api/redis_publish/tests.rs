@@ -25,7 +25,7 @@ fn compiled(end: Value) -> anyhow::Result<crate::policy::CompiledPolicy> {
 }
 
 #[test]
-fn publish_message_terminal_roundtrips_through_policy_and_recorder_configuration() {
+fn publish_message_terminal_roundtrips_through_policy() {
     let input = document(declaration());
     let policy = parse_policy(&input).unwrap();
     let actual = compile_policy(&policy).unwrap();
@@ -41,14 +41,6 @@ fn publish_message_terminal_roundtrips_through_policy_and_recorder_configuration
         compile_policy(&parse_policy(&render_policy(&policy).unwrap()).unwrap()).unwrap(),
         actual
     );
-    let source = crate::config::SourceTrafficPolicyConfig::parse(
-        &input,
-        std::path::Path::new("policy.yaml"),
-    )
-    .unwrap();
-    let mut config = crate::AppConfig::default();
-    source.apply_to(&mut config).unwrap();
-    assert_eq!(config.async_api, actual.async_api);
 }
 
 #[test]
@@ -66,24 +58,6 @@ fn terminal_message_changes_refresh_full_capture_and_runtime_fingerprints() {
         assert_ne!(original.fingerprints.capture, changed.fingerprints.capture);
         assert_ne!(original.fingerprints.runtime, changed.fingerprints.runtime);
     }
-}
-
-#[test]
-fn legacy_redis_key_serialization_and_rule_digest_remain_exact() {
-    let rules: crate::policy::AsyncApiRules = serde_json::from_value(json!({
-        "end":[{"redis":{"operation":"DEL","key":"done:*"}}]
-    }))
-    .unwrap();
-    assert!(matches!(&rules[0].end[0], AsyncEnd::Redis(_)));
-    let bytes = serde_json::to_vec(&rules).unwrap();
-    assert_eq!(
-        std::str::from_utf8(&bytes).unwrap(),
-        r#"[{"when":{},"end":[{"redis":{"operation":"DEL","key":"done:*"}}]}]"#
-    );
-    assert_eq!(
-        crate::policy_evidence::digest(&bytes),
-        "sha256:aab61c4af777642873c9e096d33749dd778ef55d32eab50fea16cc004ed11466"
-    );
 }
 
 #[test]

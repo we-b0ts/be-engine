@@ -315,9 +315,6 @@ process_dependencies:
 "#;
     let policy = crate::policy::parse_policy(raw).unwrap();
     let compiled = crate::policy::compile_policy(&policy).unwrap();
-    let projected = crate::config::native_policy::project_source_policy(&compiled.native).unwrap();
-    crate::config::process_owned_dependencies::validate(&projected.process_owned_dependencies)
-        .unwrap();
     assert_eq!(compiled.native.len(), 2);
     let text = crate::policy::render_policy(&policy).unwrap();
     let rendered: Value = serde_yaml::from_str(&text).unwrap();

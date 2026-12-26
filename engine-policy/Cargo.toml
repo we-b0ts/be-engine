@@ -26,10 +26,3 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
 url = { workspace = true }
-tempfile = { workspace = true, optional = true }
-
-[dev-dependencies]
-traffic-engine-config = { workspace = true }
-traffic-engine-evidence = { workspace = true }
-http = { workspace = true }
-tempfile = { workspace = true }

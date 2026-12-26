@@ -148,16 +148,6 @@ fn service_libraries_keep_application_composition_above_them() {
 
 #[test]
 fn standalone_services_skip_unrelated_runtime_dependencies() {
-    let without_transports: &[&str] = &[
-        "traffic-protocol-catalog",
-        "traffic-protocol-mysql",
-        "traffic-protocol-http",
-        "hyper",
-        "hyper-rustls",
-        "rustls",
-        "tokio-rustls",
-        "tokio-tungstenite",
-    ];
     for (package, excluded) in [
         (
             "traffic-engine-recording",
@@ -239,13 +229,6 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
             ],
         ),
         ("traffic-rewrite-rules", &["traffic-engine"]),
-        ("traffic-protocol-http-rules", without_transports),
-        ("traffic-extensions", without_transports),
-        ("traffic-engine-policy", without_transports),
-        ("traffic-policy-schema", without_transports),
-        ("traffic-policy-compiler", without_transports),
-        ("traffic-policy-document", without_transports),
-        ("traffic-policy-content", without_transports),
         (
             MYSQL_SQL_CONTRACT,
             &[
@@ -257,35 +240,70 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
             ],
         ),
     ] {
-        let output = Command::new(env!("CARGO"))
-            .args([
-                "tree",
-                "--locked",
-                "--package",
-                package,
-                "--edges",
-                "normal,build",
-                "--prefix",
-                "none",
-                "--format",
-                "{p}",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
+        assert_dependency_tree_excludes(package, "normal,build", excluded);
+    }
+}
+
+#[test]
+fn policy_tools_and_their_tests_build_without_network_drivers() {
+    let without_transports: &[&str] = &[
+        "traffic-engine-config",
+        "traffic-engine-evidence",
+        "traffic-protocol-catalog",
+        "traffic-protocol-mysql",
+        "traffic-protocol-http",
+        "hyper",
+        "hyper-rustls",
+        "rustls",
+        "tokio-rustls",
+        "tokio-tungstenite",
+    ];
+    for package in [
+        "traffic-engine-policy",
+        "traffic-extensions",
+        "traffic-contract",
+        "traffic-protocol-http-rules",
+        "traffic-policy-schema",
+        "traffic-policy-compiler",
+        "traffic-policy-document",
+        "traffic-policy-content",
+        "traffic-policy-value",
+        "traffic-policy-execution",
+        "traffic-policy-generated",
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build,dev", without_transports);
+    }
+}
+
+fn assert_dependency_tree_excludes(package: &str, edges: &str, excluded: &[&str]) {
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--package",
+            package,
+            "--edges",
+            edges,
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for dependency in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+    {
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            !excluded.contains(&dependency),
+            "{package} pulls {dependency} into its {edges} dependency tree"
         );
-        for dependency in String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-        {
-            assert!(
-                !excluded.contains(&dependency),
-                "{package} pulls {dependency} into its production dependency tree"
-            );
-        }
     }
 }

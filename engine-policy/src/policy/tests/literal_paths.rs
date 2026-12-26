@@ -16,13 +16,5 @@ fn literal_api_rules_preserve_request_identity_and_distinct_fingerprints() {
             Some(api.as_str())
         );
         assert!(identities.insert(compiled.fingerprints.runtime));
-        let selector = api.parse::<crate::RecordingApi>().unwrap();
-        for candidate in paths {
-            assert_eq!(
-                selector.matches(&http::Method::GET, &candidate.parse().unwrap()),
-                candidate == path
-            );
-        }
-        assert!(!selector.matches(&http::Method::POST, &path.parse().unwrap()));
     }
 }
