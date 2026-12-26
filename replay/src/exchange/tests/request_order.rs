@@ -249,6 +249,50 @@ fn event(sequence: u64, dependency_sequence: u64, kind: EventKind) -> StreamEven
 }
 
 #[test]
+fn a_bound_schedule_with_no_eligible_head_cannot_fall_back_to_request_shape() -> Result<()> {
+    let mut inventory = ExchangeInventory::<PermissiveValues>::default();
+    inventory.enable_streaming()?;
+    register_request(
+        &mut inventory,
+        2,
+        2,
+        "a",
+        Some("lane"),
+        "2026-01-01T00:00:00Z",
+    )?;
+    inventory.seal();
+    assert!(
+        matches!(select_request(&inventory, "a")?, Selection::Matched(candidate) if candidate.index == 2)
+    );
+    let runtime = SequenceRuntime::streaming_session(None, []);
+    inventory
+        .lifecycle
+        .sequence
+        .attach_run(SequenceBinding::streaming_session(runtime.clone()));
+    assert!(matches!(
+        select_request(&inventory, "a")?,
+        Selection::NotFound
+    ));
+    runtime.push_stream(
+        vec![
+            event(1, 0, EventKind::SessionReady),
+            event(2, 2, EventKind::Request),
+            event(3, 2, EventKind::ResponseEnd),
+        ],
+        true,
+    )?;
+    assert!(matches!(
+        select_request(&inventory, "a")?,
+        Selection::NotFound
+    ));
+    runtime.commit_driver(1)?;
+    assert!(
+        matches!(select_request(&inventory, "a")?, Selection::Matched(candidate) if candidate.index == 2)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_concurrent_exact_request_waits_for_its_source_slot() -> Result<()> {
     for (response_before_second, overlapping_request) in
         [(false, false), (true, false), (true, true)]

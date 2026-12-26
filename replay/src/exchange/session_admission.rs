@@ -2,6 +2,48 @@
 use super::*;
 
 impl<R: RuleRuntime> ExchangeInventory<R> {
+    /// Inspect the unique eligible Source request at the live sequence heads.
+    /// Rejected commands never claim or advance an exchange.
+    pub fn expected_request(
+        &self,
+        protocol: ProtocolId,
+        endpoint: &Endpoint,
+        active_case: Option<&str>,
+        session: &RequestSession,
+    ) -> Option<&PreparedExchange<R>> {
+        let expected = [
+            self.lifecycle.sequence.expected_in(ReplaySource::Case),
+            self.lifecycle.sequence.expected_in(ReplaySource::Startup),
+        ];
+        let mut eligible = expected
+            .iter()
+            .flatten()
+            .flat_map(|indices| indices.iter())
+            .map(|&index| &self.exchanges[index])
+            .filter(|exchange| {
+                let source = &exchange.source;
+                (source.source.is_run_owned()
+                    || source.source == ReplaySource::Case
+                        && source.case_id.as_deref() == active_case)
+                    && exchange.protocol == protocol
+                    && &exchange.native.endpoint == endpoint
+                    && self
+                        .lifecycle
+                        .live_status(exchange.index, exchange.status)
+                        .is_available()
+                    && self.sessions.accepts(
+                        protocol,
+                        endpoint,
+                        exchange.native.lane.as_deref(),
+                        None,
+                    )
+                    && accepts_session(exchange.session_step.as_ref(), Some(session))
+                    && self.lane_blocker(exchange.index).is_none()
+            });
+        let exchange = eligible.next()?;
+        eligible.next().is_none().then_some(exchange)
+    }
+
     /// Resolve a recorded admission on either a streamed or frozen Session.
     pub fn session_exchange(&self, dependency: u64) -> Option<&PreparedExchange<R>> {
         let index = self.lifecycle.sequence.session_position(dependency)?;
@@ -58,7 +100,7 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         session: &RequestSession,
     ) -> Option<&ReplaySessionStep> {
         let expected = self.lifecycle.sequence.expected_in(ReplaySource::Startup)?;
-        let [index] = expected.as_ref() else {
+        let [index] = expected.as_slice() else {
             return None;
         };
         let exchange = self.exchanges.get(*index)?;
