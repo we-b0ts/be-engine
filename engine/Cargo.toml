@@ -48,11 +48,7 @@ traffic-engine-evidence = { workspace = true, features = ["test-support"] }
 traffic-engine-config = { workspace = true, features = ["test-support"] }
 traffic-engine-policy = { workspace = true, features = ["test-support"] }
 traffic-engine-environment = { workspace = true, features = ["test-support"] }
-traffic-policy-execution = { workspace = true, features = ["test-support"] }
-traffic-recording-store = { workspace = true, features = ["test-support"] }
-traffic-protocol-fixture = { workspace = true }
 traffic-contract = { workspace = true, features = ["test-support"] }
 traffic-protocol-mysql = { workspace = true, features = ["test-support"] }
-sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "mysql", "chrono", "bigdecimal"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

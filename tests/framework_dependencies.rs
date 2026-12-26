@@ -375,3 +375,14 @@ fn protobuf_policy_declarations_do_not_install_wire_decoders() {
         assert_dependency_tree_excludes(package, "normal,build", &["traffic-codec-protobuf"]);
     }
 }
+
+#[test]
+fn isolated_library_tests_avoid_unrelated_integration_stacks() {
+    for (package, excluded) in [
+        ("traffic-engine", &["sqlx", "sqlx-mysql"][..]),
+        ("traffic-rewrite", &["traffic-replay-runtime"]),
+        ("traffic-engine-evidence", &["traffic-engine-verification"]),
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build,dev", excluded);
+    }
+}

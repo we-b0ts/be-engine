@@ -25,4 +25,3 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 traffic-engine-evidence = { workspace = true, features = ["test-support"] }
 chrono = { workspace = true, features = ["serde"] }
 serde_yaml = { workspace = true }
-tempfile = { workspace = true }

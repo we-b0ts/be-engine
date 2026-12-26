@@ -43,10 +43,8 @@ url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
 tempfile = { workspace = true, optional = true }
 
-
 [dev-dependencies]
 traffic-recorder = { workspace = true }
 traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-engine-replay = { workspace = true, features = ["test-support"] }
-traffic-engine-verification = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

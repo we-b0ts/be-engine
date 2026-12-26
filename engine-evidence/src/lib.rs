@@ -39,8 +39,6 @@ pub use traffic_engine_config::test_support;
 #[cfg(test)]
 pub use traffic_engine_recording::AppState;
 #[cfg(test)]
-pub use traffic_engine_verification::{ResponseAssertionOptions, assert_recorded_response};
-#[cfg(test)]
 pub use traffic_protocol_http::interaction::policy::InteractionPolicy;
 #[cfg(test)]
 mod platform {

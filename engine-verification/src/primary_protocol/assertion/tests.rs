@@ -22,6 +22,7 @@ use super::model::ResponseDifferenceKind;
 use super::*;
 
 mod json_arrays;
+mod literal_paths;
 #[cfg(any())]
 mod motan1;
 mod primary_metadata;
