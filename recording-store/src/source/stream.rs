@@ -30,7 +30,7 @@ enum Input {
     Session(Box<dyn BufRead + Send>),
 }
 
-type DecodedRow<'a> = (RecordLocation, &'a [u8], Option<Value>);
+pub type DecodedRow<'a> = (RecordLocation, &'a [u8], Option<Value>);
 
 impl RecordStream {
     pub fn open(path: &Path) -> Result<Self> {
@@ -126,7 +126,7 @@ impl RecordStream {
 
     /// Index builders keep the canonical materialized bytes for existing hashes,
     /// while using the decoded value directly for projection.
-    pub(super) fn next_value(&mut self) -> Result<Option<DecodedRow<'_>>> {
+    pub fn next_value(&mut self) -> Result<Option<DecodedRow<'_>>> {
         let Some(location) = self.next_row(true)? else {
             return Ok(None);
         };

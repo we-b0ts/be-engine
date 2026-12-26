@@ -84,6 +84,35 @@ impl<'a> WitnessEntries<'a> {
 impl<'a> Iterator for WitnessEntries<'a> {
     type Item = Result<WitnessEntry<'a>>;
 
+    // A discovery cursor addresses entries, not groups. Skip complete groups
+    // by their signed lengths without looking up the skipped Source rows.
+    fn nth(&mut self, mut skip: usize) -> Option<Self::Item> {
+        fn advance(position: &mut usize, length: usize, skip: &mut usize) {
+            let count = (*skip).min(length - *position);
+            *position += count;
+            *skip -= count;
+        }
+
+        let Some(graph) = self.graph else {
+            return self
+                .legacy
+                .nth(skip)
+                .map(|witness| Ok(WitnessEntry(Entry::Legacy(witness))));
+        };
+        advance(&mut self.association, graph.associations.len(), &mut skip);
+        while skip > 0
+            && let Some(group) = graph.groups.get(self.group)
+        {
+            advance(&mut self.member, group.sources.len(), &mut skip);
+            if self.member == group.sources.len() {
+                self.group += 1;
+                self.member = 0;
+            }
+        }
+        advance(&mut self.source, graph.sources.len(), &mut skip);
+        self.next()
+    }
+
     fn next(&mut self) -> Option<Self::Item> {
         let Some(graph) = self.graph else {
             return self

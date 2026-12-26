@@ -1,5 +1,6 @@
 //! Dependency windows skip borrowed metadata before opening private payloads.
 use super::*;
+mod sources;
 
 pub(super) fn observe(
     drafts: &mut Drafts,
@@ -11,19 +12,31 @@ pub(super) fn observe(
     cursor: &mut Cursor,
 ) -> Result<bool> {
     observe_report_findings(drafts, report)?;
-    let mut source_events = BTreeMap::new();
-    let mut source_bytes = 0_u64;
     if let Some(manifest) = manifest
         && manifest.complete
         && manifest.sealed
     {
         let private = crate::policy_evidence::verify(replay, manifest)?;
         let cases = crate::policy_evidence::ReportCases::from_report(report)?;
-        for (index, entry) in manifest
+        let providers = crate::protocols::default_providers();
+        // One extra entry distinguishes an exact last page from a resumable cursor.
+        let budget = OBSERVATION_LIMIT.saturating_sub(drafts.observations);
+        let window = manifest
             .witness_entries()?
             .enumerate()
             .skip(cursor.dependency)
-        {
+            .take(budget + 1)
+            .collect::<Vec<_>>();
+        let mut sources = sources::PageSources::new(
+            window
+                .iter()
+                .take(budget)
+                .filter_map(|(_, entry)| entry.as_ref().ok())
+                .filter(|entry| entry.metadata().resource.is_some())
+                .map(|entry| entry.metadata().source.clone())
+                .collect(),
+        );
+        for (index, entry) in window {
             if drafts.observations >= OBSERVATION_LIMIT {
                 drafts.limited = true;
                 return Ok(false);
@@ -38,62 +51,7 @@ pub(super) fn observe(
             };
             cases.verify_clock(witness)?;
             let (source, target) = crate::policy_evidence::read(&private, witness, directory)?;
-            let Some(resource) = &witness.metadata.resource else {
-                continue;
-            };
-            if !source_events.contains_key(directory) {
-                let path = cases
-                    .dependencies_path(id)
-                    .map(Path::to_owned)
-                    .unwrap_or_else(|| crate::dependency_index::scoped::case_path(directory));
-                let bytes = crate::dependency_index::scoped::read_bytes(&path)?;
-                let size = bytes.len() as u64;
-                let events = if size <= 16 * 1024 * 1024
-                    && source_bytes.saturating_add(size) <= SOURCE_CACHE_LIMIT
-                {
-                    source_bytes += size;
-                    BufReader::new(bytes.as_slice())
-                        .lines()
-                        .map(|line| -> Result<Option<Value>> {
-                            let line = line?;
-                            if line.trim().is_empty() {
-                                Ok(None)
-                            } else {
-                                Ok(Some(serde_json::from_str(&line)?))
-                            }
-                        })
-                        .collect::<Result<Vec<_>>>()?
-                        .into_iter()
-                        .flatten()
-                        .collect()
-                } else {
-                    drafts.limit("source_inventory_cache");
-                    Vec::new()
-                };
-                source_events.insert(directory.to_owned(), events);
-            }
-            let providers = crate::protocols::default_providers();
-            let expected_protocol = serde_json::to_value(resource.protocol)?;
-            let event = source_events[directory].iter().find(|event| {
-                providers
-                    .event_provider(event)
-                    .is_some_and(|owner| expected_protocol == owner.kind.as_str())
-                    && super::super::preflight::dependency::source_identity(
-                        &witness.metadata.source.case_id,
-                        event,
-                    )
-                    .as_ref()
-                        == Some(&witness.metadata.source)
-                    && super::super::preflight::dependency::source_witness(
-                        witness.metadata.surface,
-                        event,
-                        directory,
-                    )
-                    .is_ok_and(|bytes| {
-                        crate::policy_evidence::digest(&bytes) == witness.source_sha256
-                    })
-            });
-            let Some(event) = event else {
+            let Some(event) = sources.find(drafts, &cases, directory, witness)? else {
                 continue;
             };
             super::super::preflight::dependency::validate_metadata(witness, event)?;

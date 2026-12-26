@@ -2,7 +2,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{BufRead, BufReader},
     path::Path,
 };
 
@@ -61,14 +60,11 @@ pub fn facts(root: &Path, state: &RewriteState, cursor: Cursor) -> Result<Value>
     let report: Value = serde_json::from_slice(&fs::read(&evidence.replay)?)?;
     let manifest = report
         .get("policy_witnesses")
-        .cloned()
-        .map(serde_json::from_value::<WitnessManifest>)
+        .map(<WitnessManifest as serde::Deserialize>::deserialize)
         .transpose()?;
     let (_, project) = crate::e2e_run::resolve_project(root)?;
-    let schemas = crate::policy::parse_policy(&fs::read_to_string(project.replay_policy)?)
-        .ok()
-        .map(|policy| crate::policy::compile_policy(&policy))
-        .transpose()?;
+    let schemas =
+        crate::policy::parse_and_compile_policy(&fs::read_to_string(project.replay_policy)?).ok();
     let mut next = cursor;
     let mut drafts = Drafts {
         policies: crate::value_extensions::policies().clone(),

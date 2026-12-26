@@ -179,3 +179,48 @@ fn inline_mutation_never_uses_a_verified_external_directory() -> Result<()> {
     assert!(read(&artifact_path(&report, &manifest)?, &pair, &dir).is_err());
     Ok(())
 }
+
+#[test]
+fn candidate_windows_keep_exact_offsets_across_group_and_source_boundaries() -> Result<()> {
+    let (_temp, dir, manifest) = fixture()?;
+    verify(&dir.join("replay.json"), &manifest)?;
+    let mut graph = manifest.graph().unwrap().clone();
+    let mut single = graph.groups[0].clone();
+    single.sources.truncate(1);
+    graph.groups.insert(0, single);
+    graph.groups.push(v2::CandidateGroup {
+        target: 0,
+        sources: Vec::new(),
+        authentication: String::new(),
+    });
+    graph.associations.push(v2::CandidateAssociation {
+        source: 2,
+        target: 0,
+        authentication: String::new(),
+    });
+    // Exercise iteration over mixed shapes independently of catalog validation.
+    let mixed = WitnessManifest {
+        version: 3,
+        observations: Some(graph),
+        ..Default::default()
+    };
+    for manifest in [&manifest, &mixed] {
+        let info = |entry: Result<WitnessEntry<'_>>| {
+            let entry = entry.unwrap();
+            (entry.metadata().source.sequence, entry.has_target())
+        };
+        let expected = manifest.witness_entries()?.map(info).collect::<Vec<_>>();
+        for start in 0..=expected.len() + 1 {
+            for step in 0..=expected.len() + 1 {
+                let mut entries = manifest.witness_entries()?;
+                assert_eq!(entries.nth(start).map(info), expected.get(start).copied());
+                let index = start + 1 + step;
+                assert_eq!(entries.nth(step).map(info), expected.get(index).copied());
+                assert_eq!(entries.next().map(info), expected.get(index + 1).copied());
+            }
+        }
+        let mut entries = manifest.witness_entries()?;
+        assert!(entries.nth(usize::MAX).is_none() && entries.next().is_none());
+    }
+    Ok(())
+}

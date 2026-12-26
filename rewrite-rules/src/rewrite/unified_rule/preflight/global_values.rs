@@ -38,8 +38,7 @@ pub fn verify(
     let manifest = bundle
         .replay
         .get("policy_witnesses")
-        .cloned()
-        .map(serde_json::from_value::<WitnessManifest>)
+        .map(<WitnessManifest as serde::Deserialize>::deserialize)
         .transpose()?;
     let private = if let Some(manifest) = manifest
         .as_ref()
@@ -100,10 +99,11 @@ pub fn verify(
                 if let (Some(index), Some(private), Some(identity)) =
                     (index.as_ref(), private.as_deref(), identity)
                 {
+                    let mut source_digest = None;
                     for entry in index.for_source(surface, &identity) {
                         if entry.target_role() != TargetRole::IndependentTargetObservation
                             || !entry.has_target()
-                            || entry.source_sha256()? != crate::policy_evidence::digest(&raw)
+                            || entry.source_sha256()? != source_digest.get_or_insert_with(|| crate::policy_evidence::digest(&raw)).as_str()
                         {
                             continue;
                         }
