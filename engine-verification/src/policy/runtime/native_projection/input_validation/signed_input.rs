@@ -19,7 +19,7 @@ pub(super) fn validate(
         let NativeEffect::InputSignedTimestamp(effect) = &native.rule.effect else {
             continue;
         };
-        if !NativeScopeGuard::from_rule(&native.rule).matches_case(
+        if !native.rule.matches_case(
             case.request["method"].as_str().unwrap_or_default(),
             &path,
             body.as_ref(),

@@ -67,16 +67,8 @@ pub fn compare_body(
                 .all(|rule| matches!(rule.rule.effect, NativeEffect::ResponseBody(_))),
         "body facade requires body contracts"
     );
-    let api = rules[0]
-        .rule
-        .selector
-        .api
-        .as_deref()
-        .context("native body API absent")?;
-    let _ = api;
-    let projected = crate::policy::runtime::native_projection::project_native(
-        &rules.iter().copied().cloned().collect::<Vec<_>>(),
-    )?;
+    let projected =
+        crate::policy::runtime::native_projection::project_native(rules.iter().copied())?;
     let mut selected = vec![];
     for api in rules
         .iter()

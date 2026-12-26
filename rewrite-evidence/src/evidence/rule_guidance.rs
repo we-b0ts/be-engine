@@ -236,7 +236,7 @@ pub fn applicable_rule_planners(
     planners
 }
 
-pub fn supports_response_body_codec(facts: &Value, codec: ResponseBodyCodec) -> bool {
+pub fn supports_response_body_codec(facts: &Value, codec: &ResponseBodyCodec) -> bool {
     let expected = match codec {
         ResponseBodyCodec::Protobuf => "protobuf",
         ResponseBodyCodec::Hessian2 => "hessian2",

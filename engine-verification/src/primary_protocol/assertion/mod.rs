@@ -19,7 +19,6 @@ pub use time::RequestTimes;
 mod payload;
 pub use interaction::{compare_outputs_global as compare_interaction_global, decode_sse};
 pub use payload::{ResponsePayloadPair, response_payload_pair, response_rule_payload_pair};
-pub mod protobuf;
 mod sse;
 
 use std::fs;
@@ -356,6 +355,17 @@ impl AssertionBody {
             Self::Bytes(bytes) => bytes,
             #[cfg(any())]
             Self::MotanFrame(frame) => frame.body(),
+        }
+    }
+
+    fn compare_carrier(&self, actual: &Self, report: &mut ResponseAssertionCaseReport) {
+        if let Some(difference) = self.type_difference(actual) {
+            report.differences.push(difference);
+        }
+        if !self.gateway_metadata_matches(actual) {
+            report
+                .differences
+                .push(ResponseDifference::gateway_metadata_mismatch());
         }
     }
 

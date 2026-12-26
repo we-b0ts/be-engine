@@ -433,7 +433,7 @@ pub fn representative_facts(
         if let Some(gateway_protocol) = representative.gateway_protocol {
             response_difference["gateway_protocol"] = json!(gateway_protocol);
         }
-        if let Some(body_codec) = representative.body_codec {
+        if let Some(body_codec) = &representative.body_codec {
             response_difference["body_codec"] = json!(body_codec);
         }
         if let Some(body_diagnosis) = &representative.body_diagnosis {

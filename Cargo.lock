@@ -3458,6 +3458,7 @@ dependencies = [
  "traffic-policy",
  "traffic-policy-compiler",
  "traffic-policy-content",
+ "traffic-policy-document",
  "traffic-policy-execution",
  "traffic-policy-generated",
  "traffic-policy-schema",

@@ -286,3 +286,63 @@ fn docx_leaf_proof_does_not_authorize_an_unproven_api_codec_binding() {
     );
     policy::require_source_proofs(&policy::parse_policy(&explained).unwrap()).unwrap();
 }
+
+const DECLARED_PROTOBUF: &str = r#"format: traffic-policy/v3
+api:
+  GET /events:
+    response:
+      body:
+        codec:
+          kind: protobuf
+          fields:
+            /stamp: {field_path: [1], field_type: uint64}
+        proof: {source: events.rs:8, fact: Source writes the message using the event schema}
+"#;
+
+#[test]
+fn registered_payload_configuration_and_proof_round_trip_through_the_api_document() {
+    let parsed = policy::parse_policy(DECLARED_PROTOBUF).unwrap();
+    policy::require_source_proofs(&parsed).unwrap();
+    let rendered = policy::render_policy(&parsed).unwrap();
+    assert!(rendered.contains("protobuf"), "{rendered}");
+    assert!(rendered.contains("/stamp"), "{rendered}");
+    assert!(!rendered.contains("response_body"), "{rendered}");
+    let reloaded = policy::parse_and_compile_policy(&rendered).unwrap();
+    assert_eq!(
+        reloaded.fingerprints,
+        policy::compile_policy(&parsed).unwrap().fingerprints
+    );
+    assert_eq!(reloaded.native.len(), 1);
+    for bad in [
+        DECLARED_PROTOBUF.replace("protobuf", "absent"),
+        DECLARED_PROTOBUF.replace("uint64", "invalid"),
+        DECLARED_PROTOBUF.replace("[1]", "[0]"),
+        DECLARED_PROTOBUF.replace("field_path", "typo"),
+    ] {
+        assert!(policy::parse_policy(&bad).is_err(), "accepted {bad}");
+    }
+}
+
+#[test]
+fn registered_payloads_must_have_a_single_interpretation_on_overlapping_routes() {
+    let opaque =
+        format!("{DOCUMENT}  GET /exports/*:\n    response:\n      body: {{codec: json}}\n");
+    let disjoint = opaque.replace("/exports/*", "/tasks/*");
+    policy::parse_and_compile_policy(&disjoint).unwrap();
+    policy::parse_and_compile_policy(&opaque.replace("GET /exports/*", "POST /exports/*")).unwrap();
+    assert!(
+        policy::parse_and_compile_policy(&opaque).is_err(),
+        "DOCX and JSON selected together"
+    );
+    let json = format!(
+        "{DECLARED_PROTOBUF}  GET /*:\n    response:\n      json:\n        /name: {{kind: identity}}\n"
+    );
+    assert!(
+        policy::parse_and_compile_policy(&json).is_err(),
+        "Protobuf and JSON value claims selected together"
+    );
+    policy::parse_and_compile_policy(
+        &json.replace("json:\n        /name", "headers:\n        Location"),
+    )
+    .unwrap();
+}

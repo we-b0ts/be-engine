@@ -72,7 +72,7 @@ pub fn build_plan(
             plan_response_body_rule(ResponseBodyRuleFeedback {
                 policy_path: target_root.join(".traffic-e2e/verification.yaml"),
                 api: state.api.clone(),
-                codec: spec.codec,
+                codec: spec.codec.clone(),
                 unordered_paths: spec.unordered_paths.clone(),
                 unordered_joined_string_paths: spec.unordered_joined_string_paths.clone(),
                 docx_timestamps: spec.docx_timestamps.clone(),

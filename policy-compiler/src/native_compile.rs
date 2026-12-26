@@ -9,7 +9,9 @@ use traffic_policy_schema::native::*;
 
 mod http_request;
 pub mod ownership;
+mod payload;
 mod response;
+pub use payload::CompiledBodyCodec;
 mod source;
 pub mod time;
 pub use ownership::*;
@@ -20,6 +22,8 @@ use time::{validate_json_time, validate_time};
 pub struct CompiledNativeRule {
     pub rule: NativeRule,
     pub domain: NativeDomain,
+    #[serde(skip)]
+    pub response_codec: Option<CompiledBodyCodec>,
     pub fingerprint: String,
     #[serde(skip)]
     pub execution_plan: std::sync::Arc<crate::plan::RuleExecutionPlan>,
@@ -50,6 +54,8 @@ pub fn compile_definition(
     let compiled = CompiledNativeRule {
         rule: rule.clone(),
         domain: rule.effect.domain(),
+        response_codec: payload::compile(rule, context)
+            .with_context(|| format!("invalid response codec for rule {:?}", rule.id))?,
         fingerprint: compiler::digest("traffic-policy/native-runtime/v1", &semantic_rule(rule)?)?,
         execution_plan: std::sync::Arc::new(super::validate_native_coverage(rule).with_context(
             || {
@@ -100,6 +106,18 @@ pub fn semantic_rule(rule: &NativeRule) -> Result<serde_json::Value> {
     }
     let mut rule = rule.clone();
     source::normalize_process_owner(&mut rule);
+    // Only the binding itself can carry evidence for a registered payload.
+    // Its options belong to the provider, including objects shaped like proofs.
+    if matches!(
+        &rule.effect,
+        NativeEffect::ResponseBody(BodyEffect {
+            codec: BodyCodec::Registered { .. },
+            ..
+        })
+    ) {
+        rule.proof = None;
+        return Ok(serde_json::to_value(rule)?);
+    }
     let mut value = serde_json::to_value(rule)?;
     strip_proofs(&mut value);
     Ok(value)
@@ -325,9 +343,8 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 "structured response accepts at most 128 fields"
             );
             for field in &effect.fields {
-                proven(field, |field| validate_body_field(effect.codec, field))?;
+                proven(field, |field| validate_body_field(&effect.codec, field))?;
             }
-            effect.value_codec(context.codecs)?;
             Ok(())
         }
         NativeEffect::HttpRequest(effect) => http_request::validate(selector, effect),

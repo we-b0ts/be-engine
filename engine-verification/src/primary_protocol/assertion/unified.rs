@@ -99,6 +99,7 @@ pub(super) fn compare(
                 report
                     .differences
                     .push(ResponseDifference::body_value_mismatch());
+                source.compare_carrier(target, report);
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -115,14 +116,7 @@ pub(super) fn compare(
     for diff in comparison.differences {
         report.differences.push(contract_difference(diff));
     }
-    if let Some(difference) = source.type_difference(target) {
-        report.differences.push(difference);
-    }
-    if !source.gateway_metadata_matches(target) {
-        report
-            .differences
-            .push(ResponseDifference::gateway_metadata_mismatch());
-    }
+    source.compare_carrier(target, report);
     Ok(())
 }
 

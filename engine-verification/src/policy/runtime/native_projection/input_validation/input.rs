@@ -19,7 +19,7 @@ pub(super) fn validate(
         .iter()
         .filter(|compiled| {
             matches!(compiled.rule.effect, NativeEffect::InputJwt(_))
-                && NativeScopeGuard::from_rule(&compiled.rule).matches_case(
+                && compiled.rule.matches_case(
                     case.request["method"].as_str().unwrap_or_default(),
                     &path,
                     body.as_ref(),

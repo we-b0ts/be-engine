@@ -263,6 +263,14 @@ pub(super) fn response_possible_causes(kind: Option<ResponseDifferenceKind>) -> 
             "source_compatible_cors_or_cache_policy",
             "gateway_or_application_header_ownership",
         ],
+        Some(ResponseDifferenceKind::BodyEnvelopeMismatch) => {
+            &["target_response_framing", "gateway_serialization"]
+        }
+        Some(ResponseDifferenceKind::BodyDecodeFailed) => &[
+            "target_response_encoding_or_schema",
+            "target_error_payload",
+            "truncated_target_response",
+        ],
         Some(ResponseDifferenceKind::ArrayOrderMismatch) => &[
             "target_collection_ordering",
             "map_or_set_iteration_order",

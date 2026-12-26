@@ -94,6 +94,36 @@ kubeconfig adapter retains its framework-owned process and credential lifecycle.
 
 ## Codec bindings and generated headers
 
+A primary HTTP response can select an installed codec by name or by a
+`kind` with provider options. The compiler prepares the layout when the policy
+loads. For example, these two endpoints use a UTF-8 string and a typed
+Protobuf message.
+
+```yaml
+format: traffic-policy/v3
+api:
+  GET /text:
+    response:
+      body: {codec: string}
+  GET /events:
+    response:
+      body:
+        codec:
+          kind: protobuf
+          fields:
+            /stamp: {field_path: [1], field_type: uint64}
+        proof: {source: events.rs:8, fact: Source writes the message using the event schema}
+```
+
+`/stamp` names the logical field at wire number 1. The name alone grants
+no exception to comparison. Unselected wire data stays strict. Raw Protobuf
+and Simple `byte[]` are supported, with the same framing required on each
+side. The Source must decode even on byte equality. A Target decode error or
+a different envelope produces a failed assertion. A missing implementation,
+invalid layout or incompatible selectors fail during policy compilation.
+Provider options contribute to the binding identity. Each binding in a rule
+proposal needs its own Source evidence.
+
 An API position can bind an encryption envelope and its private startup key.
 Decrypted content without legacy local overrides uses the same global JSON
 plan, including strict remainder, independent clocks and staged identities.

@@ -8,20 +8,38 @@ pub use body::{compare_body, compare_header};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::policy::native::ResponseIdentityEffect;
-use crate::policy::native::{BodyCodec, GeneratedResponse, NativeEffect};
+use crate::policy::native::{GeneratedResponse, NativeEffect};
 use crate::policy::runtime::native_crypto_key::EncryptionKeySnapshot;
 use crate::policy::{CompiledNativeRule, CompiledPolicy, CompiledRule};
+use crate::value_codec::CodecPlan;
 use crate::value_contract::json::{
     self, AnchorClocks, Comparison, Field, LeafContext, LeafObservations, NativeField,
     NonceIdentity, VerifiedField,
 };
 use response_identity::ResponseIdentities;
+
+/// Only candidate payload failures can be published as response differences.
+/// Malformed Source evidence and rule failures remain preparation errors.
+#[derive(Debug)]
+pub(super) enum TargetPayloadError {
+    Envelope,
+    Decode,
+}
+impl std::fmt::Display for TargetPayloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Envelope => "Source and Target response bodies use different envelopes",
+            Self::Decode => "Target response body failed to decode using the Source codec",
+        })
+    }
+}
+impl std::error::Error for TargetPayloadError {}
 
 struct GeneratedField {
     id: String,
@@ -43,7 +61,7 @@ pub struct NativeResponseContext {
     jwt: Vec<JwtField>,
     header_jwt: Vec<JwtField>,
     identities: ResponseIdentities,
-    codec: Option<crate::policy::Codec>,
+    codec: Option<Arc<CodecPlan>>,
     codec_ids: Vec<String>,
 }
 
@@ -71,10 +89,8 @@ pub fn selected<'a>(
         .native
         .iter()
         .filter(|compiled| {
-            let guard = crate::policy::runtime::native_projection::NativeScopeGuard::from_rule(
-                &compiled.rule,
-            );
-            guard.matches_case(method, path, source_body)
+            compiled.rule.effect.is_response()
+                && compiled.rule.matches_case(method, path, source_body)
         })
         .collect()
 }
@@ -119,14 +135,17 @@ impl NativeResponseContext {
             jwt: vec![],
             header_jwt: vec![],
             identities: ResponseIdentities::default(),
-            codec: None,
+            codec: CodecPlan::selected(
+                rules
+                    .iter()
+                    .filter_map(|rule| rule.response_codec.as_ref().map(|codec| &codec.plan)),
+            )?,
             codec_ids: vec![],
         };
         for compiled in rules {
             let rule = &compiled.rule;
             match &rule.effect {
                 NativeEffect::ResponseGenerated(effect) => {
-                    output.add_codec(crate::policy::Codec::Json)?;
                     for (pointer, value) in &effect.fields {
                         let key =
                             if let GeneratedResponse::EncryptedJson { key, .. } = &value.contract {
@@ -143,9 +162,6 @@ impl NativeResponseContext {
                     }
                 }
                 NativeEffect::ResponseJwt(effect) => {
-                    if effect.location.is_none() {
-                        output.add_codec(crate::policy::Codec::Json)?;
-                    }
                     let jwt = crate::policy::runtime::native_projection::project_jwt(
                         effect,
                         rule.proof.as_ref(),
@@ -175,20 +191,10 @@ impl NativeResponseContext {
                     });
                 }
                 NativeEffect::ResponseIdentity(effect) => {
-                    if matches!(effect, ResponseIdentityEffect::Json { .. }) {
-                        output.add_codec(crate::policy::Codec::Json)?;
-                    }
                     output.identities.insert(&rule.id, effect);
                 }
-                NativeEffect::ResponseBody(effect) if effect.codec == BodyCodec::Json => {
-                    output.add_codec(crate::policy::Codec::Json)?;
-                }
-                NativeEffect::ResponseBody(effect) if effect.codec == BodyCodec::Protobuf => {
-                    output.add_codec(
-                        effect
-                            .value_codec(traffic_extensions::codecs())?
-                            .context("native Protobuf codec is absent")?,
-                    )?;
+                NativeEffect::ResponseBody(_) if compiled.response_codec.is_some() => {
+                    output.codec_ids.push(rule.id.clone());
                 }
                 _ => (),
             }
@@ -196,27 +202,17 @@ impl NativeResponseContext {
         Ok(output)
     }
 
-    fn add_codec(&mut self, codec: crate::policy::Codec) -> Result<()> {
-        if let Some(current) = &mut self.codec {
-            crate::value_contract::encoded::merge_codec(current, &codec)?;
-        } else {
-            self.codec = Some(codec);
-        }
-        Ok(())
+    pub(super) fn codec_id(&self) -> Option<&'static str> {
+        self.codec.as_ref().map(|codec| codec.id())
     }
 
-    pub fn payload_codec(&self, rules: &[&CompiledRule]) -> Result<crate::policy::Codec> {
-        let mut codec = if rules.is_empty() {
+    fn payload_plan(&self, rules: &[&CompiledRule]) -> Result<Arc<CodecPlan>> {
+        CodecPlan::selected(
             self.codec
-                .clone()
-                .context("response has no value contracts")?
-        } else {
-            crate::value_contract::encoded::merged_codec(rules)?
-        };
-        if let Some(native) = &self.codec {
-            crate::value_contract::encoded::merge_codec(&mut codec, native)?;
-        }
-        Ok(codec)
+                .iter()
+                .chain(rules.iter().map(|rule| &rule.codec_plan)),
+        )?
+        .context("response has no value contracts")
     }
 
     pub fn compare_encoded(
@@ -237,14 +233,22 @@ impl NativeResponseContext {
         global: Option<&crate::policy::CompiledJsonPolicy>,
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
-        let codec = self.payload_codec(rules)?;
-        let (source, target) = if codec.id() == "protobuf" {
-            super::protobuf::payload_pair(source, target)?
-        } else {
-            (source, target)
-        };
-        let source = crate::value_codec::CodecView::decode(&codec, source)?;
-        let target = crate::value_codec::CodecView::decode(&codec, target)?;
+        let codec = self.payload_plan(rules)?;
+        use traffic_policy_content::body::response_payload;
+        let (envelope, source_bytes) = response_payload(codec.prepared(), source);
+        let source = codec.decode(source_bytes).with_context(|| {
+            format!(
+                "invalid recorded Source response for codec {:?}",
+                codec.id()
+            )
+        })?;
+        let (actual_envelope, target_bytes) = response_payload(codec.prepared(), target);
+        anyhow::ensure!(envelope == actual_envelope, TargetPayloadError::Envelope);
+        let decoded_target = (target_bytes != source_bytes)
+            .then(|| codec.decode(target_bytes))
+            .transpose()
+            .context(TargetPayloadError::Decode)?;
+        let target = decoded_target.as_ref().unwrap_or(&source);
         let mut paths = self.body_patterns().map(str::to_owned).collect::<Vec<_>>();
         if let Some(global) = global {
             paths.extend(
@@ -270,21 +274,22 @@ impl NativeResponseContext {
         {
             paths.extend(matcher.matching_string_paths(source.value(), target.value(), clocks));
         }
-        let source_paths =
-            crate::value_contract::encoded::comparison_paths(&source.logical, rules)?
-                .into_iter()
-                .chain(paths.iter().cloned())
-                .collect::<Vec<_>>();
-        let target_paths =
-            crate::value_contract::encoded::comparison_paths(&target.logical, rules)?
-                .into_iter()
-                .chain(paths.iter().cloned())
-                .collect::<Vec<_>>();
         let positional =
             global.is_some_and(crate::policy::CompiledJsonPolicy::infers_positional_identities);
+        let project = |document: &crate::value_codec::DecodedValue| {
+            let mut selected =
+                crate::value_contract::encoded::comparison_paths(&document.logical, rules)?;
+            selected.extend(paths.iter().cloned());
+            Ok::<_, anyhow::Error>(selected)
+        };
+        let source_view = source.projected_comparison_view(&project(&source)?, positional)?;
+        let target_view = decoded_target
+            .as_ref()
+            .map(|decoded| decoded.projected_comparison_view(&project(decoded)?, positional))
+            .transpose()?;
         let mut compared = self.compare_values_global(
-            &serde_json::to_value(source.logical_positional_view(&source_paths, positional))?,
-            &serde_json::to_value(target.logical_positional_view(&target_paths, positional))?,
+            &source_view,
+            target_view.as_deref().unwrap_or(&source_view),
             rules,
             global,
             clocks,
@@ -364,7 +369,7 @@ impl NativeResponseContext {
         clocks: AnchorClocks,
     ) -> Result<Comparison> {
         anyhow::ensure!(
-            self.payload_codec(rules)? == crate::policy::Codec::Json,
+            self.payload_plan(rules)?.id() == "json",
             "JSON comparison requires a JSON codec"
         );
         self.compare_values(source, target, rules, clocks)

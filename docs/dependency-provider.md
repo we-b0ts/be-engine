@@ -122,19 +122,28 @@ Codec 拥有字节识别、结构遍历、类型与 presence，以及保留原�
 绑定层组合协议位置、codec 声明、逻辑字段与 Policy 定义。共享执行层使用这些接口准备值、执行 Policy、收集结果并交付。
 录制、Replay 和 API 状态机通过标准观察与能力接口驱动相同的实现，应用入口负责安装具体协议、codec 和 Policy。
 
-当前 `traffic-policy-schema`、`traffic-policy-compiler`、`traffic-policy-document` 仍包含历史的协议位置声明、SQL 验证和具体 codec 兼容处理。
-这些职责需要继续迁入协议与 codec 的绑定能力，编译入口接收注册表提供的验证、位置覆盖和静态字段描述。
-变换接口接收标准 value，并返回变换值及其授权逻辑位置。`traffic-policy-value::transformation` 选择 Source codec、保留原始 document 并委托同一 codec 编码结果。
-Response rewrite 的历史嵌套 JSON/YAML 解码仍需继续移入 codec 绑定能力。
-完成这些迁移后，依赖检查需要覆盖共享契约、具体实现、应用组装和正常运行入口。
+### 安装值 codec
 
-实施按依赖方向推进。
+1. 在独立库实现 `traffic_value::codec::CodecProvider`。用稳定的名称和版本标识配置语义。
+   `recognize` 只解释 Source 和元数据，`prepare` 校验选项并返回可复用的 `ValueCodec`。
+   对同一位置可选中多个声明时，`merge` 接收整组去重后的配置。
+2. `ValueCodec::bind_field` 返回逻辑字段类型和实际存储位置。两个逻辑名指向同一字段时，
+   让 `fields_overlap` 在准备阶段拒绝多重归属。动态树可使用默认的 JSON Pointer 规则。
+   `ValueDocument` 保留原始字节、逻辑视图和未选字段的比较证据。写回时限制到授权位置。
+   只有明确支持 Simple `byte[]` 的格式才接受 `simple_byte_array`。新协议自己的帧头由协议处理。
+3. 在 `traffic-extensions` 增加可选依赖、feature 和 `build_codecs` 中的注册。
+   嵌入端可用自己的 `CodecRegistry` 构造 `BindingRegistry`。把位置、逻辑指针和契约
+   组成 `RuleBinding`，按协议和消息方向注册。静态布局随该实例保存，签名包含 codec 版本。
+   即时或延迟准备、请求比较、响应写回和跳过路径使用同一实例。
+4. 主响应使用 [API 绑定](content-policy-layout.md#codec-bindings-and-generated-headers)。
+   编译将实现与选择器放在同一份计划里。预检和运行期共用它。状态报告保留 codec 名，
+   不复制选项或敏感值。`docx`、`hessian2`、`unknown`、`exact_bytes` 在此入口为保留名。
 
-1. 收敛标准 value、逻辑字段描述与变换结果。由执行层识别和固定 Source codec，并通过同一 codec 编码授权修改。
-2. 把原生位置选择、位置覆盖关系、录制解码和 Source 原生约束移入协议能力。编译和证据接口委托注册的能力完成验证。
-3. 将 `src/policy/runtime` 中的协议实现归入对应协议库，共享值执行、身份对应、时钟和证据提交通过 host 接口提供。
-4. 完成现有 HTTP、Redis、MySQL 录制与服务驱动对共享流程的接入。Replay 持有 Case、等待、有限消费与交付回执，应用入口组合实际安装项。
-5. 检查 `src` 体积与真实依赖图，验证策略 feature 的增删，随后构建新版引擎并录制五个简单 API Case 完成真实回归。
+参考 [独立请求与响应 codec](../replay-runtime/src/adapters/native_protocol_tests/isolated_codec.rs)、
+[字段归属](../policy-compiler/tests/field_ownership.rs) 和
+[独立主响应 codec](../engine-verification/src/primary_protocol/assertion/native/tests/registered.rs)。
+现有的 SQL 选择器、旧协议专用字段声明和响应改写的嵌套 JSON/YAML 路径仍有各自的入口。
+通用注册只覆盖上述能力。新格式需要专用诊断或新的原生操作时，在对应实现中扩展能力。
 
 ### 原生服务与录制数据
 
@@ -384,7 +393,9 @@ Replay 直接复用解析结果。更大的表在推进时重新打开并顺序�
 | `traffic-recorder` | 共用录制时钟、发号、捕获队列与持久化 |
 | `traffic-recording-store` | 已封存 Source 的认证读取与派生索引 |
 | `traffic-replay` | 编译事件计划、通用候选索引、有限 claim、请求等待执行、pending 与真实回执 |
-| `traffic-contract` | Scalar/JSON/Protobuf codec、字段契约类型、时间运算与共享身份提案和状态 |
+| `traffic-value` | 逻辑值、字段类型、codec 注册和已准备的实现 |
+| `traffic-codec-*` | 各格式的识别、字段布局、解码、比较视图和重编码 |
+| `traffic-contract` | codec 声明和计划、字段契约类型、时间运算与共享身份提案和状态 |
 | `traffic-response-rewrite` | 纯声明式文档改写内核 |
 
 根 crate 组合配置、存储、网络、规则准入、Recorder/Replay runtime 与 be-replay 工作流。

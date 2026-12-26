@@ -1,5 +1,5 @@
 //! One conservative ownership check covers native and ordinary value effects.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use super::*;
 use crate::{Codec, CompiledNativeRule, CompiledRule, KeySelector, MatchSpec, Slot, Surface};
@@ -99,59 +99,82 @@ fn equivalent_context(
     super::contracts::same_strategy(declared_contract, contextual_contract)
 }
 
+#[derive(Clone, Copy)]
+enum BodyOwner<'a> {
+    Payload(&'a Codec),
+    Opaque(&'a BodyCodec),
+}
+
+struct BodyClaim<'a> {
+    id: &'a str,
+    surface: Surface,
+    scope: std::borrow::Cow<'a, NativeMatch>,
+    when: Option<&'a SourceCondition>,
+    owner: BodyOwner<'a>,
+}
+
 /// Container/child composition is valid only with one common typed codec view.
-/// A wire field cannot acquire a second alias in a separate rule.
+/// Even an otherwise empty codec declaration owns the complete carrier.
 fn validate_body_codecs(
     value: &[CompiledRule],
     native: &[CompiledNativeRule],
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
-    let mut codecs = value
+    use std::borrow::Cow;
+    let mut claims = value
         .iter()
         .filter(|compiled| compiled.rule.slot == Slot::Body)
-        .map(|compiled| {
-            (
-                compiled.rule.surface,
-                selector(&compiled.rule.selector),
-                compiled.rule.when.clone(),
-                compiled.rule.codec.clone(),
-            )
+        .map(|compiled| BodyClaim {
+            id: &compiled.rule.id,
+            surface: compiled.rule.surface,
+            scope: Cow::Owned(selector(&compiled.rule.selector)),
+            when: compiled.rule.when.as_ref(),
+            owner: BodyOwner::Payload(&compiled.rule.codec),
         })
         .collect::<Vec<_>>();
-    let first_native = codecs.len();
     for compiled in native {
-        let codec = match &compiled.rule.effect {
-            crate::NativeEffect::ResponseBody(effect) => effect
-                .value_codec(context.codecs)?
-                .map(|codec| (Surface::ApiResponse, codec)),
-            crate::NativeEffect::ResponseGenerated(_) => Some((Surface::ApiResponse, Codec::Json)),
-            crate::NativeEffect::ResponseIdentity(ResponseIdentityEffect::Json { .. }) => {
-                Some((Surface::ApiResponse, Codec::Json))
-            }
-            crate::NativeEffect::ResponseJwt(effect) if effect.location.is_none() => {
-                Some((Surface::ApiResponse, Codec::Json))
-            }
-            _ => None,
+        let rule = &compiled.rule;
+        let owner = if let Some(binding) = &compiled.response_codec {
+            ensure!(
+                context.codecs.owns(binding.plan.prepared()),
+                "native rule {:?} uses a different codec installation",
+                rule.id
+            );
+            BodyOwner::Payload(&binding.declaration)
+        } else if let NativeEffect::ResponseBody(effect) = &rule.effect {
+            BodyOwner::Opaque(&effect.codec)
+        } else {
+            continue;
         };
-        if let Some((surface, codec)) = codec {
-            codecs.push((
-                surface,
-                compiled.rule.selector.clone(),
-                compiled.rule.when.clone(),
-                codec,
-            ));
-        }
-    }
-    for (index, (surface, scope, when, codec)) in codecs.iter().enumerate().skip(first_native) {
-        for (other_surface, other_scope, other_when, other_codec) in &codecs[..index] {
-            if surface != other_surface
-                || !scopes_overlap(scope, other_scope)?
-                || crate::compiler::disjoint_conditions(when.as_ref(), other_when.as_ref())
+        for previous in &claims {
+            if previous.surface != Surface::ApiResponse
+                || !scopes_overlap(&rule.selector, &previous.scope)?
+                || crate::compiler::disjoint_conditions(rule.when.as_ref(), previous.when)
             {
                 continue;
             }
-            crate::compiler::validate_merged_codec(codec, other_codec, context)?;
+            let conflict = || {
+                format!(
+                    "overlapping response codecs in rules {:?} ({:?}) and {:?} ({:?})",
+                    previous.id, previous.scope.api, rule.id, rule.selector.api,
+                )
+            };
+            match (previous.owner, owner) {
+                (BodyOwner::Payload(left), BodyOwner::Payload(right)) => {
+                    crate::compiler::validate_merged_codec(left, right, context)
+                        .with_context(conflict)?;
+                }
+                (BodyOwner::Opaque(left), BodyOwner::Opaque(right)) if left == right => {}
+                _ => anyhow::bail!(conflict()),
+            }
         }
+        claims.push(BodyClaim {
+            id: &rule.id,
+            surface: Surface::ApiResponse,
+            scope: Cow::Borrowed(&rule.selector),
+            when: rule.when.as_ref(),
+            owner,
+        });
     }
     Ok(())
 }

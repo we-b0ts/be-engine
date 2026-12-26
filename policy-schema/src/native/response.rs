@@ -7,6 +7,17 @@ use super::{Literal, NonceClaim, Proven, SignatureAlgorithm, StartupKey};
 use crate::{DurationUnit, Resource, TimestampFormat};
 
 impl super::NativeEffect {
+    pub fn is_response(&self) -> bool {
+        matches!(
+            self,
+            Self::ResponseIdentity(_)
+                | Self::ResponseGenerated(_)
+                | Self::ResponseJwt(_)
+                | Self::ResponseHeaderDate(_)
+                | Self::ResponseBody(_)
+        )
+    }
+
     /// Interaction messages have their own assertion surface; headers remain HTTP.
     pub fn is_response_body(&self) -> bool {
         match self {
@@ -217,13 +228,19 @@ pub struct BodyEffect {
     pub fields: Vec<Proven<BodyField>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BodyCodec {
     Json,
     Protobuf,
     Hessian2,
     Docx,
+    /// A provider-owned payload declaration for a concrete primary response.
+    /// Keep this separate from the carrier-specific historical effects.
+    #[serde(untagged)]
+    Registered {
+        payload: crate::Codec,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -315,12 +332,23 @@ impl From<ProtobufElement> for crate::ProtobufType {
 
 impl BodyEffect {
     /// Static capability and runtime decoding consume this same typed binding.
-    pub fn value_codec(
-        &self,
-        codecs: &traffic_value::codec::CodecRegistry,
-    ) -> anyhow::Result<Option<crate::Codec>> {
+    pub fn value_codec(&self) -> anyhow::Result<Option<crate::Codec>> {
         use crate::{Codec, ProtobufCodec, ProtobufField};
-        match self.codec {
+        match &self.codec {
+            BodyCodec::Registered { payload } => {
+                anyhow::ensure!(
+                    !matches!(
+                        payload.id(),
+                        "docx" | "hessian2" | "unknown" | "exact_bytes"
+                    ) && !payload.id().chars().any(char::is_control),
+                    "reserved or invalid response codec identity"
+                );
+                anyhow::ensure!(
+                    self.fields.is_empty(),
+                    "registered payloads declare their own field layout"
+                );
+                Ok(Some(payload.clone()))
+            }
             BodyCodec::Json => Ok(Some(Codec::Json)),
             BodyCodec::Protobuf => {
                 let mut fields = BTreeMap::new();
@@ -346,7 +374,6 @@ impl BodyEffect {
                 }
                 let codec =
                     Codec::registered("protobuf", serde_json::to_value(ProtobufCodec { fields })?)?;
-                traffic_contract::codec::CodecPlan::compile(&codec, codecs)?;
                 Ok(Some(codec))
             }
             BodyCodec::Hessian2 | BodyCodec::Docx => Ok(None),

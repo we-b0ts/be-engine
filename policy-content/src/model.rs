@@ -249,6 +249,8 @@ pub enum ResponseDifferenceKind {
     SseObservationMismatch,
     SseStreamEndMismatch,
     GatewayMetadataMismatch,
+    BodyEnvelopeMismatch,
+    BodyDecodeFailed,
     ValueMismatch,
     TypeMismatch,
     MissingActual,

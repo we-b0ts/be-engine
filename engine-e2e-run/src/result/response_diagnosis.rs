@@ -151,7 +151,7 @@ pub(crate) fn representative_difference(
             pointer: cluster.representative_pointer.clone(),
             difference_kind: cluster.difference_kind,
             gateway_protocol: Some(assertion.gateway_protocol),
-            body_codec: Some(assertion.body_codec),
+            body_codec: Some(assertion.body_codec.clone()),
             body_diagnosis: assertion.body_diagnosis.clone(),
             unavailable_reason: None,
             expected,

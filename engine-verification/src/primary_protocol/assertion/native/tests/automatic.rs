@@ -4,9 +4,9 @@ use super::*;
 fn protobuf_uses_value_shapes_and_explicit_path_precedence() {
     let mut context =
         NativeResponseContext::from_rules(&[], Path::new("."), Path::new(".")).unwrap();
-    context.codec = Some(serde_yaml::from_str(
+    context.codec = Some(prepared_codec(serde_yaml::from_str(
         "kind: protobuf\nfields:\n  /1: {field_path: [1], field_type: uint64}\n  /2: {field_path: [2], field_type: string}\n",
-    ).unwrap());
+    ).unwrap()));
     let message = |mut stamp: u64, id: &str| {
         let mut raw = vec![0x08];
         while stamp >= 0x80 {
@@ -60,12 +60,12 @@ fn protobuf_uses_value_shapes_and_explicit_path_precedence() {
 fn protobuf_string_schema_requires_exact_time() {
     let mut context =
         NativeResponseContext::from_rules(&[], Path::new("."), Path::new(".")).unwrap();
-    context.codec = Some(
+    context.codec = Some(prepared_codec(
         serde_yaml::from_str(
             "kind: protobuf\nfields:\n  /stamp: {field_path: [1], field_type: string}\n",
         )
         .unwrap(),
-    );
+    ));
     let policy = crate::policy::parse_and_compile_policy("format: traffic-policy/v3\n").unwrap();
     let field = |number: u8, text: &str| {
         let mut bytes = vec![number << 3 | 2, u8::try_from(text.len()).unwrap()];
@@ -106,12 +106,12 @@ fn protobuf_infers_auth_for_one_logical_string_and_preserves_wire_remainder() {
     const KEY: &str = "frozen-signing-key";
     let mut context =
         NativeResponseContext::from_rules(&[], Path::new("."), Path::new(".")).unwrap();
-    context.codec = Some(
+    context.codec = Some(prepared_codec(
         serde_yaml::from_str(
             "kind: protobuf\nfields:\n  /credential: {field_path: [1], field_type: string}\n",
         )
         .unwrap(),
-    );
+    ));
     let mut policy = crate::policy::parse_and_compile_policy(
         "format: traffic-policy/v3\nsignatures:\n  issuer: {kind: jwt, algorithm: HS256, key: {kind: target_env, name: KEY}}\n",
     )
@@ -197,7 +197,7 @@ fn protobuf_url_members_require_exact_query_ids_and_times() {
             .compare_encoded_global(&source, target, &[], Some(settings), clocks)
             .unwrap()
     };
-    context.codec = Some(codec("link"));
+    context.codec = Some(prepared_codec(codec("link")));
     for changed in [
         &target,
         &message("1700000000.25", "target"),
@@ -212,6 +212,6 @@ fn protobuf_url_members_require_exact_query_ids_and_times() {
     assert!(!evaluate(&context, &message("invalid", "target")).passed());
     assert!(!evaluate(&context, &message("1700001000.25", "")).passed());
 
-    context.codec = Some(codec("renamed"));
+    context.codec = Some(prepared_codec(codec("renamed")));
     assert!(!evaluate(&context, &target).passed());
 }

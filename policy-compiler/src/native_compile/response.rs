@@ -84,7 +84,7 @@ pub fn validate_generated_response(value: &GeneratedResponse) -> Result<()> {
     }
 }
 
-pub fn validate_body_field(codec: BodyCodec, field: &BodyField) -> Result<()> {
+pub fn validate_body_field(codec: &BodyCodec, field: &BodyField) -> Result<()> {
     match field {
         BodyField::Timestamp {
             part,
@@ -96,7 +96,7 @@ pub fn validate_body_field(codec: BodyCodec, field: &BodyField) -> Result<()> {
                 "DOCX XML timestamps require a supported text timestamp format"
             );
             ensure!(
-                codec == BodyCodec::Docx,
+                codec == &BodyCodec::Docx,
                 "part/element timestamp requires DOCX codec"
             );
             text(part, "DOCX part", 1024)?;
@@ -120,7 +120,7 @@ pub fn validate_body_field(codec: BodyCodec, field: &BodyField) -> Result<()> {
         }
         BodyField::Protobuf { .. } => {
             ensure!(
-                codec == BodyCodec::Protobuf,
+                codec == &BodyCodec::Protobuf,
                 "typed Protobuf field requires Protobuf body"
             );
             Ok(())

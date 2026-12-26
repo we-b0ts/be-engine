@@ -86,6 +86,11 @@ struct Prepared {
 }
 
 impl ValueCodec for Prepared {
+    fn accepts_response_envelope(&self, name: &str) -> bool {
+        // The Simple tag is not a valid leading Protobuf field.
+        name == "simple_byte_array"
+    }
+
     fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
         self.schema.bind_field(path)
     }

@@ -17,7 +17,6 @@ mod envelope;
 mod tests;
 mod wire;
 
-pub use envelope::payload_pair;
 use envelope::{parse_bodies, resolve_body};
 use wire::parse_fields;
 

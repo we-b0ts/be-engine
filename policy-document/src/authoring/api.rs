@@ -69,7 +69,7 @@ pub struct Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodyBinding {
-    pub codec: String,
+    pub codec: crate::Codec,
     #[serde(default)]
     pub proof: Option<Proof>,
 }
@@ -315,16 +315,24 @@ pub fn expand(
                 crypto_response.insert("headers".into(), headers.into());
             }
             if let Some(body) = response.body {
-                ensure!(
-                    body.codec == "docx",
-                    "API body binding supports the declared DOCX codec only"
-                );
-                let docx = docx.context("DOCX body binding requires root docx.fields")?;
-                docx_bound = true;
                 let mut effect = Mapping::new();
                 effect.insert("kind".into(), "response_body".into());
-                effect.insert("codec".into(), "docx".into());
-                effect.insert("fields".into(), serde_yaml::to_value(&docx.fields)?);
+                if body.codec.id() == "docx" {
+                    ensure!(
+                        body.codec.configuration().is_null(),
+                        "DOCX options belong in root docx.fields"
+                    );
+                    let docx = docx.context("DOCX body binding requires root docx.fields")?;
+                    docx_bound = true;
+                    effect.insert("codec".into(), "docx".into());
+                    effect.insert("fields".into(), serde_yaml::to_value(&docx.fields)?);
+                } else {
+                    let codec = crate::native::BodyCodec::Registered {
+                        payload: body.codec,
+                    };
+                    effect.insert("codec".into(), serde_yaml::to_value(codec)?);
+                    effect.insert("fields".into(), Value::Sequence(Vec::new()));
+                }
                 output.push(serde_yaml::to_value(lower(
                     &api,
                     effect.into(),
@@ -430,6 +438,14 @@ pub fn compact(
                 value.insert("parameter".into(), parameter.clone().into());
             }
             (Some("headers"), effect.header.clone(), value.into())
+        }
+        NativeEffect::ResponseBody(crate::native::BodyEffect {
+            codec: crate::native::BodyCodec::Registered { payload },
+            ..
+        }) => {
+            let mut body = Mapping::new();
+            body.insert("codec".into(), serde_yaml::to_value(payload)?);
+            (None, "body".into(), Value::Mapping(body))
         }
         NativeEffect::ResponseBody(effect) if effect.codec == crate::native::BodyCodec::Docx => {
             let mut declaration = Mapping::new();

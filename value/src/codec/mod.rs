@@ -81,6 +81,12 @@ pub struct FieldBinding {
 }
 
 pub trait ValueCodec: Send + Sync {
+    /// Explicitly accept a named response envelope recognized by the carrier.
+    /// Raw payloads are always sent directly to the selected decoder.
+    fn accepts_response_envelope(&self, _name: &str) -> bool {
+        false
+    }
+
     fn bind_field(&self, path: &str) -> Result<FieldBinding> {
         Ok(FieldBinding {
             schema: FieldSchema::Dynamic,

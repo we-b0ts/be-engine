@@ -320,7 +320,7 @@ impl ResponseRules {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ResponseBodyCodec {
     #[default]
@@ -330,6 +330,19 @@ pub enum ResponseBodyCodec {
     Hessian2,
     Docx,
     ExactBytes,
+    /// Provider names survive publication and evidence round trips.
+    #[serde(untagged)]
+    Registered(String),
+}
+
+impl ResponseBodyCodec {
+    pub fn for_payload(id: &str) -> Self {
+        match id {
+            "json" => Self::Json,
+            "protobuf" => Self::Protobuf,
+            other => Self::Registered(other.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

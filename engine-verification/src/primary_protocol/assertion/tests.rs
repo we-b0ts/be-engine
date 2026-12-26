@@ -841,7 +841,8 @@ fn explicit_json_codec_rejects_even_equal_non_json_bodies() {
     );
 
     let error = assert_recorded_response(options).unwrap_err();
-    assert!(error.to_string().contains("complete JSON"));
+    assert!(error.to_string().contains("recorded Source response"));
+    assert!(format!("{error:#}").contains("complete JSON"));
 }
 
 #[test]
@@ -857,7 +858,7 @@ fn differing_non_json_body_with_configured_rules_is_unevaluable() {
     let error = assert_recorded_response(options).unwrap_err();
 
     assert!(
-        error.to_string().contains("complete JSON"),
+        format!("{error:#}").contains("complete JSON"),
         "unexpected error: {error}"
     );
 }

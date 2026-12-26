@@ -259,6 +259,12 @@ bindings. Compilation implements this port beside its carrier selectors.
 Selected fields retain declared or inferred origins, so explicit ownership and
 delivery permissions apply to every registered implementation. Codec-group caches
 retain installation identities alongside their prepared inputs.
+`traffic-policy-compiler::native_compile::payload` binds a primary response
+declaration to that compilation's installation. The native ownership validator
+checks overlapping routes before execution. `traffic-value` defines the
+field binding interface. Each codec resolves logical types and physical aliases.
+`traffic-policy-content::body` separates supported outer envelopes from the
+payload. The response assertion and rule preflight share the compiled decoder.
 `traffic-policy-generated` owns typed UUID, random, named-template and encrypted
 document value contracts. It receives the codec installations, comparison
 metadata, plaintext format host and frozen key bytes explicitly. Its field

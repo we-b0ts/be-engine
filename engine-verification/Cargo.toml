@@ -61,6 +61,7 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+traffic-policy-document = { workspace = true }
 aes-gcm = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 futures-util = { workspace = true, features = ["sink"] }

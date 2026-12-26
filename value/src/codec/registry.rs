@@ -250,6 +250,31 @@ impl PreparedCodec {
         self.configuration.as_deref().unwrap_or(&Value::Null)
     }
 
+    /// Combine selected payload declarations through their original owner.
+    /// A private installation need not be visible in any global catalog.
+    pub fn merged<'a>(&'a self, others: impl IntoIterator<Item = &'a Self>) -> Result<Self> {
+        let mut inputs = vec![self.configuration()];
+        for other in others {
+            ensure!(
+                self.provider == other.provider,
+                "selected plans use different codec installations"
+            );
+            let next = other.configuration();
+            if !inputs.contains(&next) {
+                inputs.push(next);
+            }
+        }
+        if inputs.len() == 1 {
+            return Ok(self.clone());
+        }
+        let configuration = self.provider.0.merge(&inputs)?;
+        Self::new(&self.provider.0, configuration)
+    }
+
+    pub fn accepts_response_envelope(&self, name: &str) -> bool {
+        self.codec.accepts_response_envelope(name)
+    }
+
     pub fn bind_field(&self, path: &str) -> Result<FieldBinding> {
         self.codec.bind_field(path)
     }

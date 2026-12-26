@@ -134,6 +134,18 @@ impl DecodedDocument {
         self.comparison_view(contract_paths).into_owned()
     }
 
+    pub fn projected_comparison_view(
+        &self,
+        paths: &[String],
+        positional: bool,
+    ) -> Result<Cow<'_, Value>> {
+        let view = self.logical_positional_view(paths, positional);
+        if std::ptr::eq(view.as_ref(), self.document.value()) {
+            return Ok(Cow::Borrowed(&self.logical));
+        }
+        Ok(Cow::Owned(project_value(&view)?))
+    }
+
     pub fn comparison_view(&self, contract_paths: &[String]) -> Cow<'_, Value> {
         <CodecPlan as providers::ValueCodec>::comparison_view(self, contract_paths)
     }
