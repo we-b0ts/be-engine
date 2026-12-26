@@ -140,7 +140,6 @@ fn task_admissions(
         dependency_columns::ReadTerms, format::PendingDependency, session_records,
         source::RecordStream,
     };
-    use traffic_model::observation::RequestObservation;
     let mut admissions = BTreeMap::new();
     let terms = ReadTerms::open_for_replay(root)?;
     for path in [
@@ -148,15 +147,12 @@ fn task_admissions(
         session_records::observation_path(root),
     ] {
         RecordStream::open_for_replay(&path)?.next_filtered_session_value(|cells| {
-            let (mut header, _) = PendingDependency::materialize_header(cells, epoch, &terms)?;
-            if let Some(meta) = header.get_mut("observation").filter(|m| !m.is_null()) {
-                let meta: RequestObservation = serde_json::from_value(meta.take())?;
-                if meta.scope == RequestScope::Process
-                    && let Some(&case) = tasks.get(&meta.task_id)
-                    && requests.contains(&case)
-                {
-                    admissions.insert(session_records::compact_admission(cells)?, case);
-                }
+            if let Some(meta) = PendingDependency::observation(cells, epoch, &terms)?
+                && meta.scope == RequestScope::Process
+                && let Some(&case) = tasks.get(&meta.task_id)
+                && requests.contains(&case)
+            {
+                admissions.insert(session_records::compact_admission(cells)?, case);
             }
             Ok(false)
         })?;

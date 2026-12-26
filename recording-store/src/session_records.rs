@@ -401,18 +401,18 @@ pub fn query_dependency_owners(
     }
     let (root, manifest) = recording::manifest(root)?;
     ensure!(manifest.readable_session(), "Source lead-in is incomplete");
-    let owner = |mut row: Value| {
-        serde_json::from_value::<traffic_model::observation::RequestObservation>(
-            row["observation"].take(),
-        )
-        .context("task evidence needs dependency metadata")
-    };
     if manifest.schema != SESSION_RECORDING_SCHEMA {
         return sequences
             .iter()
-            .map(|&n| Ok((n, owner(query_dependency(&root, n)?)?)))
+            .map(|&n| {
+                let mut row = query_dependency(&root, n)?;
+                let owner = serde_json::from_value(row["observation"].take())
+                    .context("task evidence needs dependency metadata")?;
+                Ok((n, owner))
+            })
             .collect();
     }
+    let terms = crate::dependency_columns::ReadTerms::open_for_replay(&root)?;
     let purpose = ReadPurpose::Replay;
     let admissions = resolve_admissions(&root, &manifest, sequences, purpose)?;
     let mut pending = BTreeMap::<u64, Vec<u64>>::new();
@@ -434,12 +434,12 @@ pub fn query_dependency_owners(
             if let Some(cells) = record_cells(&row)?
                 && let Some(refs) = pending.remove(&compact_admission(cells)?)
             {
-                let meta = owner(super::source::materialize_session_row(
-                    &root,
-                    manifest.run_epoch,
+                let meta = crate::format::PendingDependency::observation(
                     cells,
-                    purpose,
-                )?)?;
+                    manifest.run_epoch,
+                    &terms,
+                )?
+                .context("task evidence needs dependency metadata")?;
                 for seq in refs {
                     result.insert(seq, meta);
                 }

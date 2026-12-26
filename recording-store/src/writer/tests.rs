@@ -594,6 +594,16 @@ async fn session_uses_one_sealed_journal_and_resolves_dependency_cells() -> Resu
             .context("missing raw response")?[..],
         b"response"
     );
+
+    // A task lookup needs only the headers, even when multiple events refer
+    // to the same admission. Keep complete payload access fail-closed.
+    drop((stream, observations, replay));
+    std::fs::rename(root.join("payload"), root.join("unavailable"))?;
+    assert!(crate::session_records::query_dependency(root, 3).is_err());
+    assert_eq!(
+        crate::session_records::query_dependency_owners(root, &[2, 3].into())?,
+        owners
+    );
     Ok(())
 }
 

@@ -261,6 +261,19 @@ impl PendingDependency {
         Ok(Value::Object(native))
     }
 
+    /// Session ownership lives in the compact header, independent of either
+    /// request or response payload. Use the same term and binding validation
+    /// as other header readers.
+    pub(crate) fn observation(
+        row: &[u8],
+        recording_id: Uuid,
+        terms: &ReadTerms,
+    ) -> Result<Option<traffic_model::observation::RequestObservation>> {
+        let (mut header, _) = Self::materialize_header(row, recording_id, terms)?;
+        serde_json::from_value(header["observation"].take())
+            .context("invalid dependency observation metadata")
+    }
+
     pub(crate) fn materialize_header(
         row: &[u8],
         recording_id: Uuid,
