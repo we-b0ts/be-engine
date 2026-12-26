@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod tests;
 
-pub enum PrimaryProtocol<'a> {
-    Http(HttpPrimary<'a>),
+pub enum PrimaryProtocol {
+    Http(HttpPrimary),
 }
 
 #[derive(Deserialize)]
@@ -30,14 +30,21 @@ struct Metadata {
     frame: Option<serde::de::IgnoredAny>,
 }
 
-impl<'a> PrimaryProtocol<'a> {
-    pub fn from_recorded(bytes: &'a [u8]) -> Result<Self> {
-        let metadata: Metadata = serde_json::from_slice(bytes)?;
+impl PrimaryProtocol {
+    pub fn from_recorded(bytes: &[u8]) -> Result<Self> {
+        Self::from_metadata(serde_json::from_slice(bytes)?)
+    }
+
+    pub fn from_request(request: &crate::request_headers::ReplayRequest<'_>) -> Result<Self> {
+        Self::from_metadata(Metadata::deserialize(request.as_value())?)
+    }
+
+    fn from_metadata(metadata: Metadata) -> Result<Self> {
         let version =
             crate::protocol_contract::primary_version(metadata.protocol_version.as_deref())?;
         match (version, metadata.frame.is_some()) {
             (NativeProtocolVersion::Http, false) => {
-                Ok(Self::Http(HttpPrimary::from_recorded(bytes, metadata)?))
+                Ok(Self::Http(HttpPrimary::from_metadata(metadata)?))
             }
             (NativeProtocolVersion::Motan1 | NativeProtocolVersion::Motan2, _) => {
                 anyhow::bail!("Motan primary execution has no installed protocol implementation")
@@ -84,19 +91,17 @@ pub fn contract(protocol: ProtocolKind) -> ProtocolContract {
     }
 }
 
-pub struct HttpPrimary<'a> {
-    bytes: &'a [u8],
+pub struct HttpPrimary {
     api: ApiIdentity,
     source_started_at: Option<chrono::DateTime<chrono::Utc>>,
     interaction: bool,
 }
 
-impl<'a> HttpPrimary<'a> {
-    fn from_recorded(bytes: &'a [u8], metadata: Metadata) -> Result<Self> {
+impl HttpPrimary {
+    fn from_metadata(metadata: Metadata) -> Result<Self> {
         let uri: http::Uri = metadata.uri.parse()?;
         let method: http::Method = metadata.method.parse()?;
         Ok(Self {
-            bytes,
             api: ApiIdentity::Http {
                 method: method.to_string(),
                 route: metadata
@@ -106,10 +111,6 @@ impl<'a> HttpPrimary<'a> {
             source_started_at: metadata.timestamp,
             interaction: metadata.interaction.is_some(),
         })
-    }
-
-    pub fn bytes(&self) -> &'a [u8] {
-        self.bytes
     }
 
     pub fn source_started_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -127,11 +128,23 @@ pub struct PrimaryMetadata {
 impl PrimaryMetadata {
     pub fn validate_observation(
         &self,
-        request: &[u8],
+        request: &serde_json::Value,
         source_started_at: Option<chrono::DateTime<chrono::Utc>>,
         target_started_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> anyhow::Result<()> {
-        let input = PrimaryProtocol::from_recorded(request)?;
+        self.validate_input(
+            &PrimaryProtocol::from_metadata(Metadata::deserialize(request)?)?,
+            source_started_at,
+            target_started_at,
+        )
+    }
+
+    pub fn validate_input(
+        &self,
+        input: &PrimaryProtocol,
+        source_started_at: Option<chrono::DateTime<chrono::Utc>>,
+        target_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.api == *input.api(),
             "actual primary API identity differs from the recorded input"

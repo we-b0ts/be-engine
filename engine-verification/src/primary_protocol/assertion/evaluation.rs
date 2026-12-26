@@ -12,7 +12,7 @@ pub(super) fn evaluate_response(
         times,
         request_times,
         case_id,
-        request,
+        mut request,
         request_path,
         expected_request_headers,
         actual_request_headers,
@@ -44,7 +44,7 @@ pub(super) fn evaluate_response(
     let path = uri_path(&request.uri);
     let source_request_body = request
         .body
-        .as_ref()
+        .take()
         .map(|body| decode_body(body, "immutable Source request"))
         .transpose()?
         .filter(|_| {

@@ -7,6 +7,8 @@ mod client_ack;
 #[cfg(test)]
 mod contracts;
 #[cfg(test)]
+mod envelope;
+#[cfg(test)]
 mod socketio;
 use traffic_protocol_http::interaction::verification;
 pub(super) use verification::AckContext;
@@ -14,15 +16,21 @@ pub use verification::sse::decode_sse;
 
 use super::model::ResponseAssertionCaseReport;
 
-pub(super) fn decrypt_output_bytes(
+/// Plain artifacts deserialize directly. Both response schemas reject the
+/// private envelope, so only protected or invalid evidence needs a JSON tree.
+pub(super) fn decode_output<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     path: &std::path::Path,
-) -> Result<Option<Vec<u8>>> {
-    let mut response: Value = serde_json::from_slice(bytes)?;
-    if crate::interaction::private::decrypt_output(&mut response, path)? {
-        return Ok(Some(serde_json::to_vec(&response)?));
+) -> Result<T> {
+    let error = match serde_json::from_slice(bytes) {
+        Ok(output) => return Ok(output),
+        Err(error) => error,
+    };
+    let mut response: Value = crate::json_value::parse_document(bytes)?;
+    if !crate::interaction::private::decrypt_output(&mut response, path)? {
+        return Err(error.into());
     }
-    Ok(None)
+    Ok(serde_json::from_value(response)?)
 }
 
 pub(super) use verification::validate_input;

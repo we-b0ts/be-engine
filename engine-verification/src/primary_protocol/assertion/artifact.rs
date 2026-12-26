@@ -48,6 +48,14 @@ impl RecordedRequest {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ExpectedResponse {
+    // Source tolerates additional recording fields. Never ignore an encrypted
+    // envelope, including a null one or a JSON-escaped field name.
+    #[serde(
+        default,
+        rename = "private_interaction_output",
+        deserialize_with = "require_plaintext"
+    )]
+    _envelope: (),
     pub(super) timestamp: Option<serde_json::Value>,
     pub(super) duration_ms: Option<serde_json::Value>,
     #[serde(default)]
@@ -60,6 +68,12 @@ pub(super) struct ExpectedResponse {
     pub(super) body: Option<ResponseBody>,
     pub(super) frame: Option<ResponseBody>,
     pub(super) response_expected: Option<bool>,
+}
+
+fn require_plaintext<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "private interaction output needs decryption",
+    ))
 }
 
 impl ExpectedResponse {
@@ -139,7 +153,7 @@ pub(super) struct ResponseBody {
     pub(super) decode_error: Option<String>,
 }
 
-pub(super) fn decode_body(body: &ResponseBody, label: &str) -> Result<Vec<u8>> {
+pub(super) fn decode_body(body: ResponseBody, label: &str) -> Result<Vec<u8>> {
     ensure!(!body.truncated, "{label} body is truncated");
     ensure!(
         body.decode_error.is_none(),
@@ -147,7 +161,7 @@ pub(super) fn decode_body(body: &ResponseBody, label: &str) -> Result<Vec<u8>> {
         body.decode_error.as_deref().unwrap_or_default()
     );
     match body.encoding.as_str() {
-        "utf8" => Ok(body.data.as_bytes().to_vec()),
+        "utf8" => Ok(body.data.into_bytes()),
         "base64" => STANDARD
             .decode(&body.data)
             .with_context(|| format!("{label} body contains invalid base64")),

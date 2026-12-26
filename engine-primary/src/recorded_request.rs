@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use crate::http::response_headers;
 use crate::http::sse::{SseObservation, SseObservationPolicy};
 use crate::protocols::recording::events::HeaderMapSnapshot;
+use crate::request_headers::ReplayRequest;
 
 use crate::input_rules::{RequestRuleObservation, RequestTransform};
 mod socketio_order;
@@ -26,11 +28,12 @@ mod socketio_order;
 type HttpClient = Client<HttpConnector, Full<Bytes>>;
 
 #[derive(Debug, Deserialize)]
-struct RecordedRequest {
+struct RecordedRequest<'a> {
     method: String,
     uri: String,
     headers: BTreeMap<String, Vec<String>>,
-    body: RecordedBody,
+    #[serde(borrow)]
+    body: RecordedBody<'a>,
     #[serde(default)]
     // Execution policy lives in request.json.
     sse_observation: Option<SseObservationPolicy>,
@@ -39,9 +42,10 @@ struct RecordedRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct RecordedBody {
+struct RecordedBody<'a> {
     encoding: String,
-    data: String,
+    #[serde(borrow)]
+    data: Cow<'a, str>,
     truncated: bool,
 }
 
@@ -116,25 +120,12 @@ impl RecordedHttpClient {
     pub async fn send(&self, request_path: &Path) -> Result<RecordedHttpResponse> {
         let request_path = request_path.to_path_buf();
         let path = request_path.clone();
-        let bytes = tokio::task::spawn_blocking(move || {
-            crate::request_headers::load_request_file(&request_path)
+        let request = tokio::task::spawn_blocking(move || {
+            ReplayRequest::from_bytes(&std::fs::read(&request_path)?, &request_path)
         })
         .await
         .context("recorded request loader task failed")??;
-        self.send_recorded_bytes(&bytes, &path).await
-    }
-
-    pub async fn send_recorded_bytes(
-        &self,
-        bytes: &[u8],
-        request_path: &Path,
-    ) -> Result<RecordedHttpResponse> {
-        self.send_inner(
-            bytes,
-            &request_path.display().to_string(),
-            Some(request_path),
-        )
-        .await
+        self.send_prepared(&request, Some(&path)).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -143,22 +134,19 @@ impl RecordedHttpClient {
         bytes: &[u8],
         request_label: &str,
     ) -> Result<RecordedHttpResponse> {
-        self.send_inner(bytes, request_label, None).await
+        let request = ReplayRequest::from_bytes(bytes, Path::new(request_label))?;
+        self.send_prepared(&request, None).await
     }
 
-    async fn send_inner(
+    pub(super) async fn send_prepared(
         &self,
-        bytes: &[u8],
-        request_label: &str,
+        request: &ReplayRequest<'_>,
         request_path: Option<&Path>,
     ) -> Result<RecordedHttpResponse> {
-        let decrypted =
-            crate::request_headers::decrypt_request_bytes(bytes, Path::new(request_label))?;
-        let bytes = decrypted.as_deref().unwrap_or(bytes);
-        let (recorded, request_sent_at, request_rules) = match self.request_rules.as_deref() {
+        let (mut recorded, request_sent_at, request_rules) = match self.request_rules.as_deref() {
             Some(rules) if !rules.is_empty() => {
-                let mut value = serde_json::from_slice(bytes)
-                    .with_context(|| format!("invalid recorded request {request_label}"))?;
+                // Assertions and the Source contract must see the unmodified input.
+                let mut value = request.as_value().clone();
                 let sent_at = chrono::Utc::now();
                 let applied =
                     rules.transform(&mut value, sent_at, self.input_registration.is_some())?;
@@ -167,13 +155,13 @@ impl RecordedHttpClient {
                 {
                     crate::replay::register_derived_input(session, case, sent_at, &value).await?;
                 }
-                let recorded: RecordedRequest =
-                    serde_json::from_value(value).context("invalid recorded request shape")?;
+                let recorded = RecordedRequest::deserialize(value)
+                    .context("invalid recorded request shape")?;
                 (recorded, sent_at, applied.observations)
             }
             _ => {
-                let recorded: RecordedRequest = serde_json::from_slice(bytes)
-                    .with_context(|| format!("invalid recorded request {request_label}"))?;
+                let recorded = RecordedRequest::deserialize(request.as_value())
+                    .context("invalid recorded request shape")?;
                 (recorded, chrono::Utc::now(), Vec::new())
             }
         };
@@ -181,9 +169,10 @@ impl RecordedHttpClient {
             recorded.sse_observation.is_none(),
             "legacy SSE observation recordings require re-recording with the interaction lifecycle"
         );
-        let request = build_request(&self.origin, &recorded)?;
+        let interaction = recorded.interaction.take();
+        let request = build_request(&self.origin, recorded)?;
         let request_headers = response_headers::snapshot_request_context(request.headers());
-        if let Some(transcript) = &recorded.interaction {
+        if let Some(transcript) = &interaction {
             let native_events = if transcript.protocol
                 == crate::interaction::model::Protocol::SocketIo
                 && let Some((session, case)) = &self.input_registration
@@ -292,29 +281,25 @@ impl RecordedHttpClient {
 /// Prepare one primary request from protected Source evidence without opening a Case.
 pub fn prepare_session_request(
     origin: &str,
-    protected: &serde_json::Value,
-    source: &Path,
+    request: &ReplayRequest<'_>,
     rules: &dyn RequestTransform,
     sent_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Request<Full<Bytes>>> {
-    let raw = serde_json::to_vec(protected)?;
-    let decrypted = crate::request_headers::decrypt_request_bytes(&raw, source)?;
-    let bytes = decrypted.as_deref().unwrap_or(&raw);
-    let recorded: RecordedRequest = if rules.is_empty() {
-        serde_json::from_slice(bytes)?
+    let recorded = if rules.is_empty() {
+        RecordedRequest::deserialize(request.as_value())?
     } else {
-        let mut value = serde_json::from_slice(bytes)?;
+        let mut value = request.as_value().clone();
         rules.transform(&mut value, sent_at, false)?;
-        serde_json::from_value(value)?
+        RecordedRequest::deserialize(value)?
     };
     ensure!(
         recorded.sse_observation.is_none() && recorded.interaction.is_none(),
         "session primary request requires a wire event stream"
     );
-    build_request(origin, &recorded)
+    build_request(origin, recorded)
 }
 
-fn build_request(origin: &str, recorded: &RecordedRequest) -> Result<Request<Full<Bytes>>> {
+fn build_request(origin: &str, recorded: RecordedRequest<'_>) -> Result<Request<Full<Bytes>>> {
     let method = Method::from_bytes(recorded.method.as_bytes())
         .with_context(|| format!("invalid recorded HTTP method {:?}", recorded.method))?;
     let uri = target_uri(origin, &recorded.uri)?;
@@ -339,17 +324,17 @@ fn build_request(origin: &str, recorded: &RecordedRequest) -> Result<Request<Ful
             );
         }
     }
-    Ok(builder.body(Full::new(Bytes::from(decode_body(&recorded.body)?)))?)
+    Ok(builder.body(Full::new(Bytes::from(decode_body(recorded.body)?)))?)
 }
 
 pub use traffic_protocol_http::uri::target_uri;
 
-fn decode_body(body: &RecordedBody) -> Result<Vec<u8>> {
+fn decode_body(body: RecordedBody<'_>) -> Result<Vec<u8>> {
     ensure!(!body.truncated, "recorded request body is truncated");
     match body.encoding.as_str() {
-        "utf8" => Ok(body.data.as_bytes().to_vec()),
+        "utf8" => Ok(body.data.into_owned().into_bytes()),
         "base64" => STANDARD
-            .decode(&body.data)
+            .decode(body.data.as_bytes())
             .context("recorded request body contains invalid base64"),
         encoding => bail!("unsupported recorded request body encoding {encoding:?}"),
     }
@@ -412,17 +397,17 @@ mod tests {
     #[test]
     fn rejects_truncated_and_unknown_request_body_encodings() {
         assert!(
-            decode_body(&RecordedBody {
+            decode_body(RecordedBody {
                 encoding: "utf8".to_string(),
-                data: String::new(),
+                data: "".into(),
                 truncated: true,
             })
             .is_err()
         );
         assert!(
-            decode_body(&RecordedBody {
+            decode_body(RecordedBody {
                 encoding: "hex".to_string(),
-                data: String::new(),
+                data: "".into(),
                 truncated: false,
             })
             .is_err()
@@ -443,11 +428,11 @@ mod tests {
             ]),
             body: RecordedBody {
                 encoding: "utf8".to_string(),
-                data: "body".to_string(),
+                data: "body".into(),
                 truncated: false,
             },
         };
-        let request = build_request("http://127.0.0.1:8081", &recorded).unwrap();
+        let request = build_request("http://127.0.0.1:8081", recorded).unwrap();
 
         assert!(!request.headers().contains_key("host"));
         assert!(!request.headers().contains_key("accept-encoding"));

@@ -12,7 +12,7 @@ fn target_interaction_artifacts_keep_plaintext_events_and_headers_without_a_key(
             "partial_message":{"kind":"binary","data":"AP8="},
             "close":{"code":1000,"reason":"readable close"}}});
         let now = Utc::now();
-        let output = PrimaryOutput {
+        let mut output = PrimaryOutput {
             api: ApiIdentity::Http {
                 method: "GET".into(),
                 route: "/socket.io/".into(),
@@ -40,10 +40,20 @@ fn target_interaction_artifacts_keep_plaintext_events_and_headers_without_a_key(
                 },
             )),
         };
-        let artifact = output.artifact().unwrap();
+        let artifact = serde_json::to_value(output.artifact()).unwrap();
         assert_eq!(artifact["interaction"], observation);
         assert_eq!(artifact["headers"]["set-cookie"][0], "readable-cookie");
         assert!(artifact.get("private_interaction_output").is_none());
         assert_eq!(artifact["body"]["data"], "");
+        assert_eq!(output.completion().status, 200);
+        assert!(!output.completion().dependency_failed);
+        let PrimaryObservation::Http(observed) = &mut output.observation;
+        observed.interaction.as_mut().unwrap().end.reason =
+            crate::interaction::model::EndReason::DependencyFailure;
+        assert!(output.completion().dependency_failed);
+        assert_eq!(
+            output.completion().closes_replay_tail,
+            protocol == "socket_io"
+        );
     }
 }

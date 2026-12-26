@@ -78,11 +78,26 @@ impl<const LIMITED: bool> Strict<LIMITED> {
         if bytes.len() > max_bytes || !numbers::preserves_decimal_tokens(bytes) {
             return None;
         }
-        let mut decoder = serde_json::Deserializer::from_slice(bytes);
-        let value = self.deserialize(&mut decoder).ok()?;
-        decoder.end().ok()?;
-        Some(value)
+        self.document(bytes).ok()
     }
+
+    fn document(&mut self, bytes: &[u8]) -> serde_json::Result<Value> {
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
+        let value = self.deserialize(&mut decoder)?;
+        decoder.end()?;
+        Ok(value)
+    }
+}
+
+/// Parse an engine-owned JSON envelope with Serde number semantics. Reject
+/// duplicate fields at any depth. Payload size and exact decimal recognition
+/// belong to the application codec entry points below.
+pub fn parse_document(bytes: &[u8]) -> serde_json::Result<Value> {
+    Strict::<false> {
+        remaining: 0,
+        exceeded: false,
+    }
+    .document(bytes)
 }
 
 pub fn parse(bytes: &[u8]) -> Option<Value> {

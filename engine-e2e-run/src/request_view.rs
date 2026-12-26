@@ -1,23 +1,24 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
-use crate::request_headers::read_request_file_parts;
+use crate::request_headers::ReplayRequest;
 
 pub(super) struct RequestCaseView {
     request_path: PathBuf,
-    request: Vec<u8>,
-    decrypted_request: Option<Vec<u8>>,
+    request: ReplayRequest<'static>,
 }
 
 impl RequestCaseView {
     pub(super) fn prepare(case_dir: &Path) -> Result<Self> {
         let request_path = case_dir.join("request.json");
-        let (request, decrypted_request) = read_request_file_parts(&request_path)?;
+        let raw = std::fs::read(&request_path).with_context(|| {
+            format!("failed to read recorded request {}", request_path.display())
+        })?;
+        let request = ReplayRequest::from_bytes(&raw, &request_path)?;
         Ok(Self {
             request_path,
             request,
-            decrypted_request,
         })
     }
 
@@ -25,12 +26,8 @@ impl RequestCaseView {
         &self.request_path
     }
 
-    pub(super) fn request(&self) -> &[u8] {
+    pub(super) fn request(&self) -> &ReplayRequest<'_> {
         &self.request
-    }
-
-    pub(super) fn replay_request(&self) -> &[u8] {
-        self.decrypted_request.as_deref().unwrap_or(&self.request)
     }
 }
 
@@ -47,8 +44,9 @@ mod tests {
 
         let view = RequestCaseView::prepare(&case).unwrap();
 
-        assert_eq!(view.request(), br#"{"method":"GET"}"#);
-        assert_eq!(view.replay_request(), view.request());
+        assert_eq!(view.request().as_value()["method"], "GET");
+        std::fs::write(case.join("request.json"), b"changed").unwrap();
+        assert_eq!(view.request().as_value()["method"], "GET");
         assert!(!temp.path().join("decrypted-request-views").exists());
     }
 }

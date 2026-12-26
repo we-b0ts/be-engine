@@ -9,15 +9,16 @@ pub struct PrimaryResponse {
 impl Bundle {
     pub fn request(&mut self, path: &Path) -> Result<Value> {
         let request = self.json(path)?;
-        if request.get("private_headers").is_some() {
+        let protected = request.get("private_uri").is_some()
+            || crate::request_headers::has_encrypted_request_headers(&request);
+        if protected {
             self.freeze_private_key(path)?;
         }
-        let raw = serde_json::to_vec(&request)?;
-        if let Some(decrypted) = crate::request_headers::decrypt_request_bytes(&raw, path)? {
+        let request = crate::request_headers::ReplayRequest::from_owned(request, path)?;
+        if protected {
             self.freeze_private_key(path)?;
-            return Ok(serde_json::from_slice(&decrypted)?);
         }
-        Ok(request)
+        Ok(request.into_value())
     }
 
     fn freeze_private_key(&mut self, path: &Path) -> Result<()> {

@@ -23,7 +23,7 @@ async fn primary_request_carries_observation_case_id() -> Result<()> {
     let case_id = Uuid::new_v4();
     let prepared = http
         .prepare(
-            &request,
+            request,
             case_id,
             20,
             &SessionControl::new(root.path().join("unused")),
@@ -123,7 +123,11 @@ async fn source_ingress_failure_ends_the_exchange_when_target_returned_headers()
     .await;
     assert_eq!(opened.response.status(), hyper::StatusCode::OK);
     let exchange = Exchange {
-        request: json!({"method": "GET", "uri": "/stream"}),
+        request: ReplayRequest::from_owned(
+            json!({"method": "GET", "uri": "/stream"}),
+            Path::new("request.json"),
+        )
+        .unwrap(),
         headers: Default::default(),
         sent_at: Utc::now(),
         budget: ResponseBudget::new(Duration::from_secs(2), false),
@@ -154,7 +158,11 @@ async fn source_ingress_failure_allows_target_to_finish_after_the_cancel() {
         Ok(opened)
     });
     let exchange = Exchange {
-        request: json!({"method": "GET", "uri": "/stream"}),
+        request: ReplayRequest::from_owned(
+            json!({"method": "GET", "uri": "/stream"}),
+            Path::new("request.json"),
+        )
+        .unwrap(),
         headers: Default::default(),
         sent_at: Utc::now(),
         budget: ResponseBudget::new(Duration::from_secs(2), false),
@@ -180,7 +188,11 @@ async fn source_ingress_failure_allows_target_to_finish_after_the_cancel() {
 async fn source_ingress_failure_cancels_a_request_held_until_a_later_dependency() -> Result<()> {
     let (mut sender, receiver) = tokio::sync::oneshot::channel::<()>();
     let exchange = Exchange {
-        request: json!({"method": "GET", "uri": "/stream"}),
+        request: ReplayRequest::from_owned(
+            json!({"method": "GET", "uri": "/stream"}),
+            Path::new("request.json"),
+        )
+        .unwrap(),
         headers: Default::default(),
         sent_at: Utc::now(),
         budget: ResponseBudget::new(Duration::from_secs(2), false),
@@ -227,7 +239,10 @@ async fn check_response_reference(source_id: &str, target_id: &str, declared: bo
         ),
     )?;
     let assertions = ResponseAssertionRuntime::load(&policy)?;
-    let request = json!({"method":"POST", "uri":"/sessions", "timestamp":Utc::now()});
+    let request = ReplayRequest::from_owned(
+        json!({"method":"POST", "uri":"/sessions", "timestamp":Utc::now()}),
+        Path::new("request.json"),
+    )?;
     let source = json!({"session_id":source_id, "stable":"yes"}).to_string();
     for (expected_id, stable) in [(target_id, "yes"), (source_id, "yes"), (target_id, "bad")] {
         let body = json!({"session_id":expected_id, "stable":stable}).to_string();
@@ -363,7 +378,10 @@ async fn live_json_reuses_checked_headers_and_keeps_difference_evidence() -> Res
     let policy = dir.path().join("policy.yaml");
     std::fs::write(&policy, "format: traffic-policy/v3\n")?;
     let assertions = ResponseAssertionRuntime::load_for_session(&policy)?;
-    let request = json!({"method":"GET", "uri":"/items", "timestamp":Utc::now()});
+    let request = ReplayRequest::from_owned(
+        json!({"method":"GET", "uri":"/items", "timestamp":Utc::now()}),
+        Path::new("request.json"),
+    )?;
     let request_headers = Default::default();
     let id = Uuid::new_v4();
     let sent = Utc::now();
@@ -468,7 +486,10 @@ api:
         ("GET", "/events/7?format=bin", true),
         ("POST", "http://test.local/events/7", false),
     ] {
-        let request = json!({"method":method, "uri":uri, "timestamp":Utc::now()});
+        let request = ReplayRequest::from_owned(
+            json!({"method":method, "uri":uri, "timestamp":Utc::now()}),
+            Path::new("request.json"),
+        )?;
         let id = Uuid::new_v4();
         let sent = Utc::now();
         let verification = || Verification {

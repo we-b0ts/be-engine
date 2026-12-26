@@ -1,12 +1,22 @@
 //! Independent Target output; expected Source responses never enter the driver.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
+use std::borrow::Cow;
 
 use super::{ApiIdentity, CaseClock, PrimaryMetadata};
 use crate::protocols::recording::events::HeaderMapSnapshot;
 
 pub enum PrimaryObservation {
     Http(Box<crate::recorded_request::RecordedHttpResponse>),
+}
+
+/// Facts needed to advance replay after the observation is published.
+/// No event payload or private data needs to be copied into the scheduler.
+#[derive(Debug, Clone, Copy)]
+pub struct PrimaryCompletion {
+    pub status: u16,
+    pub closes_replay_tail: bool,
+    pub dependency_failed: bool,
 }
 
 pub struct PrimaryOutput {
@@ -32,7 +42,7 @@ struct ActualResponse<'a> {
     status: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     headers: Option<&'a HeaderMapSnapshot>,
-    body: CapturedBody,
+    body: CapturedBody<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sse_observation: Option<&'a crate::http::sse::SseObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,17 +50,17 @@ struct ActualResponse<'a> {
 }
 
 #[derive(Serialize)]
-struct CapturedBody {
+struct CapturedBody<'a> {
     encoding: &'static str,
-    data: String,
+    data: Cow<'a, str>,
     truncated: bool,
 }
 
-impl CapturedBody {
-    fn from_bytes(bytes: &[u8]) -> Self {
+impl<'a> CapturedBody<'a> {
+    fn from_bytes(bytes: &'a [u8]) -> Self {
         let (encoding, data) = match std::str::from_utf8(bytes) {
-            Ok(text) => ("utf8", text.to_owned()),
-            Err(_) => ("base64", STANDARD.encode(bytes)),
+            Ok(text) => ("utf8", Cow::Borrowed(text)),
+            Err(_) => ("base64", Cow::Owned(STANDARD.encode(bytes))),
         };
         Self {
             encoding,
@@ -61,7 +71,20 @@ impl CapturedBody {
 }
 
 impl PrimaryOutput {
-    pub fn artifact(&self) -> anyhow::Result<serde_json::Value> {
+    pub fn completion(&self) -> PrimaryCompletion {
+        use crate::interaction::model::EndReason;
+        let PrimaryObservation::Http(response) = &self.observation;
+        let interaction = response.interaction.as_ref();
+        PrimaryCompletion {
+            status: response.status.as_u16(),
+            closes_replay_tail: interaction
+                .is_some_and(|observed| observed.end.observes_replay_close_tail(observed.protocol)),
+            dependency_failed: interaction
+                .is_some_and(|observed| observed.end.reason == EndReason::DependencyFailure),
+        }
+    }
+
+    pub fn artifact(&self) -> impl Serialize + '_ {
         let metadata = || PrimaryMetadata {
             api: self.api.clone(),
             clocks: crate::policy_evidence::WitnessClocks {
@@ -69,7 +92,7 @@ impl PrimaryOutput {
                 ..Default::default()
             },
         };
-        let response = match &self.observation {
+        match &self.observation {
             PrimaryObservation::Http(response) => ActualResponse {
                 primary: metadata(),
                 interaction_started_at: response.interaction_started_at,
@@ -80,14 +103,16 @@ impl PrimaryOutput {
                 request_headers: Some(&response.request_headers),
                 status: response.status.as_u16(),
                 headers: Some(&response.headers),
-                body: CapturedBody::from_bytes(&response.body),
+                // Logical events already contain the observed stream.
+                body: CapturedBody::from_bytes(if response.interaction.is_some() {
+                    &[]
+                } else {
+                    &response.body
+                }),
                 sse_observation: response.sse_observation.as_ref(),
                 interaction: response.interaction.as_ref(),
             },
-        };
-        let mut value = serde_json::to_value(response)?;
-        crate::interaction::artifact::prepare_output(&mut value);
-        Ok(value)
+        }
     }
 }
 

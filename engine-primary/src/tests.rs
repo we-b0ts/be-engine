@@ -54,11 +54,12 @@ async fn http_executes_real_input_and_retains_independent_clocks() {
     )
     .unwrap();
     let bytes = serde_json::to_vec(&json!({"method":"GET","uri":"/api/42","api_pattern":"/api/{id}","timestamp":"2020-01-01T00:00:00Z","headers":{},"body":{"encoding":"utf8","data":"","truncated":false}})).unwrap();
-    let input = PrimaryProtocol::from_recorded(&bytes).unwrap();
+    let request = request_headers::ReplayRequest::from_bytes(&bytes, &request_path).unwrap();
+    let input = PreparedPrimary::new(&request).unwrap();
     let output = execute(&input, &context(&request_path, &session, &origin))
         .await
         .unwrap();
-    let artifact = output.artifact().unwrap();
+    let artifact = serde_json::to_value(output.artifact()).unwrap();
     assert_eq!(artifact["status"], 201);
     assert_eq!(artifact["body"]["data"], "actual");
     assert_eq!(
@@ -79,3 +80,5 @@ async fn http_executes_real_input_and_retains_independent_clocks() {
     assert!(completed_at > output.clocks.target_request_started_at);
     assert!(completed_at <= chrono::Utc::now());
 }
+
+mod measurement;

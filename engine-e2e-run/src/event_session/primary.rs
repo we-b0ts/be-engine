@@ -32,11 +32,11 @@ impl<'progress> Primary<'_, '_, 'progress> {
         let api = self.progress().apis.identify(&request)?;
         let prepared = self
             .http
-            .prepare(&request, exchange, sequence, self.control)
+            .prepare(request, exchange, sequence, self.control)
             .await?;
         self.control.commit(sequence).await?;
         self.http
-            .start(exchange, request, prepared, sequence, self.control)?;
+            .start(exchange, prepared, sequence, self.control)?;
         self.progress().apis.start(exchange, api);
         Ok(())
     }

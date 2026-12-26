@@ -324,8 +324,8 @@ impl Response {
             if self.checked_headers.as_ref().is_some_and(|checked| {
                 checked.identities.is_empty() && checked.inferences.is_empty()
             }) && let (Some(method), Some(uri)) = (
-                verification.request["method"].as_str(),
-                verification.request["uri"].as_str(),
+                verification.request.as_value()["method"].as_str(),
+                verification.request.as_value()["uri"].as_str(),
             ) && let Some(findings) = verification.assertions.verify_session_json(
                 method,
                 uri,
@@ -373,17 +373,16 @@ impl Response {
             actual_response: source.to_owned(),
             policy: policy.to_owned(),
         };
-        let (request, source, target) = (
-            serde_json::to_vec(request)?,
+        let (source, target) = (
             serde_json::to_vec(&self.expected)?,
             serde_json::to_vec(&target)?,
         );
         let proof = if headers_only {
-            assertions.assert_recorded_response_headers(options, &request, &source, &target)?
+            assertions.assert_prepared_response_headers(options, request, &source, &target)?
         } else {
-            assertions.assert_recorded_response(
+            assertions.assert_prepared_response(
                 options,
-                &request,
+                request,
                 &source,
                 &target,
                 &Default::default(),
@@ -433,7 +432,7 @@ fn sse_timestamp_ping(frame: &[u8]) -> bool {
 
 pub(super) struct Verification<'a> {
     pub(super) id: Uuid,
-    pub(super) request: &'a Value,
+    pub(super) request: &'a crate::request_headers::ReplayRequest<'a>,
     pub(super) request_headers: &'a Headers,
     pub(super) request_sent_at: DateTime<Utc>,
     pub(super) source: &'a Path,
