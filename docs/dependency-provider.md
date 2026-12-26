@@ -33,13 +33,13 @@ HTTP 的增量解析采用 Hyper，Redis 与 MySQL 采用类型化帧解码器�
 
 协议库实现 `traffic_protocol::DependencyProvider`，给出 `name`、可选的 `aliases`、
 `tcp_detection`、`recognize`、`create_session`、`native_protocol` 和 `evidence`。
-按需实现 `generated_fields` 和 `report_codec`。在 `traffic-extensions` 声明可选依赖、
+按需实现 `generated_fields` 和 `report_codec`。在 `traffic-protocol-catalog` 声明可选依赖、
 feature 和一次安装即可。嵌入端可克隆 `default_providers()` 对应的实例，调用
 `register(Arc::new(Provider))`，将同一实例交给 `AppConfig::from_yaml_with_providers`、
 `AppState::new_with_providers` 与 `run_replay_with_providers`。用 `replace` 替换同名实现。
 配置不会把外部字符串提升为静态标识。`auto` 和 `raw` 留给传输选择。
 
-独立测试协议通过 `protocol-fixture` 安装。以下录制配置中的两个名称来自同一实现。
+独立测试协议通过 `traffic-protocol-catalog/protocol-fixture` 安装。以下录制配置中的两个名称来自同一实现。
 
 ```yaml
 capture:
@@ -386,6 +386,8 @@ Replay 直接复用解析结果。更大的表在推进时重新打开并顺序�
 | lib | 主要职责 |
 | --- | --- |
 | `traffic-model` | 录制身份、归属、完整性、outcome、事件 envelope |
+| `traffic-protocol-catalog` | 按 feature 安装协议，配置与运行时共用 |
+| `traffic-extensions` | 按 feature 安装 codec 和策略，供编译与执行共用 |
 | `traffic-protocol` | Provider contract、识别注册与统一有界帧读取 |
 | `traffic-protocol-http-rules` | HTTP 路径、请求和响应头声明、查询参数定位与静态校验 |
 | `traffic-protocol-http` | Hyper connection driver、响应流模型、body capture 与 content coding |

@@ -40,7 +40,7 @@ impl<'de> Deserialize<'de> for AppConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         Self::from_document_with_providers(
             Value::deserialize(deserializer)?,
-            traffic_extensions::protocols(),
+            traffic_protocol_catalog::protocols(),
         )
         .map_err(serde::de::Error::custom)
     }

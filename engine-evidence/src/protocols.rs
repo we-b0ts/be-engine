@@ -88,7 +88,7 @@ pub fn default_providers() -> Arc<DependencyProviders> {
     static PROVIDERS: OnceLock<Arc<DependencyProviders>> = OnceLock::new();
     Arc::clone(PROVIDERS.get_or_init(|| {
         let mut providers = DependencyProviders {
-            providers: traffic_extensions::protocols().clone(),
+            providers: traffic_protocol_catalog::protocols().clone(),
             ..Default::default()
         };
         providers

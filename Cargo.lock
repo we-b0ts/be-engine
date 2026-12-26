@@ -3160,6 +3160,7 @@ dependencies = [
  "traffic-policy-schema",
  "traffic-policy-value",
  "traffic-protocol",
+ "traffic-protocol-catalog",
  "traffic-protocol-http",
  "traffic-protocol-mysql",
  "traffic-protocol-redis",
@@ -3273,6 +3274,7 @@ dependencies = [
  "traffic-model",
  "traffic-policy-value",
  "traffic-protocol",
+ "traffic-protocol-catalog",
  "traffic-protocol-http",
  "traffic-protocol-mysql",
  "traffic-protocol-redis",
@@ -3296,7 +3298,6 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tempfile",
- "traffic-codec-protobuf",
  "traffic-contract",
  "traffic-engine-config",
  "traffic-engine-evidence",
@@ -3488,11 +3489,6 @@ dependencies = [
  "traffic-policy",
  "traffic-policy-identity",
  "traffic-policy-time",
- "traffic-protocol",
- "traffic-protocol-fixture",
- "traffic-protocol-http",
- "traffic-protocol-mysql",
- "traffic-protocol-redis",
  "traffic-response-rewrite",
  "traffic-value",
 ]
@@ -3728,6 +3724,17 @@ dependencies = [
  "tokio",
  "traffic-model",
  "uuid",
+]
+
+[[package]]
+name = "traffic-protocol-catalog"
+version = "0.1.0"
+dependencies = [
+ "traffic-protocol",
+ "traffic-protocol-fixture",
+ "traffic-protocol-http",
+ "traffic-protocol-mysql",
+ "traffic-protocol-redis",
 ]
 
 [[package]]

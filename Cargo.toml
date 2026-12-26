@@ -33,6 +33,7 @@ members = [
     "policy-time",
     "policy-value",
     "protocol",
+    "protocol-catalog",
     "protocol-fixture",
     "protocol-http",
     "protocol-http-rules",
@@ -93,6 +94,7 @@ default-members = [
     "policy-time",
     "policy-value",
     "protocol",
+    "protocol-catalog",
     "protocol-fixture",
     "protocol-http",
     "protocol-http-rules",
@@ -159,6 +161,7 @@ traffic-policy-schema = { path = "policy-schema" }
 traffic-policy-time = { path = "policy-time" }
 traffic-policy-value = { path = "policy-value" }
 traffic-protocol = { path = "protocol" }
+traffic-protocol-catalog = { path = "protocol-catalog", default-features = false }
 traffic-protocol-fixture = { path = "protocol-fixture" }
 traffic-protocol-http = { path = "protocol-http" }
 traffic-protocol-http-rules = { path = "protocol-http-rules" }

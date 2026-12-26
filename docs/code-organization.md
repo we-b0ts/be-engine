@@ -217,8 +217,10 @@ position, and the correspondence store validates complete candidate commits.
 `traffic-policy-value` compiles string identity patterns and projects their
 named captures through the same correspondence contract. Delivery applies
 those correspondences to the original string through the shared value path.
-`traffic-extensions` is the
-application extension catalog, with feature-selected installations in one file.
+`traffic-extensions` installs codecs and policies. `traffic-protocol-catalog`
+installs native protocol providers for configuration and evidence services.
+Their feature sets are independent so building a policy tool never installs a
+network driver through feature unification.
 Framework crates depend on the extension contracts and receive their execution
 owners through application composition.
 Native providers install their report codecs together with their connection and

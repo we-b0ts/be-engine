@@ -22,6 +22,7 @@ traffic-extensions = { workspace = true, default-features = true }
 traffic-response-rewrite = { workspace = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
+traffic-protocol-catalog = { workspace = true, default-features = true }
 traffic-protocol-http = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 traffic-protocol-redis = { workspace = true }

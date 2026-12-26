@@ -17,6 +17,7 @@ traffic-policy-value = { workspace = true }
 traffic-extensions = { workspace = true, default-features = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
+traffic-protocol-catalog = { workspace = true, default-features = true }
 traffic-protocol-http = { workspace = true }
 traffic-recording-store = { workspace = true }
 traffic-protocol-mysql = { workspace = true }

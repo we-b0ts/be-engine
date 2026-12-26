@@ -149,6 +149,7 @@ fn service_libraries_keep_application_composition_above_them() {
 #[test]
 fn standalone_services_skip_unrelated_runtime_dependencies() {
     let without_transports: &[&str] = &[
+        "traffic-protocol-catalog",
         "traffic-protocol-mysql",
         "traffic-protocol-http",
         "hyper",
@@ -239,6 +240,8 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
         ),
         ("traffic-rewrite-rules", &["traffic-engine"]),
         ("traffic-protocol-http-rules", without_transports),
+        ("traffic-extensions", without_transports),
+        ("traffic-engine-policy", without_transports),
         ("traffic-policy-schema", without_transports),
         ("traffic-policy-compiler", without_transports),
         ("traffic-policy-document", without_transports),

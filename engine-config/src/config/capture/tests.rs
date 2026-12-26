@@ -244,7 +244,7 @@ fn declarations_are_resolved_against_the_supplied_installation() {
     ] {
         let error = AppConfig::from_yaml_with_providers(raw, &empty).unwrap_err();
         assert!(error.to_string().contains("installed"), "{error}");
-        AppConfig::from_yaml_with_providers(raw, traffic_extensions::protocols()).unwrap();
+        AppConfig::from_yaml_with_providers(raw, traffic_protocol_catalog::protocols()).unwrap();
     }
     let raw = "tcp_gateway: {protocol_detection: {overrides: [{host: cache, port: 6380, protocol: raw}]}}";
     AppConfig::from_yaml_with_providers(raw, &empty).unwrap();

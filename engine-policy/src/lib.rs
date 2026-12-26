@@ -10,7 +10,7 @@ use traffic_engine_config::{AppConfig, config, recording_api::RecordingApi};
 use traffic_engine_evidence::policy_evidence;
 #[cfg(test)]
 mod value_codec {
-    pub fn protobuf(schema: traffic_codec_protobuf::ProtobufCodec) -> crate::policy::Codec {
+    pub fn protobuf(schema: crate::policy::ProtobufCodec) -> crate::policy::Codec {
         crate::policy::Codec::registered("protobuf", serde_json::to_value(schema).unwrap()).unwrap()
     }
 }
