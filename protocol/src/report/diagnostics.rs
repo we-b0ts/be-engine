@@ -15,6 +15,9 @@ pub struct Diagnosis {
 pub enum Direction {
     Provisional,
     UnusedRecorded,
+    /// A request that may be selected by observation ID for attribution.
+    /// Unsupported and unsafe events still use TargetOnly.
+    UnmatchedTarget,
     TargetOnly,
     Paired,
 }
@@ -25,6 +28,17 @@ pub struct Field {
     pub reason: &'static str,
     pub direction: Direction,
     pub label: Option<&'static str>,
+}
+
+impl Field {
+    pub const fn unmatched(name: &'static str) -> Self {
+        Self {
+            name,
+            reason: "unmatched_target",
+            direction: Direction::UnmatchedTarget,
+            label: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,12 +56,7 @@ pub struct Observation {
 }
 
 const FIELDS: &[Field] = &[
-    Field {
-        name: "unmatched",
-        reason: "unmatched_target",
-        direction: Direction::TargetOnly,
-        label: None,
-    },
+    Field::unmatched("unmatched"),
     Field {
         name: "unsupported",
         reason: "unsupported_target",

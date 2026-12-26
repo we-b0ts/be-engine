@@ -16,12 +16,16 @@ impl DiagnosticSchema for Custom {
         &report["vendor"]
     }
     fn fields(&self) -> &'static [Field] {
-        &[Field {
-            name: "rejections",
-            reason: "value_differs",
-            direction: Direction::Paired,
-            label: Some("position"),
-        }]
+        const FIELDS: &[Field] = &[
+            Field::unmatched("missing_requests"),
+            Field {
+                name: "rejections",
+                reason: "value_differs",
+                direction: Direction::Paired,
+                label: Some("position"),
+            },
+        ];
+        FIELDS
     }
     fn matched_rows<'a>(&self, report: &'a Value, _: &str) -> &'a Value {
         &report["vendor"]["served"]
@@ -181,4 +185,37 @@ fn a_schema_using_standard_native_locations_is_collected_once() {
     }}});
     let evidence = build_dependency_evidence(&report, &codecs);
     assert_eq!(evidence.case_event_counts["custom"]["unmatched_target"], 1);
+}
+
+#[test]
+fn attribution_uses_the_provider_layout_and_shared_native_rows_without_promoting_other_failures() {
+    let mut codecs = CodecRegistry::default();
+    codecs
+        .register(ProtocolId::new("vendor-rpc"), std::sync::Arc::new(Custom))
+        .unwrap();
+    let report = json!({
+        "vendor": {
+            "missing_requests": [
+                {"case_id":"selected","target_observation_id":"vendor-1"},
+                {"case_id":"different","target_observation_id":"outside"},
+                {"case_id":null,"target_observation_id":"startup"}
+            ],
+            "rejections": [{"case_id":"selected","target_observation_id":"paired"}]
+        },
+        "dependency_protocols": {
+            "queue": {
+                "unmatched": [
+                    {"case_id":"selected","target_observation_id":"queue-1"},
+                    {"case_id":"selected","target_observation_id":"queue-1"},
+                    {"case_id":"selected"}
+                ],
+                "unsafe_events":[{"case_id":"selected","target_observation_id":"unsafe"}],
+                "unsupported":[{"case_id":"selected","target_observation_id":"unsupported"}]
+            }
+        }
+    });
+    assert_eq!(
+        unmatched_target_observation_ids(&report, &codecs, &BTreeSet::from(["selected".into()])),
+        BTreeSet::from(["vendor-1".into(), "queue-1".into()])
+    );
 }

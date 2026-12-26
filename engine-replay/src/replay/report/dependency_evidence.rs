@@ -207,6 +207,36 @@ fn diagnostic_sources<'a>(
     sources
 }
 
+/// Select the same unmatched request rows used in the failure report. A
+/// provider may use its own diagnostic layout or the shared native section.
+pub fn unmatched_target_observation_ids(
+    report: &Value,
+    codecs: &CodecRegistry,
+    cases: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for source in diagnostic_sources(report, codecs) {
+        for field in source.fields {
+            if !matches!(field.direction, DifferenceDirection::UnmatchedTarget) {
+                continue;
+            }
+            let Some(events) = source.section[field.name].as_array() else {
+                continue;
+            };
+            for event in events {
+                if event["case_id"]
+                    .as_str()
+                    .is_some_and(|case| cases.contains(case))
+                    && let Some(id) = event["target_observation_id"].as_str()
+                {
+                    ids.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    ids
+}
+
 pub fn dependency_evidence_path(report_path: &Path) -> PathBuf {
     let stem = report_path
         .file_stem()
@@ -644,11 +674,13 @@ fn difference(direction: DifferenceDirection, signature: Value) -> ReplayDepende
             expected: present,
             actual: missing,
         },
-        DifferenceDirection::TargetOnly => ReplayDependencyDifference {
-            kind: "target_only".to_string(),
-            expected: missing,
-            actual: present,
-        },
+        DifferenceDirection::UnmatchedTarget | DifferenceDirection::TargetOnly => {
+            ReplayDependencyDifference {
+                kind: "target_only".to_string(),
+                expected: missing,
+                actual: present,
+            }
+        }
         DifferenceDirection::Paired | DifferenceDirection::Provisional => {
             unreachable!("paired differences carry two observations")
         }

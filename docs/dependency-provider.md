@@ -67,6 +67,13 @@ tcp_gateway:
 - 历史报告解码器仅用于未安装的协议。注册、替换及别名变更在同一实例上原子生效，
   别名共享报告所有者，不能重复计入报告或承担第二份消费义务。
 
+原生报告的 `dependency_protocols.<name>.unmatched` 自动参与归属排查。
+若 provider 另有存储布局，使用 `ReportCodec::diagnostics` 声明 `section` 和
+`fields`，用 `Field::unmatched("请求数组名")` 标明未匹配请求。归属查询只取指定
+Case 的 `target_observation_id`。未支持、未消费和已配对的值差异不计入。
+`traffic-e2e diagnose global-dependencies` 使用已完成报告的 `global_evidence`
+键名，详细规则见 [Global 分页](global-dependencies.md)。
+
 ## 连接与执行流
 
 录制时框架持有应用侧连接与真实依赖侧连接。Replay 时框架持有应用侧连接，协议编码器生成模拟依赖的响应。

@@ -68,19 +68,14 @@ impl DiagnosticSchema for EvidenceCodec {
         report
     }
     fn fields(&self) -> &'static [Field] {
-        &[
+        const FIELDS: &[Field] = &[
             Field {
                 name: "http_request_header_mismatches",
                 reason: "request_header_mismatch",
                 direction: Direction::Paired,
                 label: Some("header"),
             },
-            Field {
-                name: "unmatched_http_requests",
-                reason: "unmatched_target",
-                direction: Direction::TargetOnly,
-                label: None,
-            },
+            Field::unmatched("unmatched_http_requests"),
             Field {
                 name: "unsupported_http_exchanges",
                 reason: "unsupported_target",
@@ -93,7 +88,8 @@ impl DiagnosticSchema for EvidenceCodec {
                 direction: Direction::UnusedRecorded,
                 label: None,
             },
-        ]
+        ];
+        FIELDS
     }
     fn matched_rows<'a>(&self, report: &'a Value, _: &str) -> &'a Value {
         &report["matched_http_exchanges"]

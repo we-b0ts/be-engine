@@ -119,29 +119,12 @@ pub fn hypothesis_command(
 }
 
 pub fn unmatched_observations(report: &Value, cases: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
-    for events in [
-        report["unmatched_queries"].as_array(),
-        report["unmatched_http_requests"].as_array(),
-        report["redis"]["unmatched"].as_array(),
-        report["memcached"]["unmatched"].as_array(),
-        report["motan"]["unmatched"].as_array(),
-        report["kafka"]["unmatched"].as_array(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        for event in events.iter().filter(|event| {
-            event["case_id"]
-                .as_str()
-                .is_some_and(|case| cases.contains(case))
-        }) {
-            if let Some(id) = event["target_observation_id"].as_str() {
-                ids.insert(id.into());
-            }
-        }
-    }
-    ids
+    let providers = crate::protocols::default_providers();
+    crate::replay::report::unmatched_target_observation_ids(
+        report,
+        providers.report_codecs(),
+        cases,
+    )
 }
 
 pub fn filter_cases(value: &mut Value, selected: &BTreeSet<String>) {
@@ -212,6 +195,27 @@ pub fn hypotheses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unmatched_observations_cover_shared_and_provider_defined_sections() {
+        let event = |id| json!({"case_id":"selected","target_observation_id":id});
+        let report = json!({
+            "unmatched_queries": [event("db")],
+            "unmatched_http_requests": [event("service")],
+            "redis": {"unmatched":[event("cache")]},
+            "memcached":{"unmatched":[event("historical")]},
+            "dependency_protocols":{
+                "additional": {
+                    "unmatched":[event("p"),{"case_id":"other","target_observation_id":"q"}],
+                    "unused_case":[event("unused")]
+                }
+            }
+        });
+        assert_eq!(
+            unmatched_observations(&report, &BTreeSet::from(["selected".into()])),
+            BTreeSet::from(["db", "service", "cache", "historical", "p"].map(String::from))
+        );
+    }
+
     #[test]
     fn rejected_searches_remain_visible_without_becoming_proven_rules() {
         let report = json!({"dependency_hypothesis_attempts":[

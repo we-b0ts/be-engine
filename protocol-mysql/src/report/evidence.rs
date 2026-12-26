@@ -60,13 +60,8 @@ impl DiagnosticSchema for EvidenceCodec {
         report
     }
     fn fields(&self) -> &'static [Field] {
-        &[
-            Field {
-                name: "unmatched_queries",
-                reason: "unmatched_target",
-                direction: Direction::TargetOnly,
-                label: None,
-            },
+        const FIELDS: &[Field] = &[
+            Field::unmatched("unmatched_queries"),
             Field {
                 name: "unsupported_commands",
                 reason: "unsupported_target",
@@ -79,7 +74,8 @@ impl DiagnosticSchema for EvidenceCodec {
                 direction: Direction::UnusedRecorded,
                 label: None,
             },
-        ]
+        ];
+        FIELDS
     }
     fn matched_rows<'a>(&self, report: &'a Value, _: &str) -> &'a Value {
         &report["matched_queries"]
