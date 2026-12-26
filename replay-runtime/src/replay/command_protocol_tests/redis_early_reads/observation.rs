@@ -184,3 +184,57 @@ async fn missing_metadata_reports_unattributed_command_and_expected_case() -> Re
     let _ = serving.await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn sparse_session_binding_checks_metadata_on_the_mapped_exchange() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![tagged(Uuid::new_v4(), 1, Uuid::new_v4(), FIRST)?])
+        .await?;
+    let sequence = 7007;
+    let plan = traffic_replay::SequencePlan::compile(
+        [EventKind::Request, EventKind::ResponseEnd]
+            .into_iter()
+            .enumerate()
+            .map(|(offset, kind)| SourceEvent {
+                sequence: sequence + offset as u64,
+                dependency_sequence: sequence,
+                kind,
+                offset_micros: 0,
+            }),
+    )?;
+    let timeline = SequenceRuntime::with_session_timing(plan, Some(Duration::ZERO), []);
+    {
+        let mut state = fixture.runtime.state.lock().await;
+        let binding = &mut state.native.core.lifecycle.sequence;
+        binding.attach_run(SequenceBinding::new(
+            timeline.clone(),
+            [(1, sequence)].into_iter(),
+        ));
+        assert_eq!(
+            state.native.core.session_exchange(sequence).unwrap().index,
+            1
+        );
+        state.session_events = Some(Session::new(timeline, Duration::from_millis(100)));
+    }
+    let (mut client, serving) = fixture.connect().await?;
+    client.write_all(&encode_array(&[b"GET", b"key"])).await?;
+    let _ = tokio::time::timeout(Duration::from_secs(2), client.read(&mut [0; 1])).await?;
+    let state = fixture.runtime.state.lock().await;
+    let failure = &json!(state.session_events.as_ref().unwrap().report())["failure"];
+    assert_eq!(failure["expected"]["sequence"], sequence);
+    assert!(
+        failure["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("missing Replay ownership metadata")),
+        "{failure}"
+    );
+    assert_eq!(
+        failure["request_context"]["arrivals"][0]["owner"],
+        "missing_metadata"
+    );
+    drop(state);
+    drop(client);
+    let _ = serving.await?;
+    Ok(())
+}

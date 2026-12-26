@@ -183,9 +183,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .as_ref()
                 .and_then(|session| session.runtime.expected())
             && expected.kind == traffic_replay::EventKind::Request
-            && let Some(source) = usize::try_from(expected.dependency_sequence)
-                .ok()
-                .and_then(|index| native.core.exchanges.get(index))
+            && let Some(source) = native.core.session_exchange(expected.dependency_sequence)
             && source.protocol == self.protocol
             && source.native.endpoint == self.endpoint
             && source.native.observation_scope().is_some()
@@ -250,8 +248,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .as_ref()
                 .and_then(|s| s.runtime.expected())
             && head.kind == traffic_replay::EventKind::Request
-            && let Ok(index) = usize::try_from(head.dependency_sequence)
-            && let Some(exchange) = native.core.exchanges.get(index)
+            && let Some(exchange) = native.core.session_exchange(head.dependency_sequence)
             && exchange.protocol == self.protocol
             && exchange.native.endpoint == self.endpoint
             && let Some(source) = exchange.native.request()
@@ -274,7 +271,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                     .core
                     .select(context, clocks, |candidate, comparison| {
                         anyhow::ensure!(
-                            candidate.index == index,
+                            candidate.index == exchange.index,
                             "mapped order belongs to another request"
                         );
                         validate(candidate, comparison)
@@ -658,9 +655,9 @@ fn missing_request_witness(
         return (Some(id), Some(later_seq));
     }
     // Any waiter can expire first. Keep the timeout evidence on the missing resource.
-    let waiting = usize::try_from(head.dependency_sequence)
-        .ok()
-        .and_then(|index| native.core.exchanges.get(index))
+    let waiting = native
+        .core
+        .session_exchange(head.dependency_sequence)
         .and_then(|source| {
             session
                 .pending_requests
