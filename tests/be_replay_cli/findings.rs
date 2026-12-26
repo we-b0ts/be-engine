@@ -112,3 +112,146 @@ async fn foreground_failure_explains_the_same_fault_as_its_registered_status() {
     assert!(status["failure"]["reason"].is_string());
     assert_eq!(run["failure"], status["failure"]);
 }
+
+fn add_requests(registered: &mut Value) {
+    let path = Path::new(registered["report"].as_str().unwrap())
+        .with_file_name("replay-report-deferred-http-header-findings.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let id = uuid::Uuid::from_u128(19);
+    let row = json!({"sequence":9, "kind":"dependency_header","header":"x-request",
+                     "target_observation_id":id});
+    let line = format!("{row}\n");
+    fs::write(&path, &line).unwrap();
+    registered["events"]["deferred_http_header_findings"] = json!({
+        "first_sequence":9,"count":2,"retained":1,"bytes":line.len(),"evidence":path,
+    });
+    persist_attempt(registered);
+}
+
+#[tokio::test]
+async fn finding_pages_are_bounded_resumable_and_stay_with_their_registered_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut registered = attempt(root).await;
+    publish_findings(&mut registered);
+    add_requests(&mut registered);
+    let status = successful(command(root, &["status"]));
+    let summary = &status["findings"];
+    assert_eq!(summary["count"], 4);
+    assert_eq!(summary["retained"], 3);
+    assert_eq!(summary["omitted"], 1);
+    let mut args = arguments(&summary["query"]);
+    args.extend(["--limit", "1"]);
+    let first = successful(command(root, &args));
+    assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(first["rows"][0]["sequence"], 9);
+    assert_eq!(first["rows"][0]["kind"], "dependency_header");
+    assert_eq!(first["queries"]["targets"][0][2], registered["attempt_id"]);
+    assert_eq!(
+        query(root, &first["queries"]["events"])["events"][0]["sequence"],
+        9
+    );
+
+    let branch = git(root, &["branch", "--show-current"]);
+    git(root, &["switch", "dev-migration"]);
+    let second = query(root, &first["next"]);
+    assert_eq!(second["rows"][0]["pointer"], "/a");
+    let third = query(root, &second["next"]);
+    assert_eq!(third["rows"][0]["pointer"], "/b");
+    assert!(third["next"].is_null());
+    assert_eq!(third["attempt_id"], registered["attempt_id"]);
+    let mut args = arguments(&first["next"]);
+    let last = args.len() - 1;
+    args[last] = "invalid";
+    assert!(!command(root, &args).status.success());
+    git(root, &["switch", &branch]);
+    assert_eq!(
+        successful(command(root, &["status"]))["action_cursor"],
+        status["action_cursor"]
+    );
+    let task = query(root, &status["action"]["query"]);
+    let assigned = query(root, &task["task"]["guide"]["findings"]);
+    assert_eq!(assigned["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(assigned["assignment_id"], task["task"]["assignment_id"]);
+    let limited = successful(command(root, &["findings", "--seq", "11"]));
+    assert_eq!(limited["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        query(root, &limited["queries"]["events"])["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        !command(root, &["findings", "--limit", "201"])
+            .status
+            .success()
+    );
+    assert!(
+        !command(root, &["findings", "--limit", "0"])
+            .status
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn a_failed_setup_preserves_the_previous_business_findings() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut registered = attempt(root).await;
+    publish_findings(&mut registered);
+    let first = successful(command(root, &["status"]));
+    let task_query = first["action"]["query"].clone();
+    let scoped = query(root, &task_query)["task"]["guide"]["findings"].clone();
+    allow_engine_retry(root, &mut registered);
+    persist_attempt(&registered);
+    let advance = successful(command(root, &["status"]));
+    assert_eq!(
+        advance["action"]["details"]["reason"], "engine_changed",
+        "{advance}"
+    );
+    let setup = run_attempt_with_invalid_source(root, &["run"]);
+    assert_ne!(registered["attempt_id"], setup["attempt_id"]);
+    let current = successful(command(root, &["findings"]));
+    assert_eq!(current["attempt_id"], registered["attempt_id"]);
+    assert_eq!(current["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(current["rows"], query(root, &scoped)["rows"]);
+    assert_eq!(
+        query(root, &task_query)["attempt_id"],
+        registered["attempt_id"]
+    );
+    let later = successful(command(
+        root,
+        &[
+            "findings",
+            "--attempt",
+            setup["attempt_id"].as_str().unwrap(),
+        ],
+    ));
+    assert_eq!(later["rows"], json!([]));
+}
+
+#[tokio::test]
+async fn findings_require_the_selected_attempt_and_keep_reads_inside_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut registered = attempt(root).await;
+    publish_findings(&mut registered);
+    let status = successful(command(root, &["status"]));
+    let mut args = arguments(&status["findings"]["query"]);
+    args.extend(["--cursor", "00000000000000000000000000000000:0:0"]);
+    let failed = command(root, &args);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("another Replay attempt"));
+
+    let first = &registered["events"]["deferred_findings"]["evidence"];
+    let original = Path::new(first.as_str().unwrap());
+    let outside = temp.path().join("other-attempt");
+    fs::rename(original, &outside).unwrap();
+    std::os::unix::fs::symlink(outside, original).unwrap();
+    let failed = command(root, &arguments(&status["findings"]["query"]));
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("outside the registered Replay attempt")
+    );
+}

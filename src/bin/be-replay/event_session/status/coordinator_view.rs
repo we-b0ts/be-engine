@@ -493,6 +493,12 @@ pub(crate) fn task_detail(
         "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "task":task});
     if let Some(attempt) = &status.attempt {
         super::attach_evidence(&mut view, &recording.id, attempt, AssignmentDetail::Full);
+        super::super::findings::attach_assignment(
+            &mut view["task"],
+            &recording.id,
+            attempt,
+            round.workflow.active_failure_attempt(),
+        );
     }
     crate::handoff::guidance::guide(&mut view, round.workflow.case_progress().as_ref());
     print_json(&view, pretty)

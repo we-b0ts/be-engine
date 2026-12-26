@@ -43,7 +43,10 @@ Start with `be-replay status` in the canonical Target. Use the
    Read `watch.reason` before resuming. A historical result has no watch.
 3. **Blocked.** Use `case_review.owner` and `failure.queries` to
    [diagnose the first divergence](references/api-implementer-diagnosis.md).
-   Route the failed Case or task and retained findings to their implementers.
+   If `seq_role` is `first_finding`, that event already ran. Read
+   [all retained findings](references/session-regression.md#read-failed-assertions)
+   via `findings.query`. Route each Case or task to its implementer, including
+   independent repairs observed before the blocker.
    Check through cleanup, including work after the response. Escalate
    unresolved ownership or requested strategy reviews to the analyst.
 4. **Dispatch and retry.** At any phase execute the current action. For

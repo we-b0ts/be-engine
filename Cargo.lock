@@ -3051,6 +3051,7 @@ dependencies = [
  "traffic-recording-store",
  "traffic-rewrite-review",
  "traffic-rewrite-rules",
+ "traffic-session-findings",
  "uuid",
  "zip",
 ]

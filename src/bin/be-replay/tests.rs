@@ -24,6 +24,7 @@ fn exposes_the_flat_source_commands() {
             "events",
             "dependency",
             "sequences",
+            "findings",
             "target",
             "plan",
             "rule",

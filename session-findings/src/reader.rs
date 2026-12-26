@@ -17,6 +17,29 @@ pub struct Rows {
 }
 
 impl Summary {
+    /// The engine has checked the progress path against the selected attempt.
+    /// Find the published journal inside it even when no final report exists.
+    pub fn require_attempt(&self, progress: &std::path::Path) -> Result<()> {
+        let root = progress
+            .parent()
+            .context("missing registered Replay attempt")?;
+        let path = self
+            .evidence
+            .canonicalize()
+            .with_context(|| format!("locate Session findings {}", self.evidence.display()))?;
+        let relative = self
+            .evidence
+            .strip_prefix(root)
+            .context("Session findings are outside the registered Replay attempt")?;
+        let parent = root.parent().context("missing Replay attempts directory")?;
+        let root = parent.canonicalize()?.join(root.strip_prefix(parent)?);
+        ensure!(
+            path.starts_with(&root) && path == root.join(relative),
+            "Session findings are outside the registered Replay attempt"
+        );
+        Ok(())
+    }
+
     pub fn rows(&self, position: u64) -> Result<Rows> {
         ensure!(
             self.first_sequence > 0

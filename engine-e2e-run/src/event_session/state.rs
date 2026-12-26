@@ -322,6 +322,9 @@ fn inspect_status(
             && attempt.recording_root == recording_root,
         "event attempt identity does not match the selected Source recording"
     );
+    // Resolve evidence relative to the selected registry entry, even when a
+    // terminal snapshot was copied from a staging directory.
+    attempt.progress = directory.join(PROGRESS);
     if attempt.engine_revision.is_none() {
         attempt.engine_revision = legacy_engine_revision(&directory, &attempt);
     }

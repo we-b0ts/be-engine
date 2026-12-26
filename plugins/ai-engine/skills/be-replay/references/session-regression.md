@@ -204,6 +204,28 @@ the registration. After delivery, a late exit or a different artifact is
 rejected. A duplicate submission of the same conditional receipt is safe.
 [Delivery formats](#plan-implement-and-verify)
 
+## Read failed assertions
+
+1. Use `findings.query` from status for the attempt. Implementers use
+   `task.guide.findings` from their task for assigned positions. Run each
+   array as arguments to `be-replay` in the canonical Target. A separate
+   worktree can pass `--target-root`. Follow `next` unchanged until absent.
+   Refresh the task if the assignment changed.
+2. For each page use `queries.events` to see the Source events together.
+   Use `queries.targets` for the available Target dependency observations.
+   Group by owning Case or process task. Check fields and related consumers
+   together. Keep post-response work in scope. Page order reflects publication.
+3. `attempt_findings` counts the whole attempt even on filtered pages.
+   `omitted` counts unretained rows. A `location_omitted` row still gives the
+   owning sequence. Recheck after stop and name any evidence gaps. An empty
+   page cannot confirm unexecuted work. The next managed Replay verifies fixes.
+
+If `failure.seq_role` is `first_finding`, the failed assertion was already
+observed and the timeline could finish. For a true blocker, also investigate
+`failure.queries` even if the findings page is empty. Resolve any earlier
+causal difference first. A newer setup failure has its own action and does
+not erase the previous business findings. Keep the returned attempt selectors.
+
 ## Diagnose the first failure
 
 Retain `recording_id`, `session.attempt_id`, `failure`, and `action`. The
@@ -516,8 +538,7 @@ The evidence retains the JSON Pointer and the two states, including
 `empty_array`. Preserve explicit field rules, array contents and order.
 An empty value paired with a meaningful value still blocks Replay. Ordinary
 HTTP response headers and outgoing dependency request headers also defer to
-repair. The analyst action includes `response_repairs.evidence` and
-`http_header_repairs.evidence` when available. The files list sequences,
+repair. The [findings query](#read-failed-assertions) lists sequences,
 affected header names or JSON pointers and optional-value states.
 Identify the first sequence's API or job owner while
 Replay is running. Use the finalized evidence to group the remaining

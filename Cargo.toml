@@ -251,6 +251,7 @@ default-run = "traffic-e2e"
 
 [dependencies]
 traffic-e2e-app = { workspace = true }
+traffic-session-findings = { workspace = true }
 traffic-rewrite-review = { workspace = true }
 traffic-rewrite-rules = { workspace = true }
 anyhow = { workspace = true }

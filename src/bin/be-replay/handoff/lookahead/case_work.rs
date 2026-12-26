@@ -140,13 +140,8 @@ impl Workflow {
         let attempt_id = super::super::attempt_uuid(attempt)?;
         let same_failure = self.failure_observed(attempt, seq);
         let mut observed = BTreeSet::from([seq]);
-        for summary in [
-            attempt.events.deferred_findings.as_ref(),
-            attempt.events.deferred_http_header_findings.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for summary in attempt.events.deferred_repairs() {
+            summary.require_attempt(&attempt.progress)?;
             observed.extend(summary.sequences()?);
         }
         let mut findings = self.pending_case_deliveries();
@@ -261,6 +256,30 @@ impl Workflow {
         self.observe_failed_seq(base, attempt_id, seq, owner, repeated)
     }
 
+    /// The frozen Case index already links each finding to its assigned
+    /// request. Reading repair evidence never needs a full timeline expansion.
+    pub fn assigned_findings(
+        &self,
+        assignment: Uuid,
+        scope: Option<&str>,
+    ) -> Result<(BTreeSet<u64>, BTreeSet<u64>)> {
+        let mut sequences = self.assignment_sequences(assignment, scope)?;
+        let mut requests = BTreeSet::new();
+        if let Some(cases) = self
+            .window
+            .as_ref()
+            .and_then(|window| window.case_assignments.as_ref())
+        {
+            for case in cases {
+                if sequences.contains(&case.request_seq) {
+                    requests.insert(case.request_seq);
+                    sequences.extend(&case.findings);
+                }
+            }
+        }
+        Ok((sequences, requests))
+    }
+
     pub fn case_assignment_sequences(
         &self,
         target: &Path,
@@ -268,23 +287,9 @@ impl Workflow {
         assignment: Uuid,
         scope: Option<&str>,
     ) -> Result<BTreeSet<u64>> {
-        let mut sequences = self.assignment_sequences(assignment, scope)?;
-        let Some(cases) = self
-            .window
-            .as_ref()
-            .and_then(|window| window.case_assignments.as_ref())
-        else {
+        let (mut sequences, requests) = self.assigned_findings(assignment, scope)?;
+        if requests.is_empty() {
             return Ok(sequences);
-        };
-        let requests = cases
-            .iter()
-            .filter(|case| sequences.contains(&case.request_seq))
-            .map(|case| case.request_seq)
-            .collect();
-        for case in cases {
-            if sequences.contains(&case.request_seq) {
-                sequences.extend(&case.findings);
-            }
         }
         for members in traffic_e2e::e2e_run::assigned_case_sequences(target, recording, &requests)?
             .into_values()

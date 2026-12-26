@@ -2,6 +2,7 @@
 //! A finding is a failed assertion. It carries no authority to consume an
 //! exchange, infer an identity or advance another event.
 mod journal;
+mod page;
 mod reader;
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 pub use journal::Journal;
+pub use page::Page;
 pub use reader::Rows;
 
 const MAX_ROWS: usize = 16_384;

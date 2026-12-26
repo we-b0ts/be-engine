@@ -306,6 +306,24 @@ a `reason` and its origin. Expanded status adds the expected event and Target ob
 `be-replay` invocation. `command_after_approval` requires caller approval.
 `action.query` reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
+When Replay has deferred differences, `findings.query` reads all retained
+locations for that attempt. `task.guide.findings` limits them to one active
+assignment. Run each argument array with `be-replay`. A bare `be-replay findings`
+selects the business attempt used for the current handoff even after a newer
+setup failure. To inspect specific positions, use e.g.
+`be-replay findings --seq 11 --seq 24 --limit 10`. The default page size is 50
+and the maximum is 200. Follow `next` unchanged. This read leaves the action
+cursor and the active recording alone. A stale assignment needs a fresh task.
+
+`attempt_findings` counts the whole attempt, including omitted rows.
+Each stream retains up to 16,384 rows and 16 MiB. Rows contain locations and
+categories. `queries.events` selects their Source positions and
+`queries.targets` selects available dependency observations. A live query
+sees only published records. Recheck after stop. A failed complete timeline
+can carry `failure.seq_role` set to `first_finding`. The referenced position
+was reached and needs repair. A blocking failure can coexist with earlier
+findings and has its own evidence in `failure.queries`.
+
 Current status gives one action and an opaque `action_cursor`. Execute the
 action, send its conditional receipt, then read bare `status`. A change of
 action or waiting reason advances the cursor. Ordinary sequence progress

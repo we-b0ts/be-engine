@@ -4,8 +4,11 @@
 
 Read `task.api_cases` and the assigned sequence list first. For an initial
 Case, trace the route through its final dependency and test it. After a stop,
-match your assigned findings to `failure.seq`, `response_repairs` or
-`http_header_repairs`. The first failure in the report can belong to another group.
+read `task.guide.findings` when present and follow its
+[pages and evidence queries](session-regression.md#read-failed-assertions).
+Group your assigned differences by their earliest shared cause. The blocking
+`failure.seq` can belong to another group. A `first_finding` sequence was
+already reached. Trace the reported assertion there.
 
 1. **What is missing?** Run the command arrays in `failure.queries` with
    `be-replay`. `event` describes the expected event. `dependency` retrieves

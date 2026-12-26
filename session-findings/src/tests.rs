@@ -138,3 +138,41 @@ fn crossing_the_byte_limit_retains_only_the_published_prefix() -> Result<()> {
     assert_eq!(latest.count, 4301);
     Ok(())
 }
+
+#[test]
+fn page_resume_keeps_same_sequence_rows_and_published_additions_in_both_streams() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut response = Journal::new(temp.path().join("response"));
+    let mut dependency = Journal::new(temp.path().join("dependency"));
+    response.record(4, [header("a"), header("b")])?;
+    response.record(5, [header("c")])?;
+    dependency.record(2, [header("d")])?;
+    dependency.record(6, [header("e")])?;
+    let read = |r: &Journal, d: &Journal, cursor| {
+        Page::read(r.summary(), d.summary(), cursor, 2, |seq| seq != 5)
+    };
+    let first = read(&response, &dependency, [0; 2])?;
+    let names = |page: &Page| {
+        page.rows
+            .iter()
+            .map(|r| r.finding.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&first), [header("d"), header("a")]);
+    response.record(7, [header("f")])?;
+    dependency.record(8, [header("g")])?;
+    let next = first.next.unwrap();
+    assert!(Page::read(None, dependency.summary(), next, 1, |_| true).is_err());
+    assert!(read(&response, &dependency, [next[0] - 1, next[1]]).is_err());
+    let second = read(&response, &dependency, next)?;
+    assert_eq!(names(&second), [header("b"), header("e")]);
+    let last = read(&response, &dependency, second.next.unwrap())?;
+    assert_eq!(names(&last), [header("f"), header("g")]);
+    assert!(last.next.is_none());
+    let filtered = Page::read(response.summary(), dependency.summary(), [0; 2], 2, |s| {
+        s == 4
+    })?;
+    assert_eq!(names(&filtered), [header("a"), header("b")]);
+    assert!(filtered.next.is_none());
+    Ok(())
+}

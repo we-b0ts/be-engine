@@ -76,9 +76,9 @@ Return the evidence digest, assessment, disposition and any corrections in
 the same findings file as any requested value decisions or ownership. Give that file
 to the coordinator. [Target timers review guide](target-timers.md#review-a-managed-recording)
 
-When the task includes `response_repairs` or `http_header_repairs`, use the
-evidence files to locate optional-value and HTTP header differences. Find the
-owning API for the first sequence and group the remaining findings by API where possible. Treat
+When the task includes `response_repairs` or `http_header_repairs`, follow
+[the findings query](session-regression.md#read-failed-assertions) to locate
+each difference. Identify the owning API or process task by sequence. Treat
 these findings as Target defects and report their ownership separately from
 ID and time approval decisions.
 

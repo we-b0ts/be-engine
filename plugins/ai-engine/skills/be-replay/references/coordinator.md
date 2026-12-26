@@ -32,7 +32,9 @@ selectors and paths with spaces. A worker in another worktree can pass
   worker. Only accepted deliveries and integration clear the gate.
 - During Replay, monitor progress and accumulated differences. On stop,
   `case_review.phase: findings` covers specific failed and deferred work.
-  Use `case_review.owner` and `failure.queries` to route evidence. The engine
+  Start with `case_review.owner` and `failure.queries`. Read
+  [the retained findings](session-regression.md#read-failed-assertions)
+  to identify shared causes and parallel work for other owners. The engine
   resolves known owners directly from Source and frozen corrections.
   [Source and Target ownership](source-target-integration.md)
 - Use `task TASK_ID` for one handoff. For each ready delivery, check the

@@ -34,3 +34,20 @@ pub(super) fn observation(
     };
     session::target_observation(&recording.root, &report, observation_id)
 }
+
+pub(super) fn query(
+    recording: &str,
+    attempt: &traffic_e2e::E2eEventSessionResult,
+    observation: &str,
+) -> Vec<String> {
+    vec![
+        "target".into(),
+        "--attempt".into(),
+        attempt.attempt_id.clone(),
+        observation.into(),
+        "--run-key".into(),
+        attempt.run_key.clone(),
+        "--recording-run-id".into(),
+        recording.into(),
+    ]
+}

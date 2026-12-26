@@ -101,7 +101,10 @@ run inputs and published result types to execution and their consumers.
 `traffic-session-findings` owns the bounded, value-free failure journal shared
 by primary response assertions and dependency request verification. Each
 writer publishes the count and byte boundary of complete rows. The CLI reads
-only that prefix for Case dispatch and explicit diagnosis. The journal does not
+only that prefix for Case dispatch and explicit diagnosis. The journal merges
+the streams at their published row boundaries. CLI `event_session/findings`
+selects the registered attempt and active assignment, renders follow-up
+queries and pins page cursors to the attempt. The journal does not
 link any protocol, runtime, coordinator or application implementation.
 Project configuration comes from `traffic-engine-config`. The `execution`
 module owns lifecycle ordering and

@@ -38,7 +38,7 @@ impl E2eEventSessionProgress {
         self.deferred_repairs().map(|finding| finding.count).sum()
     }
 
-    fn deferred_repairs(&self) -> impl Iterator<Item = &E2eEventSessionDeferredFindings> {
+    pub fn deferred_repairs(&self) -> impl Iterator<Item = &E2eEventSessionDeferredFindings> {
         self.deferred_findings
             .iter()
             .chain(self.deferred_http_header_findings.iter())

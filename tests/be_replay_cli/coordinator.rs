@@ -787,6 +787,15 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
         json!(uuid::Uuid::from_u128(12))
     );
     assert_eq!(task["response_repairs"]["first_sequence"], 13);
+    let scoped = |task: &Value| {
+        let args = task["task"]["guide"]["findings"].as_array().unwrap();
+        successful(command(
+            root,
+            &args.iter().map(|a| a.as_str().unwrap()).collect::<Vec<_>>(),
+        ))
+    };
+    // The first group owns the blocker, but the response repair is for group two.
+    assert_eq!(scoped(&task)["rows"], json!([]));
     assert_eq!(status["action"]["role"], "api-implementer");
     assert_eq!(status["action"]["group"], "one");
     let path = active_round_file(root);
@@ -799,6 +808,10 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let next = bare(root);
     assert_eq!(next["action"]["kind"], "dispatch_agent");
     assert_eq!(next["action"]["group"], "two");
+    let second = role_input(root, &next["action"]);
+    let page = scoped(&second);
+    assert_eq!(page["rows"][0]["sequence"], 13);
+    assert_eq!(page["rows"][0]["pointer"], "/optional");
 
     let _ = command(root, &["run", "--wait"]);
     assert_eq!(bare(root)["session"]["attempts"], 1);

@@ -35,6 +35,7 @@ pub(in crate::event_session) fn attach_evidence<'a>(
     attempt: &'a E2eEventSessionResult,
     detail: AssignmentDetail,
 ) -> Option<Failure<'a>> {
+    super::super::findings::attach(view, recording_id, attempt);
     let failure = failure_view(attempt);
     if let Some(failure) = failure {
         view["failure"] = failure.render(recording_id, attempt, detail);
@@ -77,18 +78,8 @@ impl Failure<'_> {
         let mut seen = BTreeSet::new();
         let mut target = |observation: &str| {
             let uuid = Uuid::parse_str(observation).ok()?;
-            seen.insert(uuid).then(|| {
-                vec![
-                    "target".into(),
-                    "--attempt".into(),
-                    attempt.attempt_id.clone(),
-                    observation.into(),
-                    "--run-key".into(),
-                    attempt.run_key.clone(),
-                    "--recording-run-id".into(),
-                    id.into(),
-                ]
-            })
+            seen.insert(uuid)
+                .then(|| super::super::target::query(id, attempt, observation))
         };
         let queries = Queries {
             event: self.seq.filter(|seq| *seq > 0).map(event),
