@@ -298,3 +298,155 @@ async fn sequence_files_reuse_assignment_syntax_and_cannot_fall_back_to_an_unfil
         invalid(&["--sequences-file", path]);
     }
 }
+
+#[tokio::test]
+async fn sparse_queries_preserve_cross_page_deliveries_window_origins_and_diagnostic_tails() {
+    use traffic_model::{
+        DependencyTermination, TerminationKind, TerminationScope, TerminationSide,
+        recording::CapturePhase,
+        trace::{CaptureEvent, OutputKind},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let recording = recording_dir(root);
+    fs::create_dir_all(&recording).unwrap();
+    let epoch = Uuid::new_v4();
+    let process = Uuid::new_v4();
+    let mut ledger = LedgerFiles::initialize_for_mode(&recording, epoch, process, true)
+        .await
+        .unwrap();
+    let mut stream = JsonlWriterPool::new(JsonlBufferSettings {
+        capacity: 4096,
+        flush_interval: std::time::Duration::from_secs(1),
+    });
+    ledger
+        .append_session_event(
+            &mut stream,
+            &RecordedEvent {
+                sequence: 1,
+                offset_micros: 0,
+                event: SessionEvent::SourceStart,
+            },
+        )
+        .await
+        .unwrap();
+    let start = |dependency_sequence| CaptureEvent::Started {
+        dependency_sequence,
+        phase: CapturePhase::Runtime,
+        observed_case: None,
+        admitted_case: None,
+    };
+    let end = |dependency_sequence| CaptureEvent::Output {
+        dependency_sequence,
+        output: OutputKind::End,
+    };
+    let middle = (100..2048)
+        .step_by(2)
+        .flat_map(|seq| [(seq, start(seq)), (seq + 1, end(seq))]);
+    for (sequence, event) in [
+        (
+            10,
+            CaptureEvent::MessageStarted {
+                dependency_sequence: 10,
+            },
+        ),
+        (20, start(20)),
+        (
+            21,
+            CaptureEvent::MessageStarted {
+                dependency_sequence: 21,
+            },
+        ),
+        (
+            22,
+            CaptureEvent::Output {
+                dependency_sequence: 21,
+                output: OutputKind::Terminated {
+                    termination: DependencyTermination {
+                        side: TerminationSide::Client,
+                        kind: TerminationKind::Reset,
+                        scope: TerminationScope::Connection,
+                    },
+                },
+            },
+        ),
+        (
+            23,
+            CaptureEvent::Terminal {
+                dependency_sequence: 21,
+                outcome: "terminated".into(),
+                capture_complete: true,
+            },
+        ),
+    ]
+    .into_iter()
+    .chain(middle)
+    .chain([
+        (2049, end(10)),
+        (2050, end(20)),
+        (2052, CaptureEvent::Sealed),
+    ]) {
+        ledger
+            .append_event(
+                &mut stream,
+                &RecordedEvent {
+                    sequence,
+                    offset_micros: sequence * 1000,
+                    event,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    finish_session(&recording, epoch, process, ledger, stream).await;
+
+    let failures = events(root, &["--after-seq", "20", "--limit", "1"]);
+    assert_eq!(sequences(&failures), [100]);
+    let page = events(root, &["--from-seq", "2048", "--limit", "1"]);
+    assert_eq!(sequences(&page), [2050]);
+    assert_eq!(page["next_after_sequence"], 2050);
+    let page = events(root, &["--after-seq", "2047", "--with-push-event"]);
+    assert_eq!(sequences(&page), [2049, 2050, 2052]);
+    let window = [
+        "--after-seq",
+        "2047",
+        "--from-seq",
+        "1050",
+        "--window-seconds",
+        "1",
+    ];
+    assert_eq!(sequences(&events(root, &window)), [2050]);
+    let exact = [
+        "--seq", "2049", "--seq", "101", "--seq", "2051", "--seq", "2052",
+    ];
+    assert_eq!(sequences(&events(root, &exact)), [101, 2049, 2052]);
+    assert!(sequences(&events(root, &["--after-seq", &u64::MAX.to_string()])).is_empty());
+
+    // Partial diagnostics inspect the excluded tail through authenticated chunks.
+    let manifest = recording.join("dependency-manifest.json");
+    let mut seal: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    seal["coverage"]["replay_stop_before"] = json!(104);
+    seal["capture_complete"] = json!(false);
+    fs::write(manifest, serde_json::to_vec(&seal).unwrap()).unwrap();
+    let replay = traffic_recording_store::session_timeline::read_for_replay(&recording).unwrap();
+    let error = replay.filter_map(Result::err).next().unwrap();
+    assert!(error.to_string().contains("excluded Source sequence 104"));
+    assert_eq!(sequences(&events(root, &exact)), [101, 2049, 2052]);
+    assert_eq!(sequences(&events(root, &window)), [2050]);
+    let timeline = recording.join("events.tsv");
+    let mut damaged = fs::read(&timeline).unwrap();
+    damaged[0] = b'9';
+    fs::write(timeline, damaged).unwrap();
+    let output = command(
+        root,
+        &[
+            "events",
+            "--recording-run-id",
+            RECORDING_ID,
+            "--seq",
+            "2052",
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("chunk 0 has changed"));
+}

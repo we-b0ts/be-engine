@@ -642,7 +642,10 @@ show the push rows in a page. Repeat `--seq` to select exact events, including
 push rows. Alternatively supply a nonempty file of positive sequences from
 `be-replay sequences`, separated by commas or newlines. Results follow
 Source order with duplicates removed. Check for gaps before confirming work.
-Replay still verifies the full recorded sequence.
+On a complete immutable local recording, a page can seek past unrelated rows.
+A successful query alone does not establish that the skipped prefix is valid.
+Partial recordings authenticate the intervening chunks during inspection.
+Replay still verifies the full recorded sequence up to its allowed boundary.
 
 Use `--event-type source_timer` for recorded register, wake and cancel events,
 including waits that finish after the HTTP response. Use `--event-type scheduler`

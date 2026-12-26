@@ -1660,6 +1660,8 @@ files follow the same responsibility and 1000-line requirements as the root
   `traffic-recording-store::session_timeline` decodes ordered primary,
   dependency and timer rows. Its `query` child gives diagnostic readers
   access to the current primary document without opening skipped payloads.
+  Its `position` child locates a sequence by byte offset only for complete,
+  immutable local diagnostic inputs. Partial reads authenticate the prefix.
   The Replay sequence uses the complete sealed recording. `rewrite::event_work`
   owns the finding schema and scope validation. CLI handoff modules own
   API grouping coverage and catalog publication, grouped dispatch, runtime

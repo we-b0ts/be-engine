@@ -14,6 +14,7 @@ use traffic_model::{
 
 use crate::{event_format, session, source::recording};
 
+mod position;
 pub mod query;
 
 /// A diagnostic stop is reported only after the preceding replay events drain.
@@ -126,14 +127,14 @@ fn read_anchored(
     purpose: recording::ReadPurpose,
     anchors: HashSet<u64>,
 ) -> Result<impl Iterator<Item = Result<SessionTimelineEvent>> + use<>> {
-    let (input, epoch, stop) = timeline_reader(root, purpose)?;
-    let mut timeline = Timeline::new(input, epoch, stop, anchors);
+    let (mut input, epoch, stop) = timeline_reader(root, purpose)?;
+    let mut timeline = Timeline::new(epoch, stop, anchors);
     let mut finished = false;
     Ok(std::iter::from_fn(move || {
         if finished {
             return None;
         }
-        let result = timeline.advance();
+        let result = timeline.advance(&mut input);
         finished = !matches!(result, Ok(Some(_)));
         result.transpose()
     }))
@@ -141,8 +142,7 @@ fn read_anchored(
 
 // Replay consumes row metadata. Diagnostic queries may also decode the current
 // primary row before advancing. Both paths share ordering and timer validation.
-struct Timeline<R> {
-    input: R,
+struct Timeline {
     epoch: uuid::Uuid,
     stop: Option<u64>,
     anchors: HashSet<u64>,
@@ -151,10 +151,9 @@ struct Timeline<R> {
     row: Vec<u8>,
 }
 
-impl<R: BufRead> Timeline<R> {
-    fn new(input: R, epoch: uuid::Uuid, stop: Option<u64>, anchors: HashSet<u64>) -> Self {
+impl Timeline {
+    fn new(epoch: uuid::Uuid, stop: Option<u64>, anchors: HashSet<u64>) -> Self {
         Self {
-            input,
             epoch,
             stop,
             anchors,
@@ -164,10 +163,10 @@ impl<R: BufRead> Timeline<R> {
         }
     }
 
-    fn advance(&mut self) -> Result<Option<SessionTimelineEvent>> {
+    fn advance(&mut self, input: &mut impl BufRead) -> Result<Option<SessionTimelineEvent>> {
         loop {
             self.row.clear();
-            if self.input.read_until(b'\n', &mut self.row)? == 0 {
+            if input.read_until(b'\n', &mut self.row)? == 0 {
                 ensure!(
                     self.stop.is_none(),
                     "partial Replay boundary lies beyond the Source timeline"

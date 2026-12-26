@@ -2,7 +2,8 @@
 //! segments stay unopened until the caller selects a row for display.
 
 use std::{
-    io::{BufReader, Read},
+    fs::File,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -12,7 +13,7 @@ use traffic_model::{
     trace::{CaptureEvent, RecordedEvent},
 };
 
-use super::{SessionTimelineEvent, Timeline};
+use super::{SessionTimelineEvent, Timeline, position};
 use crate::{
     session::{self, PrimaryEventKind, ReplayEvent},
     session_integrity,
@@ -22,8 +23,17 @@ use crate::{
     },
 };
 
+enum Input {
+    Local {
+        reader: BufReader<File>,
+        length: u64,
+    },
+    Verified(BufReader<Box<dyn Read + Send>>),
+}
+
 pub struct Events {
-    timeline: Timeline<BufReader<Box<dyn Read + Send>>>,
+    input: Input,
+    timeline: Timeline,
     segments: SegmentWindow,
     run_id: String,
 }
@@ -67,19 +77,18 @@ impl Events {
             "Source session capture is incomplete"
         );
         // A diagnostic boundary limits Replay, never inspection of the excluded tail.
-        let purpose = if manifest.coverage.replay_stop_before.is_some() {
-            ReadPurpose::Evidence
+        let input = if manifest.coverage.replay_stop_before.is_some() {
+            Input::Verified(BufReader::new(session_integrity::events(&root, &manifest)?))
         } else {
-            ReadPurpose::Replay
+            let file = session_integrity::open_sized(&root, &manifest, session::FILE)?;
+            Input::Local {
+                length: file.metadata()?.len(),
+                reader: BufReader::new(file),
+            }
         };
-        let input = session_integrity::events_with(&root, &manifest, purpose)?;
         Ok(Self {
-            timeline: Timeline::new(
-                BufReader::with_capacity(64 * 1024, input),
-                manifest.run_epoch,
-                None,
-                Default::default(),
-            ),
+            timeline: Timeline::new(manifest.run_epoch, None, Default::default()),
+            input,
             segments: SegmentWindow::new_copying(root)
                 .with_manifest(&manifest, ReadPurpose::Replay),
             run_id: manifest.run_id,
@@ -90,8 +99,48 @@ impl Events {
         &self.run_id
     }
 
+    /// Skip a distant prefix once Source launch has been validated. A false
+    /// result means the caller still sees every intervening event. Small gaps
+    /// are cheaper to scan than to locate by repeated positional reads.
+    pub fn skip_before(&mut self, sequence: u64) -> Result<bool> {
+        let Input::Local { reader, length } = &mut self.input else {
+            return Ok(false);
+        };
+        if !self.timeline.saw_primary || sequence.saturating_sub(self.timeline.previous.0) <= 256 {
+            return Ok(false);
+        }
+        position::advance_to(reader, *length, sequence)?;
+        Ok(true)
+    }
+
+    /// Resolve an admission skipped by a local page seek without consuming
+    /// the caller's next row or changing the chronological validation state.
+    pub fn is_notification(&mut self, admission: u64) -> Result<bool> {
+        let Input::Local { reader, .. } = &mut self.input else {
+            anyhow::bail!("authenticated timeline must observe admissions in order");
+        };
+        let resume = reader.stream_position()?;
+        reader.rewind()?;
+        ensure!(
+            position::advance_to(reader, resume, admission)? == Some(admission),
+            "missing Source admission {admission}"
+        );
+        let mut row = Vec::new();
+        reader.read_until(b'\n', &mut row)?;
+        reader.seek(SeekFrom::Start(resume))?;
+        match session::parse_prefix(&row)?.2 {
+            b"message_started" => Ok(true),
+            b"capture_started" => Ok(false),
+            _ => anyhow::bail!("invalid Source admission {admission}"),
+        }
+    }
+
     pub fn next_event(&mut self) -> Result<Option<RecordedEvent<Event<'_>>>> {
-        let Some(row) = self.timeline.advance()? else {
+        let row = match &mut self.input {
+            Input::Local { reader, .. } => self.timeline.advance(reader)?,
+            Input::Verified(reader) => self.timeline.advance(reader)?,
+        };
+        let Some(row) = row else {
             return Ok(None);
         };
         let event = match row {

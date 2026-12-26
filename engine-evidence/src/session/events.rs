@@ -2,7 +2,7 @@
 //! metadata stream before opening any selected HTTP or scheduler payload.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
 };
 
@@ -70,37 +70,75 @@ pub fn events(root: &Path, query: SessionEventQuery) -> Result<SessionEventPage>
         events: Vec::with_capacity(query.limit),
         next_after_sequence: None,
     };
+    let Some(after) = query.after_sequence.checked_add(1) else {
+        return Ok(page);
+    };
+    let start = query.from_sequence.max(after);
+    let mut selected =
+        (!query.selected.is_empty()).then(|| query.selected.range(start..).copied().peekable());
     let mut hidden_pushes =
-        (!query.with_push_event && query.selected.is_empty() && query.event_type.is_none())
-            .then(HashSet::<u64>::new);
+        (!query.with_push_event && selected.is_none() && query.event_type.is_none())
+            .then(Pushes::default);
     let mut end = None;
-    while let Some(RecordedEvent {
-        sequence,
-        offset_micros,
-        event,
-    }) = source.next_event()?
-    {
-        if query.selected.last().is_some_and(|&last| sequence > last) {
+    loop {
+        let mut wanted = match &mut selected {
+            Some(positions) => match positions.peek() {
+                Some(&next) => next,
+                None => break,
+            },
+            None => start,
+        };
+        // Pagination never moves the original window's time origin.
+        if query.window_ms.is_some() && end.is_none() {
+            wanted = query.from_sequence;
+        }
+        if source.skip_before(wanted)?
+            && let Some(pushes) = &mut hidden_pushes
+        {
+            pushes.skipped_before = wanted;
+            pushes.active.clear();
+            pushes.earlier.clear();
+        }
+        let Some(RecordedEvent {
+            sequence,
+            offset_micros,
+            event,
+        }) = source.next_event()?
+        else {
             break;
-        }
-        // An admission can precede the page or even the requested time window.
-        let hidden = matches!(&event, query::Event::Dependency(capture)
-            if hidden_pushes.as_mut().is_some_and(|pushes| is_push_event(pushes, capture)));
-        if sequence < query.from_sequence {
-            continue;
-        }
-        if let Some(ms) = query.window_ms {
+        };
+        if let Some(ms) = query.window_ms
+            && sequence >= query.from_sequence
+        {
             let last =
                 end.get_or_insert_with(|| offset_micros.saturating_add(ms.saturating_mul(1000)));
             if offset_micros > *last {
                 break;
             }
         }
-        if hidden
-            || query.event_type.is_some_and(|kind| !kind.matches(&event))
-            || sequence <= query.after_sequence
-            || (!query.selected.is_empty() && !query.selected.contains(&sequence))
-        {
+        if let Some(positions) = &mut selected {
+            while positions.next_if(|&next| next < sequence).is_some() {}
+            if positions.next_if_eq(&sequence).is_none() {
+                continue;
+            }
+        }
+        if query.event_type.is_some_and(|kind| !kind.matches(&event)) {
+            continue;
+        }
+        // Track admissions even when a sequential reader has not yet reached
+        // the page. After a seek resolve older admissions from their exact row.
+        let event = match event {
+            query::Event::Dependency(capture) => {
+                if let Some(pushes) = &mut hidden_pushes
+                    && pushes.hidden(&mut source, &capture)?
+                {
+                    continue;
+                }
+                query::Event::Dependency(capture)
+            }
+            other => other,
+        };
+        if sequence < start {
             continue;
         }
         if page.events.len() == query.limit {
@@ -124,29 +162,46 @@ pub fn events(root: &Path, query: SessionEventQuery) -> Result<SessionEventPage>
             offset_micros,
             event,
         });
-        if query.selected.last() == Some(&sequence) {
-            break;
-        }
     }
     Ok(page)
 }
 
-fn is_push_event(pushes: &mut HashSet<u64>, event: &CaptureEvent) -> bool {
-    let Some(sequence) = event.dependency_sequence() else {
-        return false;
-    };
-    match event {
-        CaptureEvent::MessageStarted { .. } => {
-            pushes.insert(sequence);
-            true
+#[derive(Default)]
+struct Pushes {
+    active: HashSet<u64>,
+    skipped_before: u64,
+    earlier: HashMap<u64, bool>,
+}
+
+impl Pushes {
+    fn hidden(&mut self, source: &mut query::Events, event: &CaptureEvent) -> Result<bool> {
+        let Some(sequence) = event.dependency_sequence() else {
+            return Ok(false);
+        };
+        if sequence < self.skipped_before {
+            // A streamed response can span a full page. Seek its admission
+            // at most once, even when the original request is far away.
+            if let Some(&hidden) = self.earlier.get(&sequence) {
+                return Ok(hidden);
+            }
+            let hidden = source.is_notification(sequence)?;
+            self.earlier.insert(sequence, hidden);
+            return Ok(hidden);
         }
-        // A sealed stream can omit capture termination after a wire terminal.
-        CaptureEvent::Terminal { .. }
-        | CaptureEvent::Output {
-            output: OutputKind::End | OutputKind::Terminated { .. },
-            ..
-        } => pushes.remove(&sequence),
-        _ => pushes.contains(&sequence),
+        Ok(match event {
+            CaptureEvent::MessageStarted { .. } => {
+                self.active.insert(sequence);
+                true
+            }
+            // Only a successful wire End may suppress the capture terminal.
+            // A failed delivery still has a terminal row to hide.
+            CaptureEvent::Terminal { .. }
+            | CaptureEvent::Output {
+                output: OutputKind::End,
+                ..
+            } => self.active.remove(&sequence),
+            _ => self.active.contains(&sequence),
+        })
     }
 }
 
