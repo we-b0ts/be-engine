@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{NativeKeySelector, NonceClaim, Proven, SignatureAlgorithm, StartupKey};
+use super::{NonceClaim, Proven, SignatureAlgorithm, StartupKey};
 use crate::Resource;
 pub use crate::TimeContract as NativeTime;
 
@@ -241,13 +241,4 @@ pub struct IdentityReference {
 pub enum IdentityTransform {
     Identity,
     Sha256,
-}
-
-impl NativeKeySelector {
-    pub fn exact(&self) -> Option<&str> {
-        match self {
-            Self::Exact { value } => Some(value),
-            _ => None,
-        }
-    }
 }

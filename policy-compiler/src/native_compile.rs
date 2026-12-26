@@ -197,7 +197,7 @@ fn validate_match(selector: &NativeMatch) -> Result<()> {
         text(operation, "operation", 32)?;
     }
     if let Some(key) = &selector.key {
-        validate_key(key)?;
+        key.validate()?;
     }
     if let Some(path) = &selector.path {
         compiler::validate_path(path)?;
@@ -774,27 +774,6 @@ pub fn validate_startup_key(key: &StartupKey) -> Result<()> {
                 "startup key file must be absolute"
             );
             identifier(field, "startup key file field")
-        }
-    }
-}
-
-pub fn validate_key(key: &NativeKeySelector) -> Result<()> {
-    match key {
-        NativeKeySelector::Exact { value } => text(value, "exact key", 1024),
-        NativeKeySelector::Affix { prefix, suffix }
-        | NativeKeySelector::Numeric { prefix, suffix } => {
-            ensure!(
-                !prefix.is_empty() || !suffix.is_empty(),
-                "key selector requires fixed affixes"
-            );
-            ensure!(
-                prefix.len() <= 1024
-                    && suffix.len() <= 1024
-                    && !prefix.contains(['\r', '\n', '\0'])
-                    && !suffix.contains(['\r', '\n', '\0']),
-                "invalid key affixes"
-            );
-            Ok(())
         }
     }
 }

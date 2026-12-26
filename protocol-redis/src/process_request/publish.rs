@@ -1,7 +1,7 @@
 //! Process publishers select exact channels and bounded message predicates.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use traffic_contract::MAX_VALUE_BYTES;
@@ -21,59 +21,16 @@ pub struct PublishSelector {
     pub when_message: BTreeMap<String, RedisPublishPredicate>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum RedisPublishPredicate {
-    Equals { equals: Value },
-    Prefix { prefix: String },
-}
+pub use traffic_protocol_redis_rules::RedisPublishPredicate;
 
 impl PublishSelector {
     pub fn validate(&self, name: &str) -> Result<()> {
-        let mut ports = HashSet::new();
-        ensure!(
-            (1..=64).contains(&self.ports.len())
-                && self
-                    .ports
-                    .iter()
-                    .all(|port| *port != 0 && ports.insert(port)),
-            "process Redis PUBLISH rule {name:?} requires 1..64 unique nonzero ports"
-        );
-        let mut channels = HashSet::new();
-        ensure!(
-            (1..=4096).contains(&self.channels.len())
-                && self.channels.iter().all(|channel| {
-                    !channel.is_empty()
-                        && channel == channel.trim()
-                        && channel.len() <= 512
-                        && !channel.contains('*')
-                        && !channel.chars().any(char::is_control)
-                        && channels.insert(channel)
-                }),
-            "process Redis PUBLISH rule {name:?} requires unique bounded exact channels without wildcards or controls"
-        );
-        ensure!(
-            self.when_message.len() <= 32,
-            "process Redis PUBLISH supports at most 32 message conditions"
-        );
-        for (pointer, predicate) in &self.when_message {
-            traffic_contract::path::validate_pointer(pointer, false)?;
-            match predicate {
-                RedisPublishPredicate::Equals { equals } => {
-                    ensure!(
-                        equals.to_string().len() <= 4096,
-                        "Redis PUBLISH equals condition exceeds bounds"
-                    );
-                }
-                RedisPublishPredicate::Prefix { prefix } => {
-                    ensure!(
-                        !prefix.is_empty() && prefix.len() <= 1024,
-                        "Redis PUBLISH prefix condition requires 1..1024 bytes"
-                    );
-                }
-            }
-        }
-        Ok(())
+        traffic_protocol_redis_rules::validate_publish(
+            name,
+            &self.ports,
+            self.channels.iter().map(String::as_str),
+            &self.when_message,
+        )
     }
 
     pub fn matches(&self, port: u16, command: &str, args: &[Vec<u8>]) -> bool {

@@ -7,7 +7,7 @@ mod generated;
 pub mod index;
 pub mod key_selector;
 pub mod key_slots;
-pub mod keys;
+pub use traffic_protocol_redis_rules::keys;
 pub mod message;
 pub mod native;
 pub mod process_request;

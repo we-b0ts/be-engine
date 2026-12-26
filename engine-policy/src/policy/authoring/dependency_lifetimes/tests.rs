@@ -492,3 +492,50 @@ fn compaction_never_drops_extra_api_or_selector_constraints() {
     );
     assert!(root.get("localcache").is_none());
 }
+
+#[test]
+fn process_publish_rejects_unusable_declarations_before_recorder_projection() {
+    let raw = r#"format: traffic-policy/v3
+process_dependencies:
+  tasks:
+    ack_probe:
+      requests:
+        - redis:
+            ports: [6379]
+            operation: PUBLISH
+            keys: [{kind: exact, value: socketio}]
+            when_message:
+              /method: {equals: callback}
+              /sid: {prefix: 'probe:'}
+"#;
+    let compile = crate::policy::parse_and_compile_policy;
+    compile(raw).unwrap();
+    for (source, invalid, diagnostic) in [
+        (
+            "operation: PUBLISH",
+            "operation: PUBLISH\n            initial_load_timeout_ms: 1000",
+            "finite exchanges",
+        ),
+        (
+            "operation: PUBLISH",
+            "operation: GET",
+            "when_message requires PUBLISH",
+        ),
+        (
+            "kind: exact, value:",
+            "kind: affix, prefix:",
+            "exact channels",
+        ),
+        ("value: socketio", "value: 'socket*'", "exact channels"),
+        ("[6379]", "[6379,6379]", "unique nonzero ports"),
+        ("prefix: 'probe:'", "prefix: ''", "prefix condition"),
+        ("/method:", "/method/*:", "exact"),
+    ] {
+        let input = raw.replace(source, invalid);
+        let error = compile(&input).unwrap_err();
+        assert!(
+            format!("{error:#}").contains(diagnostic),
+            "{invalid}: {error:#}"
+        );
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "traffic-protocol-redis-rules"
+version.workspace = true
+edition.workspace = true
+description = "Static Redis key, container, publisher and script rule declarations"
+
+[dependencies]
+traffic-value = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

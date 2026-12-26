@@ -3,8 +3,10 @@ use std::{collections::BTreeMap, net::SocketAddr};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use traffic_protocol_redis::process_request::ScriptResource;
-pub use traffic_protocol_redis::process_request::{RedisPublishPredicate, supports_script};
+use traffic_protocol_redis_rules::script::ScriptResource;
+pub use traffic_protocol_redis_rules::{
+    RedisPublishPredicate, script::supports_script, validate_publish,
+};
 
 use super::{Literal, NativeKeySelector, Proven};
 use crate::{Database, Protocol, Resource, SourceScalar};
@@ -121,8 +123,46 @@ pub enum ProcessSelector {
     },
 }
 
+impl ProcessOwnedEffect {
+    /// Only finite process publications may select JSON message fields.
+    pub fn is_redis_publication(&self) -> Result<bool> {
+        let ProcessSelector::Redis {
+            operation,
+            key_templates,
+            key_sequence,
+            arguments,
+            script,
+            fields,
+            initial_load_timeout_ms,
+            when_message,
+            ..
+        } = &self.selector
+        else {
+            return Ok(false);
+        };
+        if !operation.eq_ignore_ascii_case("PUBLISH") {
+            ensure!(
+                when_message.is_empty(),
+                "process Redis when_message requires PUBLISH"
+            );
+            return Ok(false);
+        }
+        ensure!(
+            self.origin.is_none()
+                && key_templates.is_empty()
+                && key_sequence.is_empty()
+                && arguments.is_empty()
+                && script.is_none()
+                && fields.is_empty()
+                && initial_load_timeout_ms.is_none(),
+            "process Redis PUBLISH requires exact channels and finite exchanges"
+        );
+        Ok(true)
+    }
+}
+
 /// A Redis script rule bound to the resolved policy resource.
-pub type RedisScriptSelector = traffic_protocol_redis::process_request::ScriptSelector<Resource>;
+pub type RedisScriptSelector = traffic_protocol_redis_rules::script::ScriptSelector<Resource>;
 
 pub fn validate_redis_script(selector: &RedisScriptSelector) -> Result<()> {
     let resource = &selector.resource;

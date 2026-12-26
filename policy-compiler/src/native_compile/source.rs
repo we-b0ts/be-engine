@@ -184,6 +184,7 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                     key_templates,
                     key_sequence,
                     script,
+                    when_message,
                     ..
                 } => {
                     ensure!(
@@ -199,7 +200,15 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                         "process Redis keys exceed bounds"
                     );
                     for key in keys {
-                        validate_key(key)?;
+                        key.validate()?;
+                    }
+                    if effect.is_redis_publication()? {
+                        validate_publish(
+                            &rule.id,
+                            ports,
+                            keys.iter().map(|key| key.exact().unwrap_or_default()),
+                            when_message,
+                        )?;
                     }
                     if let Some(script) = script {
                         proven(script, |script| {
@@ -219,7 +228,7 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                                 "origin script KEYS/ARGV exceeds bounds"
                             );
                             for key in &script.keys {
-                                validate_key(key)?;
+                                key.validate()?;
                             }
                             Ok(())
                         })?;

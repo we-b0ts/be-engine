@@ -3664,7 +3664,7 @@ dependencies = [
  "traffic-protocol",
  "traffic-protocol-http-rules",
  "traffic-protocol-mysql-sql",
- "traffic-protocol-redis",
+ "traffic-protocol-redis-rules",
  "traffic-response-rewrite",
  "traffic-time",
  "traffic-value",
@@ -3899,8 +3899,19 @@ dependencies = [
  "traffic-contract",
  "traffic-model",
  "traffic-protocol",
+ "traffic-protocol-redis-rules",
  "traffic-value",
  "uuid",
+]
+
+[[package]]
+name = "traffic-protocol-redis-rules"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "traffic-value",
 ]
 
 [[package]]

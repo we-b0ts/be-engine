@@ -280,7 +280,7 @@ fn scopes_overlap(left: &NativeMatch, right: &NativeMatch) -> Result<bool> {
         return Ok(false);
     }
     if let (Some(left), Some(right)) = (&left.key, &right.key)
-        && !keys_overlap(left, right)
+        && !left.may_overlap(right)
     {
         return Ok(false);
     }
@@ -536,45 +536,6 @@ fn paths_overlap(left: Option<&str>, right: Option<&str>, api: bool) -> bool {
         right = path_b;
     }
     left == right || traffic_protocol_http_rules::path_pattern::path_patterns_overlap(left, right)
-}
-
-fn keys_overlap(left: &NativeKeySelector, right: &NativeKeySelector) -> bool {
-    fn accepts(selector: &NativeKeySelector, value: &str) -> bool {
-        match selector {
-            NativeKeySelector::Exact { value: expected } => expected == value,
-            NativeKeySelector::Affix { prefix, suffix } => {
-                value.starts_with(prefix) && value.ends_with(suffix)
-            }
-            NativeKeySelector::Numeric { prefix, suffix } => value
-                .strip_prefix(prefix)
-                .and_then(|s| s.strip_suffix(suffix))
-                .is_some_and(|middle| {
-                    !middle.is_empty() && middle.bytes().all(|b| b.is_ascii_digit())
-                }),
-        }
-    }
-    match (left, right) {
-        (NativeKeySelector::Exact { value }, other)
-        | (other, NativeKeySelector::Exact { value }) => accepts(other, value),
-        (
-            NativeKeySelector::Affix {
-                prefix: a,
-                suffix: b,
-            }
-            | NativeKeySelector::Numeric {
-                prefix: a,
-                suffix: b,
-            },
-            NativeKeySelector::Affix {
-                prefix: c,
-                suffix: d,
-            }
-            | NativeKeySelector::Numeric {
-                prefix: c,
-                suffix: d,
-            },
-        ) => (a.starts_with(c) || c.starts_with(a)) && (b.ends_with(d) || d.ends_with(b)),
-    }
 }
 
 fn locations_overlap(left: &OwnedLocation, right: &OwnedLocation) -> bool {

@@ -7,7 +7,7 @@ use serde_json::Value;
 mod publish;
 mod script;
 pub use publish::{PublishSelector, RedisPublishPredicate};
-pub use script::{ScriptDigest, ScriptOperation, ScriptResource, ScriptSelector, supports_script};
+pub use script::ScriptRequest;
 
 const EVENT_TYPES: &[&str] = &["redis_exchange"];
 

@@ -168,6 +168,9 @@ Extract libraries incrementally when their responsibility and dependency
 direction are explicit. `traffic-model` owns protocol-independent recording
 identities, ownership and outcomes. `traffic-protocol-mysql` and
 `traffic-protocol-redis` own their native framing and messages.
+`traffic-protocol-redis-rules` owns container declarations, key matching and
+overlap, script selectors and publication predicates. Neither policy tooling nor
+its tests require the RESP implementation.
 `traffic-protocol-mysql-sql` owns bounded SQL analysis, selectors, templates,
 field projections and parameter binding. Policy libraries use those contracts
 directly. The MySQL provider uses the same contracts for capture and Replay.
@@ -2295,8 +2298,8 @@ explicit repository-wide audit.
   planning and atomic configuration application.
   `config/process_owned_dependencies/redis` validates finite Redis task selectors,
   including exact-key process writes without snapshot permission.
-  `traffic-protocol-redis::process_request` owns finite script and publication
-  selectors and native evidence validation. `traffic-engine-evidence::process_ownership`
+  `traffic-protocol-redis::process_request` binds the shared declarations to
+  finite request matching and native evidence validation. `traffic-engine-evidence::process_ownership`
   uses the same finite request interface for rule validation and attribution.
   The config `pubsub` sibling validates exact
   received-notification scope and original subscription

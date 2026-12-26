@@ -1,19 +1,12 @@
 //! Native key, hash-field and stored-value locations with original wire ranges.
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use std::ops::Range;
 mod origin;
 pub use origin::ValuePosition;
 mod response;
 pub use response::bulk_prefix;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RedisContainer {
-    String,
-    Hash,
-    List,
-}
+pub use traffic_protocol_redis_rules::RedisContainer;
 
 /// One stored string, hash value, or list element. A miss has no payload.
 #[derive(Debug, Clone)]

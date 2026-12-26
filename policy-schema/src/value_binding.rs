@@ -58,7 +58,7 @@ pub enum Slot {
     RedisValue(RedisContainer),
 }
 
-pub use traffic_protocol_redis::values::RedisContainer;
+pub use traffic_protocol_redis_rules::RedisContainer;
 
 /// Select using immutable Source framing and, explicitly, its business JSON type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

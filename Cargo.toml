@@ -42,6 +42,7 @@ members = [
     "protocol-mysql",
     "protocol-mysql-sql",
     "protocol-redis",
+    "protocol-redis-rules",
     "recorder",
     "recording-model",
     "recording-store",
@@ -105,6 +106,7 @@ default-members = [
     "protocol-mysql",
     "protocol-mysql-sql",
     "protocol-redis",
+    "protocol-redis-rules",
     "recorder",
     "recording-model",
     "recording-store",
@@ -174,6 +176,7 @@ traffic-protocol-http-rules = { path = "protocol-http-rules" }
 traffic-protocol-mysql = { path = "protocol-mysql" }
 traffic-protocol-mysql-sql = { path = "protocol-mysql-sql" }
 traffic-protocol-redis = { path = "protocol-redis" }
+traffic-protocol-redis-rules = { path = "protocol-redis-rules" }
 traffic-recorder = { path = "recorder" }
 traffic-recording-model = { path = "recording-model" }
 traffic-recording-store = { path = "recording-store" }
