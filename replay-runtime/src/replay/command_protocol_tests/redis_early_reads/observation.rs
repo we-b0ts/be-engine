@@ -149,6 +149,10 @@ async fn a_foreign_waiter_timing_out_reports_the_request_pending_on_the_expected
         pending.to_string()
     );
     assert_eq!(context["arrivals"][1]["same_endpoint"], false);
+    for arrival in context["arrivals"].as_array().unwrap() {
+        assert!(arrival.get("comparison").is_none());
+        assert!(arrival.get("byte_changes").is_none());
+    }
     drop(state);
     drop((resource, foreign));
     let _ = resource_task.await?;
@@ -233,6 +237,64 @@ async fn sparse_session_binding_checks_metadata_on_the_mapped_exchange() -> Resu
         failure["request_context"]["arrivals"][0]["owner"],
         "missing_metadata"
     );
+    drop(state);
+    drop(client);
+    let _ = serving.await?;
+    Ok(())
+}
+#[tokio::test]
+async fn wrong_redis_operands_are_bound_to_the_rejected_observation_without_disclosing_keys()
+-> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture
+        .install(vec![exchange(
+            Uuid::new_v4(),
+            "MGET",
+            &["private-key-a", "private-key-b"],
+            FIRST,
+            "bulk_string",
+        )])
+        .await?;
+    fixture
+        .runtime
+        .state
+        .lock()
+        .await
+        .session_events
+        .as_mut()
+        .unwrap()
+        .no_progress_timeout = Duration::from_millis(25);
+    let (mut client, serving) = fixture.connect().await?;
+    client
+        .write_all(&encode_array(&[
+            b"MGET",
+            b"private-key-c",
+            b"private-key-d",
+        ]))
+        .await?;
+    tokio::time::timeout(Duration::from_secs(3), client.read(&mut [0; 1])).await??;
+    let state = fixture.runtime.state.lock().await;
+    let failure = &json!(state.session_events.as_ref().unwrap().report())["failure"];
+    let context = &failure["request_context"];
+    assert_eq!(context["arrivals"][0]["stage"], "rejected");
+    let arrival = &context["arrivals"][0];
+    assert_eq!(
+        arrival["target_observation_id"],
+        failure["target_observation_id"]
+    );
+    assert_eq!(arrival["comparison"]["differences"], 1, "{context}");
+    assert_eq!(
+        arrival["comparison"]["positions"],
+        json!([{"slot":"argument","index":0}])
+    );
+    assert_eq!(
+        arrival["byte_changes"]["positions"],
+        json!([
+            {"slot":"argument","index":0},{"slot":"argument","index":1}
+        ]),
+        "{context}"
+    );
+    assert!(!context.to_string().contains("private-key"));
     drop(state);
     drop(client);
     let _ = serving.await?;

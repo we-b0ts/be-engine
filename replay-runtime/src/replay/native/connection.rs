@@ -273,8 +273,20 @@ impl<P: ReplayProtocolSet> RequestHost for Host<P> {
                 &command.observation,
             );
             let observation = state.target_observations.retained(&retention).then_some(id);
-            if let Some(session) = &mut state.session_events {
-                session.fail(None, observation, &reason);
+            let RuntimeState {
+                session_events,
+                native,
+                ..
+            } = &mut *state;
+            if let Some(session) = session_events {
+                let rejected = crate::replay::session::RejectedArrival::command(
+                    id,
+                    observation.is_some(),
+                    self.protocol,
+                    &self.endpoint,
+                    command.received,
+                );
+                session.fail_request(native, Some(rejected), None, observation, &reason, None);
             }
             state.native.record_failure(
                 self.protocol,

@@ -240,7 +240,12 @@ For a missing request, `observation_role: pending_request` identifies a
 Target request that was waiting when the Source sequence timed out. Current
 engines select retained evidence from the expected protocol, host and port.
 Check the command and arguments to establish how that request relates to the
-Source timeline. Other concurrent arrivals are available in the Replay report.
+Source timeline. Compare the concurrent `request_context.arrivals` in
+expanded status or the assigned task. Check `comparison` for a failed
+candidate and use `byte_changes` only as leads. Both use zero-based native
+positions. Follow the [diagnosis checklist](api-implementer-diagnosis.md).
+For timer-dependent work, compare the expanded `planned_timer_wakes` and
+`optimistic_timer_wakes` against the blocked sequence and task stream.
 A failed `run --wait` with a Replay result prints JSON before exiting unsuccessfully.
 Use its top-level `failure` and `failure.queries` just as in `status`.
 When `failure.seq_role` is `first_finding`, the timeline finished. The seq

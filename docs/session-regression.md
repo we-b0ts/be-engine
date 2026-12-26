@@ -631,9 +631,22 @@ Source operation and a bounded sample of rejected, waiting and arriving
 Target requests before cancellation. The sample prioritizes the witness,
 the request that triggered rejection and the expected endpoint. Bare status
 keeps two rows. The task and expanded status retain up to eight. Counts
-cover the snapshot, not the entire attempt. A protocol error before admission
-can appear only in the reason. Check `failure.queries` for protected payloads
-and compare scope and task binding before interpreting a value mismatch.
+describe the snapshot at the first failure. A provider rejecting an undecoded
+command can publish a `rejection: command` arrival. Other protocol errors
+before admission can appear only in the reason. A transaction mismatch has
+`rejection: session_step`. Compare scope, task binding, command and ordering
+before interpreting a value mismatch.
+
+Two independent signals can appear on an arrival. `comparison` summarizes
+the failed candidate for this Source exchange, with up to eight distinct
+provider-approved positions. `byte_changes` samples projected slots on the
+same endpoint and operation with compatible or unknown ownership. Replay
+inspects at most 128 slots and 128 KiB per sample, reports up to eight
+positions, and marks limits. Indices are zero-based. An ID mapping or codec
+can explain a byte difference. Neither signal changes matching, creates a
+finding, authorizes a later exchange, or counts as an extra failed request.
+Follow `failure.queries` for protected payloads and use expanded status or
+the assigned task to compare planned and optimistic timer wakes.
 [Diagnosis by symptom](../plugins/ai-engine/skills/be-replay/references/api-implementer-diagnosis.md)
 
 ## Missing HTTP Case ID

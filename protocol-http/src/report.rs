@@ -1,5 +1,6 @@
 //! Historical HTTP report locations and header observations.
 use serde_json::{Value, json};
+use traffic_protocol::report::diagnostics::RequestPosition;
 use traffic_protocol::report::{
     ReportCodec,
     diagnostics::{DiagnosticSchema, Difference, Direction, Field, Observation},
@@ -52,6 +53,17 @@ impl ReportCodec for EvidenceCodec {
     }
 }
 impl DiagnosticSchema for EvidenceCodec {
+    fn request_position(&self, pointer: &str) -> Option<RequestPosition> {
+        if pointer == "/body" || pointer.starts_with("/body/") {
+            return Some(RequestPosition::named("body"));
+        }
+        if pointer.starts_with("/headers/") {
+            return Some(RequestPosition::named("header"));
+        }
+        RequestPosition::indexed("path_segment", pointer, "/uri/path/")
+            .or_else(|| RequestPosition::indexed("query_parameter", pointer, "/uri/query/"))
+    }
+
     fn section<'a>(&self, report: &'a Value, _: &str) -> &'a Value {
         report
     }

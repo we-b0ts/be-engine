@@ -153,6 +153,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         state: &mut RuntimeState<P>,
         observation: &admission::RequestAdmission,
     ) -> Result<Matched, Rejected> {
+        // Each retry observes a new frontier. Early exits must not retain
+        // diagnostics from a previous selection.
+        self.diagnostics = Default::default();
         if let Some(reason) = observation.cancel_reason(state) {
             return Err(Rejected {
                 reason: reason.into(),
@@ -607,11 +610,21 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             let (witness, later_source_seq) = if timed_out && session_mismatch.is_none() {
                 missing_request_witness(self, &state.native, session, observation)
             } else {
-                (observation.observation_id, None)
+                (
+                    observation
+                        .observation_id
+                        .filter(|_| observation.observation_retained),
+                    None,
+                )
             };
-            let rejected = observation
-                .observation_id
-                .map(|id| (&*self, id, observation.observation_retained));
+            let rejected = observation.observation_id.map(|id| {
+                crate::replay::session::RejectedArrival::rejected(
+                    id,
+                    observation.observation_retained,
+                    self,
+                    session_mismatch.is_some(),
+                )
+            });
             session.fail_request(
                 &state.native,
                 rejected,

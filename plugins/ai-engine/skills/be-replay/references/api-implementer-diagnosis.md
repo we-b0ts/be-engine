@@ -22,6 +22,16 @@ already reached. Trace the reported assertion there.
    Samples prioritize the primary witness and rejected request, then the
    same endpoint and compatible owner. Sample order is not execution order.
    A `later` query identifies a later exact Source match when available.
+   Check it before attributing a pending observation to this Case. Read
+   `rejection: command` as a command rejected before normal matching and
+   `rejection: session_step` as incompatible transaction state.
+   On each row `comparison` records the unsuccessful comparison against
+   this Source exchange. `byte_changes` shows other projected positions to
+   inspect, including differences allowed by normalization or ID mapping.
+   Indices start at zero. A `limited` flag calls for inspecting the private
+   observation. Missing positions leave the cause open.
+   For example, when comparison stopped at Redis argument 0 and bytes
+   differ at 0 and 1, trace both producers. Only the first comparison ran.
 3. **Where did behavior first diverge?** Pick one row below. For JSON,
    collect every reported pointer per response. Group related differences
    across the assignment before editing. A missing filter can explain the
@@ -37,6 +47,7 @@ already reached. Trace the reported assertion there.
 | `different_scope` or `task_binding_mismatch` | Compare Case vs process scope and full worker path. Identical commands can belong to concurrent workers. | Check spawn and reconnect registration. Correct proven old Source attribution separately. |
 | No pending request for this service | Check the last successful dependency and the branch that should issue the next call. Look for an earlier rejection, cache hit, cancelled timer or missing background job. | Implement the branch or restore the missing observation. An empty snapshot alone cannot prove a request was never sent. |
 | Same endpoint, compatible owner | Compare method or command, transaction predecessor and payload. A Redis SET waiting for a GET can be a later operation. | Trace the skipped read first. For ORM refresh, compare the full commit → reread → next write sequence before adding a rollback. |
+| `rejection: command` or `session_step` | Compare the client operation, transaction start and previous exchange on the same connection. | Fix prepared versus text mode or the first lost transaction boundary. |
 | Same structure, different values | Trace an ID from its producer to Redis JSON and HTTP form, or trace an expiry to its original write. | Check the generated input and reuse. Recompute TTL from the original clock and expiry. Keep business results exact. |
 | Timeout, response difference or deferred finding | Check the last advancing seq, earlier waits, response headers, body and work after response. | Repair the earliest causal difference. Keep the original deadline while tracing the wait. |
 

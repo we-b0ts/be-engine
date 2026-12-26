@@ -3,6 +3,7 @@ pub(super) mod generated;
 mod locations;
 pub(super) mod missing_http;
 pub(super) mod pending_requests;
+pub(super) use pending_requests::evidence::Observed as RejectedArrival;
 pub(super) mod prefetch;
 pub(super) mod streaming;
 pub(super) mod task_paths;
@@ -214,11 +215,7 @@ impl Session {
     pub(super) fn fail_request(
         &mut self,
         native: &native::Inventory,
-        rejected: Option<(
-            &traffic_engine_replay::replay::native::request::Request,
-            Uuid,
-            bool,
-        )>,
+        rejected: Option<RejectedArrival<'_>>,
         sequence: Option<u64>,
         observation: Option<Uuid>,
         reason: &str,

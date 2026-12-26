@@ -1,5 +1,6 @@
 //! MySQL report layouts and bounded native diagnostic signatures.
 use serde_json::{Value, json};
+use traffic_protocol::report::diagnostics::RequestPosition;
 use traffic_protocol::report::{
     ReportCodec,
     diagnostics::{DiagnosticSchema, Direction, Field},
@@ -40,6 +41,11 @@ impl ReportCodec for EvidenceCodec {
 }
 
 impl DiagnosticSchema for EvidenceCodec {
+    fn request_position(&self, pointer: &str) -> Option<RequestPosition> {
+        RequestPosition::indexed("parameter", pointer, "/params/")
+            .or_else(|| RequestPosition::indexed("literal", pointer, "/literals/"))
+    }
+
     fn has_value_difference(&self, facts: &Value) -> bool {
         facts["clusters"].as_array().is_some_and(|clusters| {
             clusters.iter().any(|cluster| {

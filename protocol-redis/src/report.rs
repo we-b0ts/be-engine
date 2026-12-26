@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use traffic_protocol::report::diagnostics::RequestPosition;
 use uuid::Uuid;
 
 pub struct EvidenceCodec;
@@ -23,6 +24,10 @@ impl traffic_protocol::report::ReportCodec for EvidenceCodec {
     }
 }
 impl traffic_protocol::report::diagnostics::DiagnosticSchema for EvidenceCodec {
+    fn request_position(&self, pointer: &str) -> Option<RequestPosition> {
+        RequestPosition::indexed("argument", pointer, "/args/")
+    }
+
     fn section<'a>(&self, report: &'a Value, protocol: &str) -> &'a Value {
         &report[protocol]
     }

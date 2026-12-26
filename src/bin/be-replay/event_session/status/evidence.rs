@@ -67,6 +67,7 @@ impl Failure<'_> {
             .map(|context| visible_context(context, detail));
         if detail == AssignmentDetail::Summary {
             self.optimistic_timer_wakes = None;
+            self.planned_timer_wakes = None;
         }
         let source = |args: &[&str], number: u64| {
             args.iter()
@@ -157,6 +158,8 @@ pub(in crate::event_session) struct Failure<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     optimistic_timer_wakes: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    planned_timer_wakes: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<&'static str>,
 }
 
@@ -202,6 +205,7 @@ pub(super) fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_
         request_context: failure.and_then(|f| f.get("request_context")),
         response_context: failure.and_then(|f| f.get("response_context")),
         optimistic_timer_wakes: failure.and_then(|failure| failure.get("optimistic_timer_wakes")),
+        planned_timer_wakes: failure.and_then(|failure| failure.get("planned_timer_wakes")),
         reason: failure
             .and_then(|failure| failure["reason"].as_str())
             .or(attempt.error.as_deref()),

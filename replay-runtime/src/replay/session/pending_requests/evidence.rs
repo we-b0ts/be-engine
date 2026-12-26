@@ -1,5 +1,7 @@
 //! Freeze request evidence at first failure, before abort drops the waiters.
+mod differences;
 use super::*;
+use differences::{ByteChanges, Comparison};
 use serde::Serialize;
 use traffic_engine_replay::replay::native::{Inventory, request::Request};
 use traffic_model::observation::RequestObservation;
@@ -31,6 +33,14 @@ impl RequestInfo {
         let operation = message
             .command_name()
             .unwrap_or_else(|| message.position_operation());
+        Self::operation(protocol, operation, message.request_observation().copied())
+    }
+
+    fn operation(
+        protocol: ProtocolId,
+        operation: &str,
+        metadata: Option<RequestObservation>,
+    ) -> Self {
         // Never put the URL, SQL, keys, arguments or request body into status.
         let safe = (1..=32).contains(&operation.len())
             && operation
@@ -39,7 +49,7 @@ impl RequestInfo {
         Self {
             protocol,
             operation: safe.then(|| operation.to_owned()),
-            metadata: message.request_observation().copied(),
+            metadata,
         }
     }
 }
@@ -53,6 +63,84 @@ struct ArrivalInfo {
     owner: Owner,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_observation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejection: Option<Rejection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<Comparison>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    byte_changes: Option<ByteChanges>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Rejection {
+    Command,
+    SessionStep,
+}
+
+/// Witness IDs and the event that rejected a request can differ. Keep the
+/// rejection and any decoded projections on their own observation.
+pub(in crate::replay) struct Observed<'a> {
+    id: Uuid,
+    retained: bool,
+    protocol: ProtocolId,
+    endpoint: &'a Endpoint,
+    input: Input<'a>,
+}
+
+enum Input<'a> {
+    Rejected {
+        request: &'a Request,
+        session_step_mismatch: bool,
+    },
+    Command(&'a str),
+    Pending(&'a PendingCandidate, Stage),
+}
+
+impl<'a> Observed<'a> {
+    pub(in crate::replay) fn rejected(
+        id: Uuid,
+        retained: bool,
+        request: &'a Request,
+        session_step_mismatch: bool,
+    ) -> Self {
+        Self {
+            id,
+            retained,
+            protocol: request.protocol,
+            endpoint: &request.endpoint,
+            input: Input::Rejected {
+                request,
+                session_step_mismatch,
+            },
+        }
+    }
+
+    pub(in crate::replay) fn command(
+        id: Uuid,
+        retained: bool,
+        protocol: ProtocolId,
+        endpoint: &'a Endpoint,
+        command: &'a str,
+    ) -> Self {
+        Self {
+            id,
+            retained,
+            protocol,
+            endpoint,
+            input: Input::Command(command),
+        }
+    }
+
+    fn pending(id: Uuid, entry: &'a Entry, stage: Stage) -> Option<Self> {
+        Some(Self {
+            id,
+            retained: entry.retained,
+            protocol: entry.protocol,
+            endpoint: &entry.endpoint,
+            input: Input::Pending(entry.candidate.as_ref()?, stage),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -138,10 +226,12 @@ impl PendingRequests {
         native: &Inventory,
         expected: SourceEvent,
         witness: Option<Uuid>,
-        rejected: Option<(&Request, Uuid, bool)>,
+        rejected: Option<Observed<'_>>,
     ) -> RequestContext {
         let exchange = native.core.session_exchange(expected.dependency_sequence);
         let source = exchange.and_then(|e| e.native.request());
+        let codec = exchange.and_then(|e| native.providers.report_codec(e.protocol.as_str()));
+        let schema = codec.as_ref().map(|codec| codec.diagnostics());
         let mut result = RequestContext {
             source: exchange
                 .zip(source)
@@ -152,73 +242,102 @@ impl PendingRequests {
             arrivals: Vec::new(),
         };
         let queue = self.queue.lock().expect("pending requests");
-        let mut samples = Vec::new();
-        let mut observe = |id,
-                           retained: bool,
-                           protocol,
-                           endpoint: &Endpoint,
-                           message: &dyn ProtocolMessage,
-                           stage| {
-            let same = exchange.map(|e| e.protocol == protocol && e.native.endpoint == *endpoint);
-            result.total += 1;
-            result.same_endpoint += usize::from(same == Some(true));
-            // Keep the primary witness and rejecting request even with many unrelated waiters.
-            let ownership = owner(native, source, message);
-            let rank = evidence_rank(Some(id) == witness, stage, same == Some(true), ownership);
-            let index = samples.partition_point(|(priority, _)| *priority <= rank);
-            if index < LIMIT {
-                samples.insert(
-                    index,
-                    (
-                        rank,
-                        ArrivalInfo {
-                            request: RequestInfo::new(protocol, message),
-                            stage,
-                            same_endpoint: same,
-                            owner: ownership,
-                            target_observation_id: retained.then_some(id),
-                        },
-                    ),
-                );
-                samples.truncate(LIMIT);
-            }
-        };
-        if let Some((request, id, retained)) = rejected {
-            observe(
-                id,
-                retained,
-                request.protocol,
-                &request.endpoint,
-                request.message.as_ref(),
-                Stage::Rejected,
-            );
-        }
-        let entries = queue
+        let pending = queue
             .entries
             .iter()
-            .map(|((_, id), e)| (*id, e, Stage::Waiting))
+            .filter_map(|((_, id), e)| Observed::pending(*id, e, Stage::Waiting))
             .chain(
                 queue
                     .arrivals
                     .iter()
-                    .map(|(id, a)| (*id, &a.entry, Stage::Arriving)),
+                    .filter_map(|(id, a)| Observed::pending(*id, &a.entry, Stage::Arriving)),
             );
-        for (id, entry, stage) in entries {
-            if rejected.is_some_and(|(_, other, _)| other == id) {
+        let rejected_id = rejected.as_ref().map(|row| row.id);
+        let mut samples = Vec::new();
+        for row in rejected
+            .into_iter()
+            .chain(pending.filter(|row| Some(row.id) != rejected_id))
+        {
+            let same_endpoint =
+                exchange.map(|e| e.protocol == row.protocol && &e.native.endpoint == row.endpoint);
+            result.total += 1;
+            result.same_endpoint += usize::from(same_endpoint == Some(true));
+            let (message, projection, stage) = match row.input {
+                Input::Rejected { request, .. } => (
+                    Some(request.message.as_ref()),
+                    request.projection.as_ref(),
+                    Stage::Rejected,
+                ),
+                Input::Pending(candidate, stage) => (
+                    Some(candidate.message.as_ref()),
+                    candidate.projection.as_ref(),
+                    stage,
+                ),
+                Input::Command(_) => (None, None, Stage::Rejected),
+            };
+            let owner = message.map_or(Owner::Unknown, |m| owner(native, source, m));
+            let rank = evidence_rank(
+                Some(row.id) == witness,
+                stage,
+                same_endpoint == Some(true),
+                owner,
+            );
+            let index = samples.partition_point(|(priority, _, _)| *priority <= rank);
+            if index >= LIMIT {
                 continue;
             }
-            if let Some(candidate) = &entry.candidate {
-                observe(
-                    id,
-                    entry.retained,
-                    entry.protocol,
-                    &entry.endpoint,
-                    candidate.message.as_ref(),
-                    stage,
-                );
-            }
+            let mut comparison = None;
+            let mut rejection = None;
+            let request = match row.input {
+                Input::Rejected {
+                    request,
+                    session_step_mismatch,
+                } => {
+                    comparison = exchange
+                        .and_then(|e| request.diagnostics.for_exchange(e))
+                        .map(|candidate| Comparison::new(candidate, schema));
+                    rejection = session_step_mismatch.then_some(Rejection::SessionStep);
+                    RequestInfo::new(row.protocol, request.message.as_ref())
+                }
+                Input::Pending(candidate, _) => {
+                    RequestInfo::new(row.protocol, candidate.message.as_ref())
+                }
+                Input::Command(command) => {
+                    rejection = Some(Rejection::Command);
+                    RequestInfo::operation(row.protocol, command, None)
+                }
+            };
+            let info = ArrivalInfo {
+                request,
+                stage,
+                same_endpoint,
+                owner,
+                target_observation_id: row.retained.then_some(row.id),
+                rejection,
+                comparison,
+                byte_changes: None,
+            };
+            samples.insert(index, (rank, info, projection.cloned()));
+            samples.truncate(LIMIT);
         }
-        result.arrivals = samples.into_iter().map(|(_, arrival)| arrival).collect();
+        drop(queue);
+        let operation = result
+            .source
+            .as_ref()
+            .and_then(|info| info.operation.as_ref());
+        for (_, mut arrival, projection) in samples {
+            if arrival.same_endpoint == Some(true)
+                && matches!(arrival.owner, Owner::Compatible | Owner::Unknown)
+                && operation.is_some()
+                && arrival.request.operation.as_ref() == operation
+                && let Some(source) = exchange.and_then(|e| e.request.as_ref())
+                && let (Some(schema), Some(projection)) = (schema, projection)
+            {
+                arrival.byte_changes =
+                    ByteChanges::between(schema, source.projection(), &projection);
+            }
+            result.arrivals.push(arrival);
+        }
         result
     }
 }

@@ -738,11 +738,14 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let terminal =
         Path::new(attempt["progress"].as_str().unwrap()).with_file_name("event-result.json");
     let mut failure: Value = serde_json::from_slice(&fs::read(&terminal).unwrap()).unwrap();
+    failure["events"]["failure"]["planned_timer_wakes"] = json!([{"planned_seq":7,"wake_seq":8,"stream":"main","site":"wait","occurrence":1,"wake_offset_micros":4}]);
     failure["events"]["failure"]["request_context"] = json!({
         "total":3,"same_endpoint":2,"arrivals":[
             {"target_observation_id":uuid::Uuid::from_u128(11),"owner":"different_scope"},
             {"target_observation_id":uuid::Uuid::from_u128(12),"owner":"missing_metadata"},
-            {"target_observation_id":uuid::Uuid::from_u128(13),"owner":"compatible"}
+            {"target_observation_id":uuid::Uuid::from_u128(13),"owner":"compatible",
+             "comparison":{"differences":1,"positions":[{"slot":"argument","index":0}]},
+             "byte_changes":{"positions":[{"slot":"argument","index":0},{"slot":"argument","index":1}]}}
         ]
     });
     let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
@@ -778,6 +781,11 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
         root,
         &["task", status["action"]["task_id"].as_str().unwrap()],
     ));
+    assert!(status["failure"].get("planned_timer_wakes").is_none());
+    assert_eq!(task["failure"]["planned_timer_wakes"][0]["wake_seq"], 8);
+    let row = &task["failure"]["request_context"]["arrivals"][2];
+    assert_eq!(row["comparison"]["differences"], 1);
+    assert_eq!(row["byte_changes"]["positions"][1]["index"], 1);
     assert_eq!(
         task["failure"]["request_context"]["arrivals"][2]["owner"],
         "compatible"
