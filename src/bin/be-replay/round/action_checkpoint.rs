@@ -1,55 +1,8 @@
 //! Compact coordinator state for action publication and live status.
-use std::os::unix::fs::MetadataExt;
 
 use super::*;
 use crate::event_session::{SettledWorkStatus, TargetRetryStatus};
 use crate::handoff::{RunningWorkers, coordinator::Coordinator};
-
-#[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
-pub(crate) struct SnapshotStamp {
-    device: u64,
-    inode: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-    length: u64,
-}
-
-impl SnapshotStamp {
-    pub(crate) fn read(path: &Path) -> Result<Option<Self>> {
-        match fs::metadata(path) {
-            Ok(metadata) => Ok(Some(Self::from(&metadata))),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
-        }
-    }
-
-    pub(crate) fn read_artifact(path: &Path) -> Result<Option<Self>> {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                ensure!(
-                    metadata.is_file(),
-                    "invalid Replay artifact {}",
-                    path.display()
-                );
-                Ok(Some(Self::from(&metadata)))
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
-        }
-    }
-}
-
-impl From<&fs::Metadata> for SnapshotStamp {
-    fn from(metadata: &fs::Metadata) -> Self {
-        Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-            length: metadata.len(),
-        }
-    }
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(bound(
@@ -70,6 +23,7 @@ struct ActionCheckpoint<C, R, T, W> {
 struct RunningRound {
     location: RoundLocation,
     workers: RunningWorkers,
+    case_index: Option<ArtifactStamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review: Option<crate::handoff::guidance::CaseProgress>,
 }
@@ -149,9 +103,10 @@ pub(super) fn load(round_path: &Path, stamp: &SnapshotStamp, round: &mut Round) 
 pub(super) fn publish_round(
     path: &Path,
     round: &Round,
+    snapshot: SnapshotStamp,
     decisions: StatusDecisions<'_>,
 ) -> Result<()> {
-    let snapshot = SnapshotStamp::from(&fs::metadata(path)?);
+    let case_index = round.workflow.case_index_stamp()?;
     let running = (!round
         .workflow
         .timer_review
@@ -160,6 +115,7 @@ pub(super) fn publish_round(
     .then(|| RunningRound {
         location: round.into(),
         workers: round.workflow.running_workers(),
+        case_index,
         review: round.workflow.case_progress(),
     });
     persist(
@@ -191,6 +147,7 @@ impl Repository {
         };
         if !running.location.selected(self, id)
             || SnapshotStamp::read(&path)?.as_ref() != Some(&snapshot)
+            || !ArtifactStamp::unchanged(running.case_index.as_ref())?
         {
             return Ok(None);
         }
@@ -212,6 +169,11 @@ impl Repository {
         let path = self
             .round_snapshot_path()
             .context("no active round snapshot")?;
+        ensure!(
+            SnapshotStamp::read(&path)? == Some(status.snapshot)
+                && ArtifactStamp::unchanged(status.running.case_index.as_ref())?,
+            "Replay round changed during status; inspect status again"
+        );
         persist(
             &path_for(&path),
             &ActionCheckpoint {
@@ -231,6 +193,8 @@ impl Repository {
         decisions: StatusDecisions<'_>,
     ) -> Result<()> {
         self.check_checkout(lock)?;
-        publish_round(&self.round_path(&round.branch), round, decisions)
+        let path = self.round_path(&round.branch);
+        let stamp = round.snapshot(&path)?;
+        publish_round(&path, round, stamp, decisions)
     }
 }

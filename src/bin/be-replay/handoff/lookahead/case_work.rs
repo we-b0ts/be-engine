@@ -2,10 +2,11 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
 };
 
 use super::*;
+use crate::round::{ArtifactStamp, SnapshotStamp, persist_serialized};
 use serde::{Deserialize, Serialize};
 use traffic_e2e::{
     E2eEventSessionDeferredFindings, policy_evidence,
@@ -92,6 +93,16 @@ impl Workflow {
             .flat_map(|pending| pending.into_owned())
             .filter(|seq| self.groups.gap_for_sequence(*seq).is_none())
             .collect()
+    }
+
+    pub fn case_index_stamp(&self) -> Result<Option<ArtifactStamp>> {
+        let Some(index) = self.window.as_ref().and_then(|w| w.case_index.as_ref()) else {
+            return Ok(None);
+        };
+        Ok(Some(ArtifactStamp {
+            path: index.path.clone(),
+            stamp: index.stamp.context("Case index has not been loaded")?,
+        }))
     }
 
     pub fn load_case_dispatch(&mut self, round_path: &Path) -> Result<()> {
@@ -386,6 +397,8 @@ impl Workflow {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct CaseIndex {
     path: PathBuf,
+    #[serde(skip)]
+    stamp: Option<SnapshotStamp>,
     fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog: Option<String>,
@@ -396,11 +409,23 @@ impl CaseIndex {
         let bytes = serde_json::to_vec(cases)?;
         let fingerprint = policy_evidence::digest(&bytes);
         let path = Self::location(rounds, &fingerprint)?;
-        if !path.exists() {
-            crate::round::persist(&path, &cases)?;
-        }
+        let stamp = if let Some(stamp) = SnapshotStamp::read_artifact(&path)? {
+            // A pre-existing path alone does not establish the identity of
+            // the stored bytes. Reuse only a complete, matching index.
+            let existing = fs::read(&path)?;
+            ensure!(
+                existing.strip_suffix(b"\n").unwrap_or(&existing) == bytes,
+                "Case assignment index changed at {}",
+                path.display()
+            );
+            stamp
+        } else {
+            persist_serialized(&path, &bytes)?;
+            SnapshotStamp::read_artifact(&path)?.context("Case index disappeared")?
+        };
         Ok(Self {
             path,
+            stamp: Some(stamp),
             fingerprint,
             catalog,
         })
@@ -425,18 +450,10 @@ impl CaseIndex {
             &self.fingerprint,
         )?;
         if self.path == durable || durable.try_exists()? {
-            self.path = durable;
-            return self.read();
+            self.path = durable.clone();
         }
-        let cases = self.read()?;
-        crate::round::persist(&durable, &cases)?;
-        self.path = durable;
-        Ok(cases)
-    }
-
-    fn read(&self) -> Result<Vec<CaseAssignment>> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(error).context(crate::round::MissingCaseIndex(self.path.clone()));
             }
@@ -445,14 +462,26 @@ impl CaseIndex {
                     .with_context(|| format!("read Case assignments {}", self.path.display()));
             }
         };
-        // Round persistence appends a newline. The identity covers the JSON.
+        let metadata = file.metadata()?;
+        let stamp = SnapshotStamp::from(&metadata);
+        let mut bytes = Vec::with_capacity(metadata.len().try_into()?);
+        file.read_to_end(&mut bytes)?;
         let json = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
         ensure!(
-            policy_evidence::digest(json) == self.fingerprint,
+            policy_evidence::digest(json) == self.fingerprint
+                && SnapshotStamp::read_artifact(&self.path)? == Some(stamp),
             "Case assignment index changed at {}",
             self.path.display()
         );
-        Ok(serde_json::from_slice(json)?)
+        let cases = serde_json::from_slice(json)?;
+        self.stamp = Some(if self.path == durable {
+            stamp
+        } else {
+            persist_serialized(&durable, json)?;
+            self.path = durable;
+            SnapshotStamp::read_artifact(&self.path)?.context("Case index disappeared")?
+        });
+        Ok(cases)
     }
 }
 

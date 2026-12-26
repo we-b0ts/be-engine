@@ -1,4 +1,6 @@
 //! Selective status reads of an immutable branch snapshot.
+use std::borrow::Borrow;
+
 use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 
@@ -6,10 +8,11 @@ use super::*;
 
 type StoredRoundView<'a, A> = StoredBranchRounds<&'a RawValue, &'a RawValue, A>;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub(crate) struct RoundLocation {
     branch: String,
     pr_base: String,
+    base_commit: String,
     pub recording_id: String,
     recording_identity: String,
     pub run_key: String,
@@ -33,6 +36,7 @@ impl From<&Round> for RoundLocation {
         Self {
             branch: round.branch.clone(),
             pr_base: round.pr_base.clone(),
+            base_commit: round.base_commit.clone(),
             recording_id: round.recording_id.clone(),
             recording_identity: round.recording_identity.clone(),
             run_key: round.run_key.clone(),
@@ -51,8 +55,7 @@ pub(crate) struct RoundInspectionCache {
 #[derive(Eq, PartialEq)]
 struct InspectionInput {
     path: PathBuf,
-    snapshot: action_checkpoint::SnapshotStamp,
-    actions: Option<action_checkpoint::SnapshotStamp>,
+    actions: Option<SnapshotStamp>,
 }
 
 impl RoundInspectionCache {
@@ -63,7 +66,7 @@ impl RoundInspectionCache {
     }
 }
 
-impl<A> StoredRoundView<'_, A> {
+impl<W, I: Borrow<RawValue>, A> StoredBranchRounds<W, I, A> {
     fn location(
         &self,
         repo: &Repository,
@@ -79,12 +82,13 @@ impl<A> StoredRoundView<'_, A> {
             .then(|| RoundLocation {
                 branch: self.branch.clone(),
                 pr_base: self.pr_base.clone(),
+                base_commit: self.base_commit.clone(),
                 recording_id: self.recording_id.clone(),
                 recording_identity: self.recording_identity.clone(),
                 run_key: self.run_key.clone(),
             });
         for (key, raw) in &self.inactive {
-            let location: RoundLocation = parse_round(raw.get().as_bytes(), path)?;
+            let location: RoundLocation = parse_round(raw.borrow().get().as_bytes(), path)?;
             ensure!(
                 location.recording_id == *key
                     && *key != self.recording_id
@@ -108,9 +112,7 @@ impl Repository {
             .map_err(Into::into)
     }
 
-    fn round_inspection(
-        &self,
-    ) -> Result<Option<(PathBuf, Vec<u8>, action_checkpoint::SnapshotStamp)>> {
+    fn round_inspection(&self) -> Result<Option<(PathBuf, Vec<u8>, SnapshotStamp)>> {
         let Some(path) = self.round_snapshot_path() else {
             return Ok(None);
         };
@@ -126,13 +128,14 @@ impl Repository {
             *cache = RoundInspectionCache::default();
             return Ok((None, false));
         };
-        let actions = action_checkpoint::SnapshotStamp::read(&action_checkpoint::path_for(&path))?;
+        let actions = SnapshotStamp::read(&action_checkpoint::path_for(&path))?;
         if let (Some(cached), Some(round)) = (&cache.input, cache.round.take())
             && cached.path == path
             && cached.actions == actions
             && self.matches_branch(&round.branch, &round.pr_base)
             && id.is_none_or(|id| id == round.recording_id)
-            && action_checkpoint::SnapshotStamp::read(&path)?.as_ref() == Some(&cached.snapshot)
+            && let Some(source) = &round.source
+            && source.current(&path)?
         {
             return Ok((Some(round), false));
         }
@@ -140,32 +143,48 @@ impl Repository {
         let Some((bytes, stamp)) = read_round_bytes(&path)? else {
             return Ok((None, false));
         };
-        let view: StoredRoundView<'_, ApiBacklog> = parse_round(&bytes, &path)?;
-        let needs_switch = id.is_some_and(|id| id != view.recording_id);
-        let Some(location) = view.location(self, &path, id)? else {
-            return Ok((None, needs_switch));
-        };
-        if needs_switch {
-            let raw = view.inactive[&location.recording_id];
-            return Ok((Some(parse_round(raw.get().as_bytes(), &path)?), true));
-        }
-        let mut round = if view.api_backlog.is_none() {
-            // Older snapshots reconstruct the shared backlog from all rounds.
-            let rounds: BranchRounds = parse_round(&bytes, &path)?;
-            rounds.into_active()
+        let (mut round, inactive, backlog) = if id.is_none() {
+            // The common path parses the workflow once, directly into its
+            // typed representation. Archived workflows remain opaque.
+            let stored: StoredBranchRounds = parse_round(&bytes, &path)?;
+            stored.location(self, &path, None)?;
+            stored.into_parts(|workflow| workflow)
         } else {
+            let view: StoredRoundView<'_, ApiBacklog> = parse_round(&bytes, &path)?;
+            let Some(location) = view.location(self, &path, id)? else {
+                return Ok((None, true));
+            };
+            if location.recording_id != view.recording_id {
+                let raw = view.inactive[&location.recording_id];
+                return Ok((Some(parse_round(raw.get().as_bytes(), &path)?), true));
+            }
             let workflow = parse_round(view.workflow.get().as_bytes(), &path)?;
-            let (mut round, _, backlog) = view.into_parts(|_| workflow);
-            round.api_backlog = backlog.expect("stored backlog is present");
-            round
+            let (round, inactive, backlog) = view.into_parts(|_| workflow);
+            (
+                round,
+                inactive
+                    .into_iter()
+                    .map(|(id, raw)| (id, raw.to_owned()))
+                    .collect(),
+                backlog,
+            )
         };
+        if let Some(backlog) = backlog {
+            round.api_backlog = backlog;
+        } else {
+            // Only snapshots without a branch backlog need to reconstruct it.
+            round.workflow.restore_api_backlog(&mut round.api_backlog);
+            for raw in inactive.values() {
+                let archived: Round = parse_round(raw.get().as_bytes(), &path)?;
+                archived
+                    .workflow
+                    .restore_api_backlog(&mut round.api_backlog);
+            }
+        }
         action_checkpoint::load(&path, &stamp, &mut round)?;
         round.workflow.load_case_dispatch(&path)?;
-        cache.input = Some(InspectionInput {
-            path,
-            snapshot: stamp,
-            actions,
-        });
+        round.bind(stamp, inactive)?;
+        cache.input = Some(InspectionInput { path, actions });
         Ok((Some(round), false))
     }
 
@@ -181,4 +200,25 @@ impl Repository {
         let view: StoredRoundView<'_, IgnoredAny> = parse_round(&bytes, &path)?;
         view.location(self, &path, id)
     }
+}
+
+/// Reservation checks depend only on recording/run bindings. In particular,
+/// unrelated Case indexes and old worker projections need never be opened.
+pub(super) fn has_run(path: &Path, id: &str, key: &str) -> Result<bool> {
+    let Some((bytes, _)) = read_round_bytes(path)? else {
+        return Ok(false);
+    };
+    let view: StoredRoundView<'_, IgnoredAny> = parse_round(&bytes, path)?;
+    if view.recording_id == id && view.run_key == key {
+        return Ok(true);
+    }
+    let Some(raw) = view.inactive.get(id) else {
+        return Ok(false);
+    };
+    let archived: RoundLocation = parse_round(raw.get().as_bytes(), path)?;
+    ensure!(
+        archived.recording_id == id,
+        "stored recording does not match its key"
+    );
+    Ok(archived.run_key == key)
 }
