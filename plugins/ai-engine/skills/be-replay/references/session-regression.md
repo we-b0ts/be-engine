@@ -235,7 +235,9 @@ Retain `recording_id`, `session.attempt_id`, `failure`, and `action`. The
 expanded `failure` can give `seq`, an `expected` event summary, a `reason`, and
 a `target_observation_id`. `expected.kind` identifies the expected event.
 `expected.dependency_sequence` identifies the corresponding dependency
-admission when available.
+admission when available. Run `failure.queries.inputs` when present to
+check [generated inputs](generated-inputs.md#diagnose-the-first-divergence)
+with the ownership and corrections frozen for that attempt.
 For a missing request, `observation_role: pending_request` identifies a
 Target request that was waiting when the Source sequence timed out. Current
 engines select retained evidence from the expected protocol, host and port.

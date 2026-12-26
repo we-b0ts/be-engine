@@ -100,7 +100,10 @@ pure formatting, arithmetic and authorization decisions alone.
 
 Keep the two Source transports distinct. Application observations such as
 task, generated value and cache events use the observation datagram socket
-(`TRAFFIC_E2E_OBSERVATION_SOCKET`). Check `source-observations.jsonl`.
+(`TRAFFIC_E2E_OBSERVATION_SOCKET`). After sealing, run
+`be-replay inputs --recording-run-id ID --site SITE`. Compare the number of
+draws and their formats with the executed business branches. Check
+`source-observations.jsonl` for task starts and cache operations.
 Replayable timer transitions use the Source timer stream socket
 (`TRAFFIC_E2E_SOURCE_TIMER_SOCKET`). Send newline-terminated JSON with
 `context, site, stream, occurrence, transition` and await the seq acknowledgement.

@@ -1,9 +1,14 @@
 //! Frozen Case ownership overrides for one sealed Session.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
+
+use anyhow::{Context, Result, ensure};
 
 use serde::{Deserialize, Serialize};
-use traffic_model::observation::task::NamedTask;
+use traffic_model::{
+    observation::{RequestScope, task::NamedTask},
+    recording::RecordingManifest,
+};
 use uuid::Uuid;
 
 pub mod missing_http;
@@ -96,4 +101,53 @@ pub struct GeneratedSite {
     pub observation: u64,
     pub source_site: String,
     pub target_site: String,
+}
+
+impl OwnershipOverrides {
+    /// The optional frozen plan lives beside the registered Replay report.
+    /// Decode diagnostics never include values or selectors from this file.
+    pub fn read(report: &Path) -> Result<Option<Self>> {
+        Self::read_at(&report.with_file_name(FROZEN_FILE))
+    }
+
+    pub fn read_at(path: &Path) -> Result<Option<Self>> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+        };
+        serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+            anyhow::anyhow!(
+                "invalid frozen Replay plan at line {}, column {}",
+                e.line(),
+                e.column()
+            )
+        })
+    }
+
+    pub fn require_recording(&self, manifest: &RecordingManifest) -> Result<()> {
+        ensure!(
+            self.recording_id == manifest.run_id && self.recording_epoch == manifest.run_epoch,
+            "ownership corrections belong to a different Source recording"
+        );
+        Ok(())
+    }
+}
+
+impl GeneratedEvidence {
+    pub fn owner(&self, plan: &OwnershipOverrides) -> Result<(RequestScope, Option<Uuid>)> {
+        match (self.case_request_seq, self.source_task_id) {
+            (Some(seq), task) => Ok((
+                RequestScope::Case {
+                    case_id: *plan
+                        .generated_cases
+                        .get(&seq)
+                        .context("missing frozen Case identity")?,
+                },
+                task,
+            )),
+            (None, Some(task)) => Ok((RequestScope::Process, Some(task))),
+            _ => anyhow::bail!("invalid frozen input owner"),
+        }
+    }
 }

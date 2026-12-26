@@ -10,7 +10,9 @@ mod scheduler;
 mod state;
 mod target;
 
-pub use state::{event_session_api_counts, event_session_report, status_e2e_event_session};
+pub use state::{
+    event_session_api_counts, event_session_inputs, event_session_report, status_e2e_event_session,
+};
 
 use std::{
     collections::BTreeMap,

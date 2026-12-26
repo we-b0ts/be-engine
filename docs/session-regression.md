@@ -667,6 +667,19 @@ and site. Other SDK errors keep their own diagnosis. Observation numbers
 belong to the sealed sidecar. Numbers ending in `evidence_seq` belong to the
 Source timeline. See [generated inputs](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#diagnose-the-first-divergence).
 
+`failure.queries.inputs` selects the Case or task from the failed attempt.
+Run the returned array with `be-replay`. The same command appears for
+dependency failures with recent draws. To inspect Source before the first
+Replay, run `be-replay inputs --recording-run-id ID --case-request-seq SEQ`.
+Add `--run-key KEY --attempt ID` for the frozen plan. `frozen_plan` reports
+whether a plan existed. Selection by `--source-task-id` includes the named
+owner and observed task, and `--site` selects the effective site.
+`--observation` selects a recorded sample, `--evidence-seq` a correction.
+The default page contains up to 25 rows. Follow `next` to continue or set
+`--limit` from 1 to 200. `matched_draws` includes repeated reads.
+The query verifies sealed observations without resolving references or
+printing any sampled values, selectors, digests or constraints.
+
 ## Missing HTTP Case ID
 
 Managed HTTP dependencies carry the Case ID, task ID and operation ID. Source

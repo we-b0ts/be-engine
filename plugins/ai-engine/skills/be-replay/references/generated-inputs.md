@@ -253,9 +253,23 @@ request or at process exit. `failure.queries.case` follows the input owner.
 be-replay sequences --assignment-id "$assignment"
 be-replay events --recording-run-id "$run" --seq "$seq"
 be-replay dependency --recording-run-id "$run" "$admission_seq"
-jq -c 'select(.event.generated_value) | [.sequence,.event.context.scope,.event.context.task_id,.event.generated_value.site,(.event.generated_value.input.format // .event.generated_value.reference.kind),.event.generated_value.reference.protocol]' \
-  ".traffic-e2e/local/artifacts/recordings/$run/source-observations.jsonl"
+be-replay inputs --recording-run-id "$run" --case-request-seq "$request_seq"
 ```
+
+Use `failure.queries.inputs` for a failed Replay. Run the returned argument
+array with `be-replay`. It selects the owning Case or task and includes the
+exact `--run-key` and `--attempt`. Omitting both shows the sealed Source
+alone, useful immediately after recording. A renamed site preserves
+`source_site`. An inherited task preserves `observed_task_id` alongside the
+named `source_task_id`. No values, selectors or constraints are returned.
+
+Filter by `--site` (effective name), `--source-task-id` (observed or named),
+`--observation` (recorded sample), or `--evidence-seq` (restored draw).
+Follow `next` unchanged for more rows. Compare `matched_draws` with the
+number of actual calls. One `repeat` row can represent several draws.
+Recorded samples appear first. Place corrections using `before_observation`
+or `after_last_observation` on their own stream. Never sort the two clocks
+together.
 
 | Evidence | Next check |
 | --- | --- |
@@ -316,8 +330,8 @@ Use the recorded ID only in local corrections. Keep application code independent
 of the recording. Response parts require a Case.
 
 If only some draws are missing, specify `before_observation` beside
-`evidence_seq`. Use the next existing Source observation sequence from
-`source-observations.jsonl` for that exact owner and site. Verify the entire
+`evidence_seq`. Use the next existing `observation` from `inputs`
+for that exact owner and site. Verify the entire
 ordered stream against dependency evidence first. Each correction inserts one
 draw of the same format without replacing the anchor. Multiple gaps before
 one anchor use ascending evidence sequence. For missing draws at the end,
@@ -356,7 +370,7 @@ both sides, derived from the same delivered input. Keep fan-out concurrent.
 
 For an older recording, when a downstream request proves which destination
 used a unique draw, add a row under that recording in local regression.yaml.
-Use the sequence from source-observations.jsonl, not the dependency sequence.
+Use `observation` from `be-replay inputs` for the recorded draw.
 
 ```yaml
 generated_sites:

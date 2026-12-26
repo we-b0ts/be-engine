@@ -54,10 +54,7 @@ pub fn source_case_work(
 ) -> Result<SourceCaseWork> {
     let (root, manifest) = recording::manifest(root)?;
     if let Some(plan) = corrections {
-        ensure!(
-            manifest.run_id == plan.recording_id && manifest.run_epoch == plan.recording_epoch,
-            "Case ownership corrections belong to another recording"
-        );
+        plan.require_recording(&manifest)?;
     }
     let (mut scanner, mut input) = open_scanner_with(&root, &manifest)?;
     let mut work = SourceCaseWork {

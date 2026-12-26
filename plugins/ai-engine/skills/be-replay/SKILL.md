@@ -46,8 +46,9 @@ Start with `be-replay status` in the canonical Target. Use the
    Read `watch.reason` before resuming. A historical result has no watch.
 3. **Blocked.** Use `case_review.owner` and `failure.queries` to
    [diagnose the first divergence](references/api-implementer-diagnosis.md).
-   For `generated_context` start with the input owner and site. At exit
-   check every reported `unconsumed` site across assigned Cases.
+   For `generated_context` run `failure.queries.inputs`. Check the frozen
+   owner, site and occurrence. At exit check every reported `unconsumed`
+   site across assigned Cases.
    For requests check owner, command, transaction and order before values.
    Use `comparison` for the failed candidate and `byte_changes` to find
    related fields to check. If `seq_role` is `first_finding`, that event

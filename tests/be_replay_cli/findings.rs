@@ -34,7 +34,7 @@ fn publish_findings(attempt: &mut Value) {
     persist_attempt(attempt);
 }
 
-fn arguments(args: &Value) -> Vec<&str> {
+pub(super) fn arguments(args: &Value) -> Vec<&str> {
     args.as_array()
         .unwrap()
         .iter()
@@ -42,7 +42,7 @@ fn arguments(args: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn query(root: &Path, args: &Value) -> Value {
+pub(super) fn query(root: &Path, args: &Value) -> Value {
     successful(command(root, &arguments(args)))
 }
 
@@ -341,6 +341,14 @@ async fn generated_exit_failures_keep_the_blocked_seq_and_assign_the_actual_case
     let task = query(root, &status["action"]["query"]);
     assert_eq!(task["failure"]["generated_context"], context);
     assert_eq!(task["failure"]["seq"], 14);
+    let inputs = &task["failure"]["queries"]["inputs"];
+    assert_eq!(inputs, &status["failure"]["queries"]["inputs"]);
+    assert!(
+        arguments(inputs)
+            .windows(2)
+            .any(|w| w == ["--case-request-seq", "8"])
+    );
+    assert_eq!(query(root, inputs)["rows"], json!([]));
 }
 
 #[tokio::test]
@@ -381,4 +389,11 @@ async fn generated_named_task_preempts_the_unrelated_expected_api_and_ignores_re
     assert_eq!(status["case_review"]["pending_cases"], 0);
     assert_eq!(status["case_review"]["pending_sequences"], 1);
     assert!(status["failure"]["queries"].get("case").is_none());
+    let inputs = &status["failure"]["queries"]["inputs"];
+    assert!(
+        arguments(inputs)
+            .windows(2)
+            .any(|w| w == ["--source-task-id", &task_id.to_string()])
+    );
+    assert_eq!(query(root, inputs)["attempt_id"], registered["attempt_id"]);
 }

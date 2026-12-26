@@ -10,6 +10,10 @@ pub use traffic_recording_store::session_summary::recording_end_sequence_for_rep
 pub mod events;
 pub use events::{SessionEventPage, SessionEventQuery, events};
 
+mod inputs;
+pub use inputs::{InputPage, InputSelection};
+pub use traffic_model::observation::generated::diagnosis::Site as GeneratedSite;
+
 mod api_cases;
 mod case_dispatch;
 pub use api_cases::{ApiCase, complete_window_api_cases, representative_api_cases};

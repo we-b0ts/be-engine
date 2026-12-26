@@ -3,7 +3,7 @@
 use super::{references::References, *};
 use crate::protocols::DependencyProviders;
 use traffic_model::observation::generated::Recorded;
-use traffic_recording_store::session::ownership::{GeneratedEvidence, OwnershipOverrides};
+use traffic_recording_store::{observations::generated, session::ownership::OwnershipOverrides};
 
 impl Inputs {
     pub(in crate::replay::session) fn load(
@@ -11,80 +11,31 @@ impl Inputs {
         ownership: Option<&OwnershipOverrides>,
         providers: &DependencyProviders,
     ) -> Result<Self> {
-        let mut owners = HashMap::new();
-        if let Some(plan) = ownership {
-            for task in &plan.task_paths {
-                owners.insert((task.scope, task.task_id), task.task_id);
-            }
-            for task in &plan.inherited_tasks {
-                owners.insert((task.scope, task.task_id), task.owner);
-            }
-        }
         let mut inputs = Self::default();
         let mut references = References::default();
         let mut protected = Vec::new();
-        let mut sites = HashMap::new();
-        for site in ownership.into_iter().flat_map(|o| &o.generated_sites) {
-            validate_site(&site.target_site)?;
-            ensure!(
-                site.observation > 0 && sites.insert(site.observation, site).is_none(),
-                "invalid or duplicate generated observation {}",
-                site.observation
-            );
-        }
-        let epoch = traffic_recording_store::observations::visit(root, |row| {
-            let event = row.event;
-            let Some(sample) = event.generated_value else {
-                return Ok(());
-            };
-            let task = event.context.task_id;
-            let scope = ownership
-                .and_then(|plan| plan.task_ownership.get(&task))
-                .map_or(event.context.scope, |c| RequestScope::Case {
-                    case_id: c.case_id,
-                });
-            let owner = (scope, owners.get(&(scope, task)).copied());
+        let epoch = generated::visit(root, ownership, |row| {
+            let owner = (row.scope, row.source_task_id);
             let sequence = row.sequence;
+            let task = row.observed_task_id;
             ensure!(
-                owner.1.is_some() || scope != RequestScope::Process,
+                owner.1.is_some() || row.scope != RequestScope::Process,
                 "generated input at observation {sequence} requires a named Source process task ({task})"
             );
-            inputs.source_owners.insert((scope, task), owner);
-            let correction = sites.remove(&sequence);
-            if let Some(site) = correction {
-                validate_site(sample.site())?;
-                ensure!(
-                    sample.site() == site.source_site,
-                    "wrong generated source site at observation {sequence}"
-                );
-            }
+            inputs.source_owners.insert((row.scope, task), owner);
             let offset = row.received_offset_micros;
-            match sample {
-                Recorded::Inline(mut sample) => {
-                    if let Some(site) = correction {
-                        sample.site.clone_from(&site.target_site);
-                    }
+            match row.sample {
+                Recorded::Inline(sample) => {
                     inputs
                         .push(owner, sequence, sample, offset)
                         .with_context(|| format!("generated input at observation {sequence}"))?;
                 }
-                Recorded::Reference {
-                    mut site,
-                    reference,
-                } => {
-                    validate_site(&site)?;
-                    let RequestScope::Case { case_id } = event.context.scope else {
+                Recorded::Reference { site, reference } => {
+                    let RequestScope::Case { case_id } = row.scope else {
                         anyhow::bail!(
                             "generated reference at observation {sequence} requires Case scope"
-                        )
+                        );
                     };
-                    ensure!(
-                        event.context.scope == scope,
-                        "cannot reassign a generated reference at observation {sequence}"
-                    );
-                    if let Some(correction) = correction {
-                        site.clone_from(&correction.target_site);
-                    }
                     let draw = references
                         .record(case_id, reference, providers)
                         .with_context(|| {
@@ -96,15 +47,11 @@ impl Inputs {
             Ok(())
         })?;
         inputs.epoch = Some(epoch);
-        ensure!(
-            sites.is_empty(),
-            "missing generated observation for site correction"
-        );
 
         let mut corrections = Vec::new();
         if let Some(plan) = ownership {
             for reference in &plan.generated_inputs {
-                let owner = correction_owner(plan, reference)?;
+                let owner = reference.owner(plan)?;
                 let draw = references
                     .correction(reference, owner.0, providers)
                     .with_context(|| {
@@ -178,22 +125,4 @@ impl Inputs {
         }
         Ok(inputs)
     }
-}
-
-fn correction_owner(plan: &OwnershipOverrides, reference: &GeneratedEvidence) -> Result<Owner> {
-    Ok(
-        match (reference.case_request_seq, reference.source_task_id) {
-            (Some(seq), task) => (
-                RequestScope::Case {
-                    case_id: *plan
-                        .generated_cases
-                        .get(&seq)
-                        .context("missing frozen Case identity")?,
-                },
-                task,
-            ),
-            (None, Some(task)) => (RequestScope::Process, Some(task)),
-            _ => anyhow::bail!("invalid frozen input owner"),
-        },
-    )
 }

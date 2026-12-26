@@ -145,15 +145,10 @@ pub fn recording_correction(
     if http.is_none() && !mysql && parent.is_none() && next.is_empty() {
         return Ok(None);
     }
-    let frozen = match File::open(report.with_file_name(FROZEN_FILE)) {
-        Ok(file) => {
-            let plan: OwnershipOverrides = serde_json::from_reader(std::io::BufReader::new(file))?;
-            ensure!(plan.recording_id == recording, "recording changed");
-            Some(plan)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(err.into()),
-    };
+    let frozen = OwnershipOverrides::read(report)?;
+    if let Some(plan) = &frozen {
+        ensure!(plan.recording_id == recording, "recording changed");
+    }
     if let Some(gap) = http {
         gap.check()?;
         if frozen.as_ref().is_none_or(|p| {

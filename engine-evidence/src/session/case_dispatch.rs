@@ -2,8 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::File,
-    io::{BufReader, ErrorKind},
     path::Path,
 };
 
@@ -15,8 +13,7 @@ pub use traffic_model::observation::generated::diagnosis::{
 };
 use traffic_model::{observation::RequestScope, recording::identity::IdentityKind};
 use traffic_recording_store::session::{
-    self, CaseWorkOwner, PrimaryRoute,
-    ownership::{FROZEN_FILE, OwnershipOverrides},
+    self, CaseWorkOwner, PrimaryRoute, ownership::OwnershipOverrides,
 };
 
 use super::WindowOwner;
@@ -70,12 +67,7 @@ pub fn case_dispatch(
     report: &Path,
     generated: Option<&GeneratedFailure>,
 ) -> Result<CaseDispatch> {
-    let frozen = report.with_file_name(FROZEN_FILE);
-    let corrections: Option<OwnershipOverrides> = match File::open(&frozen) {
-        Ok(file) => Some(serde_json::from_reader(BufReader::new(file))?),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(error).with_context(|| format!("open {}", frozen.display())),
-    };
+    let corrections = OwnershipOverrides::read(report)?;
     let catalog = ApiCatalog::load(&target.join(api_catalog::PATH))?.unwrap_or_default();
     let patterns = catalog.case_paths();
     let tasks = std::cell::LazyCell::new(|| TaskOwners::new(corrections.as_ref()));

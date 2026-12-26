@@ -1,4 +1,6 @@
 //! Stream bounded Source observations and verify the seal before using the result.
+pub mod generated;
+
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,7 +16,18 @@ pub fn visit(
     recording_root: &Path,
     mut visit: impl FnMut(Row) -> Result<()>,
 ) -> Result<uuid::Uuid> {
+    visit_with(recording_root, None, |_, row| visit(row))
+}
+
+fn visit_with(
+    recording_root: &Path,
+    ownership: Option<&crate::session::ownership::OwnershipOverrides>,
+    mut visit: impl FnMut(uuid::Uuid, Row) -> Result<()>,
+) -> Result<uuid::Uuid> {
     let (root, manifest) = crate::source::recording::manifest(recording_root)?;
+    if let Some(plan) = ownership {
+        plan.require_recording(&manifest)?;
+    }
     let identity = manifest
         .files
         .iter()
@@ -60,7 +73,7 @@ pub fn visit(
             "Source observations are out of order"
         );
         previous = row.sequence;
-        visit(row)?;
+        visit(manifest.run_epoch, row)?;
     }
     if let Some(identity) = identity {
         ensure!(

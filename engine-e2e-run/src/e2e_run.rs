@@ -23,7 +23,7 @@ pub use crate::dirty_evidence::{
 };
 pub use crate::event_session::ownership::assigned_case_sequences;
 pub use crate::event_session::{
-    E2eEventSessionTimerPlan, event_session_api_counts, event_session_report,
+    E2eEventSessionTimerPlan, event_session_api_counts, event_session_inputs, event_session_report,
     run_e2e_event_session, run_e2e_event_session_with_apis, run_registered_event_session,
     run_registered_event_session_with_timer_plan, status_e2e_event_session,
 };

@@ -8,6 +8,7 @@ mod admission;
 mod background;
 mod evidence;
 mod findings;
+mod inputs;
 pub(super) mod policy_review;
 pub(crate) mod pre_final;
 mod progress_delivery;
@@ -145,6 +146,8 @@ pub(super) enum SourceCommand {
     },
     /// Page through observed response and dependency differences from one Replay.
     Findings(findings::Args),
+    /// List recorded or frozen generated input metadata without values.
+    Inputs(inputs::Args),
     /// Inspect a protected Target observation from the failed attempt.
     Target {
         /// Select a registered historical attempt without switching the active round.
@@ -330,6 +333,9 @@ pub(super) async fn run(
                 &session::query_dependency(&recording.root, sequence)?,
                 pretty,
             )
+        }
+        SourceCommand::Inputs(args) => {
+            super::print_json(&inputs::read(&target_root, id, args)?, pretty)
         }
         SourceCommand::Findings(args) => {
             super::print_json(&findings::read(&target_root, id, args)?, pretty)

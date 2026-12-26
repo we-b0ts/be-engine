@@ -2,7 +2,7 @@
 //! produced the failure, even if a coordinator later switches recordings.
 use std::collections::BTreeSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use traffic_e2e::E2eEventSessionResult;
 use uuid::Uuid;
@@ -16,6 +16,8 @@ type Command = Vec<String>;
 
 #[derive(Serialize)]
 struct Queries {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inputs: Option<Command>,
     #[serde(skip_serializing_if = "Option::is_none")]
     event: Option<Command>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,7 +84,17 @@ impl Failure<'_> {
             seen.insert(uuid)
                 .then(|| super::super::target::query(id, attempt, observation))
         };
+        let recent = context
+            .as_ref()
+            .and_then(|c| c.get("generated_inputs")?.as_array()?.first())
+            .and_then(|site| traffic_e2e::session::GeneratedSite::deserialize(site).ok());
         let queries = Queries {
+            inputs: self
+                .generated_context
+                .as_ref()
+                .map(|g| &g.focus)
+                .or(recent.as_ref())
+                .map(|site| super::super::inputs::query(id, attempt, site)),
             event: self.seq.filter(|seq| *seq > 0).map(event),
             dependency: self
                 .expected
