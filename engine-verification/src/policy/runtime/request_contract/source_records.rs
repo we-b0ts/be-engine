@@ -1,8 +1,9 @@
 //! Bind native witness observations to their original semantic JSONL locations.
 use super::*;
 use crate::{
-    dependency_index::{FileIndex, FileStamp, RecordLocation},
+    dependency_index::{FileStamp, RecordLocation},
     policy_evidence::{SourceIdentity, SourceRecord},
+    replay::dependencies::{SourceEvidence, SourceRecord as ReplayRecord},
 };
 
 #[derive(serde::Deserialize, Default)]
@@ -68,26 +69,27 @@ impl RequestContracts {
         Ok(())
     }
 
-    pub(super) fn register_source_records(
+    pub(super) fn register_source_records<R: ReplayRecord>(
         &self,
         case: &str,
-        bytes: &[u8],
-        prepared_index: Option<&FileIndex>,
+        records: &[(usize, R)],
+        evidence: SourceEvidence<'_>,
     ) -> Result<()> {
         let Some(store) = &self.witnesses else {
             return Ok(());
         };
-        let path = self.anchor(case)?.dependencies_path;
-        if !crate::dependency_index::scoped::exists(&path) {
-            return Ok(());
-        }
-        let stamp = FileStamp::read(&path)?;
+        let path = self
+            .state
+            .lock()
+            .expect("request contracts")
+            .cases
+            .get(case)
+            .context("request rule has no case metadata")?
+            .dependencies_path
+            .clone();
         let source = crate::dependency_index::scoped::resolve(&path)?;
-        ensure!(
-            crate::dependency_index::scoped::view_path(&path).is_some()
-                || stamp.size == bytes.len() as u64,
-            "Source dependency bytes differ from their immutable file"
-        );
+        source.validate()?;
+        let stamp = FileStamp::read_native(&source.path)?;
         let register = |facts: IdentityFacts, location: RecordLocation| -> Result<()> {
             if facts
                 .capture
@@ -113,16 +115,43 @@ impl RequestContracts {
             }
             Ok(())
         };
-        let loaded;
-        let index = if let Some(index) = prepared_index {
-            index
-        } else {
-            loaded = crate::dependency_index::load_file(&path)?;
-            &loaded
+        let register_positions = |positions: &[RecordLocation]| -> Result<()> {
+            ensure!(
+                positions.len() == records.len(),
+                "Source dependency locations and records differ"
+            );
+            for ((line, row), location) in records.iter().zip(positions) {
+                ensure!(
+                    *line == location.line,
+                    "Source dependency line changed during reference preparation"
+                );
+                if let Some(event) = row.native_event()
+                    && crate::dependency_index::proof::is_evidence(event)
+                {
+                    register(serde::Deserialize::deserialize(event)?, location.clone())?;
+                }
+            }
+            Ok(())
+        };
+        let (index, bytes) = match evidence {
+            SourceEvidence::Streamed(locations) => {
+                ensure!(
+                    locations.stamp == stamp
+                        && locations.source.path == source.path
+                        && locations.source.view == source.view,
+                    "Source dependency file changed during reference preparation"
+                );
+                return register_positions(&locations.rows);
+            }
+            SourceEvidence::Indexed { index, bytes } => (index, bytes),
         };
         ensure!(
             index.stamp == stamp,
             "Source dependency file changed during reference preparation"
+        );
+        ensure!(
+            source.view.is_some() || stamp.size == bytes.len() as u64,
+            "Source dependency bytes differ from their immutable file"
         );
         if let Some(records) = &index.proof_records {
             for record in records {
@@ -132,6 +161,11 @@ impl RequestContracts {
                 )?;
             }
             return Ok(());
+        }
+        if let Some(positions) = &source.locations {
+            // Materialized selection offsets are not offsets into the central
+            // ledger. Use the physical positions even without proof selectors.
+            return register_positions(positions);
         }
         let mut offset = 0;
         for (line, raw) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {

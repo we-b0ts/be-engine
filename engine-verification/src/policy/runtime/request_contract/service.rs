@@ -405,9 +405,8 @@ impl RequestRuleRuntime for RequestContracts {
     fn configure_witnesses(
         &mut self,
         witnesses: crate::policy_evidence::WitnessStore,
-        observe: bool,
     ) -> Result<()> {
-        Self::configure_witnesses(self, witnesses, observe)
+        Self::configure_witnesses(self, witnesses)
     }
     fn prepare_case_rules(
         &self,

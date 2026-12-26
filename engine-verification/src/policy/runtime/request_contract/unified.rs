@@ -53,41 +53,11 @@ impl RequestContracts {
         Ok(())
     }
 
-    pub fn configure_witnesses(
-        &mut self,
-        store: WitnessStore,
-        observe_sources: bool,
-    ) -> Result<()> {
+    pub fn configure_witnesses(&mut self, store: WitnessStore) -> Result<()> {
         if tokio::runtime::Handle::try_current().is_ok() {
             self.hypothesis_journal = Some(store.hypothesis_journal()?);
         }
         self.witnesses = Some(store);
-        if !observe_sources {
-            return Ok(());
-        }
-        let cases = self
-            .state
-            .lock()
-            .expect("request contracts")
-            .cases
-            .iter()
-            .map(|(id, anchor)| (id.clone(), anchor.dependencies_path.clone()))
-            .collect::<Vec<_>>();
-        for (id, path) in cases {
-            if crate::dependency_index::scoped::exists(&path) {
-                let bytes = crate::dependency_index::scoped::read_bytes(&path)?;
-                self.register_source_records(&id, &bytes, None)?;
-                for line in bytes
-                    .split(|byte| *byte == b'\n')
-                    .filter(|line| !line.is_empty())
-                {
-                    let event: Value = serde_json::from_slice(line)?;
-                    if crate::dependency::observation::is_case_event(&event) {
-                        self.observe_plan_fact(&id, &event);
-                    }
-                }
-            }
-        }
         Ok(())
     }
 

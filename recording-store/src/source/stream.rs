@@ -102,6 +102,10 @@ impl RecordStream {
         })
     }
 
+    pub fn source(&self) -> &super::scoped::Source {
+        &self.source
+    }
+
     pub fn scope_membership_sha256(&self) -> Result<Option<String>> {
         self.source.membership_sha256()
     }

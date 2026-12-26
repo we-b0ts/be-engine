@@ -4,15 +4,18 @@ use std::{collections::BTreeMap, path::Path};
 use anyhow::Result;
 
 use super::ReplayPolicyRuntime;
-use crate::replay::ReplayCase;
 use crate::replay::policy::PolicyReport;
 use crate::replay::policy::ReplayPolicy;
+use crate::replay::{
+    ReplayCase,
+    dependencies::{SourceEvidence, SourceRecord},
+};
 
 impl ReplayPolicy for ReplayPolicyRuntime {
     type Contracts = super::request_contract::RequestContracts;
 
-    fn load(path: &Path, cases: &BTreeMap<String, ReplayCase>, observe: bool) -> Result<Self> {
-        Self::load_with_sources(path, cases, observe)
+    fn load(path: &Path, cases: &BTreeMap<String, ReplayCase>) -> Result<Self> {
+        Self::load_with_sources(path, cases, false)
     }
 
     fn contracts(&self) -> &Self::Contracts {
@@ -45,14 +48,14 @@ impl ReplayPolicy for ReplayPolicyRuntime {
         Self::begin_case(self, case);
     }
 
-    fn observe_source(
-        &mut self,
+    fn observe_source<R: SourceRecord>(
+        &self,
         case: &str,
-        raw: &[u8],
-        index: Option<&crate::dependency_index::FileIndex>,
+        records: &[(usize, R)],
+        evidence: SourceEvidence<'_>,
     ) -> Result<()> {
-        self.request_contracts.observe_source(case, raw, index)?;
-        Ok(())
+        self.request_contracts
+            .observe_prepared_source(case, records, evidence)
     }
 
     fn async_rules(&self) -> crate::recorder::async_api::CompletionPolicy {

@@ -5,7 +5,7 @@ use tokio::io::AsyncWriteExt;
 
 async fn register_file(inventory: &mut Inventory, path: &Path) -> Result<()> {
     use traffic_engine_replay::protocols::replay::source::DependencyRecord;
-    let source = dependencies::read_dependency_file::<DependencyRecord>(path).await?;
+    let source = dependencies::read_dependency_file::<DependencyRecord>(path, false).await?;
     inventory.register(
         "case",
         &source.records,
@@ -442,7 +442,7 @@ async fn failure_ordering_only_uses_records_in_the_current_case() -> Result<()> 
         std::fs::write(&path, format!("{failure}\n"))?;
         let source = dependencies::read_dependency_file::<
             traffic_engine_replay::protocols::replay::source::DependencyRecord,
-        >(&path)
+        >(&path, false)
         .await?;
         inventory.register(
             &format!("case-{i}"),

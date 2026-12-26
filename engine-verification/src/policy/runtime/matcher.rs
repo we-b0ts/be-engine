@@ -57,8 +57,7 @@ impl ReplayPolicyRuntime {
         }
         if observe_sources && request_contracts.enabled() {
             for case in cases.values() {
-                let bytes = crate::dependency_index::scoped::read_bytes(&case.dependencies_path)?;
-                request_contracts.observe_source(&case.id, &bytes, None)?;
+                request_contracts.observe_source_file(case)?;
             }
         }
         Ok(Self {

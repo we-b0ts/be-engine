@@ -1,5 +1,6 @@
 //! Authenticated source traversal and shared transport outcome validation.
 use super::*;
+use crate::dependency_index::{FileIndex, FileStamp, RecordLocation, scoped};
 
 /// Implementations must check the same common transport fields in validate
 /// and TryFrom. The latter owns the already decoded native envelope.
@@ -32,22 +33,51 @@ pub struct RecordedProxyError {
     pub error: String,
 }
 
+/// Witnesses point to physical Source coordinates. Only the eager path with
+/// policy needs an extra location per decoded row; deferred Cases have an index.
+pub struct SourceLocations {
+    pub source: scoped::Source,
+    pub stamp: FileStamp,
+    pub rows: Vec<RecordLocation>,
+}
+
+pub enum SourceEvidence<'a> {
+    Streamed(&'a SourceLocations),
+    Indexed {
+        index: &'a FileIndex,
+        bytes: &'a [u8],
+    },
+}
+
 pub struct SourceRecords<R> {
     pub records: Vec<(usize, R)>,
     pub scope: execution_plan::SourceScopeIdentity,
     pub facts: Vec<report::unused_source::CaptureFact>,
+    pub locations: Option<SourceLocations>,
 }
 
-pub async fn read_dependency_file<R: SourceRecord>(path: &Path) -> Result<SourceRecords<R>> {
+pub async fn read_dependency_file<R: SourceRecord>(
+    path: &Path,
+    retain_locations: bool,
+) -> Result<SourceRecords<R>> {
     let original = path.to_owned();
-    let (records, scope, facts) = tokio::task::spawn_blocking(move || -> Result<_> {
+    tokio::task::spawn_blocking(move || -> Result<_> {
         use sha2::Digest;
         let mut hash = sha2::Sha256::new();
         let mut source_bytes = 0_u64;
         let mut input = crate::dependency_index::RecordStream::open_for_replay(&original)?;
+        let mut locations = retain_locations.then(|| SourceLocations {
+            source: input.source().clone(),
+            stamp: input.stamp.clone(),
+            rows: Vec::new(),
+        });
         let mut records = Vec::new();
         let mut facts = Vec::new();
-        while let Some((location, raw, value)) = input.next_replay_value()? {
+        while let Some((location, raw, value)) = if retain_locations {
+            input.next_value()?
+        } else {
+            input.next_replay_value()?
+        } {
             hash.update(raw);
             source_bytes += raw.len() as u64;
             let Some(value) = value else {
@@ -64,23 +94,22 @@ pub async fn read_dependency_file<R: SourceRecord>(path: &Path) -> Result<Source
                 )
             })?;
             records.push((location.line, record));
+            if let Some(locations) = &mut locations {
+                locations.rows.push(location);
+            }
         }
-        Ok((
+        Ok(SourceRecords {
             records,
-            super::execution_plan::SourceScopeIdentity {
+            scope: execution_plan::SourceScopeIdentity {
                 sha256: format!("{:x}", hash.finalize()),
                 source_bytes,
             },
             facts,
-        ))
+            locations,
+        })
     })
     .await
-    .context("dependency scope read task failed")??;
-    Ok(SourceRecords {
-        records,
-        scope,
-        facts,
-    })
+    .context("dependency scope read task failed")?
 }
 
 pub fn parse_dependency_records<R: SourceRecord>(
