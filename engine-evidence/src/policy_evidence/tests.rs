@@ -1,4 +1,5 @@
 use super::*;
+mod catalog;
 mod clocks;
 mod indexed_storage;
 mod measurement;

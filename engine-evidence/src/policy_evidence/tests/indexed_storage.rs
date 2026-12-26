@@ -127,6 +127,15 @@ fn large_source_response_uses_original_record_and_detects_mutation() {
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
     let pair = manifest.witnesses().unwrap().remove(0);
     assert_eq!(read(&path, &pair, &artifacts).unwrap().0, raw);
+    let mut graph = manifest.graph().unwrap().clone();
+    let mut second = graph.blobs[0].clone();
+    let record = &mut second.source.as_mut().unwrap().record;
+    record.location.line += 1;
+    graph.blobs.push(second);
+    let records = source::RecordIndex::new(&graph).unwrap();
+    records.validate(&graph).unwrap();
+    graph.blobs[1].source.as_mut().unwrap().record.stamp.size += 1;
+    assert!(source::RecordIndex::new(&graph).is_err());
     std::fs::write(source, b"changed").unwrap();
     assert!(verify(&artifacts.join("replay.json"), &manifest).is_err());
     assert!(read(&path, &pair, &artifacts).is_err());

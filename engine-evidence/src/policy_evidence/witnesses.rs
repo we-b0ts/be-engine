@@ -1,9 +1,10 @@
 //! Borrow compact inventory metadata; expand proofs only after selection.
-use super::v2::{CandidateAssociation, CandidateGroup, SourceObservation};
+use super::v2::{Link, SourceObservation};
 use super::*;
 use std::borrow::Cow;
 
 pub struct WitnessEntries<'a> {
+    manifest: &'a WitnessManifest,
     legacy: std::slice::Iter<'a, WitnessRef>,
     graph: Option<&'a ObservationGraph>,
     association: usize,
@@ -19,11 +20,10 @@ pub struct WitnessEntry<'a>(Entry<'a>);
 enum Entry<'a> {
     Legacy(&'a WitnessRef),
     Observation {
-        graph: &'a ObservationGraph,
-        source_index: usize,
+        manifest: &'a WitnessManifest,
+        link: Link,
         source: &'a SourceObservation,
-        association: Option<&'a CandidateAssociation>,
-        group: Option<&'a CandidateGroup>,
+        target: Option<usize>,
     },
 }
 
@@ -66,6 +66,7 @@ impl<'a> WitnessEntries<'a> {
             None
         };
         Ok(Self {
+            manifest,
             legacy: if graph.is_some() {
                 [].iter()
             } else {
@@ -91,56 +92,44 @@ impl<'a> Iterator for WitnessEntries<'a> {
                 .map(|witness| Ok(WitnessEntry(Entry::Legacy(witness))));
         };
         // Keep the original ordering: candidates first, then Source-only inventory.
-        if let Some(association) = graph.associations.get(self.association) {
+        let link = if self.association < graph.associations.len() {
+            let index = self.association;
             self.association += 1;
-            return Some(
-                graph
-                    .sources
-                    .get(association.source)
-                    .context("Source observation reference is missing")
-                    .map(|source| {
-                        WitnessEntry(Entry::Observation {
-                            graph,
-                            source_index: association.source,
-                            source,
-                            association: Some(association),
-                            group: None,
-                        })
-                    }),
-            );
-        }
-        while let Some(group) = graph.groups.get(self.group) {
-            if let Some(index) = group.sources.get(self.member).copied() {
-                self.member += 1;
-                return Some(
-                    graph
-                        .sources
-                        .get(index)
-                        .context("candidate Source missing")
-                        .map(|source| {
-                            WitnessEntry(Entry::Observation {
-                                graph,
-                                source_index: index,
-                                source,
-                                association: None,
-                                group: Some(group),
-                            })
-                        }),
-                );
+            Link::Association(index)
+        } else {
+            while let Some(group) = graph.groups.get(self.group) {
+                if self.member < group.sources.len() {
+                    break;
+                }
+                self.group += 1;
+                self.member = 0;
             }
-            self.group += 1;
-            self.member = 0;
-        }
-        let source_index = self.source;
-        let source = graph.sources.get(source_index)?;
-        self.source += 1;
-        Some(Ok(WitnessEntry(Entry::Observation {
-            graph,
-            source_index,
-            source,
-            association: None,
-            group: None,
-        })))
+            if self.group < graph.groups.len() {
+                let member = self.member;
+                self.member += 1;
+                Link::Member {
+                    group: self.group,
+                    member,
+                }
+            } else {
+                graph.sources.get(self.source)?;
+                let index = self.source;
+                self.source += 1;
+                Link::Source(index)
+            }
+        };
+        Some(link.indices(graph).and_then(|(index, target)| {
+            let source = graph
+                .sources
+                .get(index)
+                .context("Source observation reference is missing")?;
+            Ok(WitnessEntry(Entry::Observation {
+                manifest: self.manifest,
+                link,
+                source,
+                target,
+            }))
+        }))
     }
 }
 
@@ -151,14 +140,9 @@ impl<'a> WitnessEntry<'a> {
         match self.0 {
             Entry::Legacy(witness) => witness.metadata.target_role,
             Entry::Observation {
-                graph,
-                association,
-                group,
-                ..
-            } => association
-                .map(|link| link.target)
-                .or_else(|| group.map(|group| group.target))
-                .and_then(|index| graph.targets.get(index))
+                manifest, target, ..
+            } => target
+                .and_then(|index| manifest.graph()?.targets.get(index))
                 .map_or(TargetRole::Unavailable, |target| target.metadata.role),
         }
     }
@@ -167,16 +151,12 @@ impl<'a> WitnessEntry<'a> {
         match self.0 {
             Entry::Legacy(witness) => witness.target_observation_id.as_deref(),
             Entry::Observation {
-                graph,
-                association,
-                group,
-                ..
-            } => {
-                let index = association
-                    .map(|a| a.target)
-                    .or_else(|| group.map(|g| g.target))?;
-                graph.targets.get(index).map(|target| target.id.as_str())
-            }
+                manifest, target, ..
+            } => manifest
+                .graph()?
+                .targets
+                .get(target?)
+                .map(|target| target.id.as_str()),
         }
     }
 
@@ -190,7 +170,11 @@ impl<'a> WitnessEntry<'a> {
     pub fn source_sha256(&self) -> Result<&str> {
         match self.0 {
             Entry::Legacy(witness) => Ok(&witness.source_sha256),
-            Entry::Observation { graph, source, .. } => Ok(&graph
+            Entry::Observation {
+                manifest, source, ..
+            } => Ok(&manifest
+                .graph()
+                .context("missing observation graph")?
                 .blobs
                 .get(source.blob)
                 .context("Source payload reference is missing")?
@@ -201,27 +185,14 @@ impl<'a> WitnessEntry<'a> {
     pub fn has_target(&self) -> bool {
         match self.0 {
             Entry::Legacy(witness) => witness.target_sha256.is_some(),
-            Entry::Observation {
-                association, group, ..
-            } => association.is_some() || group.is_some(),
+            Entry::Observation { target, .. } => target.is_some(),
         }
     }
 
     pub fn expand(self) -> Result<Cow<'a, WitnessRef>> {
         match self.0 {
             Entry::Legacy(witness) => Ok(Cow::Borrowed(witness)),
-            Entry::Observation {
-                graph,
-                source_index,
-                association,
-                group,
-                ..
-            } => if let Some(group) = group {
-                graph.pair_group(source_index, group)
-            } else {
-                graph.pair(source_index, association)
-            }
-            .map(Cow::Owned),
+            Entry::Observation { manifest, link, .. } => link.expand(manifest).map(Cow::Owned),
         }
     }
 }

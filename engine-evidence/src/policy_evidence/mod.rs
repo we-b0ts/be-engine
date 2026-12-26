@@ -144,7 +144,7 @@ pub struct WitnessRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_observation_id: Option<String>,
     #[serde(skip)]
-    proof: Option<Box<v2::PairProof>>,
+    proof: Option<v2::PairProof>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -167,7 +167,7 @@ pub struct WitnessManifest {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub authentication: String,
     #[serde(skip)]
-    graph_cache: std::sync::OnceLock<(String, std::sync::Arc<ObservationGraph>)>,
+    graph_cache: std::sync::OnceLock<std::sync::Arc<catalog::Catalog>>,
 }
 
 impl WitnessManifest {
