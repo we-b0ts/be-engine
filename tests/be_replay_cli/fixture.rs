@@ -21,6 +21,29 @@ pub(super) async fn seal_event_fixture(
     dependency_offsets: &[u64],
     close_last_case: bool,
 ) {
+    seal_with_responses(
+        recording,
+        requests,
+        dependency_offsets,
+        usize::from(close_last_case),
+    )
+    .await;
+}
+
+pub(super) async fn seal_all_responses(
+    recording: &Path,
+    requests: &[(u64, &str, &str)],
+) -> Vec<u64> {
+    seal_with_responses(recording, requests, &[], requests.len()).await
+}
+
+async fn seal_with_responses(
+    recording: &Path,
+    requests: &[(u64, &str, &str)],
+    dependency_offsets: &[u64],
+    close_count: usize,
+) -> Vec<u64> {
+    assert!(close_count <= requests.len());
     fs::create_dir_all(recording).unwrap();
     let run_epoch = uuid::Uuid::new_v4();
     let process_epoch = uuid::Uuid::new_v4();
@@ -75,8 +98,8 @@ pub(super) async fn seal_event_fixture(
         }
     }
     let mut offset = (sequence - 1) * 100;
-    let mut last_request = None;
-    for &(at, method, path) in requests {
+    let mut unfinished = Vec::with_capacity(close_count);
+    for (index, &(at, method, path)) in requests.iter().enumerate() {
         sequence += 1;
         offset = at;
         let exchange =
@@ -90,7 +113,9 @@ pub(super) async fn seal_event_fixture(
             .append_session_event(&mut stream, &row)
             .await
             .unwrap();
-        last_request = Some(exchange);
+        if index >= requests.len() - close_count {
+            unfinished.push(exchange);
+        }
     }
     for &at in dependency_offsets {
         offset = at;
@@ -110,8 +135,8 @@ pub(super) async fn seal_event_fixture(
                 .unwrap();
         }
     }
-    if close_last_case {
-        let exchange = last_request.unwrap();
+    let mut responses = Vec::with_capacity(close_count);
+    for exchange in unfinished {
         let admission = sequence + 1;
         for mut row in [
             json!({"event_type":"capture_started", "dependency_sequence":admission,
@@ -129,6 +154,7 @@ pub(super) async fn seal_event_fixture(
         }
         sequence += 1;
         offset += 100;
+        responses.push(sequence);
         let row = serde_json::from_value(json!({
             "sequence":sequence, "offset_micros":offset, "event_type":"primary_response_end", "exchange":exchange
         })).unwrap();
@@ -150,6 +176,7 @@ pub(super) async fn seal_event_fixture(
             .unwrap();
     }
     finish_session(recording, run_epoch, process_epoch, ledger, stream).await;
+    responses
 }
 
 pub(super) async fn finish_session(

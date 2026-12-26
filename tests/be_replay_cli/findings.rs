@@ -526,3 +526,84 @@ async fn generated_exit_preserves_one_process_receipt_and_independent_case_comma
         assert_eq!(query(root, guide)["attempt_id"], registered["attempt_id"]);
     }
 }
+
+#[tokio::test]
+async fn a_late_api_keeps_its_own_evidence_after_earlier_responses_fill_the_detail_budget() {
+    use traffic_session_findings::{BodyChange, Finding, Journal};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    configure(root);
+    fs::write(
+        root.join(".traffic-e2e/apis.yaml"),
+        "wide: [/wide]\ntail: [/tail]\n",
+    )
+    .unwrap();
+    commit_catalog(root);
+    let mut requests = (0..259)
+        .map(|i| (800 + 100 * i, "GET", "/wide"))
+        .collect::<Vec<_>>();
+    requests.push((800 + 100 * 259, "GET", "/tail"));
+    let responses = seal_all_responses(&recording_dir(root), &requests).await;
+    let mut attempt = run_attempt_with_invalid_source(
+        root,
+        &["run", "--user-confirm", "--recording-run-id", RECORDING_ID],
+    );
+    let path = Path::new(attempt["progress"].as_str().unwrap())
+        .with_file_name("deferred-response-findings.jsonl");
+    let mut journal = Journal::new(path);
+    let (&tail, earlier) = responses.split_last().unwrap();
+    for &seq in earlier {
+        let failures = (0..64).map(|i| Finding::ResponseBody {
+            pointer: format!("/fields/{i}"),
+            change: BodyChange::Value,
+        });
+        journal
+            .record(seq, failures.chain([Finding::ResponseLimit]))
+            .unwrap();
+    }
+    journal
+        .record(
+            tail,
+            [Finding::ResponseBody {
+                pointer: "/late".into(),
+                change: BodyChange::Missing,
+            }],
+        )
+        .unwrap();
+
+    // The fixture ends with stop and source_exit. Only the Replay result is
+    // synthetic. Case ownership and the published rows use the real formats.
+    let total = tail + 2;
+    attempt["events"] = json!({
+        "total":total, "matched":total, "last_sequence":total, "complete":true,
+        "deferred_findings":journal.into_summary().unwrap()
+    });
+    attempt["phase"] = json!("finalizing");
+    attempt["error"] = json!("Replay found deferred response differences");
+    attempt["apis"] = json!({"verified":0,"total":2});
+    attempt["cases"] = json!({"completed":requests.len(),"total":requests.len()});
+    persist_attempt(&attempt);
+
+    let status = assignments(root);
+    assert_eq!(status["failure"]["seq_role"], "first_finding");
+    assert_eq!(status["failure"]["seq"], earlier[0]);
+    assert_eq!(status["case_review"]["pending_cases"], requests.len());
+    assert!(status["findings"]["omitted"].as_u64().unwrap() > 0);
+    let workers = status["handoff"]["assignments"].as_array().unwrap();
+    let wide = workers.iter().find(|w| w["group"] == "wide").unwrap();
+    let batch = query(root, &json!(["task", wide["assignment_id"]]));
+    assert_eq!(
+        batch["task"]["api_cases"].as_array().unwrap().len(),
+        earlier.len()
+    );
+    let owner = workers.iter().find(|w| w["group"] == "tail").unwrap();
+    let task = query(root, &json!(["task", owner["assignment_id"]]));
+    let page = query(root, &task["task"]["guide"]["findings"]);
+    assert_eq!(page["attempt_findings"]["limited_responses"], earlier.len());
+    assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(page["rows"][0]["sequence"], tail);
+    assert_eq!(page["rows"][0]["pointer"], "/late");
+    assert!(page["next"].is_null());
+    let source = query(root, &page["queries"]["events"]);
+    assert_eq!(source["events"][0]["sequence"], tail);
+}
