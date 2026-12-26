@@ -44,11 +44,7 @@ pub fn verify(
         .as_ref()
         .filter(|manifest| manifest.complete && manifest.sealed)
     {
-        let private = crate::policy_evidence::verify(&bundle.replay_path, manifest)?;
-        for path in manifest.artifact_paths(&bundle.replay_path)? {
-            bundle.freeze(&path)?;
-        }
-        Some(private)
+        Some(bundle.verify_witnesses(manifest)?)
     } else {
         None
     };

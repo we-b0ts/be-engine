@@ -5,8 +5,8 @@ use std::io::{Read, Seek, SeekFrom};
 pub(in crate::policy_evidence) fn verify(
     report: &Path,
     manifest: &WitnessManifest,
-) -> Result<PathBuf> {
-    manifest.load_graph(report)?;
+) -> Result<VerifiedInventory> {
+    let catalog = manifest.load_catalog(report)?;
     let graph = manifest
         .graph()
         .context("policy observation graph is missing")?;
@@ -53,21 +53,11 @@ pub(in crate::policy_evidence) fn verify(
         "policy payload coverage is incomplete; run fresh genuine Replay before planning"
     );
     let path = artifact_path(report, manifest)?;
+    let mut artifacts = Vec::with_capacity(graph.segments.len() + 1);
     if !graph.segments.is_empty() {
-        super::super::storage::verify_files(report, manifest, graph)?;
+        super::super::storage::verify_files(report, manifest, graph, &mut artifacts)?;
     } else {
-        let metadata = std::fs::symlink_metadata(&path)?;
-        ensure!(
-            metadata.is_file()
-                && !metadata.file_type().is_symlink()
-                && metadata.len() <= 64 * 1024 * 1024,
-            "policy observation artifact must be a bounded regular file"
-        );
-        let bytes = std::fs::read(&path)?;
-        ensure!(
-            digest(&bytes) == manifest.sha256,
-            "policy observation artifact changed after publication"
-        );
+        let file = VerifiedArtifact::verify(&path, &manifest.sha256, 64 * 1024 * 1024)?;
         let mut offset = 0_u64;
         let mut ids = BTreeSet::new();
         for blob in &graph.blobs {
@@ -91,10 +81,16 @@ pub(in crate::policy_evidence) fn verify(
                 .context("policy payload index overflow")?;
         }
         ensure!(
-            offset == u64::try_from(bytes.len())?,
+            offset == file.length,
             "policy payload index does not cover the complete artifact"
         );
+        artifacts.push(file);
     }
+    artifacts.extend(catalog);
+    let inventory = VerifiedInventory {
+        payload: path,
+        artifacts,
+    };
     if graph.sources.is_empty() && graph.targets.is_empty() && graph.key_envelope.is_empty() {
         ensure!(
             graph.payload_bytes == 0
@@ -106,7 +102,7 @@ pub(in crate::policy_evidence) fn verify(
         if !graph.segments.is_empty() {
             super::super::storage::validate_index(graph)?;
         }
-        return Ok(path);
+        return Ok(inventory);
     }
     // Published reports may live outside .traffic-e2e/local. Their immutable
     // case directories retain the existing managed-key resolution context.
@@ -133,7 +129,7 @@ pub(in crate::policy_evidence) fn verify(
     } else {
         graph.validate(&key)?;
     }
-    Ok(path)
+    Ok(inventory)
 }
 
 pub(in crate::policy_evidence) fn read(

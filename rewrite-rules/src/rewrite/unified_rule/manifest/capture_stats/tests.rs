@@ -77,3 +77,47 @@ fn sealed_scope_checks_its_original_ledger_without_rehashing() {
     assert!(artifact.verify().is_err());
     assert!(capture_stats().is_empty());
 }
+
+#[test]
+fn rule_plan_carries_the_verified_payload_and_directory_without_a_second_capture()
+-> anyhow::Result<()> {
+    use crate::policy_evidence::{WitnessManifest, WitnessStore};
+    use crate::rewrite::unified_rule::manifest::Bundle;
+    let temp = tempfile::tempdir()?;
+    let report = temp.path().join("replay.json");
+    fs::write(
+        &report,
+        r#"{"session_id":"test","replay_policy":{"fingerprint":"policy"}}"#,
+    )?;
+    let store = WitnessStore::new_bound(temp.path(), "test", "policy")?;
+    let manifest: WitnessManifest =
+        serde_json::from_slice(&serde_json::to_vec(&store.sealed_manifest()?)?)?;
+    let mut bundle = Bundle {
+        inventory_path: None,
+        replay_path: report.clone(),
+        replay: serde_json::Value::Null,
+        assertions: serde_json::Value::Null,
+        cases: BTreeMap::new(),
+        artifacts: BTreeMap::new(),
+    };
+    reset_capture_stats();
+    let private = bundle.verify_witnesses(&manifest)?;
+    assert!(bundle.artifacts.contains_key(&private));
+    assert_eq!(bundle.artifacts.len(), 2);
+    assert!(capture_stats().is_empty());
+    let directory = temp
+        .path()
+        .join(&manifest.graph_artifact.as_ref().unwrap().artifact);
+    let catalog = &bundle.artifacts[&directory];
+    assert_eq!(
+        catalog.sha256,
+        manifest.graph_artifact.as_ref().unwrap().sha256
+    );
+    catalog.verify()?;
+    let mut bytes = fs::read(&directory)?;
+    bytes[0] ^= 1;
+    fs::write(&directory, bytes)?;
+    assert!(catalog.verify().is_err());
+    assert!(bundle.verify_witnesses(&manifest).is_err());
+    Ok(())
+}

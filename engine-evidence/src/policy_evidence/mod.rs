@@ -32,6 +32,8 @@ pub use report::ReportCases;
 mod v2;
 pub use v2::read_target;
 pub use v2::{ObservationGraph, RunWitnessOwner, TargetMetadata};
+mod verified;
+pub use verified::{VerifiedArtifact, VerifiedInventory};
 mod witnesses;
 pub use witnesses::{WitnessEntries, WitnessEntry};
 
@@ -271,6 +273,12 @@ pub fn artifact_path(report: &Path, manifest: &WitnessManifest) -> Result<PathBu
 }
 
 pub fn verify(report: &Path, manifest: &WitnessManifest) -> Result<PathBuf> {
+    Ok(verify_inventory(report, manifest)?.payload)
+}
+
+/// Verify the manifest and every referenced file exactly once for this call.
+/// The returned digests describe that snapshot even if files later change.
+pub fn verify_inventory(report: &Path, manifest: &WitnessManifest) -> Result<VerifiedInventory> {
     if matches!(manifest.version, 2..=4) {
         return v2::verify(report, manifest);
     }
@@ -284,18 +292,7 @@ pub fn verify(report: &Path, manifest: &WitnessManifest) -> Result<PathBuf> {
         "policy payload coverage is incomplete; run fresh genuine Replay before planning"
     );
     let path = artifact_path(report, manifest)?;
-    let metadata = std::fs::symlink_metadata(&path)?;
-    ensure!(
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.len() <= 64 * 1024 * 1024,
-        "policy witness artifact must be a regular file"
-    );
-    let bytes = std::fs::read(&path)?;
-    ensure!(
-        digest(&bytes) == manifest.sha256,
-        "policy witness artifact changed after publication"
-    );
+    let file = VerifiedArtifact::verify(&path, &manifest.sha256, 64 * 1024 * 1024)?;
     let mut offset = 0_u64;
     let mut ids = std::collections::BTreeSet::new();
     for witness in &manifest.witnesses {
@@ -310,10 +307,13 @@ pub fn verify(report: &Path, manifest: &WitnessManifest) -> Result<PathBuf> {
             .context("policy witness index overflow")?;
     }
     ensure!(
-        offset == u64::try_from(bytes.len())?,
+        offset == file.length,
         "policy witness index does not cover its complete artifact"
     );
-    Ok(path)
+    Ok(VerifiedInventory {
+        payload: path,
+        artifacts: vec![file],
+    })
 }
 
 pub fn read(

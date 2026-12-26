@@ -3,8 +3,8 @@
 use super::limits::MAX_CATALOG_BYTES;
 use super::*;
 use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    fs::OpenOptions,
+    io::Write,
     sync::{Arc, OnceLock},
 };
 
@@ -116,10 +116,8 @@ impl WitnessManifest {
         let path = base.with_file_name(&artifact);
         let sha256 = digest(&bytes);
         if path.exists() {
-            ensure!(
-                storage::file_digest(&path, catalog_size(&path)?)? == sha256,
-                "policy observation directory changed before sealing"
-            );
+            VerifiedArtifact::verify(&path, &sha256, MAX_CATALOG_BYTES)
+                .context("policy observation directory changed before sealing")?;
         } else {
             let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             let mut file = OpenOptions::new()
@@ -152,8 +150,12 @@ impl WitnessManifest {
         Ok(())
     }
     pub fn load_graph(&self, report: &Path) -> Result<()> {
+        self.load_catalog(report).map(|_| ())
+    }
+
+    pub(super) fn load_catalog(&self, report: &Path) -> Result<Option<VerifiedArtifact>> {
         if self.version != 4 {
-            return Ok(());
+            return Ok(None);
         }
         ensure!(
             self.observations.is_none(),
@@ -164,20 +166,13 @@ impl WitnessManifest {
             .as_ref()
             .context("missing policy observation directory reference")?;
         let path = storage::named_path(report, &reference.artifact)?;
-        if self.graph_cache.get().is_some() {
+        let file = if self.graph_cache.get().is_some() {
             // Digest the actual file, even on cache hits. Do not allocate a
             // second copy of a potentially large catalog or trust timestamps.
-            ensure!(
-                storage::file_digest(&path, catalog_size(&path)?)? == reference.sha256,
-                "policy observation directory changed after publication"
-            );
+            VerifiedArtifact::verify(&path, &reference.sha256, MAX_CATALOG_BYTES)?
         } else {
-            let bytes = read_catalog_bytes(&path)?;
-            let sha256 = digest(&bytes);
-            ensure!(
-                sha256 == reference.sha256,
-                "policy observation directory changed after publication"
-            );
+            let (file, bytes) =
+                VerifiedArtifact::read(&path, &reference.sha256, MAX_CATALOG_BYTES)?;
             let graph: ObservationGraph = serde_json::from_slice(&bytes)?;
             ensure!(
                 graph.authentication.is_empty(),
@@ -185,38 +180,19 @@ impl WitnessManifest {
             );
             let records = source::RecordIndex::new(&graph)?;
             let _ = self.graph_cache.set(Arc::new(Catalog {
-                sha256,
+                sha256: file.sha256.clone(),
                 graph,
                 records,
                 verified: OnceLock::new(),
             }));
-        }
+            file
+        };
         ensure!(
             self.catalog().is_some(),
             "policy observation directory cache belongs to another artifact"
         );
-        Ok(())
+        Ok(Some(file))
     }
-}
-
-fn catalog_size(path: &Path) -> Result<u64> {
-    let size = super::storage::regular_file_len(path)?;
-    ensure!(
-        size <= MAX_CATALOG_BYTES,
-        "policy observation directory exceeds its metadata budget"
-    );
-    Ok(size)
-}
-
-fn read_catalog_bytes(path: &Path) -> Result<Vec<u8>> {
-    let size = catalog_size(path)?;
-    let mut bytes = Vec::with_capacity(usize::try_from(size + 1)?);
-    File::open(path)?.take(size + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 == size,
-        "policy observation directory size changed"
-    );
-    Ok(bytes)
 }
 
 pub(super) fn stage(source: &Path, destination: &Path, manifest: &WitnessManifest) -> Result<()> {
@@ -236,11 +212,7 @@ pub(super) fn stage(source: &Path, destination: &Path, manifest: &WitnessManifes
         .context("missing policy observation directory reference")?;
     let src = super::storage::named_path(source, &reference.artifact)?;
     let dst = super::storage::named_path(destination, &reference.artifact)?;
-    let bytes = read_catalog_bytes(&src)?;
-    ensure!(
-        digest(&bytes) == reference.sha256,
-        "policy observation directory changed before publication"
-    );
+    let (_, bytes) = VerifiedArtifact::read(&src, &reference.sha256, MAX_CATALOG_BYTES)?;
     let index: SegmentIndex = serde_json::from_slice(&bytes)?;
     super::storage::stage(source, destination, &index.segments)?;
     super::storage::stage_file(&src, &dst, Some(bytes.len() as u64))

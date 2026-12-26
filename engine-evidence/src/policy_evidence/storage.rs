@@ -204,6 +204,7 @@ pub(super) fn verify_files(
     report: &Path,
     manifest: &WitnessManifest,
     graph: &ObservationGraph,
+    files: &mut Vec<VerifiedArtifact>,
 ) -> Result<()> {
     ensure!(
         !graph.segments.is_empty()
@@ -213,18 +214,9 @@ pub(super) fn verify_files(
     );
     for segment in &graph.segments {
         let path = named_path(report, &segment.artifact)?;
-        let meta = std::fs::symlink_metadata(&path)?;
-        ensure!(
-            meta.is_file()
-                && !meta.file_type().is_symlink()
-                && meta.len() == segment.length
-                && meta.len() <= SEGMENT_BYTES,
-            "invalid policy segment"
-        );
-        ensure!(
-            file_digest(&path, segment.length)? == segment.sha256,
-            "policy segment changed after publication"
-        );
+        let file = VerifiedArtifact::verify(&path, &segment.sha256, SEGMENT_BYTES)?;
+        ensure!(file.length == segment.length, "invalid policy segment");
+        files.push(file);
     }
     if let Some(catalog) = manifest.catalog() {
         catalog.validate_sources()?;

@@ -31,16 +31,21 @@ pub trait ArtifactMethods: Sized {
     fn verify(&self) -> Result<()>;
 }
 
+fn require_published(path: &Path) -> Result<()> {
+    ensure!(
+        !path.components().any(|c| c.as_os_str() == ".active"),
+        "rule evidence must be finalized and published"
+    );
+    Ok(())
+}
+
 impl ArtifactMethods for Artifact {
     fn capture(path: &Path) -> Result<Self> {
         use crate::dependency_index::{FileStamp, scoped};
 
         #[cfg(any(test, feature = "test-support"))]
         capture_stats::note_capture(path);
-        ensure!(
-            !path.components().any(|c| c.as_os_str() == ".active"),
-            "rule evidence must be finalized and published"
-        );
+        require_published(path)?;
         let validation = std::time::SystemTime::now();
         let source = scoped::resolve(path)?;
         let stamp = FileStamp::read_native(&source.path)?;
@@ -367,6 +372,42 @@ impl Bundle {
         output.freeze(&recording.join("recording-run.json"))?;
         output.freeze(&recording.join(crate::dependency::observation::MANIFEST_FILE))?;
         Ok(output)
+    }
+
+    /// Plan against the actual verified bytes. Re-opening a file to create a
+    /// second fingerprint could bind a replacement written after verification.
+    pub(super) fn verify_witnesses(
+        &mut self,
+        manifest: &crate::policy_evidence::WitnessManifest,
+    ) -> Result<PathBuf> {
+        let verified = crate::policy_evidence::verify_inventory(&self.replay_path, manifest)?;
+        for file in verified.artifacts {
+            require_published(&file.path)?;
+            if let Some(existing) = self.artifacts.get(&file.path) {
+                ensure!(
+                    existing.length == file.length && existing.sha256 == file.sha256,
+                    "protected witness changed during rule planning"
+                );
+                continue;
+            }
+            // The verifier checked native stamps before and after hashing.
+            // Fresh files carry only the digest and get rehashed at apply.
+            let inputs = file
+                .stable_stamp
+                .into_iter()
+                .map(|stamp| (file.path.clone(), stamp))
+                .collect();
+            self.artifacts.insert(
+                file.path.clone(),
+                Artifact {
+                    path: file.path,
+                    sha256: file.sha256,
+                    length: file.length,
+                    inputs,
+                },
+            );
+        }
+        Ok(verified.payload)
     }
 
     pub fn freeze(&mut self, path: &Path) -> Result<()> {
