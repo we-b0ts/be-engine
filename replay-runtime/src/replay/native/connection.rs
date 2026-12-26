@@ -59,7 +59,7 @@ pub(crate) async fn handle_connection<P: ReplayProtocolSet>(
                 max_frame_bytes: traffic_contract::MAX_VALUE_BYTES,
             })?;
         (
-            entry.kind.id(),
+            entry.kind,
             session,
             state.session_events.is_some(),
             state

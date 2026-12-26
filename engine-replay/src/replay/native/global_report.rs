@@ -14,7 +14,7 @@ impl Inventory {
             .map(|entry| {
                 let mut usage = Usage::default();
                 usage.freeze_layout(vec![self.core.exchanges.len()]);
-                (entry.kind.id(), usage)
+                (entry.kind, usage)
             })
             .collect();
     }
@@ -49,9 +49,7 @@ impl Inventory {
         let exchange = &self.core.exchanges[index];
         let native = self
             .providers
-            .provider(crate::protocols::DependencyProtocol::new(
-                exchange.protocol.as_str(),
-            ))?
+            .provider(exchange.protocol)?
             .native_protocol()
             .context("registered Global report has no native protocol capability")?;
         let summary = native.report_summary(&exchange.native)?;

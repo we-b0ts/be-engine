@@ -30,7 +30,7 @@ async fn records_pipelined_query_and_ping_responses_in_fifo_order() {
     let proxy_upstream = proxy_upstream.await.unwrap().unwrap();
 
     let handler = tokio::spawn(crate::recorder::native::handle_connected(
-        crate::protocols::DependencyProtocol::Mysql,
+        crate::protocols::MYSQL,
         proxy_client,
         proxy_upstream,
         state.clone(),

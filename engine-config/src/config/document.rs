@@ -48,16 +48,16 @@ impl<'de> Deserialize<'de> for AppConfig {
 
 impl AppConfig {
     /// Load a standalone recorder document against a caller-owned installation.
-    pub fn from_yaml_with_providers<K: Copy + PartialEq>(
+    pub fn from_yaml_with_providers(
         raw: &str,
-        providers: &traffic_protocol::ProviderRegistry<K>,
+        providers: &traffic_protocol::ProviderRegistry,
     ) -> Result<Self> {
         Self::from_document_with_providers(serde_yaml::from_str(raw)?, providers)
     }
 
-    fn from_document_with_providers<K: Copy + PartialEq>(
+    fn from_document_with_providers(
         mut document: Value,
-        providers: &traffic_protocol::ProviderRegistry<K>,
+        providers: &traffic_protocol::ProviderRegistry,
     ) -> Result<Self> {
         let mapping = document
             .as_mapping_mut()

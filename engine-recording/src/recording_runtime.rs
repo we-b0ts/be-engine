@@ -125,7 +125,7 @@ impl AppState {
             tasks.spawn(async move {
                 crate::recorder::native::listener::run(
                     mysql_state,
-                    crate::protocols::DependencyProtocol::Mysql,
+                    crate::protocols::MYSQL,
                     routes,
                     crate::recording_control::RecordingListener::Mysql,
                 )

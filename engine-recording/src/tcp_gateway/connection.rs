@@ -178,7 +178,9 @@ pub async fn handle_connection(
         Detection::NoMatch
     };
 
-    if config.record_http && detection == Detection::Match(DetectedProtocol::Http) {
+    if config.record_http
+        && detection == Detection::Match(DetectedProtocol::Registered(crate::protocols::HTTP))
+    {
         return serve_http_connection(client, fake_addr, entry, client_addr, state).await;
     }
     if override_protocol.is_none()
@@ -304,30 +306,6 @@ async fn proxy_raw_tcp(
         }
     };
     match protocol {
-        DetectedProtocol::Registered(protocol) => {
-            if state.inner.tcp_routes.rejects_tls(protocol)
-                && peek_tls(&client, INITIAL_PEEK_TIMEOUT).await?
-            {
-                return reject_tls(
-                    &state,
-                    &entry.domain,
-                    fake_addr,
-                    client_addr,
-                    protocol.as_str(),
-                )
-                .await;
-            }
-            let info = traffic_protocol::connection::ConnectionInfo {
-                endpoint: traffic_protocol::connection::Endpoint {
-                    host: entry.domain,
-                    port: fake_addr.port(),
-                },
-                client_addr,
-                upstream_addr: Some(upstream_addr.to_string()),
-                max_frame_bytes: state.config().recording.max_body_bytes,
-            };
-            crate::recorder::native::handle_connected(protocol, client, upstream, state, info).await
-        }
         DetectedProtocol::Tls
             if state.config().tcp_gateway.record_http
                 && state.config().tcp_gateway.mitm_https
@@ -345,11 +323,13 @@ async fn proxy_raw_tcp(
             "TLS-looking connection was not eligible for HTTPS MITM on port {}",
             fake_addr.port()
         )),
-        DetectedProtocol::Http if state.config().tcp_gateway.record_http => {
+        DetectedProtocol::Registered(crate::protocols::HTTP)
+            if state.config().tcp_gateway.record_http =>
+        {
             drop(upstream);
             serve_http_connection(client, fake_addr, entry, client_addr, state).await
         }
-        DetectedProtocol::Http | DetectedProtocol::Raw => {
+        DetectedProtocol::Registered(crate::protocols::HTTP) | DetectedProtocol::Raw => {
             let targets = state.capture_dependency_start(
                 crate::dependency::observation::ProtocolRef::observation(
                     id,
@@ -396,6 +376,30 @@ async fn proxy_raw_tcp(
                 .await;
             }
             Ok(())
+        }
+        DetectedProtocol::Registered(protocol) => {
+            if state.inner.tcp_routes.rejects_tls(protocol)
+                && peek_tls(&client, INITIAL_PEEK_TIMEOUT).await?
+            {
+                return reject_tls(
+                    &state,
+                    &entry.domain,
+                    fake_addr,
+                    client_addr,
+                    protocol.as_str(),
+                )
+                .await;
+            }
+            let info = traffic_protocol::connection::ConnectionInfo {
+                endpoint: traffic_protocol::connection::Endpoint {
+                    host: entry.domain,
+                    port: fake_addr.port(),
+                },
+                client_addr,
+                upstream_addr: Some(upstream_addr.to_string()),
+                max_frame_bytes: state.config().recording.max_body_bytes,
+            };
+            crate::recorder::native::handle_connected(protocol, client, upstream, state, info).await
         }
     }
 }

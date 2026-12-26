@@ -131,15 +131,18 @@ Shared engine responsibilities are assigned to the following packages.
 - `traffic-engine-evidence` owns authenticated evidence queries, witnesses,
   attribution defaults and provider composition for stored dependency indexes.
 - `traffic-engine-replay` owns shared Replay preparation and reports.
-- `traffic-engine-transport` owns protocol detection, TLS termination and
-  egress counter sampling for the recording and Replay gateways.
+- `traffic-engine-transport` owns non-consuming prefix detection, TLS
+  termination and egress counter sampling for both gateways. It accepts
+  protocol contracts directly, independent of the application catalog,
+  project configuration, evidence readers and policy compiler.
 - `traffic-engine-completion` owns synchronous selection of asynchronous API
   scenarios and matching their end conditions against native or recorded
   events. It reads event contracts without requiring an evidence store.
 - `traffic-engine-verification` owns runtime policy execution, request rules,
   primary assertions, value comparison and authenticated Source validation.
 - `traffic-engine-recording` owns recording supervision, capture adapters,
-  gateways and local interception.
+  gateway routes compiled from project settings and provider hints, and
+  local interception.
 
 `traffic-engine` composes E2E execution and Target process isolation.
 `traffic-e2e-app` binds the live recording service. Reading sealed evidence

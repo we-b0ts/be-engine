@@ -56,13 +56,13 @@ use crate::recorder::connections::DependencyConnections;
 #[cfg(test)]
 use crate::recorder::readiness::PostReadyWaitOutcome;
 use crate::recording_control::RecordingLifecycle;
+use crate::tcp_gateway::routes::TcpRoutes;
 use anyhow::{Context, Result};
 use hyper_util::client::legacy::Client;
 use rustls::{ClientConfig, RootCertStore};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{info, warn};
-use traffic_engine_transport::detection::TcpRoutes;
 use uuid::Uuid;
 
 type ProxyClient = Client<http::client::ObservedConnector, http_body_util::Full<bytes::Bytes>>;

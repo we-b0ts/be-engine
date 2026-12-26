@@ -4,73 +4,60 @@ use std::collections::BTreeMap;
 
 /// Immutable after startup assembly. Sessions keep using the provider selected
 /// for their connection, independently of other recorder or Replay instances.
-#[derive(Clone)]
-pub struct ProviderRegistry<Kind> {
-    providers: Vec<RegisteredProtocol<Kind>>,
+#[derive(Clone, Default)]
+pub struct ProviderRegistry {
+    providers: Vec<RegisteredProtocol>,
     names: BTreeMap<&'static str, usize>,
     evidence: evidence::EvidenceRegistry,
     reports: report::CodecRegistry,
 }
 
-impl<Kind: std::fmt::Debug> std::fmt::Debug for ProviderRegistry<Kind> {
+impl std::fmt::Debug for ProviderRegistry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_list()
-            .entries(
-                self.providers
-                    .iter()
-                    .map(|entry| (&entry.kind, entry.provider.name())),
-            )
+            .entries(self.providers.iter().map(|entry| entry.kind))
             .finish()
     }
 }
 
-impl<Kind> Default for ProviderRegistry<Kind> {
-    fn default() -> Self {
-        Self {
-            providers: Vec::new(),
-            names: BTreeMap::new(),
-            evidence: evidence::EvidenceRegistry::default(),
-            reports: report::CodecRegistry::default(),
-        }
-    }
-}
-
-impl<Kind: Copy + PartialEq> ProviderRegistry<Kind> {
-    pub fn register(&mut self, kind: Kind, provider: Arc<dyn DependencyProvider>) -> Result<()> {
-        ensure!(
-            self.providers.iter().all(|entry| entry.kind != kind),
-            "dependency provider is already registered"
-        );
-        self.install(kind, provider, None)
+impl ProviderRegistry {
+    pub fn register(&mut self, provider: Arc<dyn DependencyProvider>) -> Result<ProtocolId> {
+        let kind = ProtocolId::new(provider.name());
+        self.install(kind, provider, None)?;
+        Ok(kind)
     }
 
-    pub fn recognize(&self, probe: Probe<'_>) -> Result<Detection<Kind>> {
+    pub fn recognize(&self, probe: Probe<'_>) -> Result<Detection> {
         recognize(&self.providers, probe)
     }
 
-    pub fn replace(&mut self, kind: Kind, provider: Arc<dyn DependencyProvider>) -> Result<()> {
+    /// Replacement is selected by canonical identity. An alias can never
+    /// dislodge its owner or silently turn into a new provider.
+    pub fn replace(&mut self, provider: Arc<dyn DependencyProvider>) -> Result<()> {
+        let name = provider.name();
         let index = self
-            .providers
-            .iter()
-            .position(|registered| registered.kind == kind)
-            .ok_or_else(|| anyhow::anyhow!("dependency provider is not registered"))?;
-        self.install(kind, provider, Some(index))
+            .names
+            .get(name)
+            .copied()
+            .filter(|&i| self.providers[i].kind.as_str() == name)
+            .ok_or_else(|| anyhow::anyhow!("dependency provider {name:?} is not registered"))?;
+        self.install(ProtocolId::new(name), provider, Some(index))
     }
 
     fn install(
         &mut self,
-        kind: Kind,
+        kind: ProtocolId,
         provider: Arc<dyn DependencyProvider>,
         replaced: Option<usize>,
     ) -> Result<()> {
         let index = replaced.unwrap_or(self.providers.len());
-        let old = replaced.map(|i| self.providers[i].provider.name());
+        let old = replaced.map(|i| self.providers[i].kind.as_str());
         let mut names = self.names.clone();
         if old.is_some() {
             names.retain(|_, owner| *owner != index);
         }
-        let name = provider.name();
+        let name = kind.as_str();
         let aliases = provider.aliases();
         for key in std::iter::once(name).chain(aliases.iter().copied()) {
             ensure!(
@@ -101,11 +88,11 @@ impl<Kind: Copy + PartialEq> ProviderRegistry<Kind> {
         } else if let Some(adapter) = provider.evidence() {
             evidence.register(name, adapter)?;
         }
-        reports.claim(ProtocolId::new(name), aliases, provider.report_codec())?;
+        reports.claim(kind, aliases, provider.report_codec())?;
         self.names = names;
         self.evidence = evidence;
         self.reports = reports;
-        let entry = RegisteredProtocol::new(kind, provider);
+        let entry = RegisteredProtocol { kind, provider };
         if let Some(index) = replaced {
             self.providers[index] = entry;
         } else {
@@ -122,19 +109,17 @@ impl<Kind: Copy + PartialEq> ProviderRegistry<Kind> {
             .map(|(&name, _)| ProtocolId::new(name))
     }
 
-    pub fn by_name(&self, name: &str) -> Option<&RegisteredProtocol<Kind>> {
+    pub fn by_name(&self, name: &str) -> Option<&RegisteredProtocol> {
         self.names.get(name).map(|&index| &self.providers[index])
     }
 
-    pub fn provider(&self, kind: Kind) -> Result<&Arc<dyn DependencyProvider>> {
-        self.providers
-            .iter()
-            .find(|registered| registered.kind == kind)
+    pub fn provider(&self, kind: ProtocolId) -> Result<&Arc<dyn DependencyProvider>> {
+        self.by_name(kind.as_str())
             .map(|registered| &registered.provider)
-            .ok_or_else(|| anyhow::anyhow!("dependency provider is not registered"))
+            .ok_or_else(|| anyhow::anyhow!("dependency provider {kind} is not registered"))
     }
 
-    pub fn create_session(&self, kind: Kind) -> Result<Session> {
+    pub fn create_session(&self, kind: ProtocolId) -> Result<Session> {
         self.provider(kind)?.create_session()
     }
 
@@ -166,15 +151,15 @@ impl<Kind: Copy + PartialEq> ProviderRegistry<Kind> {
         self.reports.codec(protocol)
     }
 
-    pub fn registrations(&self) -> &[RegisteredProtocol<Kind>] {
+    pub fn registrations(&self) -> &[RegisteredProtocol] {
         &self.providers
     }
 
-    pub fn event_provider(&self, event: &serde_json::Value) -> Option<&RegisteredProtocol<Kind>> {
+    pub fn event_provider(&self, event: &serde_json::Value) -> Option<&RegisteredProtocol> {
         self.provider_for_event_type(event["event_type"].as_str()?)
     }
 
-    pub fn provider_for_event_type(&self, event_type: &str) -> Option<&RegisteredProtocol<Kind>> {
+    pub fn provider_for_event_type(&self, event_type: &str) -> Option<&RegisteredProtocol> {
         let owner = self.evidence.owner_for_event_type(event_type)?;
         self.by_name(owner)
     }

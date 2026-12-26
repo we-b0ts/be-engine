@@ -5,8 +5,6 @@ edition.workspace = true
 description = "Shared gateway protocol detection, TLS termination and egress counter sampling"
 
 [dependencies]
-traffic-engine-config = { workspace = true }
-traffic-engine-evidence = { workspace = true }
 traffic-protocol = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
@@ -17,7 +15,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net", "process", "time"] }
 tokio-rustls = { workspace = true }
-tracing = { workspace = true }
 x509-parser = { workspace = true }
 
 [dev-dependencies]

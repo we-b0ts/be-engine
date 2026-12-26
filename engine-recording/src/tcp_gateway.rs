@@ -35,6 +35,7 @@ pub mod connection;
 mod detection;
 mod http_transport;
 mod recording;
+pub(crate) mod routes;
 use recording::{
     HttpErrorContext, TcpConnectionRecord, record_http_error, record_proxy_error,
     record_tcp_connection,

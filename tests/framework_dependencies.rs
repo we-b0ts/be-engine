@@ -160,6 +160,10 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
         (
             "traffic-engine-transport",
             &[
+                "traffic-engine-config",
+                "traffic-engine-evidence",
+                "traffic-policy-compiler",
+                "traffic-extensions",
                 "traffic-engine-recording",
                 "traffic-engine-replay",
                 "traffic-recorder",

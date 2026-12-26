@@ -63,10 +63,7 @@ impl TcpProtocolDetectionConfig {
         self == &Self::default()
     }
 
-    pub(super) fn validate_names<K: Copy + PartialEq>(
-        &self,
-        providers: &ProviderRegistry<K>,
-    ) -> Result<()> {
+    pub(super) fn validate_names(&self, providers: &ProviderRegistry) -> Result<()> {
         let names = self.port_hints.keys().chain(
             self.overrides
                 .iter()

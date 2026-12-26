@@ -31,7 +31,7 @@ pub async fn handle_connected_mysql(
         max_frame_bytes: state.config().recording.max_body_bytes,
     };
     crate::recorder::native::handle_connected(
-        crate::protocols::DependencyProtocol::Mysql,
+        crate::protocols::MYSQL,
         client,
         upstream,
         state,

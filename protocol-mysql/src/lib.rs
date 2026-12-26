@@ -127,6 +127,8 @@ pub fn readonly_error_packet(sequence_id: u8) -> MysqlPacket {
     }
 }
 
+pub const ID: traffic_protocol::ProtocolId = traffic_protocol::ProtocolId::new("mysql");
+
 #[derive(Default)]
 pub struct MysqlProvider;
 
@@ -141,7 +143,7 @@ impl traffic_protocol::DependencyProvider for MysqlProvider {
     }
 
     fn name(&self) -> &'static str {
-        "mysql"
+        ID.as_str()
     }
 
     fn native_protocol(

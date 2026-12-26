@@ -67,6 +67,8 @@ pub fn recognize(probe: Probe<'_>) -> Recognition {
 
 pub mod stream;
 
+pub const ID: traffic_protocol::ProtocolId = traffic_protocol::ProtocolId::new("http");
+
 /// HTTP uses Hyper's native framing, streaming and upgrade parser. Caller-owned
 /// transports and services retain scheduling, capture, policy and storage.
 pub struct HttpProvider;
@@ -104,7 +106,7 @@ impl traffic_protocol::DependencyProvider for HttpProvider {
     }
 
     fn name(&self) -> &'static str {
-        "http"
+        ID.as_str()
     }
 
     fn aliases(&self) -> &'static [&'static str] {

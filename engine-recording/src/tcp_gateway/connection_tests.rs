@@ -27,7 +27,7 @@ fn exact_override_wins_over_port_hints() {
             protocol: "raw".into(),
         });
     assert_eq!(
-        traffic_engine_transport::detection::TcpRoutes::compile(
+        crate::tcp_gateway::routes::TcpRoutes::compile(
             &config,
             &crate::protocols::default_providers()
         )
@@ -68,9 +68,7 @@ async fn fragmented_sniff_waits_for_a_complete_command_without_consuming_it() {
         peek_client_protocol(&server, &crate::protocols::default_providers())
             .await
             .unwrap(),
-        Detection::Match(DetectedProtocol::Registered(
-            crate::protocols::DependencyProtocol::Redis
-        ))
+        Detection::Match(DetectedProtocol::Registered(crate::protocols::REDIS))
     );
     let mut actual = vec![0_u8; command.len()];
     server.read_exact(&mut actual).await.unwrap();
@@ -322,7 +320,7 @@ async fn idle_detection_accepts_a_delayed_mysql_greeting() {
 
     assert_eq!(
         detection.await.unwrap().unwrap(),
-        DetectedProtocol::Registered(crate::protocols::DependencyProtocol::Mysql)
+        DetectedProtocol::Registered(crate::protocols::MYSQL)
     );
 }
 

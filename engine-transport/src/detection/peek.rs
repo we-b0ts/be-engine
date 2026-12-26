@@ -2,7 +2,7 @@
 use anyhow::Result;
 use tokio::net::TcpStream;
 use tokio::time::{Duration, Instant, sleep_until, timeout, timeout_at};
-use traffic_engine_evidence::protocols::DependencyProviders;
+use traffic_protocol::ProviderRegistry;
 use traffic_protocol::{Peer, Probe};
 
 use super::{Detection, detect};
@@ -16,7 +16,7 @@ const PREFIX_TIMEOUT: Duration = Duration::from_secs(1);
 pub async fn peek_protocol(
     stream: &TcpStream,
     peer: Peer,
-    providers: &DependencyProviders,
+    providers: &ProviderRegistry,
     idle_timeout: Option<Duration>,
 ) -> Result<Option<Detection>> {
     peek(stream, idle_timeout, PREFIX_TIMEOUT, |bytes| {

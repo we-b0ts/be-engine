@@ -1,14 +1,14 @@
 //! Instance-local routing decisions, compiled before recording has side effects.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::config::TcpGatewayConfig;
+use crate::protocols::{DependencyProtocol, DependencyProviders, HTTP};
 use anyhow::{Context, Result, ensure};
-use traffic_engine_config::TcpGatewayConfig;
-use traffic_engine_evidence::protocols::{DependencyProtocol, DependencyProviders};
 
 use super::DetectedProtocol;
 
 #[derive(Default, Debug)]
-pub struct TcpRoutes {
+pub(crate) struct TcpRoutes {
     overrides: BTreeMap<u16, BTreeMap<String, DetectedProtocol>>,
     hints: BTreeMap<u16, DependencyProtocol>,
     plaintext: HashSet<DependencyProtocol>,
@@ -22,7 +22,7 @@ impl TcpRoutes {
         for (name, ports) in &config.port_hints {
             let protocol = installed(providers, name.as_str())?;
             ensure!(
-                protocol != DependencyProtocol::Http,
+                protocol != HTTP,
                 "use record_http and https_ports to configure HTTP capture"
             );
             ensure!(
@@ -66,7 +66,7 @@ impl TcpRoutes {
             let protocol = match rule.protocol.as_str() {
                 "raw" => DetectedProtocol::Raw,
                 name => match installed(providers, name)? {
-                    DependencyProtocol::Http => {
+                    HTTP => {
                         ensure!(gateway.record_http, "HTTP override requires record_http");
                         if name == "https" {
                             ensure!(
@@ -78,7 +78,7 @@ impl TcpRoutes {
                             );
                             DetectedProtocol::Tls
                         } else {
-                            DetectedProtocol::Http
+                            DetectedProtocol::Registered(HTTP)
                         }
                     }
                     other => DetectedProtocol::Registered(other),
@@ -118,7 +118,7 @@ fn installed(providers: &DependencyProviders, name: &str) -> Result<DependencyPr
         .by_name(name)
         .with_context(|| format!("TCP protocol {name:?} is not installed"))?;
     ensure!(
-        entry.kind == DependencyProtocol::Http || entry.provider.native_protocol().is_some(),
+        entry.kind == HTTP || entry.provider.native_protocol().is_some(),
         "TCP protocol {name:?} does not support native recording"
     );
     Ok(entry.kind)
@@ -127,8 +127,8 @@ fn installed(providers: &DependencyProviders, name: &str) -> Result<DependencyPr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use traffic_engine_config::TcpProtocolOverrideConfig;
-    use traffic_engine_evidence::protocols::default_providers;
+    use crate::config::TcpProtocolOverrideConfig;
+    use crate::protocols::{MYSQL, REDIS, default_providers};
 
     fn rule(protocol: &str) -> TcpProtocolOverrideConfig {
         TcpProtocolOverrideConfig {
@@ -142,11 +142,11 @@ mod tests {
     fn provider_defaults_can_be_replaced_or_suppressed_independently() -> Result<()> {
         let providers = default_providers();
         let mut gateway = TcpGatewayConfig::default();
-        let redis = DependencyProtocol::Redis;
+        let redis = REDIS;
         let routes = TcpRoutes::compile(&gateway, &providers)?;
         assert_eq!(routes.hint(6379), Some(redis));
         assert!(routes.rejects_tls(redis));
-        assert!(!routes.rejects_tls(DependencyProtocol::Mysql));
+        assert!(!routes.rejects_tls(MYSQL));
         gateway
             .protocol_detection
             .port_hints
@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(routes.hint(6379), None);
         assert_eq!(
             routes.exact("CACHE.Service.", 6379),
-            Some(DetectedProtocol::Registered(DependencyProtocol::Mysql))
+            Some(DetectedProtocol::Registered(MYSQL))
         );
         assert_eq!(routes.exact("cache.service", 6380), None);
         gateway

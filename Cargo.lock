@@ -3415,9 +3415,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
- "tracing",
- "traffic-engine-config",
- "traffic-engine-evidence",
  "traffic-protocol",
  "x509-parser",
 ]

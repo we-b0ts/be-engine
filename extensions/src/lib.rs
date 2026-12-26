@@ -3,7 +3,7 @@ use anyhow::Result;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use traffic_policy::PolicyRegistry;
-use traffic_protocol::{DependencyProvider, ProtocolId, ProviderRegistry};
+use traffic_protocol::{DependencyProvider, ProviderRegistry};
 use traffic_value::codec::CodecRegistry;
 
 #[cfg(test)]
@@ -11,8 +11,8 @@ mod tests;
 
 /// Default installation shared by authoring and application assembly.
 /// Runtime instances may independently replace or extend these providers.
-pub fn protocols() -> &'static ProviderRegistry<ProtocolId> {
-    static REGISTRY: OnceLock<ProviderRegistry<ProtocolId>> = OnceLock::new();
+pub fn protocols() -> &'static ProviderRegistry {
+    static REGISTRY: OnceLock<ProviderRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| {
         let providers: &[Arc<dyn DependencyProvider>] = &[
             #[cfg(feature = "protocol-http")]
@@ -27,7 +27,7 @@ pub fn protocols() -> &'static ProviderRegistry<ProtocolId> {
         let mut registry = ProviderRegistry::default();
         for provider in providers {
             registry
-                .register(ProtocolId::new(provider.name()), provider.clone())
+                .register(provider.clone())
                 .expect("extension catalog has unique protocol identities");
         }
         registry

@@ -20,7 +20,7 @@ pub struct CaptureConfig {
 impl CaptureConfig {
     /// Resolve declarations against the installation that will record them.
     /// Persist canonical names so serialization never needs a global catalog.
-    pub fn resolve<K: Copy + PartialEq>(&mut self, providers: &ProviderRegistry<K>) -> Result<()> {
+    pub fn resolve(&mut self, providers: &ProviderRegistry) -> Result<()> {
         for (role, protocols) in [
             ("ingress", &mut self.ingress),
             ("dependencies", &mut self.dependencies),

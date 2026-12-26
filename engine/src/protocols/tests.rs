@@ -48,7 +48,7 @@ fn instance_recognition_uses_replaced_providers_for_complete_and_partial_request
     }
     let original = default_providers();
     let mut customized = original.as_ref().clone();
-    for kind in [DependencyProtocol::Http, DependencyProtocol::Redis] {
+    for kind in [HTTP, REDIS] {
         customized
             .replace(Arc::new(RejectingProvider(
                 original.provider(kind).unwrap().clone(),

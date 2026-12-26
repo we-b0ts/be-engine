@@ -234,8 +234,8 @@ fn direct_nested_decode_and_static_project_loading_compile_the_same_capture() {
 
 #[test]
 fn declarations_are_resolved_against_the_supplied_installation() {
-    use traffic_protocol::{ProtocolId, ProviderRegistry};
-    let empty = ProviderRegistry::<ProtocolId>::default();
+    use traffic_protocol::ProviderRegistry;
+    let empty = ProviderRegistry::default();
     for raw in [
         "capture: {ingress: [http]}",
         "capture: {dependencies: [https]}",

@@ -52,50 +52,55 @@ impl DependencyProvider for AliasedProvider {
 fn aliases_share_the_registration_namespace_and_replace_atomically() {
     let mut registry = ProviderRegistry::default();
     registry
-        .register(
-            1,
-            Arc::new(AliasedProvider {
-                name: "plain",
-                aliases: &["secure"],
-            }),
-        )
+        .register(Arc::new(AliasedProvider {
+            name: "plain",
+            aliases: &["secure"],
+        }))
         .unwrap();
     assert!(
         registry
-            .register(2, provider("secure", Recognition::Reject))
+            .register(provider("secure", Recognition::Reject))
             .is_err()
     );
+    assert!(
+        registry
+            .replace(provider("secure", Recognition::Reject))
+            .is_err()
+    );
+    let canonical = registry.provider(ProtocolId::new("plain")).unwrap();
+    let alias = registry.provider(ProtocolId::new("secure")).unwrap();
+    assert!(Arc::ptr_eq(canonical, alias));
     registry
-        .replace(
-            1,
-            Arc::new(AliasedProvider {
-                name: "plain",
-                aliases: &["other"],
-            }),
-        )
+        .replace(Arc::new(AliasedProvider {
+            name: "plain",
+            aliases: &["other"],
+        }))
         .unwrap();
     registry
-        .register(2, provider("secure", Recognition::Reject))
+        .register(provider("secure", Recognition::Reject))
         .unwrap();
     assert!(
         registry
-            .replace(
-                1,
-                Arc::new(AliasedProvider {
-                    name: "plain",
-                    aliases: &["secure"]
-                })
-            )
+            .replace(Arc::new(AliasedProvider {
+                name: "plain",
+                aliases: &["secure"]
+            }))
             .is_err()
     );
-    assert_eq!(registry.provider(1).unwrap().aliases(), &["other"]);
+    assert_eq!(
+        registry
+            .provider(ProtocolId::new("plain"))
+            .unwrap()
+            .aliases(),
+        &["other"]
+    );
 }
 
 #[test]
 fn runtime_registry_preserves_provider_identity_and_creates_separate_sessions() {
     let mut registry = ProviderRegistry::default();
     registry
-        .register(1, provider("native", Recognition::Match))
+        .register(provider("native", Recognition::Match))
         .unwrap();
     assert_eq!(
         registry
@@ -104,44 +109,47 @@ fn runtime_registry_preserves_provider_identity_and_creates_separate_sessions() 
                 bytes: b"request"
             })
             .unwrap(),
-        Detection::Match(1)
+        Detection::Match(ProtocolId::new("native"))
     );
     assert_eq!(
-        registry.create_session(1).unwrap().bind::<usize>().unwrap(),
+        registry
+            .create_session(ProtocolId::new("native"))
+            .unwrap()
+            .bind::<usize>()
+            .unwrap(),
         0
     );
     assert_eq!(
-        registry.create_session(1).unwrap().bind::<usize>().unwrap(),
+        registry
+            .create_session(ProtocolId::new("native"))
+            .unwrap()
+            .bind::<usize>()
+            .unwrap(),
         1
     );
     assert!(
         registry
-            .create_session(1)
+            .create_session(ProtocolId::new("native"))
             .unwrap()
             .bind::<String>()
             .is_err()
     );
-    assert!(registry.create_session(2).is_err());
+    assert!(registry.create_session(ProtocolId::new("absent")).is_err());
 }
 
 #[test]
 fn duplicate_registration_and_ambiguous_recognition_are_rejected() {
     let mut registry = ProviderRegistry::default();
     registry
-        .register(1, provider("one", Recognition::Match))
+        .register(provider("one", Recognition::Match))
         .unwrap();
     assert!(
         registry
-            .register(1, provider("two", Recognition::Match))
-            .is_err()
-    );
-    assert!(
-        registry
-            .register(2, provider("one", Recognition::Match))
+            .register(provider("one", Recognition::Match))
             .is_err()
     );
     registry
-        .register(2, provider("two", Recognition::Match))
+        .register(provider("two", Recognition::Match))
         .unwrap();
     assert!(
         registry
@@ -162,10 +170,10 @@ fn need_more_and_rejection_are_retained_without_reading_transport() {
     };
     assert_eq!(registry.recognize(probe).unwrap(), Detection::Reject);
     registry
-        .register(1, provider("partial", Recognition::NeedMore))
+        .register(provider("partial", Recognition::NeedMore))
         .unwrap();
     registry
-        .register(2, provider("other", Recognition::Reject))
+        .register(provider("other", Recognition::Reject))
         .unwrap();
     assert_eq!(registry.recognize(probe).unwrap(), Detection::NeedMore);
 }
@@ -174,27 +182,36 @@ fn need_more_and_rejection_are_retained_without_reading_transport() {
 fn replacing_a_cloned_registry_preserves_other_instances_and_existing_sessions() {
     let mut original = ProviderRegistry::default();
     original
-        .register(1, provider("original", Recognition::Match))
+        .register(provider("original", Recognition::Match))
         .unwrap();
-    let session = original.create_session(1).unwrap();
+    let session = original
+        .create_session(ProtocolId::new("original"))
+        .unwrap();
     let mut customized = original.clone();
     customized
-        .replace(1, provider("replacement", Recognition::Reject))
+        .replace(provider("original", Recognition::Reject))
         .unwrap();
     let probe = Probe {
         peer: Peer::Client,
         bytes: b"request",
     };
-    assert_eq!(original.recognize(probe).unwrap(), Detection::Match(1));
+    assert_eq!(
+        original.recognize(probe).unwrap(),
+        Detection::Match(ProtocolId::new("original"))
+    );
     assert_eq!(customized.recognize(probe).unwrap(), Detection::Reject);
     assert_eq!(session.bind::<usize>().unwrap(), 0);
     assert_eq!(
-        original.create_session(1).unwrap().bind::<usize>().unwrap(),
+        original
+            .create_session(ProtocolId::new("original"))
+            .unwrap()
+            .bind::<usize>()
+            .unwrap(),
         1
     );
     assert_eq!(
         customized
-            .create_session(1)
+            .create_session(ProtocolId::new("original"))
             .unwrap()
             .bind::<usize>()
             .unwrap(),
@@ -223,7 +240,7 @@ impl DependencyProvider for ReportingProvider {
 fn registering_and_replacing_a_provider_installs_its_report_owner_atomically() {
     let mut registry = ProviderRegistry::default();
     registry
-        .register(1, Arc::new(ReportingProvider("vendor")))
+        .register(Arc::new(ReportingProvider("vendor")))
         .unwrap();
     assert!(registry.report_codec("vendor").is_some());
     let original = registry.clone();
@@ -235,19 +252,22 @@ fn registering_and_replacing_a_provider_installs_its_report_owner_atomically() {
         .unwrap();
     assert!(
         registry
-            .replace(1, Arc::new(ReportingProvider("reserved")))
+            .replace(Arc::new(ReportingProvider("reserved")))
             .is_err()
     );
-    assert_eq!(registry.provider(1).unwrap().name(), "vendor");
+    assert_eq!(
+        registry.provider(ProtocolId::new("vendor")).unwrap().name(),
+        "vendor"
+    );
     assert!(registry.report_codec("vendor").is_some());
     assert!(
         registry
-            .register(2, Arc::new(ReportingProvider("reserved")))
+            .register(Arc::new(ReportingProvider("reserved")))
             .is_err()
     );
-    assert!(registry.provider(2).is_err());
+    assert!(registry.provider(ProtocolId::new("reserved")).is_err());
     registry
-        .replace(1, provider("replacement", Recognition::Reject))
+        .replace(provider("vendor", Recognition::Reject))
         .unwrap();
     assert!(registry.report_codec("vendor").is_none());
     assert!(original.report_codec("vendor").is_some());
@@ -257,7 +277,7 @@ fn registering_and_replacing_a_provider_installs_its_report_owner_atomically() {
 fn generic_report_ownership_suspends_then_releases_historical_bindings() {
     for historical_first in [true, false] {
         let mut registry = ProviderRegistry::default();
-        let historical = |r: &mut ProviderRegistry<u8>| {
+        let historical = |r: &mut ProviderRegistry| {
             for name in ["native", "old"] {
                 r.register_historical_report(
                     ProtocolId::new(name),
@@ -270,13 +290,10 @@ fn generic_report_ownership_suspends_then_releases_historical_bindings() {
             historical(&mut registry);
         }
         registry
-            .register(
-                1,
-                Arc::new(AliasedProvider {
-                    name: "native",
-                    aliases: &["old"],
-                }),
-            )
+            .register(Arc::new(AliasedProvider {
+                name: "native",
+                aliases: &["old"],
+            }))
             .unwrap();
         if !historical_first {
             historical(&mut registry);
@@ -285,11 +302,12 @@ fn generic_report_ownership_suspends_then_releases_historical_bindings() {
         assert!(registry.report_codec("old").is_none());
         let installed = registry.clone();
         registry
-            .replace(1, Arc::new(ReportingProvider("other")))
+            .replace(Arc::new(ReportingProvider("native")))
             .unwrap();
-        assert_eq!(registry.report_codecs().iter().count(), 3);
+        assert_eq!(registry.report_codecs().iter().count(), 2);
+        assert!(registry.by_name("native").is_some());
+        assert!(registry.by_name("old").is_none());
         for name in ["native", "old"] {
-            assert!(registry.by_name(name).is_none());
             assert!(registry.report_codec(name).is_some());
             assert!(installed.by_name(name).is_some());
             assert!(installed.report_codec(name).is_none());
@@ -301,7 +319,7 @@ fn generic_report_ownership_suspends_then_releases_historical_bindings() {
 fn rejected_alias_leaves_no_partial_names_or_report_bindings() {
     let mut registry = ProviderRegistry::default();
     registry
-        .register(1, Arc::new(ReportingProvider("original")))
+        .register(Arc::new(ReportingProvider("original")))
         .unwrap();
     registry
         .register_report_codec(
@@ -318,17 +336,14 @@ fn rejected_alias_leaves_no_partial_names_or_report_bindings() {
     ] {
         assert!(
             registry
-                .replace(
-                    1,
-                    Arc::new(AliasedProvider {
-                        name: "next",
-                        aliases
-                    })
-                )
+                .replace(Arc::new(AliasedProvider {
+                    name: "original",
+                    aliases
+                }))
                 .is_err()
         );
         assert!(registry.protocol_id("alias").is_none());
-        assert!(registry.by_name("next").is_none());
+        assert!(registry.by_name("alias").is_none());
         assert!(registry.by_name("original").is_some());
         assert!(Arc::ptr_eq(
             &registry.report_codec("original").unwrap(),
@@ -336,6 +351,6 @@ fn rejected_alias_leaves_no_partial_names_or_report_bindings() {
         ));
     }
     registry
-        .register(2, Arc::new(ReportingProvider("alias")))
+        .register(Arc::new(ReportingProvider("alias")))
         .unwrap();
 }

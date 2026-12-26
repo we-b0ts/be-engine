@@ -405,7 +405,7 @@ impl Inventory {
             }
         };
         let index = self.core.register_indexed(
-            protocol.id(),
+            protocol,
             exchange,
             SourceContext {
                 source,
@@ -690,7 +690,7 @@ pub fn extend_index(
                 endpoint.port,
                 native
                     .recorded_protocol(&event)?
-                    .unwrap_or_else(|| entry.kind.id())
+                    .unwrap_or(entry.kind)
                     .as_str()
                     .to_owned(),
             ));

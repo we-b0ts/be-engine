@@ -18,7 +18,6 @@ pub async fn detect_with_providers(
         return Ok(None);
     };
     let protocol = match detection {
-        Detection::Match(DetectedProtocol::Http) => ReplayProtocol::Http,
         Detection::Match(DetectedProtocol::Tls) => ReplayProtocol::resolve("https", providers)?,
         Detection::Match(DetectedProtocol::Registered(protocol)) => {
             ReplayProtocol::registered(protocol)

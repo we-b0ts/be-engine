@@ -77,10 +77,10 @@ pub mod report;
 pub mod source;
 #[allow(non_upper_case_globals)]
 impl ReplayProtocol {
-    pub const Mysql: Self = Self::new(traffic_protocol::ProtocolId::new("mysql"));
-    pub const Http: Self = Self::new(traffic_protocol::ProtocolId::new("http"));
+    pub const Mysql: Self = Self::new(traffic_protocol_mysql::ID);
+    pub const Http: Self = Self::new(traffic_protocol_http::ID);
     pub const Https: Self = Self::new(traffic_protocol::ProtocolId::new("https"));
-    pub const Redis: Self = Self::new(traffic_protocol::ProtocolId::new("redis"));
+    pub const Redis: Self = Self::new(traffic_protocol_redis::ID);
 
     pub fn resolve(value: &str, providers: &crate::protocols::DependencyProviders) -> Result<Self> {
         if value == Self::Auto.id().as_str() {

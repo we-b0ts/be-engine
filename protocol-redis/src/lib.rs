@@ -80,6 +80,8 @@ pub struct RedisFrame {
     pub kind: RedisFrameKind,
 }
 
+pub const ID: traffic_protocol::ProtocolId = traffic_protocol::ProtocolId::new("redis");
+
 #[derive(Default)]
 pub struct RedisProvider;
 
@@ -94,7 +96,7 @@ impl traffic_protocol::DependencyProvider for RedisProvider {
     }
 
     fn name(&self) -> &'static str {
-        "redis"
+        ID.as_str()
     }
 
     fn native_protocol(

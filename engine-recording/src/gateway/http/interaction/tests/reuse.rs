@@ -39,7 +39,7 @@ async fn redis_capture(
             let (client, client_address) = recorder.accept().await.unwrap();
             let upstream = TcpStream::connect(upstream_address).await.unwrap();
             crate::recorder::native::handle_connected(
-                crate::protocols::DependencyProtocol::Redis,
+                crate::protocols::REDIS,
                 client,
                 upstream,
                 state.clone(),

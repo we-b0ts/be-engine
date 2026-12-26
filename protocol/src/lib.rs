@@ -122,24 +122,21 @@ pub enum Recognition {
 }
 
 #[derive(Clone)]
-pub struct RegisteredProtocol<Kind> {
-    pub kind: Kind,
+pub struct RegisteredProtocol {
+    pub kind: ProtocolId,
     pub provider: Arc<dyn DependencyProvider>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Detection<Kind> {
-    Match(Kind),
+pub enum Detection {
+    Match(ProtocolId),
     NeedMore,
     Reject,
 }
 
 /// Inspect the same bounded prefix for every candidate without consuming I/O.
-pub fn recognize<Kind: Copy>(
-    providers: &[RegisteredProtocol<Kind>],
-    probe: Probe<'_>,
-) -> Result<Detection<Kind>> {
-    let mut matched: Option<&RegisteredProtocol<Kind>> = None;
+fn recognize(providers: &[RegisteredProtocol], probe: Probe<'_>) -> Result<Detection> {
+    let mut matched: Option<&RegisteredProtocol> = None;
     let mut incomplete = false;
     for provider in providers {
         match provider.provider.recognize(probe) {
@@ -163,12 +160,6 @@ pub fn recognize<Kind: Copy>(
         None if incomplete => Detection::NeedMore,
         None => Detection::Reject,
     })
-}
-
-impl<Kind> RegisteredProtocol<Kind> {
-    pub fn new(kind: Kind, provider: Arc<dyn DependencyProvider>) -> Self {
-        Self { kind, provider }
-    }
 }
 
 mod registry;
