@@ -312,8 +312,10 @@ assignment. Run each argument array with `be-replay`. A bare `be-replay findings
 selects the business attempt used for the current handoff even after a newer
 setup failure. To inspect specific positions, use e.g.
 `be-replay findings --seq 11 --seq 24 --limit 10`. The default page size is 50
-and the maximum is 200. Follow `next` unchanged. This read leaves the action
-cursor and the active recording alone. A stale assignment needs a fresh task.
+and the maximum is 200. Follow `next` unchanged. The page cursor is bound to
+the recording, run, attempt, assignment and selected sequence set. Start
+from the pinned query when changing filters. Refresh a stale assignment
+from its task. Reads leave the action cursor and the active recording alone.
 
 `attempt_findings` counts the whole attempt, including omitted rows.
 Each stream retains up to 16,384 rows and 16 MiB. Rows contain locations and

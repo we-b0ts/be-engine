@@ -210,7 +210,9 @@ rejected. A duplicate submission of the same conditional receipt is safe.
    `task.guide.findings` from their task for assigned positions. Run each
    array as arguments to `be-replay` in the canonical Target. A separate
    worktree can pass `--target-root`. Follow `next` unchanged until absent.
-   Refresh the task if the assignment changed.
+   If you change the sequence filter, start from the pinned first query.
+   When the assignment changes, fetch its task again. A cursor belongs to
+   the previous selection and can skip evidence outside that selection.
 2. For each page use `queries.events` to see the Source events together.
    Use `queries.targets` for the available Target dependency observations.
    Group by owning Case or process task. Check fields and related consumers
@@ -228,6 +230,17 @@ observed and the timeline could finish. For a true blocker, also investigate
 `failure.queries` even if the findings page is empty. Resolve any earlier
 causal difference first. A newer setup failure has its own action and does
 not erase the previous business findings. Keep the returned attempt selectors.
+
+### Example with an earlier difference and a later stop
+
+Suppose seq 9 has a dependency header difference, seq 11 has two incorrect
+JSON fields and seq 24 is waiting for a request. Use the returned event
+queries for 9 and 11 and the Target observation for 9. Check whether one
+producer supplied the header and both fields. For 24, open `failure.queries`
+and compare arrivals against the expected admission. The three earlier
+differences remain actionable even if 24 belongs to another task. Record
+the observed differences, the earliest proven cause and the outstanding
+wait separately. A later unobserved call still needs Replay.
 
 ## Diagnose the first failure
 

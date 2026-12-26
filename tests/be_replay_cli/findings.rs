@@ -152,6 +152,27 @@ async fn finding_pages_are_bounded_resumable_and_stay_with_their_registered_atte
         9
     );
 
+    // The first page consumed sequence 9. Continuing in a new selection
+    // would silently skip the only matching row.
+    let mut narrowed = arguments(&first["next"]);
+    narrowed.extend(["--seq", "9"]);
+    let rejected = command(root, &narrowed);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("findings cursor"));
+
+    // A selection is a set. Duplicating or reordering filters keeps the page.
+    let mut exact = arguments(&summary["query"]);
+    exact.extend(["--seq", "9", "--seq", "11", "--limit", "1"]);
+    let selected = successful(command(root, &exact));
+    let mut resume = arguments(&selected["next"]);
+    let first_seq = resume.iter().position(|arg| *arg == "--seq").unwrap();
+    resume.swap(first_seq + 1, first_seq + 3);
+    resume.extend(["--seq", "9"]);
+    assert_eq!(
+        successful(command(root, &resume))["rows"][0]["pointer"],
+        "/a"
+    );
+
     let branch = git(root, &["branch", "--show-current"]);
     git(root, &["switch", "dev-migration"]);
     let second = query(root, &first["next"]);
@@ -172,6 +193,20 @@ async fn finding_pages_are_bounded_resumable_and_stay_with_their_registered_atte
     let task = query(root, &status["action"]["query"]);
     let assigned = query(root, &task["task"]["guide"]["findings"]);
     assert_eq!(assigned["rows"].as_array().unwrap().len(), 3);
+    let mut assigned_args = arguments(&task["task"]["guide"]["findings"]);
+    assigned_args.extend(["--limit", "1"]);
+    let assigned_first = successful(command(root, &assigned_args));
+    assert_eq!(
+        query(root, &assigned_first["next"])["rows"][0]["pointer"],
+        "/a"
+    );
+    let mut widened = arguments(&assigned_first["next"]);
+    let flag = widened
+        .iter()
+        .position(|arg| *arg == "--assignment-id")
+        .unwrap();
+    widened.drain(flag..flag + 2);
+    assert!(!command(root, &widened).status.success());
     assert_eq!(assigned["assignment_id"], task["task"]["assignment_id"]);
     let limited = successful(command(root, &["findings", "--seq", "11"]));
     assert_eq!(limited["rows"].as_array().unwrap().len(), 2);
@@ -238,11 +273,20 @@ async fn findings_require_the_selected_attempt_and_keep_reads_inside_it() {
     let mut registered = attempt(root).await;
     publish_findings(&mut registered);
     let status = successful(command(root, &["status"]));
+    let other = tempfile::tempdir().unwrap();
+    let mut different = attempt(other.path()).await;
+    publish_findings(&mut different);
+    assert_ne!(registered["attempt_id"], different["attempt_id"]);
+    let page = successful(command(other.path(), &["findings", "--limit", "1"]));
+    let cursor = arguments(&page["next"])
+        .windows(2)
+        .find(|pair| pair[0] == "--cursor")
+        .unwrap()[1];
     let mut args = arguments(&status["findings"]["query"]);
-    args.extend(["--cursor", "00000000000000000000000000000000:0:0"]);
+    args.extend(["--cursor", cursor]);
     let failed = command(root, &args);
     assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("another Replay attempt"));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("findings cursor does not match"));
 
     let first = &registered["events"]["deferred_findings"]["evidence"];
     let original = Path::new(first.as_str().unwrap());

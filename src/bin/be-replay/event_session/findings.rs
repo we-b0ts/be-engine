@@ -4,7 +4,9 @@ use std::{collections::BTreeSet, path::Path};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use traffic_e2e::{E2eEventSessionResult, E2eEventSessionState, status_e2e_event_session};
+use traffic_e2e::{
+    E2eEventSessionResult, E2eEventSessionState, policy_evidence, status_e2e_event_session,
+};
 use traffic_session_findings::{Finding, Page, Row};
 use uuid::Uuid;
 
@@ -25,7 +27,7 @@ pub(crate) struct Args {
     /// Show findings at these exact Source positions. Repeat as needed.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     seq: Vec<u64>,
-    /// Resume a page returned by the same attempt.
+    /// Continue the same recording, attempt, assignment and sequence selection.
     #[arg(long, requires_all = ["run_key", "attempt"])]
     cursor: Option<String>,
     /// Maximum records to return per page.
@@ -123,21 +125,26 @@ pub(super) fn attach_assignment(
     }
 }
 
-fn positions(cursor: Option<&str>, attempt: &str) -> Result<[u64; 2]> {
+fn positions(cursor: Option<&str>, scope: &str) -> Result<[u64; 2]> {
     let Some(cursor) = cursor else {
         return Ok([0; 2]);
     };
-    let mut fields = cursor.split(':');
+    let mut fields = cursor.split('.');
     let (Some(id), Some(response), Some(dependency), None) =
         (fields.next(), fields.next(), fields.next(), fields.next())
     else {
         anyhow::bail!("invalid findings cursor; repeat the original query")
     };
     ensure!(
-        id == attempt,
-        "findings cursor belongs to another Replay attempt"
+        id == scope,
+        "findings cursor does not match this recording, Replay attempt or selection; restart the query"
     );
-    Ok([response.parse()?, dependency.parse()?])
+    let parse = |position: &str| {
+        position
+            .parse()
+            .context("invalid findings cursor; repeat the original query")
+    };
+    Ok([parse(response)?, parse(dependency)?])
 }
 
 impl Args {
@@ -145,6 +152,7 @@ impl Args {
         &self,
         id: &str,
         attempt: &E2eEventSessionResult,
+        scope: &str,
         [response, dependency]: [u64; 2],
     ) -> Vec<String> {
         let mut command = query(id, attempt, self.assignment_id);
@@ -155,7 +163,7 @@ impl Args {
             "--limit".into(),
             self.limit.to_string(),
             "--cursor".into(),
-            format!("{}:{response}:{dependency}", attempt.attempt_id),
+            format!("{scope}.{response}.{dependency}"),
         ]);
         command
     }
@@ -206,17 +214,28 @@ pub(super) fn read(root: &Path, id: Option<&str>, args: Args) -> Result<Findings
     for summary in attempt.events.deferred_repairs() {
         summary.require_attempt(&attempt.progress)?;
     }
+    // Offsets skip rows rejected by the previous filter. Reusing them for
+    // another task or sequence set could turn an observed failure into an
+    // empty page. Exclude page size and the live streams' growing byte counts.
+    let scope = policy_evidence::digest(&serde_json::to_vec(&(
+        "findings/v1",
+        &recording.id,
+        &attempt.run_key,
+        &attempt.attempt_id,
+        args.assignment_id,
+        &selected,
+    ))?);
     let page = Page::read(
         attempt.events.deferred_findings.as_ref(),
         attempt.events.deferred_http_header_findings.as_ref(),
-        positions(args.cursor.as_deref(), &attempt.attempt_id)?,
+        positions(args.cursor.as_deref(), &scope)?,
         args.limit.into(),
         |sequence| selected.as_ref().is_none_or(|seq| seq.contains(&sequence)),
     )?;
     let queries = evidence_queries(&recording.id, attempt, &page.rows);
     let next = page
         .next
-        .map(|cursor| args.next(&recording.id, attempt, cursor));
+        .map(|cursor| args.next(&recording.id, attempt, &scope, cursor));
     Ok(Findings {
         recording_id: recording.id,
         assignment_id: args.assignment_id.map(|id| id.simple().to_string()),
