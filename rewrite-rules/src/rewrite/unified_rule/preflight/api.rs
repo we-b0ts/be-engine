@@ -3,17 +3,6 @@ use super::*;
 use crate::policy::{CompiledNativeRule, NativeEffect, native::BodyCodec};
 use crate::primary_protocol::assertion::native::NativeResponseContext;
 
-pub fn is_response(rule: &CompiledNativeRule) -> bool {
-    matches!(
-        rule.rule.effect,
-        NativeEffect::ResponseIdentity(_)
-            | NativeEffect::ResponseGenerated(_)
-            | NativeEffect::ResponseJwt(_)
-            | NativeEffect::ResponseHeaderDate(_)
-            | NativeEffect::ResponseBody(_)
-    )
-}
-
 #[allow(clippy::too_many_arguments)] // One immutable case/attempt defines every response proof owner.
 pub fn verify(
     root: &Path,

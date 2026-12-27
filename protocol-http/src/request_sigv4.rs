@@ -1,14 +1,13 @@
 //! Automatic and explicitly scoped outbound comparison for AWS SigV4 headers.
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
-use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use anyhow::Result;
 use serde_json::Value;
 use traffic_contract::time::{TimestampFormat, parse_timestamp};
 use traffic_protocol::{
     connection::Endpoint,
     message::{ProjectedMessage, ProtocolMessage},
-    observation::{format_endpoint, normalize_endpoint},
+    observation::format_endpoint,
 };
 
 use crate::{
@@ -20,72 +19,9 @@ use crate::{
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const AUTHORIZATION_LOCATION: &str = "/headers/authorization/0";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SigV4Authorization {
-    AwsSigv4 {},
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SigV4RequestRule {
-    pub host: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub method: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    pub authorization: SigV4Authorization,
-}
-
-pub fn validate_rules(rules: &[SigV4RequestRule]) -> Result<()> {
-    ensure!(rules.len() <= 256, "too many SigV4 HTTP request rules");
-    let mut routes = BTreeSet::new();
-    for rule in rules {
-        let authority: hyper::http::uri::Authority = rule.host.parse()?;
-        ensure!(
-            !rule.host.contains(['@', '/', '?', '#', '*'])
-                && rule.host.len() <= 512
-                && authority.port_u16().is_some_and(|port| port != 0)
-                && normalize_endpoint(&rule.host).as_deref() == Some(rule.host.as_str()),
-            "SigV4 HTTP request requires an exact lowercase host and port"
-        );
-        if let (Some(method), Some(path)) = (&rule.method, &rule.path) {
-            let parsed: hyper::Method = method.parse()?;
-            ensure!(
-                parsed.as_str() == method.to_ascii_uppercase(),
-                "SigV4 HTTP request requires an uppercase method"
-            );
-            crate::path_pattern::validate_literal_path(path)?;
-            ensure!(
-                path.len() <= 4096 && !path.contains('*'),
-                "SigV4 HTTP request requires an exact path"
-            );
-            if let Some(query) = &rule.query {
-                ensure!(
-                    query.len() <= 4096 && !query.contains('#'),
-                    "SigV4 HTTP request query must be bounded and exclude fragments"
-                );
-                let uri: hyper::http::uri::PathAndQuery = format!("{path}?{query}").parse()?;
-                ensure!(
-                    uri.query() == Some(query.as_str()),
-                    "SigV4 HTTP request must preserve its exact query"
-                );
-            }
-        } else {
-            ensure!(
-                rule.method.is_none() && rule.path.is_none() && rule.query.is_none(),
-                "SigV4 HTTP request must omit method, path, and query together or declare both method and path"
-            );
-        }
-        ensure!(
-            routes.insert((&rule.host, &rule.method, &rule.path, &rule.query)),
-            "duplicate SigV4 HTTP request route"
-        );
-    }
-    Ok(())
-}
+pub use traffic_protocol_http_rules::request_sigv4::{
+    SigV4Authorization, SigV4RequestRule, validate_rules,
+};
 
 pub fn request(
     rules: &[SigV4RequestRule],

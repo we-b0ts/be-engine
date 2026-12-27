@@ -12,7 +12,7 @@ pub struct ExchangeRef {
 
 use super::ReplaySource;
 mod selection;
-pub use selection::preferred_match_indexed_with_priority;
+pub(crate) use selection::{Candidate, choose};
 
 pub trait CommandExchangeScope {
     fn source(&self) -> ReplaySource;
@@ -42,8 +42,8 @@ pub fn is_process_lane(source: ReplaySource) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreferredMatch {
-    Matched(usize),
+pub enum PreferredMatch<M = usize> {
+    Matched(M),
     LaneBlocked { candidate: usize, blocker: usize },
     NotFound,
 }
@@ -96,16 +96,23 @@ pub fn preferred_match_with_priority<T>(
 where
     T: CommandExchangeScope,
 {
-    let case_match = match_in_scope(
+    let Ok(selected) = choose(
         exchanges,
-        ReplaySource::Case,
         active_case_id,
-        &matches,
-        &priority,
+        0..exchanges.len(),
+        0..exchanges.len(),
+        |index, exchange| {
+            Ok::<_, std::convert::Infallible>(matches(exchange).then(|| {
+                if priority(exchange) {
+                    Candidate::Preferred(index)
+                } else {
+                    Candidate::Deferred(index)
+                }
+            }))
+        },
+        |index| lane_blocker(exchanges, index),
     );
-    selection::prefer_scopes(case_match, || {
-        match_in_scope(exchanges, ReplaySource::Startup, None, &matches, &priority)
-    })
+    selected
 }
 
 pub fn unmatched_fields<T>(
@@ -121,27 +128,6 @@ where
         .map(|index| (index, mismatch_fields(&exchanges[index])))
         .min_by_key(|(index, fields)| (fields.len(), *index))
         .map(|(_, fields)| fields)
-}
-
-fn match_in_scope<T>(
-    exchanges: &[T],
-    source: ReplaySource,
-    case_id: Option<&str>,
-    matches: &impl Fn(&T) -> bool,
-    priority: &impl Fn(&T) -> bool,
-) -> PreferredMatch
-where
-    T: CommandExchangeScope,
-{
-    selection::match_candidates_in_scope(
-        exchanges,
-        0..exchanges.len(),
-        source,
-        case_id,
-        &|exchange, _| matches(exchange),
-        priority,
-        &|index| lane_blocker(exchanges, index),
-    )
 }
 
 fn preferred_available_scope<T>(exchanges: &[T], active_case_id: Option<&str>) -> Vec<usize>
@@ -258,6 +244,41 @@ mod tests {
         fn preserves_connection_order(&self) -> bool {
             self.preserves_connection_order
         }
+    }
+
+    #[test]
+    fn preferred_blocker_beats_local_deferred_match_but_not_an_eligible_run_match() {
+        let make = |source, sequence, lane| Exchange {
+            source,
+            sequence,
+            case_id: (source == ReplaySource::Case).then_some("active"),
+            connection_id: Uuid::from_u128(lane),
+            consumed: false,
+            preserves_connection_order: true,
+        };
+        let exchanges = [
+            make(ReplaySource::Case, 1, 1),
+            make(ReplaySource::Case, 2, 2),
+            make(ReplaySource::Case, 3, 1),
+            make(ReplaySource::Startup, 4, 3),
+        ];
+        let select = |limit| {
+            preferred_match_with_priority(
+                &exchanges[..limit],
+                Some("active"),
+                |e| e.sequence != 1,
+                |e| e.sequence == 3,
+            )
+        };
+        assert_eq!(select(2), PreferredMatch::Matched(1));
+        assert_eq!(
+            select(3),
+            PreferredMatch::LaneBlocked {
+                candidate: 2,
+                blocker: 0
+            }
+        );
+        assert_eq!(select(4), PreferredMatch::Matched(3));
     }
 
     #[test]

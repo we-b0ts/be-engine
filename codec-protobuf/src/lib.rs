@@ -11,8 +11,9 @@ use traffic_value::{
     codec::{CodecDescriptor, CodecProvider, Recognition, ValueCodec, ValueDocument},
 };
 
-mod types;
-pub use types::{ProtobufCodec, ProtobufField, ProtobufType};
+pub use traffic_codec_protobuf_schema::{ProtobufCodec, ProtobufField, ProtobufType};
+#[cfg(test)]
+mod merge_tests;
 mod wire_document;
 
 use traffic_value::path::{escape, matches as pointer_matches};
@@ -24,33 +25,6 @@ impl CodecProvider for ProtobufProvider {
     fn uses_native_recognition_metadata(&self) -> bool {
         // Protobuf recognition uses its explicit top-level schema declaration.
         false
-    }
-
-    fn field_schema(
-        &self,
-        configuration: &Value,
-        path: &str,
-    ) -> Result<traffic_value::codec::FieldSchema> {
-        use traffic_value::codec::{FieldSchema, ValueType};
-        let configuration: ProtobufCodec =
-            serde_json::from_value(serde_json::to_value(configuration)?)?;
-        let field = configuration.field(path).ok_or_else(|| {
-            anyhow::anyhow!("Protobuf contract {path:?} requires an explicit typed field binding")
-        })?;
-        let value_type = match field.field_type {
-            ProtobufType::String => ValueType::String,
-            ProtobufType::Message => ValueType::Object,
-            ProtobufType::Bytes => ValueType::Bytes,
-            ProtobufType::Bool => ValueType::Boolean,
-            ProtobufType::Enum => ValueType::Enumeration,
-            _ => ValueType::Number,
-        };
-        let scalar = FieldSchema::Typed(value_type);
-        Ok(if field.repeated {
-            FieldSchema::Sequence(Box::new(scalar))
-        } else {
-            scalar
-        })
     }
 
     fn descriptor(&self) -> CodecDescriptor {
@@ -79,64 +53,31 @@ impl CodecProvider for ProtobufProvider {
             schema: wire_document::schema(&configuration)?,
         }))
     }
-    fn fields_overlap(
-        &self,
-        left_configuration: &Value,
-        left_path: &str,
-        right_configuration: &Value,
-        right_path: &str,
-    ) -> Result<bool> {
-        let left: ProtobufCodec =
-            serde_json::from_value(serde_json::to_value(left_configuration)?)?;
-        let right: ProtobufCodec =
-            serde_json::from_value(serde_json::to_value(right_configuration)?)?;
-        let left_field = left
-            .field(left_path)
-            .ok_or_else(|| anyhow::anyhow!("left field has no typed Protobuf binding"))?;
-        let right_field = right
-            .field(right_path)
-            .ok_or_else(|| anyhow::anyhow!("right field has no typed Protobuf binding"))?;
-        if left_field.field_path == right_field.field_path
-            && !left.fields.contains_key(left_path)
-            && !right.fields.contains_key(right_path)
-        {
-            let left_element = left_path.rsplit('/').next();
-            let right_element = right_path.rsplit('/').next();
-            return Ok(left_element == right_element
-                || left_element == Some("*")
-                || right_element == Some("*"));
-        }
-        Ok(left_field
-            .field_path
-            .iter()
-            .zip(&right_field.field_path)
-            .all(|(left, right)| left == right))
-    }
+
     fn merge(&self, configurations: &[&Value]) -> Result<Value> {
-        let first = configurations
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("Protobuf merge has no schemas"))?;
-        let mut merged: ProtobufCodec = serde_json::from_value(serde_json::to_value(first)?)?;
-        for configuration in configurations.iter().skip(1) {
+        use std::collections::btree_map::Entry;
+        ensure!(!configurations.is_empty(), "Protobuf merge has no schemas");
+        let mut merged = ProtobufCodec {
+            fields: BTreeMap::new(),
+        };
+        for configuration in configurations {
             let next: ProtobufCodec = serde_json::from_value(serde_json::to_value(configuration)?)?;
             for (path, field) in next.fields {
-                if let Some(current) = merged.fields.get(&path) {
-                    ensure!(
-                        current == &field,
+                match merged.fields.entry(path) {
+                    Entry::Occupied(entry) => ensure!(
+                        entry.get() == &field,
                         "selected rules disagree on a typed Protobuf field"
-                    );
-                } else {
-                    ensure!(
-                        merged
-                            .fields
-                            .values()
-                            .all(|current| current.field_path != field.field_path),
-                        "selected rules alias a Protobuf wire field"
-                    );
-                    merged.fields.insert(path, field);
+                    ),
+                    Entry::Vacant(entry) => {
+                        entry.insert(field);
+                        merged.check_binding_limit()?;
+                    }
                 }
             }
         }
+        // Only the union has all parent declarations. The checked layout detects
+        // wire aliases and invalid nesting, and is reused by prepare on this thread.
+        wire_document::schema(&merged)?;
         Ok(serde_json::from_value(serde_json::to_value(merged)?)?)
     }
 }
@@ -146,6 +87,15 @@ struct Prepared {
 }
 
 impl ValueCodec for Prepared {
+    fn accepts_response_envelope(&self, name: &str) -> bool {
+        // The Simple tag is not a valid leading Protobuf field.
+        name == "simple_byte_array"
+    }
+
+    fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
+        self.schema.bind_field(path)
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
         ensure!(
             bytes.len() <= traffic_value::MAX_VALUE_BYTES,

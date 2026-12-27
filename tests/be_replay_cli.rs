@@ -9,8 +9,16 @@ use traffic_recording_store::writer::{JsonlBufferSettings, JsonlWriterPool, Ledg
 mod coordinator;
 #[path = "be_replay_cli/delegation.rs"]
 mod delegation;
+#[path = "be_replay_cli/findings.rs"]
+mod findings;
+#[path = "be_replay_cli/inputs.rs"]
+mod inputs;
 #[path = "be_replay_cli/pre_final.rs"]
 mod pre_final;
+#[path = "be_replay_cli/recovery.rs"]
+mod recovery;
+#[path = "be_replay_cli/timeline.rs"]
+mod timeline;
 #[path = "be_replay_cli/timer_corrections.rs"]
 mod timer_corrections;
 #[path = "be_replay_cli/worktrees.rs"]
@@ -332,11 +340,14 @@ fn add_deferred(attempt: &Value, sequences: &[u64]) {
     let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
     let rows: String = sequences
         .iter()
-        .map(|seq| format!("{{\"sequence\":{seq}}}\n"))
+        .map(|seq| {
+            format!("{{\"sequence\":{seq},\"kind\":\"response_header\",\"header\":\"date\"}}\n")
+        })
         .collect();
     fs::write(&evidence, rows).unwrap();
     attempt["events"]["deferred_findings"] = json!({
         "first_sequence": sequences[0], "count": sequences.len(), "retained": sequences.len(),
+        "bytes": fs::metadata(&evidence).unwrap().len(),
         "evidence": evidence
     });
     persist_attempt(&attempt);

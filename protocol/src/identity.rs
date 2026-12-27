@@ -19,3 +19,9 @@ impl std::fmt::Display for ProtocolId {
         formatter.write_str(self.0)
     }
 }
+
+impl std::borrow::Borrow<str> for ProtocolId {
+    fn borrow(&self) -> &str {
+        self.0
+    }
+}

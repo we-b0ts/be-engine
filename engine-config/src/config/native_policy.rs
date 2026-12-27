@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use crate::policy::native as n;
 use crate::policy::{CompiledNativeRule, Database};
 mod reverse;
+#[cfg(test)]
+mod tests;
 mod update;
 pub use update::{empty_policy, render_updated};
 
@@ -165,7 +167,9 @@ fn process_owned(rule: &n::NativeRule, effect: &n::ProcessOwnedEffect) -> Result
                 name,
                 source_revision,
                 source_evidence,
-                selector: selector.clone(),
+                selector: traffic_protocol_redis::process_request::ScriptRequest {
+                    declaration: selector.clone(),
+                },
             }
         }
         n::ProcessSelector::RedisPubsub(selector) => B::RedisPubsub {
@@ -236,17 +240,7 @@ fn process_owned(rule: &n::NativeRule, effect: &n::ProcessOwnedEffect) -> Result
             fields,
             when_message,
         } => {
-            if operation.eq_ignore_ascii_case("PUBLISH") {
-                ensure!(
-                    effect.origin.is_none()
-                        && key_templates.is_empty()
-                        && key_sequence.is_empty()
-                        && arguments.is_empty()
-                        && script.is_none()
-                        && fields.is_empty()
-                        && initial_load_timeout_ms.is_none(),
-                    "process Redis PUBLISH requires exact channels and finite exchanges"
-                );
+            if effect.is_redis_publication()? {
                 let channels = keys
                     .iter()
                     .map(|key| match key {
@@ -265,10 +259,6 @@ fn process_owned(rule: &n::NativeRule, effect: &n::ProcessOwnedEffect) -> Result
                     },
                 });
             }
-            ensure!(
-                when_message.is_empty(),
-                "process Redis when_message requires PUBLISH"
-            );
             let mut exact = vec![];
             let mut patterns = vec![];
             let mut affix = None;

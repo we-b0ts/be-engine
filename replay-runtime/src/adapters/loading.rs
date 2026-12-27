@@ -84,8 +84,9 @@ impl ProtocolSourceLoader for SourceLoader {
         path: &Path,
         index: &crate::dependency_index::FileIndex,
         reader: &mut crate::dependency_index::RecordReader,
+        evidence: &traffic_protocol::evidence::EvidenceRegistry,
     ) -> Result<Vec<(usize, source::DependencyRecord)>> {
-        source::startup_records(path, index, reader)
+        source::startup_records(path, index, reader, evidence)
     }
 
     fn shared_source_lines(

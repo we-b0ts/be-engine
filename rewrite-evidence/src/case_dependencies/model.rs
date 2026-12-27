@@ -13,11 +13,7 @@ pub struct RewriteCaseDependenciesOptions {
     pub target_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct RewriteCaseDependencySourceReference {
-    pub connection_id: uuid::Uuid,
-    pub sequence: u64,
-}
+pub use traffic_protocol::observation::CasePosition as RewriteCaseDependencySourceReference;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

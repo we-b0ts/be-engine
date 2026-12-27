@@ -12,6 +12,11 @@ a local publication. A later `GET` likewise returns the recorded value.
 If a consumer sees a different ID, check the original generation site and
 owner before changing the consumer. Keep API output assertions in place.
 
+New recordings with observation capture enabled seal both
+`source-generated-inputs.jsonl` and `source-observations.jsonl`. Keep them
+together. Re-record older captures with a single mixed log. Check
+`be-replay inputs --recording-run-id ID` after sealing.
+
 ## Find the boundary before recording
 
 1. For each route, startup hook and job, walk **back** from branch conditions,
@@ -51,57 +56,71 @@ business decision as generated inputs. Keep protected observations local.
 When an auth library uses its own clock, inject the sampled instant at its
 supported signing or validation boundary. Preserve verification.
 
-### One-time values already present in a protected JSON response
+### Referencing protected inputs
 
-If a Case creates a random ticket, uses its hash in Redis and returns the
-ticket in a URL, record only a selector. A Source adapter emits a generated
-text sample named `response_ref/<site>` with regex `.+`. Its value is a JSON
-string containing `pointer` (JSON Pointer), `extract` (regex with one capture)
-and `pattern` (full candidate constraint). The adapter returns the original
-ticket unchanged. Never put the ticket itself in a selector or diagnostics.
+For a high-entropy draw already present in a protected exchange, keep the
+original `site` on both sides. Emit `reference` in place of `input` and
+`constraint` inside the normal `generated_value` event. Use one reference per
+Case, owner and site. A site is an opaque name. Remove any transport prefix
+and nested JSON string from the Source adapter before making a new recording.
+The recorder checks the provider and selector as the observation arrives.
 
-Replay joins response parts for that same Case and validates the extracted
-text. Target wraps the original generator once with `generated::text` using
-the unprefixed site. Keep hashing and URL construction unchanged. Use this
-only for one draw per site per Case with a complete JSON response. A missing
-field, cancellation or redaction cannot establish the original input. Do not
-use this to substitute a business result, signature or authorization decision.
+Use this only when the path actually sends the draw. Verify both success
+and error paths during a small capture. A low-entropy value can be guessed
+from a digest. Never put the draw in the selector, site, pattern or a log.
+Keep authorization decisions, signatures and business results out of this
+mechanism. Wrap the native generator once with `brz_replay::generated::text`
+and keep all uses of the result, including hashing and formatting, in Target.
 
-### High-entropy values sent in a dependency request
+#### Dependency request
 
-For a one-time generated string in an outbound JSON payload, emit a text
-reference with regex `.+` under the same Case. Use the SHA-256 digest of the
-original UTF-8 string in lowercase hex and the full generator regex. Keep raw
-values out of the reference, logs and handoffs. Avoid low-entropy fields.
+Build the inner event from the original UTF-8 draw. A Python adapter can use
+this code immediately before it emits the observation.
 
-- `redis_ref/<site>` carries JSON fields `sha256`, `pattern`, `index` (zero-based
-  command argument) and `pointer` (JSON Pointer to the string in that argument).
-- `http_ref/<site>` carries `sha256`, `pattern`, `pointer`, `encoding` (`text` or
-  `base64`) and `extract` (regex with one capture group). Select the field in
-  the request JSON, decode that field and capture only the generated input.
-  For missing events use the same fields with `kind: http_request` and the
-  dependency admission as `evidence_seq` in the local correction.
+```python
+from hashlib import sha256
 
-Target wraps the native generator once with `brz_replay::generated::text`
-using the original site without the reference prefix. Verify that each
-reference can resolve from a complete request in the same Case. If a failure
-path never sends the value, do not emit an orphan reference.
+generated_value = {
+    "site": "jobs.ticket",
+    "reference": {
+        "kind": "request",
+        "protocol": "redis",
+        "selector": {"kind": "argument", "index": 1, "pointer": "/ticket"},
+        "sha256": sha256(ticket.encode("utf-8")).hexdigest(),
+        "pattern": "[0-9a-f]{32}",
+    },
+}
+```
 
-### One-time values already present in a protected MySQL request
+Choose a selector provided by the installed protocol. Replay uses only
+complete requests admitted to the same Case. A coincident request on the
+same connection or a different Case cannot supply this input. The recorded
+value must match the digest. Both it and the Target candidate must match
+the complete `pattern`.
 
-For a high-entropy random input written as a plain single-quoted MySQL
-literal, Source may emit one text sample named `sql_ref/<site>` with regex
-`.+`. Its value is a JSON string with two fields. Set `sha256` to the 64
-lowercase hex digits of the SHA-256 digest of the unquoted UTF-8 value and
-`pattern` to the generator's full-match regex. Keep the value out of the
-selector, diagnostics and logs. Avoid low-entropy inputs that could be guessed
-from their digest.
+| Protocol | Selector | Selection |
+| --- | --- | --- |
+| `redis` | `{"kind":"argument","index":1,"pointer":"/ticket"}` | JSON string inside the zero-based command argument |
+| `http` or `https` | `{"kind":"body","pointer":"/payload","encoding":"base64","extract":"id=([0-9a-f]+)"}` | JSON string in the request body, decoded as `base64` or `text`, then one capture group |
+| `mysql` | `{"kind":"quoted_literal"}` | Plain single-quoted literal in SQL, excluding comments, escaped forms and bound parameters |
 
-Replay reads only MySQL requests admitted to the same Case. It ignores
-comments, escaped values, other quoting styles and bound parameters. Missing
-matches, invalid patterns or a conflicting sample at the same site fail the
-load. Target uses `generated::text` with the unprefixed site. Both the
-recorded literal and the Target candidate must match the declared pattern.
+For another provider, use its declared selector shape. A missing provider,
+unknown selector field, digest mismatch or duplicate input must be resolved
+before retry. Do not change a field comparison to hide missing data.
+
+#### Primary response
+
+For a ticket embedded in a response URL, send this inner object.
+
+```json
+{"site":"jobs.ticket","reference":{"kind":"response","pointer":"/url","extract":"[?&]key=([0-9a-f]+)","pattern":"[0-9a-f]{32}"}}
+```
+
+Replay joins parts through the response end in that Case. Cancellation
+or an open response at Stop cannot establish a draw. Select a string by
+JSON Pointer and match exactly once with one capture group. A duplicate JSON
+key, missing string, redaction or multiple matches makes this route unsuitable.
+Keep the original generator and URL construction in place.
 
 ## Choose the smallest contract the application needs
 
@@ -213,29 +232,62 @@ Observation numbers are local to the sealed sidecar, separate from traffic seq.
 
 ## Diagnose the first divergence
 
-Read `be-replay status` and the assigned `be-replay task TASK_ID`. Compare
-`failure.request_context.source` with all `arrivals`. Check missing context
-and owner first, then the earliest unequal field. Read the entire Case/task.
-When available, `request_context.generated_inputs` lists up to four sites for
-the expected owner with consumption counts and last/next observation numbers.
-It is a diagnostic hint. An earlier draw may still affect later work.
+Read `be-replay status` and the assigned `be-replay task TASK_ID`. When
+`failure.generated_context` is present, start with `kind` and `focus`.
+Use `case_request_seq` or `source_task_id` to find the producer. Compare
+`target_task_id` and `target_format` with that owner's binding and
+`next_format`. The traffic cursor in `failure.seq` may point at another
+request or at process exit. `failure.queries.case` follows the input owner.
+
+- `last_observation` and `next_observation` are Source observation numbers.
+  `last_evidence_seq` and `next_evidence_seq` are traffic evidence for
+  corrections. Keep those number spaces separate.
+- For `unconsumed`, group `focus` plus `other_sites` by owner. Every listed
+  stream has a missing call. Up to eight streams appear. `total_pending`
+  counts draws, `omitted_sites` counts additional streams. The exit event
+  covers one named worker. Other Cases keep their own request sequences.
+  Check additional worker streams with their owners. Inspect each affected
+  producer and its callers before retrying.
+- For any other `kind`, `other_sites` gives up to four nearby streams for
+  the same owner. Their remaining draws may still be valid future work.
+  For `delivery_failed` check the SDK connection and Target exit first.
+- For a dependency blocker, compare `failure.request_context.source` with
+  all `arrivals`. Use `request_context.generated_inputs` to find recent
+  draws for that owner. Follow the entire Case or task from the earliest
+  differing input to the affected operation.
 
 ```sh
 be-replay sequences --assignment-id "$assignment"
 be-replay events --recording-run-id "$run" --seq "$seq"
 be-replay dependency --recording-run-id "$run" "$admission_seq"
-jq -c 'select(.event.generated_value) | [.sequence,.event.context.scope,.event.context.task_id,.event.generated_value.site,.event.generated_value.input.format]' \
-  ".traffic-e2e/local/artifacts/recordings/$run/source-observations.jsonl"
+be-replay inputs --recording-run-id "$run" --case-request-seq "$request_seq"
 ```
+
+On an assignment start with `task.guide.inputs`. The coordinator uses
+`failure.queries.inputs` and any `failure.queries.other_inputs` for the whole
+failure. Run each returned argument array with `be-replay`. A command can
+select several Cases with repeated `--case-request-seq`. Each command
+includes the exact `--run-key` and `--attempt`. Omitting both shows the sealed Source
+alone, useful immediately after recording. A renamed site preserves
+`source_site`. An inherited task preserves `observed_task_id` alongside the
+named `source_task_id`. No values, selectors or constraints are returned.
+
+Filter by `--site` (effective name), `--source-task-id` (observed or named),
+`--observation` (recorded sample), or `--evidence-seq` (restored draw).
+Follow `next` unchanged for more rows. Compare `matched_draws` with the
+number of actual calls. One `repeat` row can represent several draws.
+Recorded samples appear first. Place corrections using `before_observation`
+or `after_last_observation` on their own stream. Never sort the two clocks
+together.
 
 | Evidence | Next check |
 | --- | --- |
 | No arrival | Trace the preceding branch, task start, cache decision, timer or missing dependency reply. |
 | Wrong owner or unbound process task | Check BrzCtx across thread, spawn, callback and scheduler boundaries and the full registered path. |
-| No Source event | Check scope, site and recording build. If Source omitted the draw, instrument and re-record. Never edit sealed evidence. |
-| Extra or unconsumed input | Compare call counts, memoization, retries and exits. Find the first skipped or repeated call, including shutdown work. |
-| Format mismatch | Check clock units, precision and the typed SDK function. |
-| Invalid candidate | Inspect Source constraint and native Target generator, including UUID variant, spelling and length. The failed draw is not consumed. Keep both values out of reports. |
+| `missing_site` | Check scope, site and recording build. If Source omitted the draw, instrument and re-record. Never edit sealed evidence. |
+| `extra_draw` or `unconsumed` | Compare call counts, memoization, retries and exits. Find the first skipped or repeated call, including shutdown work. |
+| `wrong_format` | Check clock units, precision and the typed SDK function. |
+| `invalid_candidate` | Inspect Source constraint and native Target generator, including UUID variant, spelling and length. The failed draw is not consumed. Keep both values out of reports. |
 | Input consumed but output differs | Check reuse, arithmetic, serialization, ordering and authentication. Fix the implementation. Adding a mapping would hide the defect. |
 
 Deliver the owner, site, occurrence, Source symbol, first divergent seq,
@@ -287,8 +339,8 @@ Use the recorded ID only in local corrections. Keep application code independent
 of the recording. Response parts require a Case.
 
 If only some draws are missing, specify `before_observation` beside
-`evidence_seq`. Use the next existing Source observation sequence from
-`source-observations.jsonl` for that exact owner and site. Verify the entire
+`evidence_seq`. Use the next existing `observation` from `inputs`
+for that exact owner and site. Verify the entire
 ordered stream against dependency evidence first. Each correction inserts one
 draw of the same format without replacing the anchor. Multiple gaps before
 one anchor use ascending evidence sequence. For missing draws at the end,
@@ -302,15 +354,18 @@ For a small number of identical clock runs in one Case, set `repeat` next to
 Verify each draw from evidence in generation order, which may differ from
 response order. Each draw is consumed separately. Never repeat an ID or secret.
 
-Use literals for non-secret values only. For credentials reference the
-original JSON via `kind: response_part` or `kind: redis_argument` (also
-supply the zero-based argument `index`), with a JSON `pointer` and
-`pattern` matching the generated text. For a response string containing
-a token, set `extract` to a regex with exactly one capture group. The
-first match supplies the token. For a plain quoted literal in a MySQL
-request, use `kind: mysql_literal`, the literal's lowercase SHA-256
-digest as `sha256`, and a `pattern`. Set `evidence_seq` to that request's
-admission sequence. Never copy credentials into reports.
+Use literals for non-secret values only. For a high-entropy input already
+present in a protected dependency request, put the same
+[request reference](#dependency-request) directly under `source`.
+Set `evidence_seq` to the exact dependency admission. The correction must
+supply the protocol, selector, lowercase SHA-256 digest and full pattern.
+The recorder and correction paths share selector validation.
+
+For one complete JSON document in an individual response part, set
+`evidence_seq` to that part. Specify `source.kind: response_part`, `pointer`
+and `pattern`. Use `extract` only for a substring with one unambiguous
+capture. For a split document, instrument the original draw and record again.
+Keep protected text, candidate strings and digests out of reports.
 The engine checks Case membership and orders repeated draws by evidence
 sequence. It rejects overrides of recorded sites. Verify each derivation
 and document any uncertainty. If the value cannot be recovered reliably,
@@ -324,7 +379,7 @@ both sides, derived from the same delivered input. Keep fan-out concurrent.
 
 For an older recording, when a downstream request proves which destination
 used a unique draw, add a row under that recording in local regression.yaml.
-Use the sequence from source-observations.jsonl, not the dependency sequence.
+Use `observation` from `be-replay inputs` for the recorded draw.
 
 ```yaml
 generated_sites:

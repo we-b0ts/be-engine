@@ -1,5 +1,7 @@
 //! Explicit typed projection with a complete per-message raw remainder.
 mod positions;
+#[cfg(test)]
+mod repeated_tests;
 mod scalar;
 mod schema;
 mod wire;
@@ -12,7 +14,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value};
 
 use super::{escape, pointer_matches};
-use crate::{ProtobufCodec, ProtobufField, ProtobufType};
+use crate::ProtobufType;
+use traffic_codec_protobuf_schema::FieldLayout;
 
 // This is engine metadata, not an application field. Author selectors reject NUL.
 // Keeping the remainder inside each message preserves whole-element associations
@@ -22,12 +25,6 @@ pub(super) const INTERNAL_KEY: &str = "\0protobuf";
 #[derive(Debug, Clone)]
 pub(super) struct Document {
     message: Message,
-}
-
-#[derive(Debug, Default)]
-struct Binding {
-    value: Option<(Vec<String>, ProtobufField)>,
-    children: BTreeMap<u32, Binding>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,86 +94,10 @@ impl Document {
     }
 }
 
-fn bindings(codec: &ProtobufCodec) -> Result<Binding> {
-    ensure!(
-        codec.fields.len() <= 256,
-        "Protobuf accepts at most 256 typed bindings"
-    );
-    let mut root = Binding::default();
-    for (alias, field) in &codec.fields {
-        ensure!(
-            alias.starts_with('/') && !alias.contains('\0'),
-            "Protobuf aliases require a non-root application pointer"
-        );
-        traffic_value::path::validate(alias, true)?;
-        ensure!(
-            !field.field_path.is_empty()
-                && field.field_path.len() <= 32
-                && field
-                    .field_path
-                    .iter()
-                    .all(|number| (1..(1 << 29)).contains(number)
-                        && !(19_000..=19_999).contains(number)),
-            "invalid Protobuf wire path"
-        );
-        let mut current = &mut root;
-        for number in &field.field_path {
-            current = current.children.entry(*number).or_default();
-        }
-        ensure!(current.value.is_none(), "duplicate Protobuf wire path");
-        current.value = Some((segments(alias), field.clone()));
-    }
-    validate_bindings(&root, &[])?;
-    Ok(root)
-}
-
-fn validate_bindings(binding: &Binding, parent: &[String]) -> Result<()> {
-    let mut scope = parent.to_vec();
-    if let Some((alias, field)) = &binding.value {
-        let relative = alias
-            .strip_prefix(parent)
-            .context("Protobuf alias is outside its parent message")?;
-        ensure!(
-            !relative.is_empty() && !relative.iter().any(|segment| segment == "*"),
-            "Protobuf wildcard requires an explicitly repeated message ancestor"
-        );
-        if field.field_type == ProtobufType::Message {
-            scope = alias.clone();
-            if field.repeated {
-                scope.push("*".into());
-            }
-        } else {
-            ensure!(
-                binding.children.is_empty(),
-                "scalar Protobuf binding cannot have child fields"
-            );
-        }
-    }
-    for child in binding.children.values() {
-        validate_bindings(child, &scope)?;
-    }
-    Ok(())
-}
-
-fn segments(pointer: &str) -> Vec<String> {
-    pointer
-        .split('/')
-        .skip(1)
-        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
-        .collect()
-}
-fn pointer(path: &[String]) -> String {
-    path.iter()
-        .map(|segment| format!("/{}", escape(segment)))
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
 fn decode_message(
     bytes: &[u8],
-    binding: &Binding,
-    schema_scope: &[String],
-    logical_scope: &[String],
+    binding: &FieldLayout,
+    logical_scope: &str,
     framing: Option<(&[u8], usize)>,
     budget: &mut Budget,
     depth: usize,
@@ -202,13 +123,13 @@ fn decode_message(
     let mut known = Map::new();
     let mut nested = Map::new();
     for (number, indices) in &groups {
-        if !binding.children.contains_key(number) {
+        if !binding.children().contains_key(number) {
             unknown.insert(number.to_string(), raw_values(&fields, indices));
         }
     }
-    for (number, child) in &binding.children {
+    for (number, child) in binding.children() {
         let indices = groups.get(number).map_or(&[][..], Vec::as_slice);
-        let Some((alias, spec)) = &child.value else {
+        let Some(spec) = child.field() else {
             ensure!(
                 indices.len() <= 1,
                 "implicit Protobuf message ancestor is repeated; declare its type and scope"
@@ -222,7 +143,6 @@ fn decode_message(
                 let (message, mut projection) = decode_message(
                     field.payload,
                     child,
-                    schema_scope,
                     logical_scope,
                     Some((field.tag, field.length_padding)),
                     budget,
@@ -244,11 +164,8 @@ fn decode_message(
             spec.repeated || indices.len() <= 1,
             "duplicate singular Protobuf field"
         );
-        let relative = alias
-            .strip_prefix(schema_scope)
-            .context("invalid Protobuf alias scope")?;
-        let mut path = logical_scope.to_vec();
-        path.extend(relative.iter().cloned());
+        let relative = &spec.segments;
+        let mut path = format!("{logical_scope}{}", spec.pointer);
         if spec.field_type == ProtobufType::Message {
             let mut values = Vec::new();
             for (position, &index) in indices.iter().enumerate() {
@@ -258,21 +175,20 @@ fn decode_message(
                     field.wire == 2,
                     "Protobuf message requires length-delimited wire data"
                 );
-                let mut child_schema = alias.clone();
-                let mut child_path = path.clone();
+                let prefix = path.len();
                 if spec.repeated {
-                    child_schema.push("*".into());
-                    child_path.push(position.to_string());
+                    use std::fmt::Write;
+                    write!(path, "/{position}")?;
                 }
                 let (message, projection) = decode_message(
                     field.payload,
                     child,
-                    &child_schema,
-                    &child_path,
+                    &path,
                     Some((field.tag, field.length_padding)),
                     budget,
                     depth + 1,
                 )?;
+                path.truncate(prefix);
                 values.push(projection);
                 stored[index].content = Content::Message {
                     message,
@@ -297,10 +213,8 @@ fn decode_message(
                     budget.value()?;
                     let start = offset;
                     let value = scalar::decode_packed(spec.field_type, field.payload, &mut offset)?;
-                    let mut element_path = path.clone();
-                    element_path.push(values.len().to_string());
                     elements.push(PackedElement {
-                        pointer: pointer(&element_path),
+                        pointer: format!("{path}/{}", values.len()),
                         value: value.clone(),
                         raw: field.payload[start..offset].to_vec(),
                     });
@@ -315,12 +229,13 @@ fn decode_message(
             } else {
                 budget.value()?;
                 let value = scalar::decode(spec.field_type, field.wire, field.payload)?;
-                let mut element_path = path.clone();
-                if spec.repeated {
-                    element_path.push(values.len().to_string());
-                }
+                let pointer = if spec.repeated {
+                    format!("{path}/{}", values.len())
+                } else {
+                    std::mem::take(&mut path)
+                };
                 stored[index].content = Content::Scalar {
-                    pointer: pointer(&element_path),
+                    pointer,
                     repeated: spec.repeated,
                     kind: spec.field_type,
                     value: value.clone(),
@@ -336,7 +251,7 @@ fn decode_message(
             insert(&mut logical, relative, value)?;
         }
         if !indices.is_empty() {
-            known.insert(pointer(relative), if spec.repeated {
+            known.insert(spec.pointer.clone(), if spec.repeated {
                 serde_json::json!({"raw": raw_values(&fields, indices), "elements": element_raw})
             } else { raw_values(&fields, indices) });
         }

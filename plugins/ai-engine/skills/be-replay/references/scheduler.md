@@ -7,25 +7,19 @@ still uses [task context](source-target-integration.md) and [timers](target-time
 
 ## Identify the missing operation
 
-From the canonical Target, set `RUN` and `SEQ` from the assignment. Inspect
-the event locally. Even without `--payload`, raw events can contain private
-arguments and results. Project only the evidence needed for diagnosis.
+From the canonical Target, set `RUN` and `SEQ` from the assignment. Inspect a
+known action or list the recorded jobs, including registrations that never fired.
 
-```bash
-be-replay events --recording-run-id "$RUN" --seq "$SEQ" |
-  jq '.events[] | select(.event_type == "scheduler") |
-      {sequence, name: .job.name, owner: .job.context,
-       action: (.job.action | del(.payload, .result))}'
+```sh
+be-replay events --recording-run-id "$RUN" --seq "$SEQ"
+be-replay events --recording-run-id "$RUN" --event-type scheduler --limit 200
 ```
 
-For initial coverage, find scheduler sequences in the sealed journal once.
-Inspect them in batches with repeated `--seq` options. Include registrations
-that never fired. Use assigned sequences for later repairs.
-
-```bash
-awk -F '\t' '$3=="scheduler" {print $1}' \
-  ".traffic-e2e/local/artifacts/recordings/$RUN/events.tsv"
-```
+Repeat the second command with `--after-seq` set to `next_after_sequence`
+until that field is null. The summary shows `job.name`, `job.context` and
+`job.action` metadata. For an argument or result mismatch, add `--payload`
+to the exact sequence query. Keep private values local and report the
+sequence and differing field. Use assigned sequences for later repairs.
 
 Group by **job name** for implementation and **job ID plus attempt** for one
 delivery. A submit belongs to the producer. Start and finish belong to the

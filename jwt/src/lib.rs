@@ -27,6 +27,8 @@ pub struct Token {
 }
 
 impl Token {
+    const NUMERIC_DATES: [&'static str; 3] = ["exp", "nbf", "iat"];
+
     pub fn parse(raw: &str) -> Result<Option<Self>> {
         // Other Bearer credentials and malformed tokens retain their original behavior.
         if raw.len() > 64 * 1024 {
@@ -77,7 +79,7 @@ impl Token {
     }
 
     pub fn has_time_claims(&self) -> bool {
-        ["exp", "nbf", "iat"]
+        Self::NUMERIC_DATES
             .iter()
             .any(|name| self.claims.get(name).is_some())
     }
@@ -92,8 +94,15 @@ impl Token {
             .transpose()
     }
 
+    pub fn validate_numeric_dates(&self) -> Result<()> {
+        for name in Self::NUMERIC_DATES {
+            self.integer_claim(name)?;
+        }
+        Ok(())
+    }
+
     pub fn shift(mut self, offset: i64, key: &[u8]) -> Result<String> {
-        for name in ["exp", "nbf", "iat"] {
+        for name in Self::NUMERIC_DATES {
             if let Some(value) = self.integer_claim(name)? {
                 self.claims[name] = Value::from(
                     value

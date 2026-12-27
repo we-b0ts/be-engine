@@ -64,20 +64,11 @@ pub fn read(root: &Path, state: &RewriteState, query: WitnessQuery<'_>) -> Resul
     let witness = found.context("witness is not present in this API's current attempt")?;
     let witness = witness.as_ref();
     let identity = &witness.metadata.source;
-    let case = replay["cases"]
-        .as_array()
-        .and_then(|cases| {
-            cases
-                .iter()
-                .find(|case| case["case_id"] == identity.case_id)
-        })
-        .context("witness is outside this API's selected cases")?;
-    let directory = Path::new(
-        case["case_dir"]
-            .as_str()
-            .context("witness case directory is unavailable")?,
-    );
-    crate::policy_evidence::verify_case_clock(witness, &replay)?;
+    let cases = crate::policy_evidence::ReportCases::from_report(&replay)?;
+    let directory = cases
+        .directory(&identity.case_id)
+        .context("witness case directory is unavailable")?;
+    cases.verify_clock(witness)?;
     let (source, target) = crate::policy_evidence::read(&private, witness, directory)?;
     let protocol = witness
         .metadata

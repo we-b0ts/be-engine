@@ -38,18 +38,13 @@ pub fn verify(
     let manifest = bundle
         .replay
         .get("policy_witnesses")
-        .cloned()
-        .map(serde_json::from_value::<WitnessManifest>)
+        .map(<WitnessManifest as serde::Deserialize>::deserialize)
         .transpose()?;
     let private = if let Some(manifest) = manifest
         .as_ref()
         .filter(|manifest| manifest.complete && manifest.sealed)
     {
-        let private = crate::policy_evidence::verify(&bundle.replay_path, manifest)?;
-        for path in manifest.artifact_paths(&bundle.replay_path)? {
-            bundle.freeze(&path)?;
-        }
-        Some(private)
+        Some(bundle.verify_witnesses(manifest)?)
     } else {
         None
     };
@@ -58,6 +53,7 @@ pub fn verify(
         .filter(|_| private.is_some())
         .map(WitnessManifest::source_index)
         .transpose()?;
+    let cases = crate::policy_evidence::ReportCases::from_report(&bundle.replay)?;
     let mut candidates = candidate_pairs::Candidates::default();
     let inputs = super::input_retiming::Inputs::new(previous, policy);
     for (case, directory) in bundle.cases.clone() {
@@ -99,16 +95,17 @@ pub fn verify(
                 if let (Some(index), Some(private), Some(identity)) =
                     (index.as_ref(), private.as_deref(), identity)
                 {
+                    let mut source_digest = None;
                     for entry in index.for_source(surface, &identity) {
                         if entry.target_role() != TargetRole::IndependentTargetObservation
                             || !entry.has_target()
-                            || entry.source_sha256()? != crate::policy_evidence::digest(&raw)
+                            || entry.source_sha256()? != source_digest.get_or_insert_with(|| crate::policy_evidence::digest(&raw)).as_str()
                         {
                             continue;
                         }
                         let witness = entry.expand()?;
                         let witness = witness.as_ref();
-                        crate::policy_evidence::verify_case_clock(witness, &bundle.replay)?;
+                        cases.verify_clock(witness)?;
                         dependency::validate_metadata(witness, event)?;
                         let observed = witness.metadata.clocks.comparison();
                         ensure!(
@@ -503,7 +500,8 @@ fn compare_prepared(
         (Some(source), Some(target)) => Some(compare_request(
             source.as_ref(),
             target.as_ref(),
-            rules.request,
+            &rules.request,
+            providers.bindings(),
             context,
         )?),
         (None, None) => {
@@ -530,10 +528,11 @@ fn compare_prepared(
             .context("Target response evidence is absent")?;
         let mut clocks = context.clocks;
         clocks.observation = Some(clocks.delivery);
-        let response = crate::value_extensions::prepare_message_with_policy(
+        let response = traffic_policy_value::PreparedMessage::compile_with_policy(
             source.as_ref(),
             &rules.response,
             service.document_policy(clocks),
+            providers.bindings(),
         )?;
         return response.compare(target.as_ref(), clocks, service.metadata());
     }
@@ -587,7 +586,8 @@ fn compare_source_message(
         return compare_request(
             request,
             request,
-            bindings.request,
+            &bindings.request,
+            providers.bindings(),
             &CompareContext {
                 host: service,
                 clocks,
@@ -596,10 +596,11 @@ fn compare_source_message(
     }
     clocks.observation = Some(clocks.delivery);
     let message = exchange.response.as_ref();
-    let prepared = crate::value_extensions::prepare_message_with_policy(
+    let prepared = traffic_policy_value::PreparedMessage::compile_with_policy(
         message,
         &bindings.response,
         service.document_policy(clocks),
+        providers.bindings(),
     )?;
     prepared.compare(message, clocks, service.metadata())
 }
@@ -607,15 +608,21 @@ fn compare_source_message(
 fn compare_request(
     source: &dyn traffic_protocol::message::ProtocolMessage,
     target: &dyn traffic_protocol::message::ProtocolMessage,
-    mut bindings: Vec<traffic_policy_value::RuleBinding>,
+    rules: &[traffic_policy_value::RuleBinding],
+    registry: &traffic_policy_value::BindingRegistry,
     context: &CompareContext<'_>,
 ) -> Result<Comparison> {
     let host = context.host;
-    bindings.extend(host.additional_request_bindings(source)?);
-    let prepared = crate::value_extensions::prepare_message_with_policy(
+    let mut bindings = std::borrow::Cow::Borrowed(rules);
+    let additions = host.additional_request_bindings(source)?;
+    if !additions.is_empty() {
+        bindings.to_mut().extend(additions);
+    }
+    let prepared = traffic_policy_value::PreparedMessage::compile_with_policy(
         source,
         &bindings,
         host.document_policy(context.clocks),
+        registry,
     )?;
     let mut comparison = prepared.compare(target, context.clocks, host.metadata())?;
     if comparison

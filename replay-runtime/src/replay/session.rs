@@ -1,9 +1,9 @@
 //! One frozen timeline for dependency providers and the primary input driver.
 pub(super) mod generated;
-mod http_header_findings;
 mod locations;
 pub(super) mod missing_http;
 pub(super) mod pending_requests;
+pub(super) use pending_requests::evidence::Observed as RejectedArrival;
 pub(super) mod prefetch;
 pub(super) mod streaming;
 pub(super) mod task_paths;
@@ -13,6 +13,7 @@ mod tests;
 use super::*;
 use std::time::Duration;
 use tokio::time::Instant;
+use traffic_engine_verification::primary_protocol::assertion::ResponseBlocker;
 use traffic_recording_store::{
     session::PrimaryEventKind,
     session_timeline::{self, SessionTimelineEvent},
@@ -20,6 +21,7 @@ use traffic_recording_store::{
 use traffic_replay::{
     EventKind, SequencePlan, SequenceProgress, SequenceRuntime, SessionPlanEvent, SourceEvent,
 };
+use traffic_session_findings::{Finding, Journal, Summary};
 
 pub(super) const TIMER_SCOPE: &str = "session";
 
@@ -37,15 +39,25 @@ pub(super) struct Session {
     pub(super) missing_http: missing_http::Gaps,
     pub(super) task_paths: task_paths::TaskPaths,
     first_deferred_response: Option<u64>,
-    http_header_findings: Option<http_header_findings::Findings>,
+    http_header_findings: Option<Journal>,
     pub(super) policy_inferences: traffic_contract::compare::InferenceTrace,
+}
+
+#[derive(Debug, Clone, Serialize)]
+enum FailureContext {
+    #[serde(rename = "request_context")]
+    Request(pending_requests::evidence::RequestContext),
+    #[serde(rename = "response_context")]
+    Response(ResponseBlocker),
+    #[serde(rename = "generated_context")]
+    Generated(Box<traffic_model::observation::generated::diagnosis::Failure>),
 }
 
 #[derive(Debug, Clone, Serialize)]
 struct Failure {
     expected: Option<SourceEvent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    request_context: Option<pending_requests::evidence::RequestContext>,
+    #[serde(flatten)]
+    context: Option<FailureContext>,
     reported_sequence: Option<u64>,
     target_observation_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,7 +89,7 @@ pub(super) struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     first_deferred_response: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    deferred_http_header_findings: Option<http_header_findings::Summary>,
+    deferred_http_header_findings: Option<Summary>,
 }
 
 impl Report {
@@ -111,7 +123,17 @@ impl Session {
     }
 
     pub(super) async fn prepare_evidence(&mut self, report: &Path) -> Result<()> {
-        self.http_header_findings = Some(http_header_findings::Findings::prepare(report).await?);
+        let stem = report
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("replay-report");
+        let evidence = report.with_file_name(format!("{stem}-deferred-http-header-findings.jsonl"));
+        match tokio::fs::remove_file(&evidence).await {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error).context("clear stale HTTP header repair evidence"),
+        }
+        self.http_header_findings = Some(Journal::new(evidence));
         self.timer_decisions = Some(timers::InferenceJournal::prepare(report).await?);
         Ok(())
     }
@@ -125,11 +147,18 @@ impl Session {
         self.http_header_findings
             .as_mut()
             .context("HTTP header repair evidence is not initialized")?
-            .record(sequence, headers, target_observation_id)
+            .record(
+                sequence,
+                headers.iter().map(|header| Finding::DependencyHeader {
+                    header: header.clone(),
+                    target_observation_id,
+                }),
+            )?;
+        Ok(())
     }
 
-    fn http_header_summary(&self) -> Option<&http_header_findings::Summary> {
-        self.http_header_findings.as_ref()?.summary.as_ref()
+    fn http_header_summary(&self) -> Option<&Summary> {
+        self.http_header_findings.as_ref()?.summary()
     }
 
     pub(super) fn has_deferred_findings(&self) -> bool {
@@ -137,11 +166,19 @@ impl Session {
     }
 
     pub(super) fn report(&self) -> Report {
+        let mut report = self.progress_report();
+        report.derived_http_exchanges = self.missing_http.receipts();
+        report
+    }
+
+    // The driver consumes the current position and failure. Derived exchange
+    // receipts can outgrow a control frame and belong to the full report.
+    fn progress_report(&self) -> Report {
         let progress = self.runtime.progress();
         let mut failure = self.first_failure.clone().or_else(|| {
             progress.failed.then(|| Failure {
                 expected: progress.expected,
-                request_context: None,
+                context: None,
                 reported_sequence: None,
                 target_observation_id: None,
                 observation_role: None,
@@ -165,7 +202,7 @@ impl Session {
             }
         }
         Report {
-            derived_http_exchanges: self.missing_http.receipts(),
+            derived_http_exchanges: Vec::new(),
             progress,
             failure,
             first_deferred_response: self.first_deferred_response,
@@ -177,14 +214,17 @@ impl Session {
         self.record_failure(sequence, observation, reason, None, None, None);
     }
 
+    fn fail_with_context(&mut self, sequence: Option<u64>, error: &anyhow::Error) {
+        let context = error
+            .downcast_ref::<generated::Rejected>()
+            .map(|err| FailureContext::Generated(err.context.clone()));
+        self.record_failure(sequence, None, &error.to_string(), None, None, context);
+    }
+
     pub(super) fn fail_request(
         &mut self,
         native: &native::Inventory,
-        rejected: Option<(
-            &traffic_engine_replay::replay::native::request::Request,
-            Uuid,
-            bool,
-        )>,
+        rejected: Option<RejectedArrival<'_>>,
         sequence: Option<u64>,
         observation: Option<Uuid>,
         reason: &str,
@@ -207,8 +247,39 @@ impl Session {
             reason,
             None,
             later_source_seq,
-            context,
+            context.map(FailureContext::Request),
         );
+    }
+
+    fn fail_response(
+        &mut self,
+        sequence: u64,
+        reason: &str,
+        response: ResponseBlocker,
+    ) -> Result<()> {
+        if self.first_failure.is_some() {
+            return Ok(());
+        }
+        response.validate()?;
+        ensure!(
+            self.runtime.expected().is_some_and(|expected| {
+                expected.sequence == sequence
+                    && matches!(
+                        expected.kind,
+                        EventKind::PrimaryResponseEnd | EventKind::PrimaryResponseHeaders
+                    )
+            }),
+            "response evidence requires the expected primary HTTP response"
+        );
+        self.record_failure(
+            Some(sequence),
+            None,
+            reason,
+            None,
+            None,
+            Some(FailureContext::Response(response)),
+        );
+        Ok(())
     }
 
     pub(super) fn fail_engine(&mut self, sequence: Option<u64>, reason: &str) {
@@ -229,18 +300,17 @@ impl Session {
         reason: &str,
         origin: Option<FailureOrigin>,
         later_source_seq: Option<u64>,
-        request_context: Option<pending_requests::evidence::RequestContext>,
+        mut context: Option<FailureContext>,
     ) {
         if self.first_failure.is_some() {
             return;
         }
-        let mut request_context = request_context;
-        if let Some(context) = &mut request_context {
+        if let Some(FailureContext::Request(context)) = &mut context {
             context.attach_inputs(&self.generated);
         }
         self.first_failure = Some(Failure {
             expected: self.runtime.expected(),
-            request_context,
+            context,
             reported_sequence: sequence,
             target_observation_id: observation,
             observation_role: (observation.is_some()
@@ -266,7 +336,7 @@ impl Session {
     }
 
     fn response(&self, error: Option<&str>) -> Value {
-        let report = self.report();
+        let report = self.progress_report();
         let error = error.or_else(|| {
             report
                 .failure
@@ -395,13 +465,23 @@ pub(super) async fn control<P: ReplayProtocolSet>(
     state: Arc<Mutex<RuntimeState<P>>>,
 ) -> Value {
     match control_result(request, &state).await {
-        Ok(()) => state
-            .lock()
-            .await
-            .session_events
-            .as_ref()
-            .expect("session mode")
-            .response(None),
+        Ok(()) => {
+            let locked = state.lock().await;
+            let session = locked.session_events.as_ref().expect("session mode");
+            // The persistent driver stream consumes only an acknowledgement.
+            // Still surface an intervening failure before returning success.
+            if matches!(request.command.as_str(), "session_wait" | "session_commit")
+                && matches!(
+                    request.parameters.get("keep_alive"),
+                    Some(traffic_value::Value::Bool(true))
+                )
+                && session.first_failure.is_none()
+                && !session.runtime.failed()
+            {
+                return serde_json::json!({"ok":true});
+            }
+            session.response(None)
+        }
         Err(error) => {
             let error = error.to_string();
             let state = state.lock().await;
@@ -441,6 +521,33 @@ async fn control_result<P: ReplayProtocolSet>(
             }
         };
     }
+    // A Target can exit as the final SDK reply is being written. Let the
+    // sender publish the receipt without holding the session mutex.
+    if request.command == "session_commit"
+        && let Some(session) = locked.session_events.as_ref()
+        && let Some(receipts) = session.generated.outstanding()
+        && session.first_failure.is_none()
+        && session.runtime.expected().is_some_and(|event| {
+            event.sequence == sequence && event.kind == EventKind::SessionSourceExit
+        })
+    {
+        let timeout = session.no_progress_timeout;
+        drop(locked);
+        let timed_out = tokio::time::timeout(timeout, receipts.settle())
+            .await
+            .is_err();
+        locked = state.lock().await;
+        if timed_out {
+            if let Some(session) = locked.session_events.as_mut() {
+                session.fail(
+                    Some(sequence),
+                    None,
+                    "generated input delivery timed out before Source exit",
+                );
+            }
+            return Ok(());
+        }
+    }
     let RuntimeState {
         native,
         timers,
@@ -458,6 +565,10 @@ async fn control_result<P: ReplayProtocolSet>(
             .and_then(traffic_value::Value::as_str)
             .filter(|reason| !reason.is_empty())
             .context("session failure requires a reason")?;
+        if let Some(context) = request.parameters.get("response_context") {
+            let blocker = serde_json::from_value(serde_json::to_value(context)?)?;
+            return session.fail_response(sequence, reason, blocker);
+        }
         session.fail_request(native, None, Some(sequence), None, reason, None);
         return Ok(());
     }
@@ -541,7 +652,7 @@ async fn control_result<P: ReplayProtocolSet>(
                     session.policy_inferences.merge(trace);
                 }
             }
-            Err(error) => session.fail(Some(sequence), None, &error.to_string()),
+            Err(error) => session.fail_with_context(Some(sequence), &error),
         }
         return Ok(());
     }

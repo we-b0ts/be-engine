@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Managed E2E run inputs and published result contracts"
 
 [dependencies]
+traffic-session-findings = { workspace = true }
 traffic-engine-environment = { workspace = true }
 traffic-policy-content = { workspace = true }
 traffic-policy-schema = { workspace = true }

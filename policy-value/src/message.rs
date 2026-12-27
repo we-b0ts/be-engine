@@ -35,7 +35,7 @@ pub use delivery::{
 pub use request_headers::RequestIntegrity;
 mod references;
 mod registry;
-pub use registry::{BindingRegistry, MessageSide};
+pub use registry::{BindingRegistry, MessageCodecs, MessageSide};
 
 #[derive(Debug, Clone)]
 pub struct ValueRule {
@@ -414,7 +414,7 @@ impl PreparedMessage {
     pub fn compile(
         native: &dyn ProtocolMessage,
         bindings: &[RuleBinding],
-        codecs: &CodecRegistry,
+        codecs: &dyn MessageCodecs,
     ) -> Result<Self> {
         Self::compile_with_policy(native, bindings, None, codecs)
     }
@@ -423,7 +423,7 @@ impl PreparedMessage {
         native: &dyn ProtocolMessage,
         bindings: &[RuleBinding],
         policy: Option<Arc<dyn DocumentPolicy>>,
-        codecs: &CodecRegistry,
+        codecs: &dyn MessageCodecs,
     ) -> Result<Self> {
         Self::compile_projection(
             native,
@@ -441,7 +441,7 @@ impl PreparedMessage {
         native: &dyn MessageEncoder,
         bindings: &[RuleBinding],
         policy: Option<Arc<dyn DocumentPolicy>>,
-        codecs: &CodecRegistry,
+        codecs: &dyn MessageCodecs,
     ) -> Result<Self> {
         Self::compile_response(native, bindings, policy, codecs, false)
     }
@@ -451,10 +451,11 @@ impl PreparedMessage {
         native: &dyn MessageEncoder,
         bindings: &[RuleBinding],
         policy: Option<Arc<dyn DocumentPolicy>>,
-        codecs: &CodecRegistry,
+        codecs: &dyn MessageCodecs,
         event_session: bool,
     ) -> Result<Self> {
-        let projection = if policy.is_some() && codecs.uses_native_recognition_metadata() {
+        let projection = if policy.is_some() && codecs.registry().uses_native_recognition_metadata()
+        {
             native.project()?
         } else {
             native.project_delivery()?
@@ -475,10 +476,11 @@ impl PreparedMessage {
         projection: ProjectedMessage,
         bindings: &[RuleBinding],
         policy: Option<Arc<dyn DocumentPolicy>>,
-        codecs: &CodecRegistry,
+        codecs: &dyn MessageCodecs,
         side: MessageSide,
         event_session: bool,
     ) -> Result<Self> {
+        let registry = codecs.registry();
         let document_slots = if policy.is_some() {
             native
                 .document_slots()?
@@ -508,7 +510,7 @@ impl PreparedMessage {
                     .get(&location)
                     .context("native rule binding refers to an absent value")?;
                 if !values.contains_key(&location) {
-                    let plan = CodecPlan::compile(&binding.codec, codecs)?;
+                    let plan = codecs.plan(&binding.codec)?;
                     let source = decode(&plan, &binding.codec, bytes)?;
                     values.insert(
                         location.clone(),
@@ -540,7 +542,7 @@ impl PreparedMessage {
             }
         }
         if let Some(policy) = &policy {
-            let uses_native_metadata = codecs.uses_native_recognition_metadata();
+            let uses_native_metadata = registry.uses_native_recognition_metadata();
             let mut recognition_metadata = None;
             for (location, value) in &projection.values {
                 if !document_slot(location) || values.contains_key(location) {
@@ -562,7 +564,7 @@ impl PreparedMessage {
                     &traffic_value::Value::Null
                 };
                 let Some((mut plan, decoded)) =
-                    CodecPlan::try_recognize_source(&value.bytes, metadata, codecs)?
+                    CodecPlan::try_recognize_source(&value.bytes, metadata, registry)?
                 else {
                     continue;
                 };
@@ -582,7 +584,7 @@ impl PreparedMessage {
                         // Decimal native text is an epoch only at a recognized clock position.
                         // Its JSON scalar codec preserves the unquoted native wire spelling.
                         codec = Codec::Json;
-                        plan = CodecPlan::compile(&codec, codecs)?;
+                        plan = codecs.plan(&codec)?;
                         decoded
                     }
                     Some(decoded)

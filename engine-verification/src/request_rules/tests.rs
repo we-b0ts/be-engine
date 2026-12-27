@@ -362,3 +362,36 @@ use jsonwebtoken::DecodingKey;
 use jsonwebtoken::Validation;
 #[cfg(test)]
 use jsonwebtoken::decode;
+
+#[test]
+fn zero_clock_offset_preserves_original_signed_bytes_and_checks_numeric_dates() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use traffic_engine_replay::input_rules::RequestTransform;
+    let key = b"test-key";
+    let runtime = RequestRuleRuntime::with_test_keys(vec![(rule(), profile(), key.to_vec())]);
+    let now = DateTime::from_timestamp(1000, 0).unwrap();
+    let mut source = request(json!({"iat":1000}), "test-key", 1000);
+    let unsigned = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{ "alg": "HS256" }"#),
+        URL_SAFE_NO_PAD.encode(br#"{ "iat": 1000, "exp" : 1050 }"#)
+    );
+    let signature = jwt::sign(JwtAlgorithm::HS256, key, unsigned.as_bytes());
+    source["headers"]["authorization"][0] = json!(format!(
+        "Bearer {unsigned}.{}",
+        URL_SAFE_NO_PAD.encode(signature)
+    ));
+    let outcome = runtime.transform(&source, now, true).unwrap();
+    assert_eq!(outcome.observations[0].offset_seconds, Some(0));
+    assert_eq!(outcome.transformed.as_ref().unwrap_or(&source), &source);
+    assert!(!outcome.register_derived_input);
+    let invalid = request(json!({"iat":"1000"}), "test-key", 1000);
+    assert!(runtime.transform(&invalid, now, true).is_err());
+    let wrong = request(json!({"iat":1000}), "other", 1000);
+    let failed = runtime.transform(&wrong, now, true).unwrap();
+    assert_eq!(
+        failed.observations[0].outcome,
+        "original_signature_invalid_unchanged"
+    );
+    assert!(!failed.register_derived_input);
+}

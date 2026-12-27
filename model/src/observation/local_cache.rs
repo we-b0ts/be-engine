@@ -4,7 +4,6 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const SOURCE_OBSERVATIONS: &str = "source-observations.jsonl";
 pub const TARGET_SOCKET: &str = "/traffic-e2e/replay/cache.sock";
 pub const TARGET_SOCKET_ENV: &str = "BRZ_REPLAY_CACHE_SOCKET";
 

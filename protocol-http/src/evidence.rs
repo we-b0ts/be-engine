@@ -101,6 +101,22 @@ impl EvidenceAdapter for NativeEvidence {
             .parse()?;
         Ok(Some(ProtocolRef::exchange("http", exchange_id)))
     }
+    fn case_target(
+        &self,
+        event: &Value,
+    ) -> Result<Option<traffic_protocol::observation::CaseTarget>> {
+        let (_, endpoint) = crate::recorded::identity(
+            event["scheme"].as_str().unwrap_or_default(),
+            event["authority"].as_str(),
+            "Case request",
+        )?;
+        Ok(Some(traffic_protocol::observation::CaseTarget {
+            protocol: "http".into(),
+            endpoint,
+            operation: event["method"].as_str().map(str::to_owned),
+            position: None,
+        }))
+    }
     fn interaction(&self, event: &Value) -> Option<TrafficInteraction> {
         let method = event["method"].as_str().unwrap_or("unknown");
         let endpoint = event["authority"].as_str().and_then(|authority| {

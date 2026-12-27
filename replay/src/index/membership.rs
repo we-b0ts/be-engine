@@ -24,6 +24,10 @@ impl CaseMembership {
     }
 
     pub fn for_case(&self, case: &str) -> Arc<[usize]> {
-        self.positions.lookup(&case.to_owned())
+        self.positions.lookup(case)
+    }
+
+    pub(crate) fn discard(&mut self, retired: super::Retired<'_>) {
+        self.positions.discard(retired);
     }
 }

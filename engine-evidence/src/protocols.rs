@@ -8,38 +8,14 @@ pub use traffic_protocol::{
     Session,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DependencyProtocol(traffic_protocol::ProtocolId);
-
-impl DependencyProtocol {
-    pub const fn new(name: &'static str) -> Self {
-        Self(traffic_protocol::ProtocolId::new(name))
-    }
-    pub const fn as_str(self) -> &'static str {
-        self.0.as_str()
-    }
-    pub const fn id(self) -> traffic_protocol::ProtocolId {
-        self.0
-    }
-}
-
-impl From<DependencyProtocol> for traffic_protocol::ProtocolId {
-    fn from(protocol: DependencyProtocol) -> Self {
-        protocol.id()
-    }
-}
-
-// Preserve the application assembly names used by existing callers.
-#[allow(non_upper_case_globals)]
-impl DependencyProtocol {
-    pub const Http: Self = Self::new("http");
-    pub const Mysql: Self = Self::new("mysql");
-    pub const Redis: Self = Self::new("redis");
-}
+pub use traffic_protocol::ProtocolId as DependencyProtocol;
+pub use traffic_protocol_http::ID as HTTP;
+pub use traffic_protocol_mysql::ID as MYSQL;
+pub use traffic_protocol_redis::ID as REDIS;
 
 #[derive(Debug, Clone)]
 pub struct DependencyProviders {
-    providers: ProviderRegistry<DependencyProtocol>,
+    providers: ProviderRegistry,
     bindings: traffic_policy_value::BindingRegistry,
 }
 
@@ -55,7 +31,7 @@ impl Default for DependencyProviders {
 }
 
 impl std::ops::Deref for DependencyProviders {
-    type Target = ProviderRegistry<DependencyProtocol>;
+    type Target = ProviderRegistry;
     fn deref(&self) -> &Self::Target {
         &self.providers
     }
@@ -69,13 +45,24 @@ impl DependencyProviders {
     pub fn connection_provider(
         &self,
         protocol: traffic_protocol::ProtocolId,
-    ) -> Result<&traffic_protocol::RegisteredProtocol<DependencyProtocol>> {
-        self.registrations()
-            .iter()
-            .find(|entry| {
-                entry.kind.id() == protocol || entry.provider.aliases().contains(&protocol.as_str())
-            })
-            .ok_or_else(|| anyhow::anyhow!("native connection provider is not registered"))
+    ) -> Result<&traffic_protocol::RegisteredProtocol> {
+        self.by_name(protocol.as_str()).ok_or_else(|| {
+            anyhow::anyhow!("native connection provider {protocol} is not registered")
+        })
+    }
+    pub fn generated_fields(
+        &self,
+        protocol: &str,
+    ) -> Result<Box<dyn traffic_protocol::generated::RequestFields>> {
+        let entry = self.by_name(protocol).ok_or_else(|| {
+            anyhow::anyhow!("generated reference requires an installed dependency provider")
+        })?;
+        entry.provider.generated_fields().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} does not support generated request references",
+                entry.provider.name()
+            )
+        })
     }
     pub fn bindings(&self) -> &traffic_policy_value::BindingRegistry {
         &self.bindings
@@ -100,9 +87,10 @@ pub mod replay {
 pub fn default_providers() -> Arc<DependencyProviders> {
     static PROVIDERS: OnceLock<Arc<DependencyProviders>> = OnceLock::new();
     Arc::clone(PROVIDERS.get_or_init(|| {
-        let mut providers = DependencyProviders::default();
-        traffic_extensions::install_protocols(&mut providers.providers, DependencyProtocol::new)
-            .expect("extension catalog has unique protocol identities");
+        let mut providers = DependencyProviders {
+            providers: traffic_protocol_catalog::protocols().clone(),
+            ..Default::default()
+        };
         providers
             .register_evidence("transport", Arc::new(evidence::TransportEvidence))
             .expect("unique transport evidence adapter");
@@ -114,7 +102,7 @@ pub fn default_providers() -> Arc<DependencyProviders> {
             .expect("unique historical index adapter");
         for protocol in replay::report::codecs::HISTORICAL_PROTOCOLS {
             providers
-                .register_report_codec(
+                .register_historical_report(
                     traffic_protocol::ProtocolId::new(protocol),
                     Arc::new(replay::report::codecs::Builtin),
                 )
@@ -125,21 +113,21 @@ pub fn default_providers() -> Arc<DependencyProviders> {
 }
 
 pub fn http_session(providers: &DependencyProviders) -> Result<traffic_protocol_http::HttpSession> {
-    providers.create_session(DependencyProtocol::Http)?.bind()
+    providers.create_session(HTTP)?.bind()
 }
 
 #[allow(dead_code)]
 pub fn mysql_session(
     providers: &DependencyProviders,
 ) -> Result<traffic_protocol_mysql::MysqlSession> {
-    providers.create_session(DependencyProtocol::Mysql)?.bind()
+    providers.create_session(MYSQL)?.bind()
 }
 
 #[allow(dead_code)]
 pub fn redis_session(
     providers: &DependencyProviders,
 ) -> Result<traffic_protocol_redis::RedisSession> {
-    providers.create_session(DependencyProtocol::Redis)?.bind()
+    providers.create_session(REDIS)?.bind()
 }
 
 #[cfg(any(test, feature = "test-support"))]

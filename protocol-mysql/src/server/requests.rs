@@ -1,6 +1,7 @@
 //! Native statement and session controls delegate complete request selection.
 use anyhow::Result;
 use traffic_protocol::connection::ConnectionIo;
+use traffic_protocol::output::delivery::deliver_unsequenced;
 
 use super::{Directive, Request, ServerHost, Session};
 use crate::{MysqlPacket, builtin::builtin_response, model::ResultRowEncoding, output};
@@ -21,7 +22,7 @@ pub async fn query<H: ServerHost>(
         let previous_status = session.status_flags;
         host.before_builtin(session, &selected.context, request, &response);
         let mut output = output::response(&response, encoding, session.status_flags);
-        traffic_replay::output::deliver(io, &mut output, None).await?;
+        deliver_unsequenced(io, &mut output).await?;
         host.builtin_delivered(session, &selected.context, request, Some(previous_status))
             .await?;
         return Ok(Directive::Continue);
@@ -73,7 +74,7 @@ pub(super) async fn prepare<H: ServerHost>(
         },
     );
     let mut output = output::prepare(statement_id, &metadata, session.status_flags);
-    traffic_replay::output::deliver(io, &mut output, None).await?;
+    deliver_unsequenced(io, &mut output).await?;
     Ok(Directive::Continue)
 }
 
@@ -147,7 +148,7 @@ pub(super) async fn control<H: ServerHost>(
         sequence_id: 1,
         payload: crate::response::ok_payload_with_status(0, 0, session.status_flags),
     });
-    traffic_replay::output::deliver(io, &mut output, None).await?;
+    deliver_unsequenced(io, &mut output).await?;
     host.builtin_delivered(session, &selected.context, request, None)
         .await?;
     Ok(Directive::Continue)

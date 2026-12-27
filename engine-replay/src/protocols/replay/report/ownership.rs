@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(test, feature = "test-support"))]
 use std::fs;
 #[cfg(any(test, feature = "test-support"))]
-#[cfg(any(test, feature = "test-support"))]
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -139,6 +138,61 @@ mod tests {
         assert!(result.remaining_dirty_case_ids.contains("a"));
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(serde_json::to_vec(&report).unwrap(), bytes);
+    }
+
+    #[test]
+    fn retries_policy_application_after_report_reclassification() {
+        use crate::config::{BackgroundDependencyFeedback, plan_background_dependency};
+        let temp = tempfile::tempdir().unwrap();
+        let policy = temp.path().join("policy.yaml");
+        let report = temp.path().join("replay-report.json");
+        fs::write(
+            &policy,
+            crate::config::native_policy::empty_policy().unwrap(),
+        )
+        .unwrap();
+        let exchanges = [("case-b", "large"), ("case-a", "small")].map(|(case, group)| {
+            json!({
+                "case_id": case, "target": {"host": "config.internal", "port": 80},
+                "method": "GET", "uri": format!("/refresh?action=lookup&group={group}"),
+            })
+        });
+        let raw = serde_json::to_vec_pretty(&json!({
+            "version": 7, "finalized": true, "unused_case_http_exchanges": exchanges,
+            "unmatched_http_requests": [], "unsupported_http_exchanges": []
+        }))
+        .unwrap();
+        fs::write(&report, &raw).unwrap();
+        let feedback = BackgroundDependencyFeedback {
+            rules_path: policy.clone(),
+            replay_report_path: report.clone(),
+            name: "config-refresh".into(),
+            authority: "CONFIG.INTERNAL".into(),
+            method: "get".into(),
+            path_prefix: "/refresh".into(),
+            source_revision: format!("sha256:{}", "1".repeat(64)),
+            source_evidence: "src/config/refresh.rs:42 process-level scheduled refresh".into(),
+        };
+        plan_background_dependency(feedback.clone())
+            .unwrap()
+            .apply()
+            .unwrap();
+        let rules = fs::read(&policy).unwrap();
+        let refreshed =
+            reclassify_background_dependencies(&policy, &report, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            refreshed.remaining_dirty_case_ids,
+            BTreeSet::from(["case-a".into(), "case-b".into()])
+        );
+        assert!(dependency_evidence_path(&report).is_file());
+        let retry = plan_background_dependency(feedback).unwrap();
+        assert!(retry.report().reused_existing);
+        assert!(!retry.report().changed);
+        assert_eq!(retry.report().matched_unused_exchanges, 2);
+        assert_eq!(retry.report().matched_case_ids, ["case-a", "case-b"]);
+        assert!(retry.apply().unwrap().applied);
+        assert_eq!(fs::read(&policy).unwrap(), rules);
+        assert_eq!(fs::read(&report).unwrap(), raw);
     }
 
     #[test]

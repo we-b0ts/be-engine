@@ -52,13 +52,36 @@ pub trait ReportCodec: Send + Sync {
     }
 }
 
+/// A historical format may be read while its provider is absent. It
+/// cannot supply the report semantics for a live provider, even one that
+/// deliberately uses the generic report format.
+#[derive(Clone, Default)]
+struct Binding {
+    owner: Option<ProtocolId>,
+    codec: Option<Arc<dyn ReportCodec>>,
+    historical: Option<Arc<dyn ReportCodec>>,
+}
+
+impl Binding {
+    fn selected(&self) -> Option<&Arc<dyn ReportCodec>> {
+        if self.owner.is_some() {
+            self.codec.as_ref()
+        } else {
+            self.historical.as_ref()
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct CodecRegistry {
-    codecs: BTreeMap<ProtocolId, Arc<dyn ReportCodec>>,
+    bindings: BTreeMap<ProtocolId, Binding>,
 }
 impl std::fmt::Debug for CodecRegistry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_list().entries(self.codecs.keys()).finish()
+        formatter
+            .debug_list()
+            .entries(self.iter().map(|(id, _)| id))
+            .finish()
     }
 }
 impl CodecRegistry {
@@ -71,39 +94,69 @@ impl CodecRegistry {
         }
         Ok(unused)
     }
+    /// Aliases are lookup keys, never additional sections or obligations.
     pub fn iter(&self) -> impl Iterator<Item = (ProtocolId, &dyn ReportCodec)> {
-        self.codecs
-            .iter()
-            .map(|(protocol, codec)| (*protocol, codec.as_ref()))
+        self.bindings.iter().filter_map(|(&id, binding)| {
+            if binding.owner.is_some_and(|owner| owner != id) {
+                return None;
+            }
+            Some((id, binding.selected()?.as_ref()))
+        })
     }
     pub fn register(&mut self, protocol: ProtocolId, codec: Arc<dyn ReportCodec>) -> Result<()> {
-        ensure!(
-            !protocol.as_str().is_empty() && !self.codecs.contains_key(&protocol),
-            "report codec identity is empty or already registered"
-        );
-        self.codecs.insert(protocol, codec);
-        Ok(())
+        self.claim(protocol, &[], Some(codec))
     }
     pub fn codec(&self, protocol: &str) -> Option<Arc<dyn ReportCodec>> {
-        self.codecs
-            .iter()
-            .find(|(id, _)| id.as_str() == protocol)
-            .map(|(_, codec)| codec.clone())
+        self.bindings.get(protocol)?.selected().cloned()
     }
 
-    pub(crate) fn replace(
+    pub(crate) fn historical(
         &mut self,
-        old_name: &str,
-        name: &'static str,
+        protocol: ProtocolId,
+        codec: Arc<dyn ReportCodec>,
+    ) -> Result<()> {
+        ensure!(
+            !protocol.as_str().is_empty(),
+            "empty historical report protocol"
+        );
+        let binding = self.bindings.entry(protocol).or_default();
+        ensure!(
+            binding.historical.is_none(),
+            "duplicate historical report protocol {protocol}"
+        );
+        binding.historical = Some(codec);
+        Ok(())
+    }
+
+    pub(crate) fn claim(
+        &mut self,
+        protocol: ProtocolId,
+        aliases: &[&'static str],
         codec: Option<Arc<dyn ReportCodec>>,
     ) -> Result<()> {
-        let mut replacement = self.clone();
-        replacement.codecs.retain(|id, _| id.as_str() != old_name);
-        if let Some(codec) = codec {
-            replacement.register(ProtocolId::new(name), codec)?;
+        let ids = std::iter::once(protocol).chain(aliases.iter().copied().map(ProtocolId::new));
+        for id in ids.clone() {
+            ensure!(
+                !id.as_str().is_empty() && self.bindings.get(&id).is_none_or(|b| b.owner.is_none()),
+                "report codec identity {id:?} is empty or already registered"
+            );
         }
-        *self = replacement;
+        for id in ids {
+            let binding = self.bindings.entry(id).or_default();
+            binding.owner = Some(protocol);
+            binding.codec = codec.clone();
+        }
         Ok(())
+    }
+
+    pub(crate) fn release(&mut self, owner: ProtocolId) {
+        self.bindings.retain(|_, binding| {
+            if binding.owner == Some(owner) {
+                binding.owner = None;
+                binding.codec = None;
+            }
+            binding.owner.is_some() || binding.historical.is_some()
+        });
     }
 
     pub fn diagnose(&self, facts: &Value) -> Result<diagnostics::Diagnosis> {

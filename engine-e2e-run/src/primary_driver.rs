@@ -1,4 +1,4 @@
-//! Primary input orchestration delegates protocol I/O to static native adapters.
+//! Orchestrate readiness, deadlines and observation publication for primary inputs.
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,11 +14,10 @@ use hyper_util::rt::TokioExecutor;
 use super::active_artifact;
 use super::model::ResolvedProjectConfig;
 use super::result::E2eResponseUnavailableReason;
-use crate::primary_protocol::{
-    CaseExecutionContext, ExecutionSettings, NativePrimaryAdapter, PrimaryProtocol,
-};
 use crate::recorded_request::target_uri;
+use crate::request_headers::ReplayRequest;
 use crate::request_rules::RequestRuleRuntime;
+use traffic_engine_primary::{CaseExecutionContext, ExecutionSettings};
 
 type HttpClient = Client<HttpConnector, Full<Bytes>>;
 
@@ -57,16 +56,22 @@ pub(crate) async fn wait_until_ready(config: &ResolvedProjectConfig) -> Result<(
     }
 }
 
+#[derive(Debug)]
+pub(super) struct CapturedResponse {
+    pub bytes: Vec<u8>,
+    pub completion: traffic_engine_primary::PrimaryCompletion,
+}
+
 pub(super) async fn capture_case(
     config: &ResolvedProjectConfig,
     request_path: &Path,
-    request_bytes: &[u8],
+    request: &ReplayRequest<'_>,
     actual_response_path: &Path,
     request_rules: Arc<RequestRuleRuntime>,
     input_registration: (&Path, &str),
     fast_case_deadline: Option<tokio::time::Instant>,
-) -> Result<Vec<u8>> {
-    let input = PrimaryProtocol::from_recorded(request_bytes)?;
+) -> Result<CapturedResponse> {
+    let input = traffic_engine_primary::PreparedPrimary::new(request)?;
     let monitor =
         super::request_feedback::Monitor::start(input_registration.0, input_registration.1);
     let request_timeout = if input.has_interaction() {
@@ -83,7 +88,7 @@ pub(super) async fn capture_case(
         case_id: input_registration.1,
         session_path: input_registration.0,
         request_path,
-        request_rules,
+        request_rules: Some(request_rules),
         dependency_failure: Some(monitor.receiver()),
         settings: ExecutionSettings {
             http_origin: &config.target_http_origin,
@@ -93,14 +98,17 @@ pub(super) async fn capture_case(
         },
         deadline: tokio::time::Instant::now() + request_timeout,
     };
-    let execution = input.execute(&context);
+    let execution = traffic_engine_primary::execute(&input, &context);
     let output = match fast_case_deadline {
         Some(deadline) => tokio::time::timeout_at(deadline, execution)
             .await
             .context("fast replay case exceeded its 120-second execution budget")??,
         None => execution.await?,
     };
-    active_artifact::write_json(actual_response_path, &output.artifact()?)
+    Ok(CapturedResponse {
+        bytes: active_artifact::write_json(actual_response_path, &output.artifact())?,
+        completion: output.completion(),
+    })
 }
 
 pub(super) fn response_unavailable_reason(error: &anyhow::Error) -> E2eResponseUnavailableReason {
@@ -256,7 +264,7 @@ mod tests {
             capture_case(
                 &config,
                 &root.join("request.json"),
-                request.as_bytes(),
+                &ReplayRequest::from_bytes(request.as_bytes(), &root.join("request.json"))?,
                 &root.join("actual-response.json"),
                 request_rules,
                 (&root.join("session.json"), "case"),

@@ -133,7 +133,7 @@ fn plan_response_body(
         state,
         &issue.id,
         &options.evidence_id,
-        options.body_codec,
+        &options.body_codec,
     )?;
     let record = record::body(state, &issue, options)?;
     let traffic_report = build_plan(target_root, state, &record)?.report()?;
@@ -237,7 +237,7 @@ fn validate_response_body_plan_evidence(
     state: &RewriteState,
     issue_id: &str,
     evidence_id: &str,
-    codec: ResponseBodyCodec,
+    codec: &ResponseBodyCodec,
 ) -> Result<()> {
     if state.rule_plan.as_ref().is_some_and(|plan| {
         plan.issue_id == issue_id
@@ -245,7 +245,7 @@ fn validate_response_body_plan_evidence(
             && plan
                 .response_body
                 .as_ref()
-                .is_some_and(|body| body.codec == codec)
+                .is_some_and(|body| body.codec == *codec)
     }) {
         return Ok(());
     }

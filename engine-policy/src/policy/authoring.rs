@@ -1,5 +1,5 @@
 //! Application composition for pure authoring and runtime-native admission.
-use super::{HttpPolicy, JsonPolicy, MysqlPolicy, PolicyRule, RedisPolicy, TrafficPolicy};
+use super::{JsonPolicy, MysqlPolicy, PolicyRule, RedisPolicy, TrafficPolicy};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use traffic_policy_document as document;
@@ -33,11 +33,7 @@ fn view(policy: &TrafficPolicy) -> document::TrafficPolicy {
             script_key_counts: value.script_key_counts.clone(),
             dynamic_ttl_keys: value.dynamic_ttl_keys.clone(),
         }),
-        http: policy.http.as_ref().map(|value| document::HttpPolicy {
-            headers: value.headers.clone(),
-            request_metadata: value.request_metadata.clone(),
-            request_sigv4: value.request_sigv4.clone(),
-        }),
+        http: policy.http.clone(),
         async_api: policy.async_api.clone(),
         signatures: policy.signatures.clone(),
         resources: policy.resources.clone(),
@@ -61,11 +57,7 @@ fn from_document(value: document::TrafficPolicy) -> TrafficPolicy {
             script_key_counts: value.script_key_counts,
             dynamic_ttl_keys: value.dynamic_ttl_keys,
         }),
-        http: value.http.map(|value| HttpPolicy {
-            headers: value.headers,
-            request_metadata: value.request_metadata,
-            request_sigv4: value.request_sigv4,
-        }),
+        http: value.http,
         async_api: value.async_api,
         signatures: value.signatures,
         resources: value.resources,

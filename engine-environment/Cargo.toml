@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Managed Source snapshots and startup environment contracts"
 
 [features]
-test-support = ["dep:tempfile"]
+test-support = []
 
 [dependencies]
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
@@ -16,8 +16,6 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["net", "process", "time"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
-
-tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }

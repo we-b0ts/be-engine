@@ -1,9 +1,12 @@
 //! Independently identified observations, shared traffic payloads and signed
 //! candidate associations. Content equality shares storage, never request identity.
 use super::*;
-use hmac::{Hmac, Mac};
+mod authenticator;
+pub(super) use authenticator::Authenticator;
 use std::collections::BTreeSet;
 
+mod pair;
+pub(super) use pair::{Link, PairProof};
 mod reader;
 pub use reader::read_target;
 pub(super) use reader::{read, verify};
@@ -150,25 +153,6 @@ pub struct ReplayBinding {
     pub policy_fingerprint: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct PairProof {
-    session_id: String,
-    key_envelope: String,
-    source: SourceObservation,
-    source_blob: BlobRef,
-    target: Option<(TargetObservation, BlobRef)>,
-    association: Option<AssociationProof>,
-}
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum AssociationProof {
-    Pair(String),
-    Group {
-        target: String,
-        sources: Vec<String>,
-        authentication: String,
-    },
-}
-
 #[derive(Serialize, Deserialize)]
 pub(super) struct BlobEnvelope {
     pub id: String,
@@ -176,28 +160,15 @@ pub(super) struct BlobEnvelope {
     pub payload: StoredPayload,
 }
 
-pub(super) fn sign<T: Serialize>(key: &[u8], domain: &str, value: &T) -> Result<String> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-        .map_err(|_| anyhow::anyhow!("invalid observation signing key"))?;
-    mac.update(domain.as_bytes());
-    mac.update(&[0]);
-    mac.update(&serde_json::to_vec(value)?);
-    Ok(STANDARD.encode(mac.finalize().into_bytes()))
-}
 pub(super) fn authenticate<T: Serialize>(
     key: &[u8],
     domain: &str,
     value: &T,
     signature: &str,
 ) -> Result<()> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-        .map_err(|_| anyhow::anyhow!("invalid observation signing key"))?;
-    mac.update(domain.as_bytes());
-    mac.update(&[0]);
-    mac.update(&serde_json::to_vec(value)?);
-    mac.verify_slice(&STANDARD.decode(signature)?)
-        .map_err(|_| anyhow::anyhow!("policy observation authentication failed"))
+    Authenticator::new(key).verify(domain, value, signature)
 }
+
 pub(super) fn key_label(session_id: &str) -> String {
     format!("traffic-policy-observation-key/v2:{session_id}")
 }
@@ -292,97 +263,7 @@ fn same_resource(
 }
 
 impl ObservationGraph {
-    pub(super) fn pair(
-        &self,
-        source: usize,
-        association: Option<&CandidateAssociation>,
-    ) -> Result<WitnessRef> {
-        let source = self
-            .sources
-            .get(source)
-            .context("Source observation reference is missing")?
-            .clone();
-        let source_blob = self
-            .blobs
-            .get(source.blob)
-            .context("Source payload reference is missing")?
-            .clone();
-        let target = association
-            .map(|link| -> Result<_> {
-                let target = self
-                    .targets
-                    .get(link.target)
-                    .context("Target observation reference is missing")?
-                    .clone();
-                let blob = self
-                    .blobs
-                    .get(target.blob)
-                    .context("Target payload reference is missing")?
-                    .clone();
-                Ok((target, blob))
-            })
-            .transpose()?;
-        let mut metadata = source.metadata.clone();
-        if let Some((target, _)) = &target {
-            ensure!(
-                compatible(&metadata, &target.metadata),
-                "candidate association crosses Case, surface, resource or operation"
-            );
-            metadata.target_role = target.metadata.role;
-            metadata.clocks.case.target = target.metadata.clocks.case.target;
-            metadata.clocks.dependency.target = target.metadata.clocks.dependency.target;
-            metadata.clocks.delivery.target = target.metadata.clocks.delivery.target;
-        }
-        let id = target.as_ref().map_or_else(
-            || source.id.clone(),
-            |(target, _)| format!("{}:{}", source.id, target.id),
-        );
-        Ok(WitnessRef {
-            id,
-            metadata,
-            offset: source_blob.offset,
-            length: source_blob.length,
-            sha256: source_blob.sha256.clone(),
-            source_sha256: source_blob.id.clone(),
-            target_sha256: target.as_ref().map(|(_, blob)| blob.id.clone()),
-            target_observation_id: target.as_ref().map(|(target, _)| target.id.clone()),
-            proof: Some(Box::new(PairProof {
-                session_id: self.session_id.clone(),
-                key_envelope: self.key_envelope.clone(),
-                source,
-                source_blob,
-                target,
-                association: association
-                    .map(|link| AssociationProof::Pair(link.authentication.clone())),
-            })),
-        })
-    }
-    pub(super) fn pair_group(&self, source: usize, group: &CandidateGroup) -> Result<WitnessRef> {
-        ensure!(
-            group.sources.contains(&source),
-            "Source is outside candidate coverage"
-        );
-        let mut witness = self.pair(
-            source,
-            Some(&CandidateAssociation {
-                source,
-                target: group.target,
-                authentication: String::new(),
-            }),
-        )?;
-        witness.proof.as_mut().unwrap().association = Some(AssociationProof::Group {
-            target: self
-                .targets
-                .get(group.target)
-                .context("candidate Target missing")?
-                .id
-                .clone(),
-            sources: self.group_sources(group)?,
-            authentication: group.authentication.clone(),
-        });
-        Ok(witness)
-    }
-    pub(super) fn group_sources(&self, group: &CandidateGroup) -> Result<Vec<String>> {
+    pub(super) fn group_sources(&self, group: &CandidateGroup) -> Result<Vec<&str>> {
         group
             .sources
             .iter()
@@ -392,7 +273,7 @@ impl ObservationGraph {
                     .get(*index)
                     .context("candidate Source missing")?
                     .id
-                    .clone())
+                    .as_str())
             })
             .collect()
     }
@@ -406,6 +287,19 @@ impl ObservationGraph {
         Ok(key)
     }
     pub(super) fn validate(&self, key: &[u8]) -> Result<()> {
+        if !self.segments.is_empty() {
+            super::storage::validate_index(self)?;
+        }
+        let total = self
+            .blobs
+            .iter()
+            .try_fold(0usize, |sum, blob| sum.checked_add(blob.plaintext_bytes));
+        ensure!(
+            total == Some(self.payload_bytes),
+            "policy payload accounting differs"
+        );
+        let mut verifier = Authenticator::new(key);
+        let mut used = vec![false; self.blobs.len()];
         let mut ids = BTreeSet::new();
         for source in &self.sources {
             ensure!(
@@ -417,8 +311,8 @@ impl ObservationGraph {
                 .blobs
                 .get(source.blob)
                 .context("Source observation payload is missing")?;
-            authenticate(
-                key,
+            used[source.blob] = true;
+            verifier.verify(
                 "source",
                 &(&self.session_id, &source.id, &source.metadata, blob),
                 &source.authentication,
@@ -435,17 +329,21 @@ impl ObservationGraph {
                 .blobs
                 .get(target.blob)
                 .context("Target observation payload is missing")?;
+            used[target.blob] = true;
             ensure!(
                 blob.source.is_none(),
                 "Target observation cannot borrow a Source payload reference"
             );
-            authenticate(
-                key,
+            verifier.verify(
                 "target",
                 &(&self.session_id, &target.id, &target.metadata, blob),
                 &target.authentication,
             )?;
         }
+        ensure!(
+            used.into_iter().all(|used| used),
+            "policy inventory contains unowned payloads"
+        );
         let mut associations = BTreeSet::new();
         for association in &self.associations {
             ensure!(
@@ -464,8 +362,7 @@ impl ObservationGraph {
                 compatible(&source.metadata, &target.metadata),
                 "candidate association crosses Case, surface, resource or operation"
             );
-            authenticate(
-                key,
+            verifier.verify(
                 "association",
                 &(&self.session_id, &source.id, &target.id),
                 &association.authentication,
@@ -488,8 +385,7 @@ impl ObservationGraph {
                     "duplicate or incompatible candidate coverage"
                 );
             }
-            authenticate(
-                key,
+            verifier.verify(
                 "candidate-group",
                 &(&self.session_id, &target.id, self.group_sources(group)?),
                 &group.authentication,
@@ -511,5 +407,42 @@ pub(super) fn manifest_signature(manifest: &WitnessManifest, key: &[u8]) -> Resu
             .authentication
             .clear();
     }
-    sign(key, "manifest", &manifest)
+    Authenticator::new(key).sign("manifest", &manifest)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GROUPS:Cell<usize>=const {Cell::new(0)};
+        static VERIFIED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    pub fn signed(domain: &str) {
+        if domain == "candidate-group" {
+            GROUPS.set(GROUPS.get() + 1);
+        }
+    }
+
+    pub fn authenticated(domain: &str) {
+        let (manifest, entries) = VERIFIED.get();
+        VERIFIED.set(if domain == "manifest" {
+            (manifest + 1, entries)
+        } else {
+            (manifest, entries + 1)
+        });
+    }
+
+    pub fn verifications() -> (usize, usize) {
+        VERIFIED.get()
+    }
+
+    pub fn reset() {
+        VERIFIED.set((0, 0));
+        GROUPS.set(0);
+    }
+    pub fn groups_signed() -> usize {
+        GROUPS.get()
+    }
 }

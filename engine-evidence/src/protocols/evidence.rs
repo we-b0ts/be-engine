@@ -69,7 +69,7 @@ impl EvidenceAdapter for TransportEvidence {
     }
 }
 
-pub use traffic_recorder::supports_replay as supports;
+pub use traffic_protocol::evidence::supports_recorded_dependency as supports;
 
 #[cfg(test)]
 mod tests {

@@ -17,7 +17,9 @@ pub struct Request {
     pub admission: RequestAdmission,
     pub observed: DateTime<Utc>,
     pub pending_bytes: usize,
-    pub diagnostics: diagnosis::CandidateDiagnostics,
+    // Queued observations borrow this attempt only. A retry drops the
+    // previous result, and successful requests need no allocation.
+    pub diagnostics: Option<Arc<diagnosis::CandidateDiagnostics>>,
     pub fifo: Option<traffic_replay::fifo::FifoRequest>,
 }
 

@@ -3,6 +3,7 @@ pub mod autocommit;
 pub mod builtin;
 pub mod completion;
 pub mod diagnostics;
+mod generated;
 pub mod index;
 pub mod isolation;
 pub mod isolation_session;
@@ -126,6 +127,8 @@ pub fn readonly_error_packet(sequence_id: u8) -> MysqlPacket {
     }
 }
 
+pub const ID: traffic_protocol::ProtocolId = traffic_protocol::ProtocolId::new("mysql");
+
 #[derive(Default)]
 pub struct MysqlProvider;
 
@@ -135,8 +138,12 @@ pub struct MysqlDecoder;
 pub type MysqlSession = Box<dyn FrameDecoder<Frame = MysqlPacket>>;
 
 impl traffic_protocol::DependencyProvider for MysqlProvider {
+    fn generated_fields(&self) -> Option<Box<dyn traffic_protocol::generated::RequestFields>> {
+        Some(Box::<generated::Fields>::default())
+    }
+
     fn name(&self) -> &'static str {
-        "mysql"
+        ID.as_str()
     }
 
     fn native_protocol(

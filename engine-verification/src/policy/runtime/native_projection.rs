@@ -11,7 +11,6 @@ use super::config::{ExpectedResponseUsage, ReplayPolicyDocument};
 mod response;
 mod response_format;
 pub use response::project_jwt;
-pub use traffic_policy_schema::scope::NativeScopeGuard;
 mod input_validation;
 mod native_admission;
 pub use input_validation::{SourceInputCase, validate_source_inputs};
@@ -30,7 +29,9 @@ pub fn validate_native_adapter(rule: &CompiledNativeRule) -> Result<()> {
     Ok(())
 }
 
-pub fn project_native(rules: &[CompiledNativeRule]) -> Result<NativeRuntimeProjection> {
+pub fn project_native<'a>(
+    rules: impl IntoIterator<Item = &'a CompiledNativeRule>,
+) -> Result<NativeRuntimeProjection> {
     let mut output = NativeRuntimeProjection {
         document: ReplayPolicyDocument {
             version: 3,
@@ -67,6 +68,7 @@ pub fn project_native(rules: &[CompiledNativeRule]) -> Result<NativeRuntimeProje
             | n::NativeEffect::ProcessOwned(_) => continue,
         }
     }
+    output.document.request_rules.validate()?;
     Ok(output)
 }
 
@@ -145,7 +147,6 @@ fn input(
             socketio_connect,
             profile,
         });
-    output.document.request_rules.validate()?;
     Ok(())
 }
 

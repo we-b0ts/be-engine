@@ -6,8 +6,8 @@ use super::{
 use crate::api_selector;
 use anyhow::{Result, ensure};
 use std::{collections::BTreeSet, path::Path};
-use traffic_engine::config::api_catalog;
-use traffic_engine::source_snapshot;
+use traffic_engine_config::config::api_catalog;
+use traffic_engine_environment::source_snapshot;
 use traffic_rewrite_model::rewrite::{RewriteApiStatus, RewritePhase, RewriteState};
 /// Reconcile only the in-memory project snapshot; the caller owns state persistence.
 pub fn refresh(root: &Path, state: &mut RewriteState) -> Result<bool> {

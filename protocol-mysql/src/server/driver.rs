@@ -1,6 +1,7 @@
 //! Native command dispatch and physical prepared-statement lifetime.
 use anyhow::Result;
 use traffic_protocol::connection::ConnectionIo;
+use traffic_protocol::output::delivery::deliver_unsequenced;
 
 use super::{Directive, Request, ServerHost, Session, requests};
 use crate::{MysqlPacket, MysqlSession, model::ResultRowEncoding};
@@ -67,7 +68,7 @@ pub async fn serve<H: ServerHost>(
                         &format!("unsupported replay command {other}"),
                     ),
                 });
-                traffic_replay::output::deliver(io, &mut output, None).await?;
+                deliver_unsequenced(io, &mut output).await?;
                 Directive::Continue
             }
         };

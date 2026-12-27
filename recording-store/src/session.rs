@@ -28,15 +28,15 @@ use crate::{
 
 pub const FILE: &str = "events.tsv";
 
+pub mod generated;
 pub mod ownership;
 mod request_lookup;
 pub use request_lookup::{
     PrimaryRequestLocation, PrimaryRoute, first_primary_request, primary_completion_offsets,
-    referenced_responses,
 };
 mod window;
 pub use window::{
-    CaseWorkOwner, PrimaryDispatchWindow, SourceCaseWork, WindowFailureOwner,
+    CaseWorkItem, CaseWorkOwner, PrimaryDispatchWindow, SourceCaseWork, WindowFailureOwner,
     assigned_case_sequences, primary_case_sequences, primary_dispatch_window, source_case_work,
 };
 
@@ -192,12 +192,8 @@ impl PendingSessionEvent {
 }
 
 pub(crate) fn parse_prefix(row: &[u8]) -> Result<(u64, u64, &[u8], &[u8])> {
-    let row = row.strip_suffix(b"\n").unwrap_or(row);
-    let mut cells = row.splitn(4, |&byte| byte == b'\t');
-    let seq = parse(field(&mut cells, "sequence")?, "sequence")?;
-    let offset = parse(field(&mut cells, "offset")?, "offset")?;
-    let kind = field(&mut cells, "kind")?;
-    Ok((seq, offset, kind, cells.next().unwrap_or_default()))
+    let row = crate::event_format::Row::parse(row)?;
+    Ok((row.sequence, row.offset_micros, row.kind, row.payload()))
 }
 
 fn field<'a>(cells: &mut impl Iterator<Item = &'a [u8]>, name: &str) -> Result<&'a [u8]> {
@@ -228,7 +224,7 @@ pub enum ReplayEvent {
 }
 
 impl ReplayEvent {
-    fn into_event(self) -> SessionEvent {
+    pub fn into_event(self) -> SessionEvent {
         match self {
             Self::Event(event) => event,
             Self::ResponsePart {
@@ -425,7 +421,7 @@ impl ReplayEvents {
     }
 }
 
-fn decode(
+pub(crate) fn decode(
     kind: PrimaryEventKind,
     sequence: u64,
     payload: &[u8],

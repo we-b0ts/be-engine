@@ -81,11 +81,7 @@ impl Groups {
         let now = Utc::now();
         self.work.iter().filter_map(move |(name, group)| {
             let assignment = group.assignment.as_ref()?;
-            let status = if self.has_target_work(name, group, pending_policy) {
-                target_worker_status(assignment, now)
-            } else {
-                WorkerStatus::WaitingForEngine
-            };
+            let status = self.worker_status(name, group, assignment, pending_policy, now);
             Some((name, group, assignment, status))
         })
     }
@@ -187,24 +183,72 @@ impl Groups {
     }
 
     pub(in crate::handoff) fn assignments(&self, pending_policy: &BTreeSet<u64>) -> Value {
-        json!(
+        Value::Array(
             self.worker_states(pending_policy)
-                .map(|(group, work, assignment, status)| {
-                    let slot = assignment.slot;
-                    let mut row = json!({
-                        "group": group, "name": format!("api-implementer-{slot}"),
-                        "worktree": implementer_worktree(Path::new(""), slot),
-                        "assignment_id": assignment.id.simple().to_string(),
-                        "base_commit": work.base_commit,
-                        "items": work.items.iter().map(WorkItem::handoff).collect::<Vec<_>>(),
-                        "worker_status": status,
-                    });
-                    if let Some(handle) = &assignment.agent_handle {
-                        row["agent_handle"] = json!(handle);
-                    }
-                    row
+                .map(|(name, group, assignment, status)| {
+                    worker_detail(name, group, assignment, status)
                 })
-                .collect::<Vec<_>>()
+                .collect(),
         )
     }
+
+    fn worker_status(
+        &self,
+        name: &str,
+        group: &Group,
+        assignment: &Assignment,
+        pending_policy: &BTreeSet<u64>,
+        now: DateTime<Utc>,
+    ) -> WorkerStatus {
+        if self.has_target_work(name, group, pending_policy) {
+            target_worker_status(assignment, now)
+        } else {
+            WorkerStatus::WaitingForEngine
+        }
+    }
+
+    /// Case continuations need only the assignment identity. Compute work
+    /// status and expand items only for the first task page.
+    pub(in crate::handoff) fn assignment(
+        &self,
+        id: &str,
+        detail_policy: Option<&BTreeSet<u64>>,
+    ) -> Option<(&str, Value)> {
+        let key = Uuid::try_parse(id).ok()?;
+        if key.simple().encode_lower(&mut Uuid::encode_buffer()) != id {
+            return None;
+        }
+        let (name, group, assignment) = self.work.iter().find_map(|(name, group)| {
+            let assignment = group.assignment.as_ref()?;
+            (assignment.id == key).then_some((name, group, assignment))
+        })?;
+        let row = if let Some(pending) = detail_policy {
+            let status = self.worker_status(name, group, assignment, pending, Utc::now());
+            worker_detail(name, group, assignment, status)
+        } else {
+            json!({"group":name, "assignment_id":id})
+        };
+        Some((name, row))
+    }
+}
+
+fn worker_detail(
+    group: &str,
+    work: &Group,
+    assignment: &Assignment,
+    status: WorkerStatus,
+) -> Value {
+    let slot = assignment.slot;
+    let mut row = json!({
+        "group": group, "name": format!("api-implementer-{slot}"),
+        "worktree": implementer_worktree(Path::new(""), slot),
+        "assignment_id": assignment.id.simple().to_string(),
+        "base_commit": work.base_commit,
+        "items": work.items.iter().map(WorkItem::handoff).collect::<Vec<_>>(),
+        "worker_status": status,
+    });
+    if let Some(handle) = &assignment.agent_handle {
+        row["agent_handle"] = json!(handle);
+    }
+    row
 }

@@ -102,10 +102,10 @@ impl ResponseJwtRule {
                 Some(parameter) != self.url_query_param.as_ref() && parameters.insert(parameter),
                 "JWT query echoes must select distinct parameters"
             );
-            traffic_protocol_http::query_token::validate_parameter(parameter)?;
+            traffic_protocol_http_rules::query_token::validate_parameter(parameter)?;
         }
         if let Some(header) = &self.header {
-            header.parse::<hyper::header::HeaderName>()?;
+            header.parse::<http::header::HeaderName>()?;
             ensure!(
                 self.pointer.is_empty()
                     && self.companion_pointers().next().is_none()

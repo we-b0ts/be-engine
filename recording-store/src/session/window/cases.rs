@@ -29,7 +29,10 @@ pub fn assigned_case_sequences(
     let mut starts = BTreeMap::<u64, (u64, u64)>::new();
     let mut row = Vec::new();
     while input.read_until(b'\n', &mut row)? != 0 {
-        let (sequence, _, kind, fields) = parse_prefix(&row)?;
+        let event = event_format::Row::parse(&row)?;
+        let sequence = event.sequence;
+        let kind = event.kind;
+        let fields = event.payload();
         match primary_kind(kind) {
             Some(PrimaryEventKind::Stop) => break,
             Some(PrimaryEventKind::PrimaryRequest) if requests.contains(&sequence) => {
@@ -75,7 +78,7 @@ pub fn assigned_case_sequences(
                         None if fields.starts_with(b"runtime\t") && fields.ends_with(b"\t-") => {
                             None
                         }
-                        None => scanner.admission_owner(&row)?,
+                        None => scanner.admission_owner(event)?,
                     };
                     if let Some(OwnerLink::Request(request)) = owner
                         && let Some(sequences) = cases.get_mut(&request)
@@ -137,7 +140,6 @@ fn task_admissions(
         dependency_columns::ReadTerms, format::PendingDependency, session_records,
         source::RecordStream,
     };
-    use traffic_model::observation::RequestObservation;
     let mut admissions = BTreeMap::new();
     let terms = ReadTerms::open_for_replay(root)?;
     for path in [
@@ -145,15 +147,12 @@ fn task_admissions(
         session_records::observation_path(root),
     ] {
         RecordStream::open_for_replay(&path)?.next_filtered_session_value(|cells| {
-            let (mut header, _) = PendingDependency::materialize_header(cells, epoch, &terms)?;
-            if let Some(meta) = header.get_mut("observation").filter(|m| !m.is_null()) {
-                let meta: RequestObservation = serde_json::from_value(meta.take())?;
-                if meta.scope == RequestScope::Process
-                    && let Some(&case) = tasks.get(&meta.task_id)
-                    && requests.contains(&case)
-                {
-                    admissions.insert(session_records::compact_admission(cells)?, case);
-                }
+            if let Some(meta) = PendingDependency::observation(cells, epoch, &terms)?
+                && meta.scope == RequestScope::Process
+                && let Some(&case) = tasks.get(&meta.task_id)
+                && requests.contains(&case)
+            {
+                admissions.insert(session_records::compact_admission(cells)?, case);
             }
             Ok(false)
         })?;

@@ -48,12 +48,11 @@ fn instance_recognition_uses_replaced_providers_for_complete_and_partial_request
     }
     let original = default_providers();
     let mut customized = original.as_ref().clone();
-    for kind in [DependencyProtocol::Http, DependencyProtocol::Redis] {
+    for kind in [HTTP, REDIS] {
         customized
-            .replace(
-                kind,
-                Arc::new(RejectingProvider(original.provider(kind).unwrap().clone())),
-            )
+            .replace(Arc::new(RejectingProvider(
+                original.provider(kind).unwrap().clone(),
+            )))
             .unwrap();
     }
     for wire in [
@@ -62,12 +61,17 @@ fn instance_recognition_uses_replaced_providers_for_complete_and_partial_request
         b"*1\r\n$4\r\nPING\r\n",
     ] {
         assert_eq!(
-            crate::tcp_gateway::detect_client_protocol_with(wire, &customized),
-            crate::tcp_gateway::ClientProtocolDetection::NoMatch,
+            traffic_engine_recording::tcp_gateway::detect_client_protocol_with(wire, &customized)
+                .unwrap(),
+            traffic_engine_recording::tcp_gateway::ClientProtocolDetection::NoMatch,
         );
     }
     assert!(matches!(
-        crate::tcp_gateway::detect_client_protocol_with(b"GET / HTTP/1.1\r\n", &original),
-        crate::tcp_gateway::ClientProtocolDetection::Match(_),
+        traffic_engine_recording::tcp_gateway::detect_client_protocol_with(
+            b"GET / HTTP/1.1\r\n",
+            &original
+        )
+        .unwrap(),
+        traffic_engine_recording::tcp_gateway::ClientProtocolDetection::Match(_),
     ));
 }

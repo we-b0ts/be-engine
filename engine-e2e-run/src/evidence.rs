@@ -390,7 +390,7 @@ fn response_difference_page(
     Ok(E2eCaseResponseDifferences {
         case_id: case_id.to_string(),
         gateway_protocol: Some(report.gateway_protocol),
-        body_codec: Some(report.body_codec),
+        body_codec: Some(report.body_codec.clone()),
         body_diagnosis: report.body_diagnosis.clone(),
         total_differences: report.differences.len(),
         offset,

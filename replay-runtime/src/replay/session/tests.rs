@@ -23,6 +23,7 @@ use traffic_recording_store::{
 
 use super::{EventKind, Instant, SequenceRuntime, plan};
 
+mod generated;
 mod http_headers;
 
 #[test]
@@ -45,22 +46,14 @@ fn engine_failure_preserves_the_first_expected_event() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
-    use super::{
-        MysqlReplayConfig, ReplayControlRequest, ReplayRuntime, SequencePlan, Session, SourceEvent,
-        control, write_test_recording_network_manifest,
-    };
-    use traffic_contract::identity::IdentityPair;
-
-    let directory = tempfile::tempdir()?;
-    let root = directory.path();
+async fn empty_runtime(root: &std::path::Path) -> Result<super::ReplayRuntime> {
+    use super::{MysqlReplayConfig, ReplayRuntime, write_test_recording_network_manifest};
     let case = root.join("case");
     std::fs::create_dir(&case)?;
     std::fs::write(case.join("dependencies.jsonl"), "")?;
     write_test_recording_network_manifest(root);
     let address = "127.0.0.1:0".parse()?;
-    let runtime = ReplayRuntime::load(
+    ReplayRuntime::load(
         MysqlReplayConfig {
             case_dir: root.to_owned(),
             selected_case_ids: Vec::new(),
@@ -80,7 +73,83 @@ async fn primary_response_commit_shares_identity_state_with_dependencies() -> Re
         address,
         address,
     )
+    .await
+}
+
+#[tokio::test]
+async fn a_primary_blocker_matches_only_its_own_event_and_survives_later_reports() -> Result<()> {
+    use super::{ReplayControlRequest, SequencePlan, Session, SourceEvent, control};
+
+    let directory = tempfile::tempdir()?;
+    let runtime = empty_runtime(directory.path()).await?;
+    let timeline = SequenceRuntime::new(SequencePlan::compile([SourceEvent {
+        sequence: 42,
+        dependency_sequence: 0,
+        offset_micros: 0,
+        kind: EventKind::PrimaryResponseEnd,
+    }])?);
+    runtime.state.lock().await.session_events =
+        Some(Session::new(timeline, Duration::from_secs(1)));
+    let locations = json!({"count":2,"body_codec":"test.pair","differences":[
+        {"pointer":"/a", "kind":"value_mismatch"},
+        {"pointer":"/other", "kind":"array_length_mismatch"}
+    ]});
+    let fail = |seq, context: serde_json::Value| {
+        let state = runtime.state.clone();
+        async move {
+            let request: ReplayControlRequest = serde_json::from_value(json!({
+                "command":"session_fail", "sequence":seq,"reason":"mismatch", "response_context":context
+            }))?;
+            Ok::<_, anyhow::Error>(control(&request, state).await)
+        }
+    };
+    for (seq, bad) in [
+        (41, locations.clone()),
+        (42, json!({"count":1,"differences":[]})),
+        (
+            42,
+            json!({"count":1,"body_codec":"x".repeat(129),"differences":[{"kind":"value_mismatch"}]}),
+        ),
+        (
+            42,
+            json!({"count":1,"body_codec":"invalid\nlabel","differences":[{"kind":"value_mismatch"}]}),
+        ),
+        (
+            42,
+            json!({"count":1,"differences":[{"kind":"value_mismatch","pointer":"x".repeat(300)}]}),
+        ),
+        (
+            42,
+            json!({"count":1,"differences":[{"kind":"value_mismatch","value":"secret"}]}),
+        ),
+    ] {
+        let rejected = fail(seq, bad).await?;
+        assert_eq!(rejected["ok"], false);
+        assert!(rejected["session_events"]["failure"].is_null());
+        assert_eq!(rejected["session_events"]["matched"], 0);
+    }
+    let blocked = fail(42, locations.clone()).await?;
+    let failure = &blocked["session_events"]["failure"];
+    assert_eq!(failure["expected"]["sequence"], 42);
+    assert!(failure.get("request_context").is_none());
+    assert_eq!(failure["response_context"], locations);
+    let another = fail(
+        42,
+        json!({"count":1,"differences":[{"pointer":"/second","kind":"type_mismatch"}]}),
+    )
     .await?;
+    assert_eq!(another["session_events"]["failure"], *failure);
+    Ok(())
+}
+
+#[tokio::test]
+async fn primary_response_commit_shares_identity_state_with_dependencies() -> Result<()> {
+    use super::{ReplayControlRequest, SequencePlan, Session, SourceEvent, control};
+    use traffic_contract::identity::IdentityPair;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let runtime = empty_runtime(root).await?;
     let timeline = SequenceRuntime::new(SequencePlan::compile(
         [
             EventKind::PrimaryResponseHeaders,
@@ -458,5 +527,54 @@ async fn unified_session_plans_and_delivers_redis_push_from_recorded_bytes() -> 
     assert!(!runtime.contains(14));
     runtime.commit_driver(17)?;
     assert!(runtime.complete());
+    Ok(())
+}
+
+#[tokio::test]
+async fn persistent_driver_gets_small_acknowledgements_until_a_failure() -> Result<()> {
+    use super::{ReplayControlRequest, SequencePlan, Session, SourceEvent, control};
+
+    let dir = tempfile::tempdir()?;
+    let runtime = empty_runtime(dir.path()).await?;
+    let timeline =
+        SequenceRuntime::new(SequencePlan::compile([1, 2].map(|sequence| SourceEvent {
+            sequence,
+            dependency_sequence: 0,
+            offset_micros: 0,
+            kind: EventKind::PrimaryResponseEnd,
+        }))?);
+    runtime.state.lock().await.session_events =
+        Some(Session::new(timeline, Duration::from_secs(1)));
+    let send = |frame| {
+        let state = runtime.state.clone();
+        async move {
+            let command: ReplayControlRequest = serde_json::from_value(frame)?;
+            Ok::<_, anyhow::Error>(control(&command, state).await)
+        }
+    };
+    for frame in [
+        json!({"command":"session_wait","sequence":1,"keep_alive":true}),
+        json!({"command":"session_commit","sequence":1,"keep_alive":true,"deferred_response":true}),
+        json!({"command":"session_wait","sequence":2,"keep_alive":true}),
+    ] {
+        assert_eq!(send(frame).await?, json!({"ok":true}));
+    }
+    let status = send(json!({"command":"session_status"})).await?;
+    assert_eq!(status["session_events"]["first_deferred_response"], 1);
+    assert_eq!(status["session_events"]["matched"], 1);
+    assert_eq!(status["session_events"]["expected"]["sequence"], 2);
+    let rejected = send(json!({"command":"session_commit","sequence":1,"keep_alive":true})).await?;
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["session_events"]["matched"], 1);
+    assert_eq!(
+        rejected["session_events"]["failure"]["expected"]["sequence"],
+        2
+    );
+    let after = send(json!({"command":"session_wait","sequence":2,"keep_alive":true})).await?;
+    assert_eq!(after["ok"], false);
+    assert_eq!(
+        after["session_events"]["failure"],
+        rejected["session_events"]["failure"]
+    );
     Ok(())
 }

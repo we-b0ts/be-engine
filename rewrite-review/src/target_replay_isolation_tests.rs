@@ -139,10 +139,10 @@ fn nested_target_scopes_diff_to_the_project_and_managed_siblings() {
     let target = repository.path().join("services/backend");
     fs::create_dir_all(target.join("src")).unwrap();
     fs::create_dir_all(repository.path().join("sibling/src")).unwrap();
-    traffic_engine::test_support::install_project_config(
+    traffic_engine_config::test_support::install_project_config(
         &target,
         "integration",
-        traffic_engine::test_support::managed_test_recorder(),
+        traffic_engine_config::test_support::managed_test_recorder(),
         Some(serde_json::json!([])),
     );
     fs::write(target.join("src/lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
@@ -171,7 +171,7 @@ fn nested_target_scopes_diff_to_the_project_and_managed_siblings() {
     assert_eq!(report.scanned_files, 1);
     assert_eq!(report.scanned_added_lines, 1);
 
-    traffic_engine::test_support::set_managed_paths(&target, &["../../sibling"]);
+    traffic_engine_config::test_support::set_managed_paths(&target, &["../../sibling"]);
     let managed_report = inspect(&target, "integration").unwrap();
 
     assert!(!managed_report.passed());

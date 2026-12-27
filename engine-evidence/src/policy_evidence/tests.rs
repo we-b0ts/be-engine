@@ -1,6 +1,8 @@
 use super::*;
+mod catalog;
 mod clocks;
 mod indexed_storage;
+mod measurement;
 mod observations;
 
 pub(super) fn setup() -> (tempfile::TempDir, PathBuf, WitnessStore, WitnessMetadata) {
@@ -190,5 +192,25 @@ fn derived_dependency_delivery_is_not_an_independent_target_observation() {
         store
             .record(metadata, &artifacts, b"source", Some(b"wire-delivered"))
             .is_err()
+    );
+}
+
+#[test]
+fn legacy_redis_key_serialization_and_rule_digest_remain_exact() {
+    use crate::policy::{AsyncApiRules, AsyncEnd};
+    use serde_json::json;
+    let rules: AsyncApiRules = serde_json::from_value(json!({
+        "end":[{"redis":{"operation":"DEL","key":"done:*"}}]
+    }))
+    .unwrap();
+    assert!(matches!(&rules[0].end[0], AsyncEnd::Redis(_)));
+    let bytes = serde_json::to_vec(&rules).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&bytes).unwrap(),
+        r#"[{"when":{},"end":[{"redis":{"operation":"DEL","key":"done:*"}}]}]"#
+    );
+    assert_eq!(
+        digest(&bytes),
+        "sha256:aab61c4af777642873c9e096d33749dd778ef55d32eab50fea16cc004ed11466"
     );
 }

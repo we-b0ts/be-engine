@@ -16,6 +16,7 @@ use traffic_protocol::{
 
 mod capture;
 pub mod emission;
+mod generated;
 mod server;
 
 pub const NAME: &str = "fixture-rpc";
@@ -24,8 +25,15 @@ const MAGIC: &[u8] = b"\xe7TRP";
 
 pub struct Provider;
 impl DependencyProvider for Provider {
+    fn generated_fields(&self) -> Option<Box<dyn traffic_protocol::generated::RequestFields>> {
+        Some(Box::<generated::Fields>::default())
+    }
+
     fn name(&self) -> &'static str {
         NAME
+    }
+    fn aliases(&self) -> &'static [&'static str] {
+        &["fixture-wire"]
     }
     fn recognize(&self, probe: Probe<'_>) -> Recognition {
         if probe.peer != Peer::Client {

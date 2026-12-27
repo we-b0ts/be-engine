@@ -108,11 +108,13 @@ impl Timers {
     pub(super) async fn load_recorded(
         &mut self,
         root: &std::path::Path,
+        timer_rows: Option<u64>,
     ) -> Result<impl Iterator<Item = (u64, RecordedTimerGate)> + '_> {
         let root = root.to_owned();
-        self.recorded = tokio::task::spawn_blocking(move || recorded::Recorded::load(&root))
-            .await
-            .context("Source timer index task failed")??;
+        self.recorded =
+            tokio::task::spawn_blocking(move || recorded::Recorded::load(&root, timer_rows))
+                .await
+                .context("Source timer index task failed")??;
         ensure!(
             self.enabled || self.recorded.gates().next().is_none(),
             "Source timer events require the Replay timer socket"

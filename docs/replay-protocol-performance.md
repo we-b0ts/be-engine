@@ -1,5 +1,48 @@
 # Per-Case protocol execution performance
 
+## Current Case benchmark
+
+Build two release versions of `traffic-e2e` that accept the current compact
+recording format and bind native Target observations to the Case request clock.
+Copy the executables to distinct paths before starting the comparison. Use
+Linux, Python 3.10 or newer, Cargo, `/usr/bin/time` and a short, empty work
+directory. The driver starts loopback processes only.
+
+```bash
+python3 -B scripts/bench-case-execution.py \
+  --baseline /path/to/baseline --candidate /path/to/candidate \
+  --work-dir /tmp/bench-cases --case-counts 16 --queries 16 --repeats 5
+```
+
+The v2 driver builds the `bench-case-fixture` example outside the measured
+interval. It uses Recorder to seal synthetic Cases, records the physical Source
+locations separately and copies identical inputs to both projects. Each Case
+times preparation, optional in-Case prefetch, HTTP execution, assertions and
+acknowledged end. Each HTTP handler makes serial MySQL or Redis calls. Startup
+and final publication appear separately in `benchmark-results.json`. The first
+session per binary and workload is a warmup. Subsequent pairs alternate order.
+Inspect the reported cache state. A warmup does not guarantee a persistent
+index was created.
+
+The driver checks finished Case IDs, exact HTTP responses and full mandatory
+inventory reconciliation. After timing, the example authenticates the sealed
+observations. The driver checks each independent Target request against the
+serial program and Source rows, including SQL shape, key, protected literals,
+UUID and wall-clock range where applicable. It rejects tentative rules,
+omissions, unmatched and unused work. The current aggregate report cannot prove
+an individual match's physical Source position or Target connection. Use this
+benchmark for serial Case cost. Streaming Session advancement and concurrent
+matching have their own tests in [development](development.md).
+
+See the [integrated comparison and reproduction steps](replay-engine-review.md#完整-case-回环)
+for short and long Cases with lazy loading, eager loading and in-Case prefetch.
+
+## Historical v1 experiment
+
+The remaining sections describe the October experiment with its original
+driver, successful-match detail format and revisions. Use those revisions to
+reproduce those tables.
+
 Task: `1032990_1#105761` (`3mAYhJylTs`). Measured on 2026-10-31.
 
 The 128-Case workload reduces Redis Case p50 by 18.8–21.8% without prefetch

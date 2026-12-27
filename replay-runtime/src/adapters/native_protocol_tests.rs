@@ -22,18 +22,22 @@ use traffic_policy_value::{MessageSide, RuleBinding, ValueRule};
 #[path = "compact_redis_test.rs"]
 mod compact_redis;
 
+mod isolated_codec;
+
 const NATIVE: &str = traffic_protocol_fixture::NAME;
 
-fn providers() -> Arc<DependencyProviders> {
+fn providers(isolated: bool) -> Arc<DependencyProviders> {
     let mut providers = crate::protocols::default_providers().as_ref().clone();
     if providers.provider(DependencyProtocol::new(NATIVE)).is_err() {
         providers
-            .register(
-                DependencyProtocol::new(NATIVE),
-                Arc::new(traffic_protocol_fixture::Provider),
-            )
+            .register(Arc::new(traffic_protocol_fixture::Provider))
             .unwrap();
     }
+    let codec = if isolated {
+        isolated_codec::install(&mut providers)
+    } else {
+        Codec::Json
+    };
     let rule = Arc::new(ValueRule {
         id: "generated_entity".into(),
         contract: FieldContract::Identity {
@@ -50,7 +54,7 @@ fn providers() -> Arc<DependencyProviders> {
                 RuleBinding {
                     rule: rule.clone(),
                     selector: json!({"kind":"document"}),
-                    codec: Codec::Json,
+                    codec: codec.clone(),
                     pointer: "/id".into(),
                 },
                 false,
@@ -78,22 +82,48 @@ async fn record_with_startup(startup: bool) -> Recording {
 }
 
 async fn record_with_value(startup: bool, fixed: &'static str) -> Recording {
-    record_scenario(startup, fixed, false).await
+    record_scenario(startup, fixed, Capture::Detect).await
 }
 
-async fn record_scenario(startup: bool, fixed: &'static str, notifications: bool) -> Recording {
+enum Capture {
+    Detect,
+    ExplicitAlias,
+    IsolatedCodec,
+    Notifications,
+}
+
+async fn record_scenario(startup: bool, fixed: &'static str, mode: Capture) -> Recording {
+    let notifications = matches!(mode, Capture::Notifications);
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let directory = tempfile::tempdir().unwrap();
     let native_upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let native_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let native_address = native_proxy.local_addr().unwrap();
     let primary_source = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let providers = providers();
-    let mut config = crate::AppConfig {
-        artifacts: None,
-        ..Default::default()
-    };
-    config.http_gateway.enabled = true;
+    let providers = providers(matches!(mode, Capture::IsolatedCodec));
+    let mut config = crate::AppConfig::from_yaml_with_providers(
+        "capture: {ingress: [http], dependencies: [fixture-wire]}",
+        &providers,
+    )
+    .unwrap();
+    assert_eq!(
+        config.capture.as_ref().unwrap().dependencies[0].as_str(),
+        NATIVE
+    );
+    assert!(config.http_gateway.enabled && config.dns_mock.enabled && config.tcp_gateway.enabled);
+    if matches!(mode, Capture::ExplicitAlias) {
+        // Require the override to route the connection even with sniffing off.
+        config.tcp_gateway.protocol_detection.enabled = false;
+        config.tcp_gateway.record_http = false;
+        config.tcp_gateway.protocol_detection.overrides.push(
+            crate::config::TcpProtocolOverrideConfig {
+                host: "FIXTURE.TEST.".into(),
+                port: native_address.port(),
+                protocol: "fixture-wire".into(),
+            },
+        );
+    }
+    config.artifacts = None;
     config.http_gateway.ready.enabled = false;
     config.http_gateway.matched_upstream =
         format!("http://{}", primary_source.local_addr().unwrap());
@@ -116,10 +146,8 @@ async fn record_scenario(startup: bool, fixed: &'static str, notifications: bool
     config.recording.case_dependency_post_response_window_ms = 0;
     config.tls.ca_cert_path = directory.path().join("ca.pem");
     config.tls.ca_key_path = directory.path().join("ca-key.pem");
-    config.dns_mock.enabled = true;
     config.dns_mock.fake_cidr = "127.0.0.0/24".into();
     config.dns_mock.registry_path = directory.path().join("dns.json");
-    config.tcp_gateway.enabled = true;
     std::fs::write(
         &config.dns_mock.registry_path,
         serde_json::to_vec(&json!({"entries":[{
@@ -387,7 +415,7 @@ impl Replay {
             allowed_unused_http: None,
         };
         let providers = recording.providers.clone();
-        let task = tokio::spawn(crate::run_replay_with_providers(
+        let mut task = tokio::spawn(crate::run_replay_with_providers(
             config,
             ReplayLifecycleConfig {
                 stream_timing,
@@ -400,7 +428,10 @@ impl Replay {
             None,
             providers,
         ));
-        let ready = control(&session, "wait_ready", None).await;
+        let ready = tokio::select! {
+            result = &mut task => panic!("Replay exited before readiness: {result:?}"),
+            ready = control(&session, "wait_ready", None) => ready,
+        };
         assert_eq!(ready["ok"], true);
         let address: SocketAddr = ready["session"]["tcp_listen"]
             .as_str()
@@ -473,8 +504,12 @@ async fn control(session: &Path, command: &str, case: Option<&str>) -> Value {
 
 #[tokio::test]
 async fn registered_protocol_records_seals_loads_matches_renders_and_delivers_with_shared_rules() {
+    assert_round_trip(Capture::ExplicitAlias).await;
+}
+
+async fn assert_round_trip(mode: Capture) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let recording = record().await;
+        let recording = record_scenario(false, "original", mode).await;
         for lazy in [false, true] {
             let replay = Replay::start(&recording, lazy).await;
             let mut target = TcpStream::connect(replay.address).await.unwrap();
@@ -668,7 +703,7 @@ async fn registered_protocol_uses_authored_global_json_rules_through_normal_repl
         let mut recording = record().await;
         let mut providers = crate::protocols::default_providers().as_ref().clone();
         if providers.provider(DependencyProtocol::new(NATIVE)).is_err() {
-            providers.register(DependencyProtocol::new(NATIVE), Arc::new(traffic_protocol_fixture::Provider)).unwrap();
+            providers.register(Arc::new(traffic_protocol_fixture::Provider)).unwrap();
         }
         recording.providers = Arc::new(providers);
         let policy = "format: traffic-policy/v3\njson:\n  fields:\n    /id: {kind: identity, formats: [decimal]}\n";
@@ -737,7 +772,7 @@ async fn a_failed_native_request_reports_source_references_without_retired_polic
 async fn independent_server_messages_record_and_replay_with_shared_policy_and_finite_receipts() {
     tokio::time::timeout(Duration::from_secs(30), async {
         for startup in [false, true] {
-        let recording = record_scenario(startup, "original", true).await;
+        let recording = record_scenario(startup, "original", Capture::Notifications).await;
         let trace =
             std::fs::read_to_string(recording.root.join("dependencies-push.tsv")).unwrap();
         assert_eq!(

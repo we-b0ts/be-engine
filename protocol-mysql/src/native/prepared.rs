@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
+use traffic_protocol::output::delivery::deliver_unsequenced;
 use traffic_protocol::{
     connection::{ConnectionIo, RequestHost, RequestSession},
     message::{ProjectedMessage, ProtocolMessage},
@@ -98,7 +99,7 @@ impl Statements {
             .checked_add(1)
             .context("MySQL prepared statement identity exhausted")?;
         let mut output = crate::output::prepare(id, &metadata, status);
-        traffic_replay::output::deliver(io, &mut output, None).await?;
+        deliver_unsequenced(io, &mut output).await?;
         self.statements.insert(
             id,
             Statement {

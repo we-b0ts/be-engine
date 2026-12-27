@@ -27,17 +27,17 @@ pub struct PolicyReport {
 pub trait ReplayPolicy: Debug + Send + Sized + 'static {
     type Contracts: RequestRuleRuntime;
 
-    fn load(path: &Path, cases: &BTreeMap<String, ReplayCase>, observe: bool) -> Result<Self>;
+    fn load(path: &Path, cases: &BTreeMap<String, ReplayCase>) -> Result<Self>;
     fn contracts(&self) -> &Self::Contracts;
     fn contracts_mut(&mut self) -> &mut Self::Contracts;
     fn fingerprint(&self) -> &str;
     fn report(&self) -> PolicyReport;
     fn begin_case(&mut self, case: &str);
-    fn observe_source(
-        &mut self,
+    fn observe_source<R: super::dependencies::SourceRecord>(
+        &self,
         case: &str,
-        raw: &[u8],
-        index: Option<&crate::dependency_index::FileIndex>,
+        records: &[(usize, R)],
+        evidence: super::dependencies::SourceEvidence<'_>,
     ) -> Result<()>;
     fn async_rules(&self) -> crate::recorder::async_api::CompletionPolicy;
 }
@@ -50,7 +50,6 @@ pub trait RequestRuleRuntime: Debug + Clone + Send + Sync + 'static {
     fn configure_witnesses(
         &mut self,
         witnesses: crate::policy_evidence::WitnessStore,
-        observe: bool,
     ) -> Result<()>;
     fn prepare_case_rules(&self, case: &str) -> Result<PreparedCaseRules>;
     fn request_begin(&self, case: &str) -> Result<()>;

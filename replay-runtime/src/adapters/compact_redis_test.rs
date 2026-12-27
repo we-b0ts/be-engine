@@ -101,7 +101,7 @@ async fn real_redis_compact_recording_replays_large_values_concurrency_and_pubsu
         config.dns_mock.fake_cidr = "127.0.0.0/24".into();
         config.dns_mock.registry_path = directory.path().join("dns.json");
         config.tcp_gateway.enabled = true;
-        config.tcp_gateway.protocol_detection.redis_port_hints.push(proxy_address.port());
+        config.tcp_gateway.protocol_detection.port_hints.insert("redis".into(), vec![proxy_address.port()]);
         std::fs::write(&config.dns_mock.registry_path, serde_json::to_vec(&json!({"entries":[{
             "domain":"redis.test", "fake_ip":"127.0.0.1", "real_ips":["127.0.0.1"],
             "first_seen":Utc::now(), "last_seen":Utc::now()

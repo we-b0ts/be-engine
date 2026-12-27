@@ -18,23 +18,7 @@ pub mod redis;
 pub mod value_limits;
 pub use config::*;
 pub fn fingerprint(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("fnv1a64:{hash:016x}")
-}
-fn installed_protocols() -> Vec<&'static str> {
-    let mut providers =
-        traffic_protocol::ProviderRegistry::<traffic_protocol::ProtocolId>::default();
-    traffic_extensions::install_protocols(&mut providers, traffic_protocol::ProtocolId::new)
-        .expect("unique installed protocols");
-    providers
-        .registrations()
-        .iter()
-        .map(|p| p.provider.name())
-        .collect()
+    project::identity::fingerprint(bytes)
 }
 pub mod dependency;
 mod recorder;

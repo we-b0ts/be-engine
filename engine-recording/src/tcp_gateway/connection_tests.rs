@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{TcpApplicationProtocol, TcpProtocolOverrideConfig};
+use crate::config::TcpProtocolOverrideConfig;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
@@ -12,18 +12,27 @@ use rustls::{ClientConfig, RootCertStore};
 use std::convert::Infallible;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::sleep;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 #[test]
 fn exact_override_wins_over_port_hints() {
-    let mut config = crate::TcpProtocolDetectionConfig::default();
-    config.overrides.push(TcpProtocolOverrideConfig {
-        host: "cache.internal".to_string(),
-        port: 6379,
-        protocol: TcpApplicationProtocol::Raw,
-    });
+    let mut config = crate::TcpGatewayConfig::default();
+    config
+        .protocol_detection
+        .overrides
+        .push(TcpProtocolOverrideConfig {
+            host: "cache.internal".to_string(),
+            port: 6379,
+            protocol: "raw".into(),
+        });
     assert_eq!(
-        protocol_override(&config, "CACHE.INTERNAL.", 6379),
+        crate::tcp_gateway::routes::TcpRoutes::compile(
+            &config,
+            &crate::protocols::default_providers()
+        )
+        .unwrap()
+        .exact("CACHE.INTERNAL.", 6379),
         Some(DetectedProtocol::Raw)
     );
 }
@@ -56,10 +65,13 @@ async fn fragmented_sniff_waits_for_a_complete_command_without_consuming_it() {
     let (mut server, _) = listener.accept().await.unwrap();
 
     assert_eq!(
-        peek_client_protocol(&server, &crate::protocols::default_providers())
-            .await
-            .unwrap(),
-        Detection::Match(DetectedProtocol::Redis)
+        peek_client_protocol(
+            &server,
+            crate::protocols::default_providers().registrations()
+        )
+        .await
+        .unwrap(),
+        Detection::Match(DetectedProtocol::Registered(crate::protocols::REDIS))
     );
     let mut actual = vec![0_u8; command.len()];
     server.read_exact(&mut actual).await.unwrap();
@@ -125,11 +137,7 @@ async fn delayed_http_client_is_still_routed_to_http_recorder() {
         entry,
         Some(peer_addr.to_string()),
         state_for_proxy,
-        RawTcpOptions {
-            record_connection: true,
-            sniff_server_first_protocols: true,
-            detected_protocol: None,
-        },
+        TcpRoute::AwaitTraffic,
     ));
 
     sleep(INITIAL_PEEK_TIMEOUT + Duration::from_millis(50)).await;
@@ -234,11 +242,7 @@ async fn delayed_tls_client_is_still_routed_to_https_mitm() {
         entry,
         Some(peer_addr.to_string()),
         state_for_proxy,
-        RawTcpOptions {
-            record_connection: true,
-            sniff_server_first_protocols: true,
-            detected_protocol: None,
-        },
+        TcpRoute::AwaitTraffic,
     ));
 
     sleep(INITIAL_PEEK_TIMEOUT + Duration::from_millis(50)).await;
@@ -298,7 +302,8 @@ async fn idle_detection_accepts_a_delayed_mysql_greeting() {
         detect_protocol_when_data_arrives(
             &proxy_client,
             &proxy_upstream,
-            &crate::protocols::default_providers(),
+            crate::protocols::default_providers().registrations(),
+            None,
         )
         .await
     });
@@ -311,7 +316,7 @@ async fn idle_detection_accepts_a_delayed_mysql_greeting() {
 
     assert_eq!(
         detection.await.unwrap().unwrap(),
-        DetectedProtocol::Registered(crate::protocols::DependencyProtocol::Mysql)
+        DetectedProtocol::Registered(crate::protocols::MYSQL)
     );
 }
 
@@ -326,4 +331,63 @@ fn direct_cache_snapshot_entry_forwards_to_the_original_ip() {
         upstream_addr(&entry, 6379).unwrap(),
         "10.20.30.40:6379".parse().unwrap()
     );
+}
+
+#[tokio::test]
+async fn missing_capture_provider_fails_before_artifact_creation() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config: crate::AppConfig =
+        serde_yaml::from_str("capture: {dependencies: [redis]}").unwrap();
+    config.artifacts = None;
+    config.recording.output_dir = directory.path().join("recordings");
+    config.dns_mock.registry_path = directory.path().join("dns.json");
+    config.tls.ca_cert_path = directory.path().join("ca.pem");
+    config.tls.ca_key_path = directory.path().join("key.pem");
+    let error = AppState::new_with_providers(
+        config,
+        Arc::new(crate::protocols::DependencyProviders::default()),
+    )
+    .await
+    .err()
+    .expect("an empty installation cannot record Redis");
+    assert!(error.to_string().contains("installed redis"), "{error:#}");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_conclusive_client_rejection_takes_precedence_over_an_incomplete_input_hint() -> Result<()>
+{
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    let mut client = TcpStream::connect(proxy.local_addr()?).await?;
+    let (downstream, _) = proxy.accept().await?;
+    let upstream = TcpStream::connect(proxy.local_addr()?).await?;
+    let (_server, _) = proxy.accept().await?;
+    client.write_all(b"unrecognized\r\n").await?;
+    let detected = detect_protocol_when_data_arrives(
+        &downstream,
+        &upstream,
+        crate::protocols::default_providers().registrations(),
+        Some(crate::protocols::REDIS),
+    )
+    .await?;
+    assert_eq!(detected, DetectedProtocol::Raw);
+    Ok(())
+}
+
+#[tokio::test]
+async fn forced_plaintext_checks_a_fragmented_tls_handshake_without_consuming_it() -> Result<()> {
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    let mut client = TcpStream::connect(proxy.local_addr()?).await?;
+    let (mut downstream, _) = proxy.accept().await?;
+    client.write_all(&[0x16]).await?;
+    let sender = tokio::spawn(async move {
+        sleep(Duration::from_millis(20)).await;
+        client.write_all(&[3, 1]).await
+    });
+    assert!(peek_tls(&downstream, INITIAL_PEEK_TIMEOUT).await?);
+    let mut bytes = [0; 3];
+    downstream.read_exact(&mut bytes).await?;
+    assert_eq!(bytes, [0x16, 3, 1]);
+    sender.await??;
+    Ok(())
 }

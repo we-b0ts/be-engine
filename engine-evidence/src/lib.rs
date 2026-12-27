@@ -15,6 +15,7 @@ pub mod dependency;
 pub mod dependency_index;
 pub mod interaction;
 pub mod policy_evidence;
+pub mod primary_input;
 pub mod process_ownership;
 pub mod protocols;
 pub mod recorder;
@@ -38,8 +39,6 @@ pub use case_group::resolve_recording_api_case_ids;
 pub use traffic_engine_config::test_support;
 #[cfg(test)]
 pub use traffic_engine_recording::AppState;
-#[cfg(test)]
-pub use traffic_engine_verification::{ResponseAssertionOptions, assert_recorded_response};
 #[cfg(test)]
 pub use traffic_protocol_http::interaction::policy::InteractionPolicy;
 #[cfg(test)]

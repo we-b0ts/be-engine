@@ -36,7 +36,7 @@ pub enum Position<'a> {
 }
 
 pub fn header_name(name: &str) -> Result<String> {
-    Ok(hyper::header::HeaderName::from_bytes(name.as_bytes())?
+    Ok(http::header::HeaderName::from_bytes(name.as_bytes())?
         .as_str()
         .to_owned())
 }

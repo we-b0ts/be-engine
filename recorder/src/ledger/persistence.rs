@@ -6,7 +6,7 @@ use crate::{RecordingClock, clock::recorded, writer::RecordStamps};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use traffic_model::observation::local_cache::SOURCE_OBSERVATIONS;
+use traffic_model::observation::source::Stream as ObservationStream;
 use traffic_model::trace::{RecordedDependency, RecordedEvent, UNDELIVERED_NOTIFICATION};
 use uuid::Uuid;
 
@@ -24,6 +24,7 @@ use super::LifecycleRecord;
 pub struct LedgerWriter {
     root: PathBuf,
     storage: LedgerFiles,
+    observations: Option<[LedgerFileIdentity; 2]>,
     process_epoch: Uuid,
     run_epoch: Uuid,
     #[cfg(feature = "test-support")]
@@ -72,6 +73,7 @@ impl LedgerWriter {
         Ok(Self {
             evidence,
             root: root.into(),
+            observations: None,
             storage: LedgerFiles::initialize_for_mode(
                 root,
                 run_epoch,
@@ -137,6 +139,18 @@ impl LedgerWriter {
     ) {
         self.source_artifact = identity;
         self.source_python_hash_seed = python_hash_seed;
+    }
+
+    pub(crate) fn observations(
+        &mut self,
+        files: traffic_recording_store::observations::ObservationFiles,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            !self.sealed && self.observations.is_none(),
+            "observations already sealed"
+        );
+        self.observations = Some(files.into_identities(&self.root)?);
+        Ok(())
     }
 
     pub(crate) fn task_start(
@@ -424,7 +438,11 @@ impl LedgerWriter {
         };
         let staged_notification = self.session.is_some() && matches!(kind, RecordKind::Message);
         if metadata.semantic_required {
-            let supported = crate::supports_replay(&value, &metadata.attribution, &self.evidence);
+            let supported = traffic_protocol::evidence::supports_recorded_dependency(
+                &value,
+                &metadata.attribution,
+                &self.evidence,
+            );
             if staged_notification {
                 let previous = self.pending_notifications.insert(
                     metadata.sequence,
@@ -671,11 +689,17 @@ impl LedgerWriter {
         for directory in inputs {
             self.case_scope(&directory).await?;
         }
-        for name in [
-            "recording-network.json",
-            "dependencies-debug.jsonl",
-            SOURCE_OBSERVATIONS,
-        ] {
+        if let Some(files) = self.observations.take() {
+            identities.extend(files);
+        } else {
+            for stream in ObservationStream::ALL {
+                anyhow::ensure!(
+                    !self.root.join(stream.name()).try_exists()?,
+                    "Source observation writer did not finish"
+                );
+            }
+        }
+        for name in ["recording-network.json", "dependencies-debug.jsonl"] {
             let path = self.root.join(name);
             if path.is_file() {
                 identities.push(file_identity(&self.root, &path).await?);

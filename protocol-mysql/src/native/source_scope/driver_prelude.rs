@@ -9,6 +9,8 @@ use crate::{isolation, recorded::RecordedMysqlExchange, session_control, session
 
 use super::{ScopeRecord, missing_table_metadata_read, opens_implicit_read_transaction};
 
+// Include the first operation following the startup commands on each tape.
+pub(crate) const SETUP_PREFIX_RECORDS: usize = STARTUP_COMMANDS.len() + 1;
 const CONNECTION_COMMAND_COUNT: usize = 6;
 const MAX_POOLED_PREFIX: usize = 16;
 const STARTUP_COMMANDS: [&str; 12] = [

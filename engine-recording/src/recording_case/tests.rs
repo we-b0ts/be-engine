@@ -61,7 +61,7 @@ async fn delayed_dependency(failure: bool, repeated: bool) {
         let state = AppState::new(config).await.unwrap();
         let (mut source_redis, redis_client) = pair().await;
         let (mut redis_server, redis_upstream) = pair().await;
-        let redis = tokio::spawn(crate::recorder::native::handle_connected(crate::protocols::DependencyProtocol::Redis,
+        let redis = tokio::spawn(crate::recorder::native::handle_connected(crate::protocols::REDIS,
             redis_client, redis_upstream, state.clone(), traffic_protocol::connection::ConnectionInfo {
                 client_addr: None, endpoint: traffic_protocol::connection::Endpoint {host: "redis.test".into(), port: 6379}, max_frame_bytes: 1024 * 1024,
                  upstream_addr: Some("redis.test:6379".into()),

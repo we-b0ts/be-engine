@@ -1,7 +1,7 @@
 use super::*;
 use bytes::Bytes;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::message::{MessageEncoder, ProjectedMessage, ProjectedValue};
 mod emissions;

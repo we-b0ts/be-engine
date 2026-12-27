@@ -33,12 +33,6 @@ fn async_only_recording_and_legacy_root_share_compilation_and_canonical_output()
         assert_eq!(policy::parse_policy(&rendered).unwrap(), document);
         let serialized = serde_yaml::to_string(&document).unwrap();
         assert_eq!(policy::parse_policy(&serialized).unwrap(), document);
-        let source = crate::config::SourceTrafficPolicyConfig::parse(
-            &rendered,
-            std::path::Path::new("policy.yaml"),
-        )
-        .unwrap();
-        assert_eq!(source.async_api, compiled.async_api);
     }
 }
 

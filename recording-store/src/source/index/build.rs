@@ -26,9 +26,8 @@ impl Builder {
         select_proof: fn(&Value) -> bool,
     ) -> Self {
         Self {
-            evidence,
-            select_proof,
             index: FileIndex {
+                providers: evidence.revisions().clone(),
                 version: VERSION,
                 stamp,
                 sha256: String::new(),
@@ -39,6 +38,8 @@ impl Builder {
                 indexes: Default::default(),
                 proof_records: Some(Vec::new()),
             },
+            evidence,
+            select_proof,
             endpoints: BTreeSet::new(),
             hash: Sha256::new(),
             offset: 0,
@@ -118,7 +119,7 @@ impl Builder {
             self.scoped || self.offset == self.index.stamp.size,
             "dependency file changed while building index"
         );
-        self.index.sha256 = format!("{:x}", self.hash.finalize());
+        self.index.sha256 = crate::source::digest_hex(&self.hash.finalize());
         self.index.endpoints = self.endpoints.into_iter().collect();
         Ok(self.index)
     }

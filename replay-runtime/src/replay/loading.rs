@@ -162,7 +162,7 @@ async fn load_state<P: ReplayProtocolSet>(
     let (mut replay_policy, cases) = tokio::task::spawn_blocking(move || -> Result<_> {
         let policy = policy_path
             .as_deref()
-            .map(|path| P::Policy::load(path, &cases, !lazy))
+            .map(|path| P::Policy::load(path, &cases))
             .transpose()?;
         Ok((policy, cases))
     })
@@ -251,24 +251,51 @@ async fn load_state<P: ReplayProtocolSet>(
     loader
         .prepare_run(&root_dir, global_debug_path, &mut resources)
         .await?;
+    let session_id = Uuid::new_v4();
+    let witness_policy = replay_policy
+        .as_ref()
+        .map(|policy| policy.fingerprint().to_owned())
+        .unwrap_or_else(|| crate::policy_evidence::digest(b"native-strict-request-evidence/v1"));
+    let witness_policy = if providers.bindings().is_empty() {
+        witness_policy
+    } else {
+        crate::policy_evidence::digest(&serde_json::to_vec(&(
+            witness_policy,
+            providers.bindings().signature()?,
+        ))?)
+    };
+    let witnesses = crate::policy_evidence::WitnessStore::new_bound(
+        &replay_artifact_dir,
+        &session_id.to_string(),
+        &witness_policy,
+    )?;
+    let key_context =
+        crate::dependency_index::recording::root(&root_dir).unwrap_or_else(|| root_dir.clone());
+    let target_observations = target_observation::TargetObservations::new(
+        witnesses.clone(),
+        session_id,
+        key_context,
+        witness_policy,
+    );
+    if let Some(policy) = &mut replay_policy {
+        policy
+            .contracts_mut()
+            .configure_pre_match(!session_events && lifecycle.pre_match);
+        policy.contracts_mut().configure_witnesses(witnesses)?;
+    }
     let case_selector = loader.case_selector();
     let mut deferred_files = BTreeMap::new();
     let mut prepared_scopes = BTreeMap::new();
     let mut eager_source_facts = BTreeMap::new();
     for (index, case) in cases.values().enumerate() {
-        let cleanup = lifecycle_cleanup::load_refs(&case.dir).await?;
-        connect_failures
-            .load(
-                &case.id,
-                &case.dependencies_path,
-                &mut resources.targets,
-                &providers,
-            )
-            .await?;
+        let source_directory =
+            crate::dependency_index::scoped::case_directory(&case.dependencies_path)?;
+        let cleanup = lifecycle_cleanup::load_refs(&source_directory).await?;
         let case_index = if lazy && source_inventory_id.is_some() {
             let path = case.dependencies_path.clone();
+            let index_providers = providers.clone();
             tokio::task::spawn_blocking(move || {
-                crate::dependency_index::recorded_case_for_replay(&path)
+                crate::dependency_index::recorded_case_for_replay(&path, index_providers.evidence())
             })
             .await
             .context("recorded Case fragment read failed")??
@@ -284,12 +311,20 @@ async fn load_state<P: ReplayProtocolSet>(
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let mut index = match case_index {
                         Some(index) => index,
-                        None => crate::dependency_index::load_file_for_replay(&path)?,
+                        None => crate::dependency_index::load_file_for_replay(
+                            &path,
+                            index_providers.evidence(),
+                        )?,
                     };
                     let mut cache = cache
                         .lock()
                         .map_err(|_| anyhow!("dependency cache lock poisoned"))?;
-                    let records = P::SourceLoader::startup_records(&path, &index, &mut cache)?;
+                    let records = P::SourceLoader::startup_records(
+                        &path,
+                        &index,
+                        &mut cache,
+                        index_providers.evidence(),
+                    )?;
                     native::extend_index(&index_providers, &path, &mut index, &mut cache)?;
                     let shared_lines =
                         P::SourceLoader::shared_source_lines(&path, &index, &mut cache, &selector)?;
@@ -298,6 +333,20 @@ async fn load_state<P: ReplayProtocolSet>(
                 })
                 .await
                 .context("case startup index task failed")??;
+            if connect_failure::needs_history(&file_index) {
+                let history = dependencies::read_dependency_file::<P::SourceRecord>(
+                    &case.dependencies_path,
+                    false,
+                )
+                .await?;
+                connect_failures.register(
+                    &case.id,
+                    &history.records,
+                    &cleanup,
+                    &mut resources.targets,
+                    &providers,
+                )?;
+            }
             deferred::register_index_targets(&file_index, &mut resources.targets, &providers)?;
             let mut skip: BTreeSet<_> = startup.iter().map(|(line, _)| *line).collect();
             skip.extend(shared_lines);
@@ -327,11 +376,29 @@ async fn load_state<P: ReplayProtocolSet>(
                 records,
                 scope,
                 facts,
-            } = dependencies::read_dependency_file::<P::SourceRecord>(&case.dependencies_path)
-                .await?;
-            let source_directory =
-                crate::dependency_index::scoped::case_directory(&case.dependencies_path)?;
-            let cleanup = lifecycle_cleanup::load_refs(&source_directory).await?;
+                locations,
+            } = dependencies::read_dependency_file::<P::SourceRecord>(
+                &case.dependencies_path,
+                replay_policy.is_some(),
+            )
+            .await?;
+            if let Some(policy) = &replay_policy {
+                let locations = locations
+                    .as_ref()
+                    .context("policy Source positions missing")?;
+                policy.observe_source(
+                    &case.id,
+                    &records,
+                    dependencies::SourceEvidence::Streamed(locations),
+                )?;
+            }
+            connect_failures.register(
+                &case.id,
+                &records,
+                &cleanup,
+                &mut resources.targets,
+                &providers,
+            )?;
             loader.register_source(
                 dependencies::SourceBatch {
                     path: &case.dependencies_path,
@@ -383,40 +450,8 @@ async fn load_state<P: ReplayProtocolSet>(
         network_access::apply_recorded_network_contract(&root_dir, &mut targets)?;
     let targets = assign_fake_ips(targets, fake_cidr)?;
     let occupied_fake_ips = targets.iter().map(|target| target.fake_ip).collect();
-    let session_id = Uuid::new_v4();
-    let witness_policy = replay_policy
-        .as_ref()
-        .map(|policy| policy.fingerprint().to_owned())
-        .unwrap_or_else(|| crate::policy_evidence::digest(b"native-strict-request-evidence/v1"));
-    let witness_policy = if providers.bindings().is_empty() {
-        witness_policy
-    } else {
-        crate::policy_evidence::digest(&serde_json::to_vec(&(
-            witness_policy,
-            providers.bindings().signature()?,
-        ))?)
-    };
-    let witnesses = crate::policy_evidence::WitnessStore::new_bound(
-        &replay_artifact_dir,
-        &session_id.to_string(),
-        &witness_policy,
-    )?;
-    let key_context =
-        crate::dependency_index::recording::root(&root_dir).unwrap_or_else(|| root_dir.clone());
-    let target_observations = target_observation::TargetObservations::new(
-        witnesses.clone(),
-        session_id,
-        key_context,
-        witness_policy,
-    );
     if let Some(policy) = &mut replay_policy {
-        policy
-            .contracts_mut()
-            .configure_pre_match(!session_events && lifecycle.pre_match);
         loader.register_policy_sources(policy)?;
-        policy
-            .contracts_mut()
-            .configure_witnesses(witnesses, !lazy)?;
         loader.observe_policy_sources(policy)?;
     }
     let protocols = loader.finish(lazy, target_observations.clone(), replay_policy.as_ref());
@@ -486,6 +521,7 @@ async fn load_state<P: ReplayProtocolSet>(
         finalized_at: None,
         dns_listen,
         tcp_listen,
+        allow_direct_listener: lifecycle.allow_direct_listener,
         mode,
         root_dir,
         cases,

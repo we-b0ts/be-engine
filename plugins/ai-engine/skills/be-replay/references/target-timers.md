@@ -33,6 +33,22 @@ deadline. In controlled mode `remaining(limit)` can return `None` while the
 remaining Source time is unknown. Handle SDK errors through the operation's
 normal failure path.
 
+## Find a recorded wait
+
+For an assigned sequence, use `be-replay events --seq SEQ`. To find related
+registrations and outcomes, run the following in the canonical Target.
+
+```sh
+be-replay events --recording-run-id "$RUN" --event-type source_timer --from-seq "$FROM"
+```
+
+Keep the same filters and pass `--after-seq` from `next_after_sequence` to
+continue. Match `timer.context` (scope, task ID and operation ID), `site`,
+`stream` and `occurrence` across `register` and `wake` or `cancel`. A timer
+can finish after the primary response. An empty page alone cannot establish
+that Source skipped the wait. Check the recording's instrumentation and
+distinguish recorded transitions from inferred Target wakes.
+
 ## Review a managed recording
 
 1. Replay learns from actual SDK registrations as they arrive. For a new wait,

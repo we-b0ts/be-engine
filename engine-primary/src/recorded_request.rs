@@ -1,0 +1,459 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::str::FromStr as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
+use http_body_util::{BodyExt as _, Full};
+use hyper::header::{HeaderName, HeaderValue};
+use hyper::{Method, Request, StatusCode};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+use serde::Deserialize;
+
+use crate::http::response_headers;
+use crate::http::sse::{SseObservation, SseObservationPolicy};
+use crate::protocols::recording::events::HeaderMapSnapshot;
+use crate::request_headers::ReplayRequest;
+
+use crate::input_rules::{RequestRuleObservation, RequestTransform};
+mod socketio_order;
+
+type HttpClient = Client<HttpConnector, Full<Bytes>>;
+
+#[derive(Debug, Deserialize)]
+struct RecordedRequest<'a> {
+    method: String,
+    uri: String,
+    headers: BTreeMap<String, Vec<String>>,
+    #[serde(borrow)]
+    body: RecordedBody<'a>,
+    #[serde(default)]
+    // Execution policy lives in request.json.
+    sse_observation: Option<SseObservationPolicy>,
+    #[serde(default)]
+    interaction: Option<crate::interaction::model::InputTranscript>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordedBody<'a> {
+    encoding: String,
+    #[serde(borrow)]
+    data: Cow<'a, str>,
+    truncated: bool,
+}
+
+pub struct RecordedHttpClient {
+    client: HttpClient,
+    origin: String,
+    request_timeout: Duration,
+    max_response_bytes: usize,
+    request_rules: Option<Arc<dyn RequestTransform>>,
+    input_registration: Option<(PathBuf, String)>,
+    execution_failure: Option<tokio::sync::watch::Receiver<bool>>,
+    socketio_timing: crate::interaction::replay::timing::SocketIoTiming,
+}
+
+pub struct RecordedHttpResponse {
+    pub interaction_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub request_sent_at: chrono::DateTime<chrono::Utc>,
+    pub response_completed_at: chrono::DateTime<chrono::Utc>,
+    pub request_rules: Vec<RequestRuleObservation>,
+    pub request_headers: HeaderMapSnapshot,
+    pub status: StatusCode,
+    pub headers: HeaderMapSnapshot,
+    pub body: Bytes,
+    pub sse_observation: Option<SseObservation>,
+    pub interaction: Option<crate::interaction::model::OutputObservation>,
+}
+
+impl RecordedHttpClient {
+    pub fn new(origin: String, request_timeout: Duration, max_response_bytes: usize) -> Self {
+        let mut connector = HttpConnector::new();
+        connector.enforce_http(true);
+        connector.set_nodelay(true);
+        Self {
+            client: Client::builder(TokioExecutor::new()).build(connector),
+            origin,
+            request_timeout,
+            max_response_bytes,
+            request_rules: None,
+            input_registration: None,
+            execution_failure: None,
+            socketio_timing: Default::default(),
+        }
+    }
+
+    pub fn with_execution_failure(
+        mut self,
+        failure: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Self {
+        self.execution_failure = failure;
+        self
+    }
+
+    pub fn with_request_rule_runtime(mut self, request_rules: Arc<dyn RequestTransform>) -> Self {
+        self.request_rules = Some(request_rules);
+        self
+    }
+
+    pub fn with_input_registration(mut self, session: &Path, case: &str) -> Self {
+        self.input_registration = Some((session.into(), case.into()));
+        self
+    }
+
+    pub fn with_socketio_timing(
+        mut self,
+        timing: crate::interaction::replay::timing::SocketIoTiming,
+    ) -> Self {
+        self.socketio_timing = timing;
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn send(&self, request_path: &Path) -> Result<RecordedHttpResponse> {
+        let request_path = request_path.to_path_buf();
+        let path = request_path.clone();
+        let request = tokio::task::spawn_blocking(move || {
+            ReplayRequest::from_bytes(&std::fs::read(&request_path)?, &request_path)
+        })
+        .await
+        .context("recorded request loader task failed")??;
+        self.send_prepared(&request, Some(&path)).await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn send_bytes(
+        &self,
+        bytes: &[u8],
+        request_label: &str,
+    ) -> Result<RecordedHttpResponse> {
+        let request = ReplayRequest::from_bytes(bytes, Path::new(request_label))?;
+        self.send_prepared(&request, None).await
+    }
+
+    pub(super) async fn send_prepared(
+        &self,
+        request: &ReplayRequest<'_>,
+        request_path: Option<&Path>,
+    ) -> Result<RecordedHttpResponse> {
+        let (mut recorded, request_sent_at, request_rules) = match self.request_rules.as_deref() {
+            Some(rules) if !rules.is_empty() => {
+                let sent_at = chrono::Utc::now();
+                let applied = rules.transform(
+                    request.as_value(),
+                    sent_at,
+                    self.input_registration.is_some(),
+                )?;
+                if applied.register_derived_input
+                    && let Some((session, case)) = &self.input_registration
+                {
+                    let value = applied
+                        .transformed
+                        .as_ref()
+                        .context("missing transformed input")?;
+                    crate::replay::register_derived_input(session, case, sent_at, value).await?;
+                }
+                let recorded = decode_request(request, applied.transformed)?;
+                (recorded, sent_at, applied.observations)
+            }
+            _ => {
+                let recorded = decode_request(request, None)?;
+                (recorded, chrono::Utc::now(), Vec::new())
+            }
+        };
+        ensure!(
+            recorded.sse_observation.is_none(),
+            "legacy SSE observation recordings require re-recording with the interaction lifecycle"
+        );
+        let interaction = recorded.interaction.take();
+        let request = build_request(&self.origin, recorded)?;
+        let request_headers = response_headers::snapshot_request_context(request.headers());
+        if let Some(transcript) = &interaction {
+            let native_events = if transcript.protocol
+                == crate::interaction::model::Protocol::SocketIo
+                && let Some((session, case)) = &self.input_registration
+            {
+                crate::replay::native_event_observer(session, case).await?
+            } else {
+                None
+            };
+            let input_timing = if transcript.protocol
+                == crate::interaction::model::Protocol::SocketIo
+                && let Some((session, case)) = &self.input_registration
+            {
+                Some(
+                    crate::replay::input_timing_observer(session, case, self.socketio_timing)
+                        .await?,
+                )
+            } else if matches!(
+                transcript.protocol,
+                crate::interaction::model::Protocol::Sse
+                    | crate::interaction::model::Protocol::Ndjson
+            ) && !transcript.actions.is_empty()
+                && let Some((session, case)) = &self.input_registration
+            {
+                crate::replay::primary_close_observer(session, case).await?
+            } else {
+                None
+            };
+            let event_order = if input_timing
+                .as_ref()
+                .is_some_and(|timing| timing.ordered_fast())
+                && let Some(request_path) = request_path
+            {
+                let request_path = request_path.to_path_buf();
+                let policy = transcript.policy.clone();
+                let last_input = transcript
+                    .actions
+                    .last()
+                    .map_or(0, |action| action.offset_ms);
+                tokio::task::spawn_blocking(move || {
+                    socketio_order::load(&request_path, &policy, last_input)
+                })
+                .await
+                .context("Socket.IO event order preparation task failed")?
+                .context("could not prepare Source Socket.IO event order")?
+            } else {
+                None
+            };
+            let response = traffic_protocol_http_client::execute(
+                &self.client,
+                &self.origin,
+                request,
+                transcript,
+                self.request_timeout,
+                self.max_response_bytes,
+                crate::interaction::replay::Feedback {
+                    dependency_failure: self.execution_failure.clone(),
+                    native_events,
+                    input_timing,
+                    event_order,
+                },
+            )
+            .await?;
+            return Ok(RecordedHttpResponse {
+                interaction_started_at: Some(response.started_at),
+                request_sent_at,
+                response_completed_at: response.completed_at,
+                request_rules,
+                request_headers,
+                status: response.status,
+                headers: response.headers,
+                body: response.body,
+                sse_observation: None,
+                interaction: Some(response.observation),
+            });
+        }
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        let mut failure = self.execution_failure.clone();
+        let response = tokio::select! {
+            biased;
+            _=crate::dependency::execution::rejected(&mut failure) => return Err(crate::dependency::execution::UnmatchedDependency {observed_status:None}.into()),
+            response=tokio::time::timeout_at(deadline,self.client.request(request)) => response.context("recorded HTTP request timed out")?.context("recorded HTTP request failed")?,
+        };
+        let status = response.status();
+        let headers = response_headers::snapshot_standard(response.headers());
+        let body = tokio::select! {
+            biased;
+            _=crate::dependency::execution::rejected(&mut failure) => return Err(crate::dependency::execution::UnmatchedDependency {observed_status:Some(status.as_u16())}.into()),
+            body=tokio::time::timeout_at(deadline,collect_limited(response.into_body(),self.max_response_bytes))=>body.context("recorded HTTP request timed out")??,
+        };
+        let response_completed_at = chrono::Utc::now();
+        Ok(RecordedHttpResponse {
+            interaction_started_at: None,
+            request_sent_at,
+            response_completed_at,
+            request_rules,
+            request_headers,
+            status,
+            headers,
+            body,
+            sse_observation: None,
+            interaction: None,
+        })
+    }
+}
+
+/// Prepare one primary request from protected Source evidence without opening a Case.
+pub fn prepare_session_request(
+    origin: &str,
+    request: &ReplayRequest<'_>,
+    rules: &dyn RequestTransform,
+    sent_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Request<Full<Bytes>>> {
+    let transformed = if rules.is_empty() {
+        None
+    } else {
+        rules
+            .transform(request.as_value(), sent_at, false)?
+            .transformed
+    };
+    let recorded = decode_request(request, transformed)?;
+    ensure!(
+        recorded.sse_observation.is_none() && recorded.interaction.is_none(),
+        "session primary request requires a wire event stream"
+    );
+    build_request(origin, recorded)
+}
+
+fn decode_request<'a>(
+    source: &'a ReplayRequest<'_>,
+    transformed: Option<serde_json::Value>,
+) -> Result<RecordedRequest<'a>> {
+    match transformed {
+        Some(target) => RecordedRequest::deserialize(target),
+        None => RecordedRequest::deserialize(source.as_value()),
+    }
+    .context("invalid recorded request shape")
+}
+
+fn build_request(origin: &str, recorded: RecordedRequest<'_>) -> Result<Request<Full<Bytes>>> {
+    let method = Method::from_bytes(recorded.method.as_bytes())
+        .with_context(|| format!("invalid recorded HTTP method {:?}", recorded.method))?;
+    let uri = target_uri(origin, &recorded.uri)?;
+    let mut builder = Request::builder().method(method).uri(uri);
+    let headers = builder
+        .headers_mut()
+        .context("failed to initialize recorded HTTP request headers")?;
+    for (name, values) in &recorded.headers {
+        if is_hop_by_hop(name)
+            || name.eq_ignore_ascii_case("accept-encoding")
+            || name.eq_ignore_ascii_case("host")
+        {
+            continue;
+        }
+        let name = HeaderName::from_str(name)
+            .with_context(|| format!("invalid recorded HTTP header name {name:?}"))?;
+        for value in values {
+            headers.append(
+                name.clone(),
+                HeaderValue::from_str(value)
+                    .with_context(|| format!("invalid value for recorded HTTP header {name}"))?,
+            );
+        }
+    }
+    Ok(builder.body(Full::new(Bytes::from(decode_body(recorded.body)?)))?)
+}
+
+pub use traffic_protocol_http::uri::target_uri;
+
+fn decode_body(body: RecordedBody<'_>) -> Result<Vec<u8>> {
+    ensure!(!body.truncated, "recorded request body is truncated");
+    match body.encoding.as_str() {
+        "utf8" => Ok(body.data.into_owned().into_bytes()),
+        "base64" => STANDARD
+            .decode(body.data.as_bytes())
+            .context("recorded request body contains invalid base64"),
+        encoding => bail!("unsupported recorded request body encoding {encoding:?}"),
+    }
+}
+
+async fn collect_limited(mut body: hyper::body::Incoming, limit: usize) -> Result<Bytes> {
+    let mut collected = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.context("failed to read recorded HTTP response body")?;
+        if let Ok(data) = frame.into_data() {
+            ensure!(
+                collected.len().saturating_add(data.len()) <= limit,
+                "recorded HTTP response body exceeds configured limit of {limit} bytes"
+            );
+            collected.extend_from_slice(&data);
+        }
+    }
+    Ok(Bytes::from(collected))
+}
+
+fn is_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "connection"
+            | "content-length"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    mod sse;
+
+    #[test]
+    fn retargets_absolute_and_relative_recorded_uris() {
+        assert_eq!(
+            target_uri("http://127.0.0.1:8081", "/api/users?id=1")
+                .unwrap()
+                .to_string(),
+            "http://127.0.0.1:8081/api/users?id=1"
+        );
+        assert_eq!(
+            target_uri(
+                "http://127.0.0.1:8081",
+                "https://source.test/api/users?id=1",
+            )
+            .unwrap()
+            .to_string(),
+            "http://127.0.0.1:8081/api/users?id=1"
+        );
+    }
+
+    #[test]
+    fn rejects_truncated_and_unknown_request_body_encodings() {
+        assert!(
+            decode_body(RecordedBody {
+                encoding: "utf8".to_string(),
+                data: "".into(),
+                truncated: true,
+            })
+            .is_err()
+        );
+        assert!(
+            decode_body(RecordedBody {
+                encoding: "hex".to_string(),
+                data: "".into(),
+                truncated: false,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn strips_connection_specific_and_encoding_headers() {
+        let recorded = RecordedRequest {
+            method: "POST".to_string(),
+            sse_observation: None,
+            interaction: None,
+            uri: "/api".to_string(),
+            headers: BTreeMap::from([
+                ("host".to_string(), vec!["source".to_string()]),
+                ("accept-encoding".to_string(), vec!["gzip".to_string()]),
+                ("x-request-id".to_string(), vec!["one".to_string()]),
+            ]),
+            body: RecordedBody {
+                encoding: "utf8".to_string(),
+                data: "body".into(),
+                truncated: false,
+            },
+        };
+        let request = build_request("http://127.0.0.1:8081", recorded).unwrap();
+
+        assert!(!request.headers().contains_key("host"));
+        assert!(!request.headers().contains_key("accept-encoding"));
+        assert_eq!(request.headers()["x-request-id"], "one");
+    }
+}
+
+#[cfg(test)]
+mod failure_tests;

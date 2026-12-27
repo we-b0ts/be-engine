@@ -5,20 +5,22 @@ use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 use anyhow::Result;
 use serde_json::Value;
 
-use super::{Binding, Budget, Document, bindings, decode_message};
+use super::{Budget, Document, decode_message};
 use crate::ProtobufCodec;
+use traffic_codec_protobuf_schema::FieldLayout;
 
 const MAX_SCHEMAS: usize = 32;
 
 #[derive(Debug)]
 pub(crate) struct Schema {
-    binding: Binding,
+    codec: ProtobufCodec,
+    binding: FieldLayout,
 }
 
 // Decode is synchronous. Each runtime thread reuses its own small immutable
 // schema set without contending with other active protocol clients.
 thread_local! {
-    static SCHEMAS: RefCell<VecDeque<(ProtobufCodec, Arc<Schema>)>> = const {
+    static SCHEMAS: RefCell<VecDeque<Arc<Schema>>> = const {
         RefCell::new(VecDeque::new())
     };
 }
@@ -28,35 +30,33 @@ pub(crate) fn schema(codec: &ProtobufCodec) -> Result<Arc<Schema>> {
         schemas
             .borrow()
             .iter()
-            .find(|(key, _)| key == codec)
-            .map(|(_, schema)| schema.clone())
+            .find(|schema| &schema.codec == codec)
+            .cloned()
     }) {
         return Ok(schema);
     }
     let schema = Arc::new(Schema {
-        binding: bindings(codec)?,
+        binding: codec.layout()?,
+        codec: codec.clone(),
     });
     SCHEMAS.with(|schemas| {
         let mut schemas = schemas.borrow_mut();
         if schemas.len() == MAX_SCHEMAS {
             schemas.pop_front();
         }
-        schemas.push_back((codec.clone(), schema.clone()));
+        schemas.push_back(schema.clone());
     });
     Ok(schema)
 }
 
 impl Schema {
+    pub(crate) fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
+        self.codec.bind_field(path)
+    }
+
     pub(crate) fn decode(&self, bytes: &[u8]) -> Result<(Document, Value)> {
-        let (message, logical) = decode_message(
-            bytes,
-            &self.binding,
-            &[],
-            &[],
-            None,
-            &mut Budget::default(),
-            0,
-        )?;
+        let (message, logical) =
+            decode_message(bytes, &self.binding, "", None, &mut Budget::default(), 0)?;
         Ok((Document { message }, logical))
     }
 }
@@ -77,6 +77,27 @@ mod tests {
                     repeated: false,
                 },
             )]),
+        }
+    }
+
+    #[test]
+    fn overlapping_aliases_fail_before_an_incomplete_payload_can_hide_the_conflict() {
+        for parent_type in [ProtobufType::String, ProtobufType::Message] {
+            let mut fields = codec("/account", parent_type);
+            fields.fields.insert(
+                "/account/id".into(),
+                ProtobufField {
+                    field_path: vec![2],
+                    field_type: ProtobufType::Uint64,
+                    repeated: false,
+                },
+            );
+            assert!(schema(&fields).is_err(), "{parent_type:?}");
+            fields.fields.get_mut("/account/id").unwrap().field_path = vec![1, 2];
+            assert_eq!(
+                schema(&fields).is_ok(),
+                parent_type == ProtobufType::Message
+            );
         }
     }
 
@@ -128,7 +149,7 @@ mod tests {
         let iterations = 1000;
         let start = Instant::now();
         for _ in 0..iterations {
-            black_box(bindings(&codec).unwrap());
+            black_box(codec.layout().unwrap());
         }
         let compiled = start.elapsed();
         let first = schema(&codec).unwrap();

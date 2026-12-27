@@ -1,25 +1,9 @@
 //! Normalize optional JSON leaves on the Target comparison copy.
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt::Write;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OptionalDifference {
-    pub pointer: String,
-    pub source: OptionalState,
-    pub target: OptionalState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OptionalState {
-    Missing,
-    Null,
-    EmptyString,
-    EmptyArray,
-}
+pub use traffic_session_findings::{OptionalDifference, OptionalState};
 
 pub(super) fn normalize(
     source: &Value,
@@ -149,7 +133,10 @@ fn may_normalize(source: &Value, target: &Value) -> bool {
 
 // An absent collection can be rendered as [] only on an object member.
 // Array elements and the top-level payload retain their original shape.
-fn collection_transition(source: &Value, target: &Value) -> Option<(OptionalState, OptionalState)> {
+pub(super) fn collection_transition(
+    source: &Value,
+    target: &Value,
+) -> Option<(OptionalState, OptionalState)> {
     use OptionalState::{EmptyArray, Null};
     match (source, target) {
         (Value::Null, Value::Array(items)) if items.is_empty() => Some((Null, EmptyArray)),
@@ -158,14 +145,14 @@ fn collection_transition(source: &Value, target: &Value) -> Option<(OptionalStat
     }
 }
 
-fn member_state(value: &Value) -> Option<OptionalState> {
+pub(super) fn member_state(value: &Value) -> Option<OptionalState> {
     match value {
         Value::Array(items) if items.is_empty() => Some(OptionalState::EmptyArray),
         _ => present_state(value),
     }
 }
 
-fn present_state(value: &Value) -> Option<OptionalState> {
+pub(super) fn present_state(value: &Value) -> Option<OptionalState> {
     match value {
         Value::Null => Some(OptionalState::Null),
         Value::String(text) if text.is_empty() => Some(OptionalState::EmptyString),

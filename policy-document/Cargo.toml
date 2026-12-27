@@ -9,12 +9,12 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 sha2 = { workspace = true }
-hyper = { workspace = true }
+http = { workspace = true }
 traffic-policy = { workspace = true }
 traffic-policy-compiler = { workspace = true }
 traffic-policy-schema = { workspace = true }
 traffic-policy-value = { workspace = true }
 traffic-contract = { workspace = true }
-traffic-protocol-http = { workspace = true }
+traffic-protocol-http-rules = { workspace = true }
 traffic-protocol-mysql-sql = { workspace = true }
 traffic-response-rewrite = { workspace = true }

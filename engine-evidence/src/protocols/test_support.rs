@@ -26,6 +26,13 @@ impl DependencyProvider for TrackedProvider {
         self.inner.name()
     }
 
+    fn aliases(&self) -> &'static [&'static str] {
+        self.inner.aliases()
+    }
+
+    fn tcp_detection(&self) -> traffic_protocol::TcpDetection {
+        self.inner.tcp_detection()
+    }
     fn recognize(&self, probe: Probe<'_>) -> Recognition {
         self.inner.recognize(probe)
     }
@@ -43,19 +50,17 @@ impl DependencyProvider for TrackedProvider {
         self.stats.sessions.fetch_add(1, Ordering::Relaxed);
         let native = self.inner.create_session()?;
         Ok(match self.kind {
-            DependencyProtocol::Http => {
-                Session::new::<traffic_protocol_http::HttpSession>(Box::new(TrackedHttp {
-                    inner: native.bind()?,
-                    stats: self.stats.clone(),
-                }))
-            }
-            DependencyProtocol::Mysql => {
+            HTTP => Session::new::<traffic_protocol_http::HttpSession>(Box::new(TrackedHttp {
+                inner: native.bind()?,
+                stats: self.stats.clone(),
+            })),
+            MYSQL => {
                 Session::new::<traffic_protocol_mysql::MysqlSession>(Box::new(TrackedFrames {
                     inner: native.bind()?,
                     stats: self.stats.clone(),
                 }))
             }
-            DependencyProtocol::Redis => {
+            REDIS => {
                 Session::new::<traffic_protocol_redis::RedisSession>(Box::new(TrackedFrames {
                     inner: native.bind()?,
                     stats: self.stats.clone(),
@@ -121,20 +126,17 @@ pub fn counted_providers_with_probe(
     let counts = Counts::default();
     let mut registry = DependencyProviders::default();
     for (kind, stats) in [
-        (DependencyProtocol::Http, counts.http.clone()),
-        (DependencyProtocol::Mysql, counts.mysql.clone()),
-        (DependencyProtocol::Redis, counts.redis.clone()),
+        (HTTP, counts.http.clone()),
+        (MYSQL, counts.mysql.clone()),
+        (REDIS, counts.redis.clone()),
     ] {
         registry
-            .register(
+            .register(Arc::new(TrackedProvider {
                 kind,
-                Arc::new(TrackedProvider {
-                    kind,
-                    inner: defaults.provider(kind).unwrap().clone(),
-                    stats,
-                    probe: probe.clone(),
-                }),
-            )
+                inner: defaults.provider(kind).unwrap().clone(),
+                stats,
+                probe: probe.clone(),
+            }))
             .unwrap();
     }
     (Arc::new(registry), counts)

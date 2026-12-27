@@ -1,5 +1,6 @@
 //! Historical HTTP report locations and header observations.
 use serde_json::{Value, json};
+use traffic_protocol::report::diagnostics::RequestPosition;
 use traffic_protocol::report::{
     ReportCodec,
     diagnostics::{DiagnosticSchema, Difference, Direction, Field, Observation},
@@ -52,23 +53,29 @@ impl ReportCodec for EvidenceCodec {
     }
 }
 impl DiagnosticSchema for EvidenceCodec {
+    fn request_position(&self, pointer: &str) -> Option<RequestPosition> {
+        if pointer == "/body" || pointer.starts_with("/body/") {
+            return Some(RequestPosition::named("body"));
+        }
+        if pointer.starts_with("/headers/") {
+            return Some(RequestPosition::named("header"));
+        }
+        RequestPosition::indexed("path_segment", pointer, "/uri/path/")
+            .or_else(|| RequestPosition::indexed("query_parameter", pointer, "/uri/query/"))
+    }
+
     fn section<'a>(&self, report: &'a Value, _: &str) -> &'a Value {
         report
     }
     fn fields(&self) -> &'static [Field] {
-        &[
+        const FIELDS: &[Field] = &[
             Field {
                 name: "http_request_header_mismatches",
                 reason: "request_header_mismatch",
                 direction: Direction::Paired,
                 label: Some("header"),
             },
-            Field {
-                name: "unmatched_http_requests",
-                reason: "unmatched_target",
-                direction: Direction::TargetOnly,
-                label: None,
-            },
+            Field::unmatched("unmatched_http_requests"),
             Field {
                 name: "unsupported_http_exchanges",
                 reason: "unsupported_target",
@@ -81,7 +88,8 @@ impl DiagnosticSchema for EvidenceCodec {
                 direction: Direction::UnusedRecorded,
                 label: None,
             },
-        ]
+        ];
+        FIELDS
     }
     fn matched_rows<'a>(&self, report: &'a Value, _: &str) -> &'a Value {
         &report["matched_http_exchanges"]

@@ -71,7 +71,7 @@ pub fn validate(rule: &Rule, resource: &Resource) -> Result<bool> {
             );
             ensure!(
                 !(rule.codec == Codec::Scalar),
-                "Redis values require an explicit JSON or Protobuf codec"
+                "Redis values require an explicit payload codec"
             );
             Ok(true)
         }

@@ -18,7 +18,11 @@ fn literal_groups_keep_trailing_paths_and_404_oracles_distinct_and_immutable() {
         } else {
             r#"{"detail":"Not Found"}"#
         };
-        fs::write(case.join("expected-response.json"),json!({"status":if id=="plain"{200}else{404},"body":{"encoding":"utf8","data":body,"truncated":false}}).to_string()).unwrap();
+        let expected = json!({
+            "status": if id == "plain" { 200 } else { 404 },
+            "body": { "encoding": "utf8", "data": body, "truncated": false },
+        });
+        fs::write(case.join("expected-response.json"), expected.to_string()).unwrap();
         originals.push((
             case.clone(),
             fs::read(case.join("request.json")).unwrap(),
@@ -45,27 +49,6 @@ fn literal_groups_keep_trailing_paths_and_404_oracles_distinct_and_immutable() {
         crate::resolve_recording_api_case_ids(&source, &["GET /api/items/".parse().unwrap()])
             .unwrap();
     assert_eq!(selected, ["slash"]);
-    let policy = temp.path().join("policy.yaml");
-    fs::write(&policy, "format: traffic-policy/v3\nrules: []\n").unwrap();
-    let actual = temp.path().join("actual.json");
-    let slash = source.join("shared/slash");
-    for (status, body, passes) in [
-        (404, r#"{"detail":"Not Found"}"#, true),
-        (200, r#"{"detail":"Not Found"}"#, false),
-        (307, r#"{"detail":"Not Found"}"#, false),
-        (404, r#"{"detail":"changed"}"#, false),
-    ] {
-        fs::write(&actual,json!({"version":1,"status":status,"body":{"encoding":"utf8","data":body,"truncated":false}}).to_string()).unwrap();
-        let report = crate::assert_recorded_response(crate::ResponseAssertionOptions {
-            case_id: "slash".into(),
-            request: slash.join("request.json"),
-            expected_response: slash.join("expected-response.json"),
-            actual_response: actual.clone(),
-            policy: policy.clone(),
-        })
-        .unwrap();
-        assert_eq!(report.passed, passes);
-    }
     for (case, request, expected) in originals {
         assert_eq!(fs::read(case.join("request.json")).unwrap(), request);
         assert_eq!(

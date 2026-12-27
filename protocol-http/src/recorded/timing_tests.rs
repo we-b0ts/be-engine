@@ -63,3 +63,31 @@ fn incomplete_invalid_and_overflowing_timing_has_no_fallback() {
     record.timestamp = Some(DateTime::<Utc>::MIN_UTC);
     assert!(record.source_started_at().is_none());
 }
+
+#[test]
+fn every_event_stream_content_type_requires_chunk_timing() {
+    let mut record = record();
+    for media in [
+        "text/event-stream",
+        "application/ndjson",
+        "Application/X-NDJSON; charset=UTF-8",
+    ] {
+        record.response_headers = Some(HeaderSnapshot::from([(
+            "Content-Type".into(),
+            vec!["application/json".into(), media.into()],
+        )]));
+        assert!(
+            record
+                .validate_payloads(false, false)
+                .unwrap_err()
+                .to_string()
+                .contains("chunk timing"),
+            "{media}"
+        );
+    }
+    record.response_headers = Some(HeaderSnapshot::from([(
+        "content-type".into(),
+        vec!["application/octet-stream".into()],
+    )]));
+    record.validate_payloads(false, false).unwrap();
+}

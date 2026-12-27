@@ -202,13 +202,77 @@ pub(crate) fn encode_event(
     Ok(row)
 }
 
-struct Columns<'a>(std::str::Split<'a, char>);
+/// A row borrows its fields for the duration of a single journal read.
+/// Keep a missing tail distinct from an explicit, invalid empty column.
+#[derive(Clone, Copy)]
+pub(crate) struct Row<'a> {
+    pub sequence: u64,
+    pub offset_micros: u64,
+    pub kind: &'a [u8],
+    fields: Option<&'a [u8]>,
+}
+
+impl<'a> Row<'a> {
+    pub fn parse(row: &'a [u8]) -> Result<Self> {
+        let row = row.strip_suffix(b"\n").unwrap_or(row);
+        let row = row.strip_suffix(b"\r").unwrap_or(row);
+        // Sequence and clock are mandatory ASCII columns on every kind of row.
+        // Parse as we locate each delimiter, including on metadata-only scans.
+        let (sequence, rest) = number(row).context("invalid sequence")?;
+        let (offset_micros, rest) = number(rest).context("invalid offset")?;
+        let mut cells = rest.splitn(2, |&byte| byte == b'\t');
+        let kind = cells
+            .next()
+            .filter(|kind| !kind.is_empty())
+            .context("missing kind")?;
+        Ok(Self {
+            sequence,
+            offset_micros,
+            kind,
+            fields: cells.next(),
+        })
+    }
+
+    pub fn payload(self) -> &'a [u8] {
+        self.fields.unwrap_or_default()
+    }
+
+    pub fn stream_event(self, recording_id: Uuid) -> Result<Option<RecordedEvent<CaptureEvent>>> {
+        match self.kind {
+            b"request" | b"response" | b"message" | b"observation" | b"dependency"
+            | b"notification" => Ok(None),
+            _ => decode_capture(self, recording_id).map(Some),
+        }
+    }
+}
+
+fn number(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let digits = bytes.strip_prefix(b"+").unwrap_or(bytes);
+    let mut value = 0_u64;
+    for (index, &byte) in digits.iter().enumerate() {
+        match byte {
+            b'0'..=b'9' => value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?,
+            b'\t' if index != 0 => return Some((value, &digits[index + 1..])),
+            _ => return None,
+        }
+    }
+    None
+}
+
+struct Columns<'a>(Option<&'a str>);
 
 impl<'a> Columns<'a> {
     fn field(&mut self, name: &str) -> Result<&'a str> {
-        self.0
-            .next()
-            .with_context(|| format!("missing event {name}"))
+        let remaining = self
+            .0
+            .take()
+            .with_context(|| format!("missing event {name}"))?;
+        if let Some((cell, tail)) = remaining.split_once('\t') {
+            self.0 = Some(tail);
+            Ok(cell)
+        } else {
+            Ok(remaining)
+        }
     }
 
     fn parse<T: FromStr>(&mut self, name: &str) -> Result<T>
@@ -255,12 +319,18 @@ impl<'a> Columns<'a> {
 }
 
 pub(crate) fn decode_event(row: &str, recording_id: Uuid) -> Result<RecordedEvent<CaptureEvent>> {
-    let row = row.strip_suffix('\n').unwrap_or(row);
-    let row = row.strip_suffix('\r').unwrap_or(row);
-    let mut columns = Columns(row.split('\t'));
-    let sequence = columns.parse("sequence")?;
-    let offset_micros = columns.parse("offset")?;
-    let event_type = columns.token("type")?;
+    decode_capture(Row::parse(row.as_bytes())?, recording_id)
+}
+
+fn decode_capture(row: Row<'_>, recording_id: Uuid) -> Result<RecordedEvent<CaptureEvent>> {
+    let Row {
+        sequence,
+        offset_micros,
+        kind,
+        fields,
+    } = row;
+    let event_type = EventType::from_token(std::str::from_utf8(kind)?)?;
+    let mut columns = Columns(fields.map(std::str::from_utf8).transpose()?);
     let event = match event_type {
         EventType::PrimaryBoundary => CaptureEvent::PrimaryBoundary {
             case_id: columns
@@ -323,7 +393,7 @@ pub(crate) fn decode_event(row: &str, recording_id: Uuid) -> Result<RecordedEven
         }
         EventType::CaptureSealed => CaptureEvent::Sealed,
     };
-    ensure!(columns.0.next().is_none(), "unexpected extra event columns");
+    ensure!(columns.0.is_none(), "unexpected extra event columns");
     Ok(RecordedEvent {
         sequence,
         offset_micros,
@@ -335,15 +405,7 @@ pub(crate) fn decode_stream_event(
     row: &[u8],
     recording_id: Uuid,
 ) -> Result<Option<RecordedEvent<CaptureEvent>>> {
-    let mut columns = row.split(|byte| *byte == b'\t');
-    let kind = columns
-        .nth(2)
-        .context("missing recording stream row type")?;
-    match kind {
-        b"request" | b"response" | b"message" | b"observation" | b"dependency"
-        | b"notification" => Ok(None),
-        _ => decode_event(std::str::from_utf8(row)?, recording_id).map(Some),
-    }
+    Row::parse(row)?.stream_event(recording_id)
 }
 
 #[cfg(test)]

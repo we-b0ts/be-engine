@@ -1,16 +1,9 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, bail};
 use tokio::net::TcpStream;
-use tokio::time::{Duration, sleep, timeout};
+use traffic_protocol::Peer;
 
 use super::ReplayProtocol;
-use crate::detection::{
-    DetectedProtocol as DetectedClientProtocol, Detection as ClientProtocolDetection,
-    detect_client_protocol_with,
-};
-
-const MAX_SNIFF_BYTES: usize = 4096;
-const SNIFF_TIMEOUT: Duration = Duration::from_secs(1);
-const RETRY_INTERVAL: Duration = Duration::from_millis(5);
+use crate::detection::{DetectedProtocol, Detection, peek_protocol};
 
 #[cfg(test)]
 pub async fn detect(stream: &TcpStream) -> Result<Option<ReplayProtocol>> {
@@ -21,55 +14,31 @@ pub async fn detect_with_providers(
     stream: &TcpStream,
     providers: &crate::protocols::DependencyProviders,
 ) -> Result<Option<ReplayProtocol>> {
-    let mut buffer = vec![0_u8; MAX_SNIFF_BYTES];
-    let initial_len = stream.peek(&mut buffer).await?;
-    if initial_len == 0 {
+    let Some(detection) =
+        peek_protocol(stream, Peer::Client, providers.registrations(), None).await?
+    else {
         return Ok(None);
-    }
-    let deadline = tokio::time::Instant::now() + SNIFF_TIMEOUT;
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(anyhow!("timed out identifying auto replay target protocol"));
+    };
+    let protocol = match detection {
+        Detection::Match(DetectedProtocol::Tls) => ReplayProtocol::resolve("https", providers)?,
+        Detection::Match(DetectedProtocol::Registered(protocol)) => {
+            ReplayProtocol::registered(protocol)
         }
-        let len = timeout(remaining, stream.peek(&mut buffer))
-            .await
-            .map_err(|_| anyhow!("timed out peeking auto replay target protocol"))??;
-        let bytes = &buffer[..len];
-        match detect_client_protocol_with(bytes, providers) {
-            ClientProtocolDetection::Match(DetectedClientProtocol::Redis) => {
-                return Ok(Some(ReplayProtocol::Redis));
-            }
-            ClientProtocolDetection::Match(DetectedClientProtocol::Http) => {
-                return Ok(Some(ReplayProtocol::Http));
-            }
-            ClientProtocolDetection::Match(DetectedClientProtocol::Tls) => {
-                return Ok(Some(ReplayProtocol::Https));
-            }
-            ClientProtocolDetection::Match(DetectedClientProtocol::Registered(protocol)) => {
-                return Ok(Some(ReplayProtocol::registered(protocol)));
-            }
-            ClientProtocolDetection::NeedMore if len < MAX_SNIFF_BYTES => {
-                sleep(RETRY_INTERVAL).await;
-            }
-            ClientProtocolDetection::NeedMore | ClientProtocolDetection::NoMatch => {
-                return Err(anyhow!(
-                    "auto replay target traffic is not a supported replay protocol"
-                ));
-            }
-            ClientProtocolDetection::Match(protocol) => {
-                return Err(anyhow!(
-                    "auto replay target detected unsupported protocol {protocol:?}"
-                ));
-            }
+        Detection::NeedMore => {
+            bail!("could not identify auto replay protocol within prefix limits")
         }
-    }
+        Detection::NoMatch | Detection::Match(DetectedProtocol::Raw) => {
+            bail!("auto replay target traffic is not a supported replay protocol")
+        }
+    };
+    Ok(Some(protocol))
 }
 
 #[cfg(test)]
 mod tests {
     use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::Duration;
 
     use super::*;
 
@@ -103,7 +72,7 @@ mod tests {
         let (server, _) = listener.accept().await.unwrap();
         let detection = tokio::spawn(async move { detect(&server).await });
 
-        tokio::time::sleep(SNIFF_TIMEOUT + Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(1050)).await;
         client.write_all(b"*1\r\n$4\r\nPING\r\n").await.unwrap();
 
         assert_eq!(

@@ -15,6 +15,74 @@ Memcached、Kafka、Motan 的内置录制与 Replay 驱动已移除，Motan 主�
 协议库必须能独立解释字节和协议状态，框架才能在增加存储或调度能力时复用同一条执行路径。
 HTTP 的增量解析采用 Hyper，Redis 与 MySQL 采用类型化帧解码器。应用组合层负责将原生事件交给统一录制与 Replay 生命周期。
 
+### 生成值的请求引用
+
+`DependencyProvider::generated_fields` 是可选能力。实现
+`traffic_protocol::generated::RequestFields` 时，`register` 把协议自己的选择器解码为严格类型，返回字段编号。
+同一字段上的多个摘要可以共用编号。`visit` 只接收已选中的请求，向回调提供编号和借用的候选字符串。
+只从完整且语义明确的请求取值，错误和诊断中不得包含原文。协议无需读取录制目录、选择 Case 或管理消费次数。
+独立实现见 [fixture-rpc](../protocol-fixture/src/generated.rs)。
+
+录制器接收 `generated_value.reference` 时检查协议安装和选择器。
+回放按录制时明确接纳请求的 Case 和协议分组，一次投影所有协议的请求与主响应。
+已有纠正项通过冻结的 `evidence_seq` 指定证据，引擎批量解析这些事件的依赖编号。
+同一条请求可供多个字段使用，响应载荷保持未加载。引擎核对摘要、完整格式、所属任务和消费次数。
+[事件及纠正项示例](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#referencing-protected-inputs)
+
+## 安装与录制路由
+
+协议库实现 `traffic_protocol::DependencyProvider`，给出 `name`、可选的 `aliases`、
+`tcp_detection`、`recognize`、`create_session`、`native_protocol` 和 `evidence`。
+按需实现 `generated_fields` 和 `report_codec`。在 `traffic-protocol-catalog` 声明可选依赖、
+feature 和一次安装即可。嵌入端可克隆 `default_providers()` 对应的实例，调用
+`register(Arc::new(Provider))`，将同一实例交给 `AppConfig::from_yaml_with_providers`、
+`AppState::new_with_providers` 与 `run_replay_with_providers`。用 `replace` 替换同名实现。
+配置不会把外部字符串提升为静态标识。`auto` 和 `raw` 留给传输选择。
+
+独立测试协议通过 `traffic-protocol-catalog/protocol-fixture` 安装。以下录制配置中的两个名称来自同一实现。
+
+```yaml
+capture:
+  ingress: [http]
+  dependencies: [fixture-rpc]
+tcp_gateway:
+  protocol_detection:
+    port_hints:
+      fixture-rpc: [7400]
+    overrides:
+      - host: fixture.test
+        port: 7401
+        protocol: fixture-wire
+```
+
+- `capture.dependencies` 接受已安装实现的主名和别名，同一实现只能声明一次。
+  入口使用 HTTP 网关。`https` 是 HTTP 的 TLS 传输别名，依赖声明按 HTTP 归并。
+- 主机名忽略 ASCII 大小写和末尾的点。精确覆盖优先于识别，即使关闭自动识别仍生效。
+  `raw` 强制透传。端口提示只用于信息不足的前缀，明确不匹配的字节不会被强行解码。
+- `port_hints` 按实现替换默认列表，`[]` 只关闭该实现的端口提示。
+  旧的单协议 `*_port_hints` 键会被拒绝。默认 Redis 端口 6379 和初始 TLS 拒绝策略由 Redis 声明。
+  MySQL 的握手后 TLS 升级仍由 MySQL 会话处理。
+- 重复主机和端口、冲突的端口提示、未安装的协议须在创建录制目录和 CA 前失败。
+  多个实现同时识别同一前缀时，错误包含方向和实现名，不带载荷。
+- 历史报告解码器仅用于未安装的协议。注册、替换及别名变更在同一实例上原子生效，
+  别名共享报告所有者，不能重复计入报告或承担第二份消费义务。
+
+Case 依赖清单根据注册的事件类型读取 `EvidenceAdapter::case_target`。
+默认实现使用 `interaction` 中的端点和操作名。需要展示握手等非业务事件或
+支持按连接精确查询时，返回 `CaseTarget` 和可选的 `CasePosition`。
+操作名应是无敏感值的命令类别，避免将请求参数拼入名称。协议名使用注册主名，
+只提供别名或其他协议名会报错。查询只读，位置不授予匹配或消费权限。
+`traffic_rewrite_evidence::case_dependencies::query_with_providers` 接受实例自己的
+注册表。[测试实现](../rewrite-evidence/src/case_dependencies/tests/providers.rs) 展示了
+与历史记录同名的协议如何使用另一种事件结构定位请求。
+
+原生报告的 `dependency_protocols.<name>.unmatched` 自动参与归属排查。
+若 provider 另有存储布局，使用 `ReportCodec::diagnostics` 声明 `section` 和
+`fields`，用 `Field::unmatched("请求数组名")` 标明未匹配请求。归属查询只取指定
+Case 的 `target_observation_id`。未支持、未消费和已配对的值差异不计入。
+`traffic-e2e diagnose global-dependencies` 使用已完成报告的 `global_evidence`
+键名，详细规则见 [Global 分页](global-dependencies.md)。
+
 ## 连接与执行流
 
 录制时框架持有应用侧连接与真实依赖侧连接。Replay 时框架持有应用侧连接，协议编码器生成模拟依赖的响应。
@@ -70,19 +138,52 @@ Codec 拥有字节识别、结构遍历、类型与 presence，以及保留原�
 绑定层组合协议位置、codec 声明、逻辑字段与 Policy 定义。共享执行层使用这些接口准备值、执行 Policy、收集结果并交付。
 录制、Replay 和 API 状态机通过标准观察与能力接口驱动相同的实现，应用入口负责安装具体协议、codec 和 Policy。
 
-当前 `traffic-policy-schema`、`traffic-policy-compiler`、`traffic-policy-document` 仍包含历史的协议位置声明、SQL 验证和具体 codec 兼容处理。
-这些职责需要继续迁入协议与 codec 的绑定能力，编译入口接收注册表提供的验证、位置覆盖和静态字段描述。
-变换接口接收标准 value，并返回变换值及其授权逻辑位置。`traffic-policy-value::transformation` 选择 Source codec、保留原始 document 并委托同一 codec 编码结果。
-Response rewrite 的历史嵌套 JSON/YAML 解码仍需继续移入 codec 绑定能力。
-完成这些迁移后，依赖检查需要覆盖共享契约、具体实现、应用组装和正常运行入口。
+### 安装值 codec
 
-实施按依赖方向推进。
+1. 在独立库实现 `traffic_value::codec::CodecProvider`。用稳定的名称和版本标识配置语义。
+   `recognize` 只解释 Source 和元数据，`prepare` 校验选项并返回可复用的 `ValueCodec`。
+   对同一位置可选中多个声明时，`merge` 接收整组去重后的配置。
+2. `ValueCodec::bind_field` 返回逻辑字段类型和实际存储位置。两个逻辑名指向同一字段时，
+   让 `fields_overlap` 在准备阶段拒绝多重归属。动态树可使用默认的 JSON Pointer 规则。
+   `ValueDocument` 保留原始字节、逻辑视图和未选字段的比较证据。写回时限制到授权位置。
+   只有明确支持 Simple `byte[]` 的格式才接受 `simple_byte_array`。新协议自己的帧头由协议处理。
+3. 在 `traffic-extensions` 增加可选依赖、feature 和 `build_codecs` 中的注册。
+   嵌入端可用自己的 `CodecRegistry` 构造 `BindingRegistry`。把位置、逻辑指针和契约
+   组成 `RuleBinding`，按协议和消息方向注册。静态布局随该实例保存，签名包含 codec 版本。
+   即时或延迟准备、请求比较、响应写回和跳过路径使用同一实例。
+4. 主响应使用 [API 绑定](content-policy-layout.md#codec-bindings-and-generated-headers)。
+   编译将实现与选择器放在同一份计划里。预检和运行期共用它。状态报告保留 codec 名，
+   不复制选项或敏感值。`docx`、`hessian2`、`unknown`、`exact_bytes` 在此入口为保留名。
 
-1. 收敛标准 value、逻辑字段描述与变换结果。由执行层识别和固定 Source codec，并通过同一 codec 编码授权修改。
-2. 把原生位置选择、位置覆盖关系、录制解码和 Source 原生约束移入协议能力。编译和证据接口委托注册的能力完成验证。
-3. 将 `src/policy/runtime` 中的协议实现归入对应协议库，共享值执行、身份对应、时钟和证据提交通过 host 接口提供。
-4. 完成现有 HTTP、Redis、MySQL 录制与服务驱动对共享流程的接入。Replay 持有 Case、等待、有限消费与交付回执，应用入口组合实际安装项。
-5. 检查 `src` 体积与真实依赖图，验证策略 feature 的增删，随后构建新版引擎并录制五个简单 API Case 完成真实回归。
+参考 [独立请求与响应 codec](../replay-runtime/src/adapters/native_protocol_tests/isolated_codec.rs)、
+[字段归属](../policy-compiler/tests/field_ownership.rs) 和
+[独立主响应 codec](../engine-verification/src/primary_protocol/assertion/native/tests/registered.rs)。
+现有的 SQL 选择器、旧协议专用字段声明和响应改写的嵌套 JSON/YAML 路径仍有各自的入口。
+通用注册只覆盖上述能力。新格式需要专用诊断或新的原生操作时，在对应实现中扩展能力。
+
+### 接入验收
+
+先单独安装候选 feature，避免其他默认实现意外补齐依赖。下面分别只安装
+测试协议和 Protobuf codec。新增实现时将对应的 feature 换成自己的名称。
+
+```bash
+cargo test --locked -p traffic-protocol-catalog --no-default-features --features protocol-fixture --lib
+cargo test --locked -p traffic-extensions --no-default-features --features codec-protobuf --lib
+```
+
+再按改动范围验证完整路径。下面三条依次覆盖真实 TCP 上的录制和两种加载方式、
+主响应规则编译与比较、Case 诊断位置投影。
+
+```bash
+cargo test --locked -p traffic-replay-runtime --lib adapters::native_protocol_tests::
+cargo test --locked -p traffic-engine-verification --lib private_response_codec
+cargo test --locked -p traffic-rewrite-evidence --lib case_dependencies::tests::providers::
+```
+
+用[回环用例](../replay-runtime/src/adapters/native_protocol_tests.rs)接入新实现时，
+在相同录制上核对即时和延迟加载的结果、实际写回字节与交付回执。再分别改变未授权
+字段、漏发一次请求、换掉注册表，验证拒绝、未消费和旧索引失效。诊断用例中名为
+`memcached` 的 provider 只验证同名历史格式的替换和精确查询，没有实现网络命令。
 
 ### 原生服务与录制数据
 
@@ -137,6 +238,8 @@ Session Replay 对 MySQL 多行结果按连续行分批。进程内所有连接�
 
 注册标识 `ProtocolId` 接受协议库声明的名称。应用注册表同时保存原生能力和协议无关的值规则绑定。
 `NativeProtocol` 提供录制会话、服务会话、Source 交换投影及原生 endpoint 提取。
+延迟加载时，`EvidenceAdapter::startup_indexes` 声明建连或订阅状态需要预读的索引组，默认不预读。多个组指向同一行时只读取一次，位置冲突会中止加载。
+只有协议能从 `proof_selector` 还原准确目标时才实现 `NativeProtocol::indexed_endpoint`。当主机、端口和协议均与已有索引一致时，监听器发现可跳过读取整行。缺失、冲突或未实现时仍由 `recorded_endpoint` 读取完整证据。这个捷径不用于认领或交付响应。
 `CaptureSession` 通过 `CaptureHost` 申请录制许可，并在实际输出 flush 后提交输出回执。
 `ServerSession` 持有传输，可处理握手、TLS 升级与原生会话控制。
 它把业务请求交给 `RequestHost`，通过框架提供的 `ResponseDelivery` 执行实际响应交付。
@@ -153,7 +256,9 @@ Case 流水线采用独立的请求接纳与交付屏障，会话级 lane 继续
 该协议使用自己的证据负载和 endpoint 格式，扩展实现集中在独立协议库与应用注册处。
 
 `EvidenceRegistry` 由 Provider 安装原生证据能力，同一事件类型具有唯一注册者。
-录制清单与 Replay 准备使用相同的能力注册表，准备缓存也绑定证据能力的 schema 版本。
+录制清单与 Replay 准备使用同一份能力注册表。每次改变 lookup、proof selector、启动索引或原生证据解释时，要同步更新 `EvidenceAdapter::schema`。
+Case 片段、整次录制的汇总索引、proof、Global 和语义清单缓存都区分 provider 名称、schema 和角色。只读历史适配器与可执行 provider 即使同名同版本也不能共用缓存。
+若已封存的 Case 片段与运行时注册表不符，Replay 直接读取该 Case 的原始记录。需索引的查询在本机私有目录重建，不修改录制。
 `ProtocolRef` 保存协议名和原生身份字段，既有 HTTP/MySQL/Redis 引用保持原来的序列化结构。
 
 `CaptureEvidence` 提供原生引用、完整性、控制观察与语义义务。
@@ -309,19 +414,39 @@ http:
 规则变化通过现有 Source proof、plan/apply 和新录制义务进入验证。
 Replay 的值规则复用现有类型化值 contract，并独立保留 native 会话与有限消费约束。
 
+## Session 调度与连接初始化
+
+录制时，协议通过 `EvidenceAdapter::session_scope_facts` 从同一执行范围的事实生成调度项。
+Replay 读取封存的调度表，一次收集驱动初始化和事务复核所需的锚点。调度表在一个读取批次的字节预算内时，
+Replay 直接复用解析结果。更大的表在推进时重新打开并顺序读取，避免保留整份调度项。
+
+需要核对连接前缀的协议通过 `session_setup` 声明每条连接在两份记录中各自的读取上限、可证明的
+`DriverPrelude` 和验证逻辑。MySQL 在这里声明 SQLAlchemy/PyMySQL 初始化命令与后续第一条操作。
+驱动补充证明不得占用定时器保留的请求。事务复核结果优先，其次使用封存的调度项，最后使用补充证明。
+缺少对应准入事件的调度项会使 Replay 失败。
+
 ## Workspace 与迭代拆分
 
 | lib | 主要职责 |
 | --- | --- |
 | `traffic-model` | 录制身份、归属、完整性、outcome、事件 envelope |
+| `traffic-protocol-catalog` | 按 feature 安装协议，配置与运行时共用 |
+| `traffic-extensions` | 按 feature 安装 codec 和策略，供编译与执行共用 |
 | `traffic-protocol` | Provider contract、识别注册与统一有界帧读取 |
-| `traffic-protocol-http` | Hyper connection driver、响应流模型、body capture 与 content coding |
+| `traffic-protocol-http-rules` | HTTP 路径、请求和响应头声明、查询参数定位与静态校验 |
+| `traffic-protocol-http` | Hyper connection driver、响应流模型和媒体类型识别、body capture 与 content coding |
+| `traffic-protocol-http-client` | 按已录制输入驱动 Target HTTP 流、WebSocket 和 Socket.IO，会话调度只依赖共享时序与反馈接口 |
+| `traffic-protocol-http-recording` | 录制上游代理、转发、连接终止观测、增量流捕获和实际写回执 |
 | `traffic-protocol-mysql` | MySQL wire、continuation、SQL 解析、录制 FIFO、结果投影与原生响应边界 |
+| `traffic-protocol-redis-rules` | 容器与键的静态选择、脚本声明、发布消息条件和校验 |
 | `traffic-protocol-redis` | RESP framing、命令解释、录制会话及确认后的订阅状态 |
 | `traffic-recorder` | 共用录制时钟、发号、捕获队列与持久化 |
 | `traffic-recording-store` | 已封存 Source 的认证读取与派生索引 |
 | `traffic-replay` | 编译事件计划、通用候选索引、有限 claim、请求等待执行、pending 与真实回执 |
-| `traffic-contract` | Scalar/JSON/Protobuf codec、字段契约类型、时间运算与共享身份提案和状态 |
+| `traffic-value` | 逻辑值、字段类型、codec 注册和已准备的实现 |
+| `traffic-codec-protobuf-schema` | Protobuf 字段声明、逻辑别名与物理位置校验、不可变字段布局 |
+| `traffic-codec-*` | 各格式的识别、字段布局、解码、比较视图和重编码 |
+| `traffic-contract` | codec 声明和计划、字段契约类型、时间运算与共享身份提案和状态 |
 | `traffic-response-rewrite` | 纯声明式文档改写内核 |
 
 根 crate 组合配置、存储、网络、规则准入、Recorder/Replay runtime 与 be-replay 工作流。

@@ -157,15 +157,23 @@ pub(super) async fn replay(
         Ok(false)
     };
     let raw = current.action(&repo, &round)?.output;
-    let (action, cursor) =
+    let publication =
         super::status::publish_action(&repo, &lock, &mut round, &raw, &current.latest)?;
-    let mut report = json!({"action":raw});
+    let mut report = json!({"recording_id":recording.id,"action":raw});
     round
         .workflow
         .attach_handoff(&mut report, AssignmentDetail::Summary);
-    report["action"] = action;
-    report["action_cursor"] = json!(cursor);
-    publish_result(&repo, &recording, report, result, apis, progress, pretty)
+    publication.attach(&mut report);
+    if !result.passed {
+        super::status::attach_evidence(
+            &mut report,
+            &recording.id,
+            &result,
+            AssignmentDetail::Summary,
+        );
+        crate::handoff::guidance::guide(&mut report, round.workflow.case_progress().as_ref());
+    }
+    publish_result(&repo, report, result, apis, progress, pretty)
 }
 
 pub(super) fn switch_recording(root: &Path, id: &str, pretty: bool) -> Result<()> {
@@ -387,19 +395,7 @@ pub(super) fn plan(
 
 pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -> Result<()> {
     let submitted = read_receipt(path)?;
-    let receipt = match submitted.receipt {
-        Receipt::TaskStatus {
-            task_id,
-            agent_handle,
-            state: crate::handoff::coordinator::AgentState::Exited,
-            ..
-        } => Receipt::TaskDispatch {
-            task_id,
-            agent_handle,
-            state: crate::handoff::DispatchState::Exited,
-        },
-        receipt => receipt,
-    };
+    let receipt = submitted.receipt;
     let repo = Repository::load(root)?;
     let publishes_request_policy = matches!(&receipt, Receipt::Confirmed { request_matching, .. } if !request_matching.is_empty());
     let pre_final_receipt = matches!(&receipt, Receipt::PreFinal(_));
@@ -577,8 +573,7 @@ pub(super) fn report(root: &Path, id: Option<&str>, path: &Path, pretty: bool) -
         receipt,
     )?;
     if let Some((cursor, _, digest)) = submitted.acknowledgement {
-        let scope = format!("{}/{}", recording.id, round.run_key);
-        round.workflow.coordinator.accept(&scope, cursor, digest);
+        round.workflow.coordinator.accept(cursor, digest);
     }
     round.api_backlog.complete(completed);
     repo.reserve_worktrees(&lock, &mut round)?;
@@ -815,14 +810,12 @@ pub(super) fn round_recording(
 
 fn publish_result(
     repo: &Repository,
-    recording: &Recording,
     mut report: serde_json::Value,
     result: E2eEventSessionResult,
     apis: BTreeMap<String, session::SessionApiCounts>,
     progress: Result<bool>,
     pretty: bool,
 ) -> Result<()> {
-    report["recording_id"] = json!(recording.id);
     report["branch"] = json!(repo.branch);
     report["session"] = json!(result);
     report["apis"] = json!(apis);

@@ -364,6 +364,7 @@ pub(crate) struct RuntimeState<P: ReplayProtocolSet> {
     pub(crate) finalized_at: Option<DateTime<Utc>>,
     dns_listen: SocketAddr,
     tcp_listen: SocketAddr,
+    allow_direct_listener: bool,
     mode: ReplayMode,
     root_dir: PathBuf,
     pub(crate) cases: BTreeMap<String, ReplayCase>,
@@ -413,7 +414,7 @@ async fn handle_gateway_connection<P: ReplayProtocolSet>(
         return Ok(());
     }
     let target = match replay_destination_for_stream(&stream, &state).await {
-        ReplayDestination::Recorded(target) => Some(target),
+        ReplayDestination::Recorded(target) => target,
         ReplayDestination::Unrecorded {
             target,
             active_case,
@@ -435,27 +436,23 @@ async fn handle_gateway_connection<P: ReplayProtocolSet>(
                 target.port
             ));
         }
-        ReplayDestination::Unknown => None,
+        ReplayDestination::Unknown {
+            destination,
+            registered_targets,
+        } => {
+            #[cfg(any(test, feature = "test-support"))]
+            if registered_targets == 0 {
+                return RuntimeState::serve_connection(stream, peer_addr, None, state, ca).await;
+            }
+            return Err(anyhow!(
+                "no replay target is registered for destination {destination}; loaded {registered_targets} target mappings"
+            ));
+        }
     };
-    if let Some(target) = target.as_ref()
-        && connect_failure::deliver(&mut stream, target, &state).await?
-    {
+    if connect_failure::deliver(&mut stream, &target, &state).await? {
         return Ok(());
     }
-    if target.is_none() {
-        let registered_targets = state.lock().await.targets.len();
-        #[cfg(any(test, feature = "test-support"))]
-        if registered_targets == 0 {
-            return RuntimeState::serve_connection(stream, peer_addr, None, state, ca).await;
-        }
-        let original = original_dst(&stream)
-            .map(|addr| addr.to_string())
-            .unwrap_or_else(|error| format!("unavailable ({error})"));
-        return Err(anyhow!(
-            "no replay target is registered for intercepted destination {original}; loaded {registered_targets} target mappings"
-        ));
-    }
-    RuntimeState::serve_connection(stream, peer_addr, target, state, ca).await
+    RuntimeState::serve_connection(stream, peer_addr, Some(target), state, ca).await
 }
 
 enum ReplayDestination {
@@ -464,16 +461,21 @@ enum ReplayDestination {
         target: TargetKey,
         active_case: bool,
     },
-    Unknown,
+    Unknown {
+        destination: String,
+        registered_targets: usize,
+    },
 }
 
 async fn replay_destination_for_stream<P: ReplayProtocolSet>(
     stream: &TcpStream,
     state: &Arc<Mutex<RuntimeState<P>>>,
 ) -> ReplayDestination {
-    let original = original_dst(stream).ok();
+    let destination = original_dst(stream);
+    let original = destination.as_ref().ok().copied();
     let state = state.lock().await;
-    if let Some(target) = exact_replay_target_for_original(original, &state.targets) {
+    let direct = state.allow_direct_listener.then_some(state.tcp_listen);
+    if let Some(target) = recorded_tcp_endpoint(original, direct, &state.targets) {
         return ReplayDestination::Recorded(target);
     }
     if let Some(SocketAddr::V4(addr)) = original
@@ -491,10 +493,20 @@ async fn replay_destination_for_stream<P: ReplayProtocolSet>(
         };
     }
     #[cfg(any(test, feature = "test-support"))]
-    if state.targets.len() == 1 {
+    if state.targets.len() == 1 && direct.is_none() {
         return ReplayDestination::Recorded(state.targets[0].clone());
     }
-    ReplayDestination::Unknown
+    let destination = match (destination, direct) {
+        (Ok(addr), _) => addr.to_string(),
+        (Err(error), Some(listener)) => {
+            format!("listener {listener}, original unavailable ({error:#})")
+        }
+        (Err(error), None) => format!("unavailable ({error:#})"),
+    };
+    ReplayDestination::Unknown {
+        destination,
+        registered_targets: state.targets.len(),
+    }
 }
 
 #[allow(dead_code)]
@@ -503,7 +515,7 @@ fn replay_target_for_original(
     original: Option<SocketAddr>,
     targets: &[ReplayTarget],
 ) -> Option<ReplayTarget> {
-    if let Some(target) = exact_replay_target_for_original(original, targets) {
+    if let Some(target) = recorded_tcp_endpoint(original, None, targets) {
         return Some(target);
     }
     if targets.len() == 1 {
@@ -513,11 +525,16 @@ fn replay_target_for_original(
     None
 }
 
-fn exact_replay_target_for_original(
+/// An available original address always wins, including unrecorded endpoints.
+/// A direct listener is only evidence for its own concrete recorded endpoint.
+/// It cannot authorize an inferred port or a missing HTTP destination.
+fn recorded_tcp_endpoint(
     original: Option<SocketAddr>,
+    direct_listener: Option<SocketAddr>,
     targets: &[ReplayTarget],
 ) -> Option<ReplayTarget> {
-    if let Some(SocketAddr::V4(addr)) = original {
+    let address = original.or_else(|| direct_listener.filter(|addr| !addr.ip().is_unspecified()));
+    if let Some(SocketAddr::V4(addr)) = address {
         let ip = *addr.ip();
         let port = addr.port();
         if let Some(target) = targets

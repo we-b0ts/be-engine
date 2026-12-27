@@ -5,9 +5,16 @@ edition.workspace = true
 description = "Primary input and response policy verification"
 
 [features]
-test-support = ["dep:tempfile", "traffic-engine-replay/test-support", "traffic-engine-policy/test-support"]
+test-support = [
+    "dep:clap",
+    "dep:jsonwebtoken",
+    "dep:tempfile",
+    "traffic-engine-replay/test-support",
+    "traffic-engine-policy/test-support",
+]
 
 [dependencies]
+traffic-session-findings = { workspace = true }
 traffic-engine-replay = { workspace = true }
 traffic-engine-evidence = { workspace = true }
 traffic-engine-config = { workspace = true }
@@ -24,40 +31,45 @@ traffic-contract = { workspace = true }
 traffic-policy-value = { workspace = true }
 traffic-policy = { workspace = true }
 traffic-value = { workspace = true }
-traffic-codec-protobuf = { workspace = true }
 traffic-extensions = { workspace = true, default-features = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
 traffic-protocol-http = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 traffic-protocol-redis = { workspace = true }
-aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
-clap = { workspace = true, features = ["derive", "env"] }
+clap = { workspace = true, features = ["derive", "env"], optional = true }
+jsonwebtoken = { workspace = true, optional = true }
 dotenvy = { workspace = true }
-futures-util = { workspace = true, features = ["sink"] }
-hmac = { workspace = true }
-jsonwebtoken = { workspace = true }
 md-5 = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
-http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
-hyper-util = { workspace = true, features = ["client-legacy", "http1", "server", "tokio"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
 tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "server", "tokio"] }
+http-body-util = { workspace = true }
+traffic-protocol-http-client = { workspace = true }
+traffic-engine-primary = { workspace = true, features = ["test-support"] }
+traffic-codec-protobuf = { workspace = true }
+traffic-policy-document = { workspace = true }
+aes-gcm = { workspace = true }
+clap = { workspace = true, features = ["derive", "env"] }
+futures-util = { workspace = true, features = ["sink"] }
+hmac = { workspace = true }
+jsonwebtoken = { workspace = true }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 traffic-contract = { workspace = true, features = ["test-support"] }
 traffic-engine-policy = { workspace = true, features = ["test-support"] }
 traffic-engine-replay = { workspace = true, features = ["test-support"] }

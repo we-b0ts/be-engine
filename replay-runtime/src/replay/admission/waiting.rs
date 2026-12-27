@@ -76,9 +76,7 @@ impl<P: ReplayProtocolSet> RuntimeState<P> {
 
     pub(in crate::replay) fn sync_native_observation_scope(&self) {
         if let Some(session) = &self.session_events {
-            session
-                .pending_requests
-                .set_scope(self.active_case_id.as_deref(), self.admission_epoch);
+            session.pending_requests.set_scope(self.observation_scope());
         }
     }
 }

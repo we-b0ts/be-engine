@@ -737,6 +737,12 @@ pub trait NativeProtocol: Send + Sync {
     ) -> Result<Option<RecordedExchange>> {
         self.recorded_exchange_with_secrets(event, secrets)
     }
+    /// Replay can skip reading an entire event for listener discovery only
+    /// when this projection of its proof selector matches an indexed endpoint.
+    /// Omit the projection for protocols that need the full native record.
+    fn indexed_endpoint(&self, _selector: &Value) -> Option<crate::evidence::index::IndexEndpoint> {
+        None
+    }
     fn recorded_protocol(&self, _event: &Value) -> Result<Option<crate::ProtocolId>> {
         Ok(None)
     }

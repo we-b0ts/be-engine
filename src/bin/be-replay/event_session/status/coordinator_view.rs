@@ -25,7 +25,10 @@ use crate::event_session::workflow::{
     needs_round_sync, require_round, round_recording, sync_round,
 };
 use crate::{
-    handoff::{AssignmentDetail, coordinator::Coordinator},
+    handoff::{
+        AssignmentDetail,
+        coordinator::{ActionContext, Coordinator, Decision, Publication},
+    },
     print_json,
     round::{Repository, Round, RoundInspectionCache, RoundLock, StatusDecisions},
 };
@@ -109,6 +112,9 @@ pub(crate) async fn show(
         }
         let remaining = wait.saturating_sub(start.elapsed());
         if remaining.is_zero() {
+            if !view["action"].is_null() {
+                view["watch"] = json!({"reason":"unchanged_action","command":["status"]});
+            }
             view["action"] = Value::Null;
             view["timed_out"] = json!(true);
             return print_json(&view, pretty);
@@ -212,13 +218,12 @@ fn coordinator_snapshot_once(
                 Some(&location.run_key),
                 None,
             )?;
-            let mut view = attempt_fields(&status, &recording.root);
+            let mut view = attempt_fields(&status, &recording, AssignmentDetail::Summary);
             view["recording_id"] = json!(recording.id);
             view["branch"] = json!(repo.branch);
             view["state"] = json!(status.state);
             view["action"] = Value::Null;
             view["warning"] = json!({"kind": "missing_case_index", "path": missing.0});
-            summarize_failure(&mut view);
             return Ok(entry_cursor(view));
         }
     };
@@ -259,8 +264,8 @@ fn coordinator_snapshot_once(
         let action = attempts.action(repo, &round)?;
         (action.state, action.output, retry_inputs)
     };
-    let mut view = attempt_fields(status, &recording.root);
-    let (action, cursor) = publish_round_action(
+    let mut view = attempt_fields(status, &recording, detail);
+    let publication = publish_round_action(
         repo,
         &lock,
         &mut round,
@@ -278,12 +283,9 @@ fn coordinator_snapshot_once(
         let diagnostic = view["action"].take();
         view["handoff"]["workflow_action"] = diagnostic;
         view.as_object_mut().unwrap().remove("parallel_actions");
-    } else {
-        summarize_failure(&mut view);
     }
     crate::handoff::guidance::guide(&mut view, round.workflow.case_progress().as_ref());
-    view["action_cursor"] = json!(cursor);
-    view["action"] = action;
+    publication.attach(&mut view);
     cache.retain(round);
     Ok(view)
 }
@@ -294,30 +296,6 @@ fn running_without_failure(status: &E2eEventSessionStatus) -> bool {
             .attempt
             .as_ref()
             .is_some_and(|attempt| attempt.error.is_none() && attempt.events.failure.is_none())
-}
-
-fn summarize_failure(view: &mut Value) {
-    if let Some(failure) = view["failure"].as_object_mut() {
-        if let Some(rows) = failure
-            .get_mut("request_context")
-            .and_then(|c| c["arrivals"].as_array_mut())
-        {
-            rows.truncate(2);
-        }
-        failure.retain(|key, _| {
-            matches!(
-                key.as_str(),
-                "seq"
-                    | "reason"
-                    | "origin"
-                    | "expected"
-                    | "request_context"
-                    | "target_observation_id"
-                    | "observation_role"
-                    | "later_source_seq"
-            )
-        });
-    }
 }
 
 fn projected_snapshot(
@@ -332,15 +310,15 @@ fn projected_snapshot(
     let recording = location.load_recording(repo)?;
     let status =
         status_e2e_event_session(&repo.root, &recording.root, Some(&location.run_key), None)?;
-    let action = if running_without_failure(&status) {
-        checkpoint.next_worker().unwrap_or_default()
+    let decision = if running_without_failure(&status) {
+        Decision::worker(checkpoint.next_worker())
     } else if status.state == E2eEventSessionState::Running
         || execution_failure(&status).is_some_and(E2eEventSessionResult::failed_before_playback)
     {
         return Ok(None);
     } else if let Some(action) = configuration_action(&repo.root)? {
         // This action overrides workflow decisions, including round sync.
-        action
+        Decision::Action(action)
     } else if let Some(work) = &checkpoint.settled_work
         && let Ok(Some(intent)) = work.intent(repo, &recording.id, &status)
     {
@@ -348,19 +326,24 @@ fn projected_snapshot(
     } else if let Some(retry) = &checkpoint.target_retry
         && let Ok(Some(action)) = retry.action(repo, &recording.id, &status)
     {
-        action
+        Decision::Action(action)
     } else {
         return Ok(None);
     };
 
-    let scope = format!("{}/{}", recording.id, location.run_key);
-    let mut view = attempt_fields(&status, &recording.root);
-    let (action, cursor, changed) = prepare_action(
-        repo,
+    let mut view = attempt_fields(&status, &recording, AssignmentDetail::Summary);
+    let run_key = location.run_key.clone();
+    let (publication, changed) = prepare_action(
         &mut checkpoint.coordinator,
-        &scope,
-        action,
-        &view["session"]["attempt_id"],
+        decision,
+        &status,
+        &ActionContext {
+            branch: repo.branch.as_deref().context("missing active branch")?,
+            recording_id: &recording.id,
+            run_key: &run_key,
+            attempt: status.attempt.as_ref().map(|a| a.attempt_id.as_str()),
+            head: &repo.head,
+        },
     )?;
     if changed {
         repo.publish_checkpoint_actions(lock, &checkpoint)?;
@@ -368,10 +351,8 @@ fn projected_snapshot(
     view["branch"] = json!(repo.branch);
     view["recording_id"] = json!(recording.id);
     view["state"] = json!(status.state);
-    summarize_failure(&mut view);
     crate::handoff::guidance::guide(&mut view, checkpoint.case_progress());
-    view["action_cursor"] = json!(cursor);
-    view["action"] = action;
+    publication.attach(&mut view);
     Ok(Some(view))
 }
 
@@ -381,7 +362,7 @@ pub(in crate::event_session) fn publish_action(
     round: &mut Round,
     raw: &Value,
     status: &E2eEventSessionStatus,
-) -> Result<(Value, String)> {
+) -> Result<Publication> {
     publish_round_action(repo, lock, round, raw, status, false, None)
 }
 
@@ -393,19 +374,22 @@ fn publish_round_action(
     status: &E2eEventSessionStatus,
     refresh_checkpoint: bool,
     retry_inputs: Option<RetryInputs>,
-) -> Result<(Value, String)> {
-    let action = round.workflow.coordinator_action(raw);
-    let scope = format!("{}/{}", round.recording_id, round.run_key);
-    let attempt_id = json!(status.attempt.as_ref().map(|attempt| &attempt.attempt_id));
-    let (action, cursor, changed) = prepare_action(
-        repo,
+) -> Result<Publication> {
+    let decision = round.workflow.coordinator_action(raw);
+    let (publication, changed) = prepare_action(
         &mut round.workflow.coordinator,
-        &scope,
-        action,
-        &attempt_id,
+        decision,
+        status,
+        &ActionContext {
+            branch: &round.branch,
+            recording_id: &round.recording_id,
+            run_key: &round.run_key,
+            attempt: status.attempt.as_ref().map(|a| a.attempt_id.as_str()),
+            head: &repo.head,
+        },
     )?;
     if !changed && !refresh_checkpoint {
-        return Ok((action, cursor));
+        return Ok(publication);
     }
     // Publish the summary alongside a new cursor even when the caller
     // requested the full view or has just finished running the attempt.
@@ -430,29 +414,36 @@ fn publish_round_action(
     {
         tracing::debug!(%error, "could not refresh Replay action checkpoint");
     }
-    Ok((action, cursor))
+    Ok(publication)
 }
 
 fn prepare_action(
-    repo: &Repository,
     coordinator: &mut Coordinator,
-    scope: &str,
-    mut action: Value,
-    attempt_id: &Value,
-) -> Result<(Value, String, bool)> {
-    check_replay_installation(&mut action);
-    let changed = coordinator.publish(scope, &action, attempt_id, &repo.head)?;
-    let cursor = coordinator.cursor(scope);
-    if !action["next"]["receipt"].is_null() {
-        action["next"]["receipt"]["action_cursor"] = json!(cursor);
+    mut decision: Decision,
+    status: &E2eEventSessionStatus,
+    context: &ActionContext<'_>,
+) -> Result<(Publication, bool)> {
+    if let Decision::Action(action) = &mut decision {
+        check_replay_installation(action);
     }
-    Ok((action, cursor, changed))
+    if status.state == E2eEventSessionState::Running {
+        decision = decision.during_replay();
+    }
+    let changed = coordinator.publish(context, &decision)?;
+    Ok((
+        Publication {
+            decision,
+            cursor: coordinator.cursor(),
+        },
+        changed,
+    ))
 }
 
 pub(crate) fn task_detail(
     root: &Path,
     id: Option<&str>,
     task_id: &str,
+    case_cursor: Option<&str>,
     pretty: bool,
 ) -> Result<()> {
     let repo = Repository::load(root)?;
@@ -460,7 +451,13 @@ pub(crate) fn task_detail(
     let recording = round_recording(&repo, &round, id)?;
     let attempts = CurrentAttempt::load(&repo, &round, &recording)?;
     let status = attempts.handoff();
-    let mut task = round.workflow.assignment_detail(task_id);
+    let query = crate::handoff::CaseQuery {
+        assignment: task_id,
+        recording: &recording.id,
+        run_key: &round.run_key,
+        attempt: status.attempt.as_ref().map(|a| a.attempt_id.as_str()),
+    };
+    let mut task = round.workflow.assignment_detail(&query, case_cursor)?;
     if task.is_none() {
         let action = attempts.action(&repo, &round)?;
         let raw = if action.output["details"]["task"]["task_id"] == task_id {
@@ -499,21 +496,28 @@ pub(crate) fn task_detail(
         task = Some(data);
     }
     let task = task.context("unknown task")?;
-    let failure = status.attempt.as_ref().and_then(super::failure_view);
     let mut view = json!({"recording_id":recording.id,"branch":round.branch,"target_commit":repo.head,
-        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "failure":failure, "task":task});
-    if let Some(attempt) = status.attempt.as_ref() {
-        for (key, summary) in [
-            ("response_repairs", &attempt.events.deferred_findings),
-            (
-                "http_header_repairs",
-                &attempt.events.deferred_http_header_findings,
-            ),
-        ] {
-            if let Some(summary) = summary {
-                view[key] = json!(summary);
-            }
+        "attempt_id":status.attempt.as_ref().map(|a| &a.attempt_id), "task":task});
+    if case_cursor.is_some() {
+        return print_json(&view, pretty);
+    }
+    if let Some(attempt) = &status.attempt {
+        if let Some(failure) =
+            super::attach_evidence(&mut view, &recording.id, attempt, AssignmentDetail::Full)
+        {
+            failure.attach_assignment_inputs(
+                &mut view["task"],
+                &recording.id,
+                attempt,
+                &round.workflow,
+            )?;
         }
+        super::super::findings::attach_assignment(
+            &mut view["task"],
+            &recording.id,
+            attempt,
+            round.workflow.active_failure_attempt(),
+        );
     }
     crate::handoff::guidance::guide(&mut view, round.workflow.case_progress().as_ref());
     print_json(&view, pretty)
@@ -551,12 +555,20 @@ mod tests {
             status.state = E2eEventSessionState::Running;
             status.attempt.as_mut().unwrap().events.deferred_findings = Some(
                 serde_json::from_value(json!({
-                    "first_sequence":4, "count":1, "retained":1, "evidence":"findings.jsonl"
+                    "first_sequence":4, "count":1, "retained":1, "bytes":96, "evidence":"findings.jsonl"
                 }))
                 .unwrap(),
             );
             assert!(running_without_failure(&status));
-            let view = attempt_fields(&status, std::path::Path::new("."));
+            let view = attempt_fields(
+                &status,
+                &crate::round::Recording {
+                    id: "recording".into(),
+                    root: ".".into(),
+                    identity: String::new(),
+                },
+                AssignmentDetail::Summary,
+            );
             assert_eq!(view["response_repairs"]["count"], 1);
             status.attempt.as_mut().unwrap().events.failure =
                 Some(json!({"reason":"request mismatch"}));

@@ -35,6 +35,7 @@ pub mod connection;
 mod detection;
 mod http_transport;
 mod recording;
+pub(crate) mod routes;
 use recording::{
     HttpErrorContext, TcpConnectionRecord, record_http_error, record_proxy_error,
     record_tcp_connection,
@@ -56,10 +57,11 @@ use http_transport::{
     build_upstream_uri, simple_response,
 };
 
-struct RawTcpOptions {
-    record_connection: bool,
-    sniff_server_first_protocols: bool,
-    detected_protocol: Option<DetectedProtocol>,
+#[derive(Clone, Copy)]
+enum TcpRoute {
+    Bypass,
+    Selected(DetectedProtocol),
+    AwaitTraffic,
 }
 
 async fn serve_http_connection(

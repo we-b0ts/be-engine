@@ -10,6 +10,65 @@ pub struct TrafficInteraction {
     pub operation: String,
 }
 
+/// Minimal, displayable projection for the Case dependency list. Providers
+/// may include setup and control events even when they are excluded from
+/// business interaction counts. No payloads are needed to select a target.
+pub struct CaseTarget {
+    pub protocol: String,
+    pub endpoint: crate::connection::Endpoint,
+    pub operation: Option<String>,
+    pub position: Option<CasePosition>,
+}
+
+/// Optional selector for drill-down within one target, independent of
+/// Replay's complete native reference and finite consumption rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct CasePosition {
+    pub connection_id: uuid::Uuid,
+    pub sequence: u64,
+}
+
+impl CaseTarget {
+    pub fn from_interaction(interaction: TrafficInteraction) -> Option<Self> {
+        let endpoint = crate::connection::endpoint_from_addr(interaction.endpoint.as_deref()?)?;
+        Some(Self {
+            protocol: interaction.protocol,
+            endpoint,
+            operation: Some(interaction.operation),
+            position: None,
+        })
+    }
+
+    /// Shared projection for providers with target_host and target_port.
+    /// Only a request event with a provider-declared sequence field can
+    /// participate in an exact connection lookup.
+    pub fn from_command(
+        protocol: &str,
+        event: &Value,
+        sequence_field: Option<&str>,
+    ) -> Option<Self> {
+        let endpoint = crate::connection::Endpoint {
+            host: normalize_host(event["target_host"].as_str()?),
+            port: u16::try_from(event["target_port"].as_u64()?).ok()?,
+        };
+        let position = sequence_field.and_then(|name| {
+            Some(CasePosition {
+                connection_id: event["connection_id"].as_str()?.parse().ok()?,
+                sequence: event[name].as_u64()?,
+            })
+        });
+        Some(Self {
+            protocol: protocol.into(),
+            endpoint,
+            operation: event["command"]
+                .as_str()
+                .or_else(|| event["method"].as_str())
+                .map(str::to_owned),
+            position,
+        })
+    }
+}
+
 pub trait NativeSummary: Send + Sync {
     fn observe(&mut self, event: &Value, endpoint: Option<&str>);
     fn value(&self) -> Value;

@@ -25,6 +25,8 @@ pub struct CommandMismatch {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CandidateDifference {
+    #[serde(skip)]
+    source_index: usize,
     pub source: ReplaySource,
     pub source_case_id: Option<String>,
     pub source_reference: traffic_model::recording::ProtocolRef,
@@ -37,6 +39,20 @@ pub struct CandidateDifference {
 }
 
 impl CandidateDiagnostics {
+    /// A comparison belongs to the selected Source slot. The same protocol
+    /// reference or operation may also appear in another scope.
+    pub fn for_exchange(
+        &self,
+        exchange: &traffic_replay::exchange::PreparedExchange<crate::value_extensions::ValueRules>,
+    ) -> Option<&CandidateDifference> {
+        self.candidate_comparisons.iter().find(|candidate| {
+            candidate.source_index == exchange.index
+                && candidate.source_reference == exchange.native.reference
+                && candidate.source_exchange_id
+                    == exchange.source.capture.as_ref().map(|c| c.exchange_id)
+        })
+    }
+
     pub fn observe(
         &mut self,
         inventory: &Inventory,
@@ -64,6 +80,7 @@ impl CandidateDiagnostics {
         let unavailable = analysis.is_err();
         let analysis = analysis.unwrap_or_default();
         self.candidate_comparisons.push(CandidateDifference {
+            source_index: exchange.index,
             source: exchange.source.source,
             source_case_id: exchange.source.case_id.clone(),
             source_reference: exchange.native.reference.clone(),

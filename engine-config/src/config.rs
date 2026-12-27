@@ -30,6 +30,7 @@ mod managed_fields;
 pub mod mysql_tables;
 pub mod native_policy;
 pub mod process_owned_dependencies;
+mod protocol_detection;
 mod recording;
 pub mod reviewed_requests;
 pub mod rule_document;
@@ -65,7 +66,7 @@ pub use background_redis_feedback::{
     RedisBackgroundDependencyFeedback, RedisBackgroundDependencyPlan,
     RedisBackgroundDependencyReport, plan_redis_background_dependency,
 };
-pub use capture::{CaptureConfig, CaptureProtocol};
+pub use capture::CaptureConfig;
 pub use case_limits::HttpGatewayCaseLimitsConfig;
 pub use dns::DnsMockConfig;
 pub use feedback::validate_case_path_pattern;
@@ -83,6 +84,7 @@ pub use process_owned_dependencies::{
     BackgroundDependencyRuleConfig, MysqlBackgroundSelector, MysqlBackgroundTableSeries,
     RedisKeyPatternConfig,
 };
+pub use protocol_detection::{ProtocolName, TcpProtocolDetectionConfig, TcpProtocolOverrideConfig};
 pub use recording::{
     RecordingAccessPolicy, RecordingAccessRuleConfig, RecordingAccessRuleEffect, RecordingConfig,
     TrafficJsonlMode,
@@ -129,34 +131,6 @@ pub struct TcpGatewayConfig {
     pub https_ports: Vec<u16>,
     #[serde(skip_serializing_if = "TcpProtocolDetectionConfig::is_default")]
     pub protocol_detection: TcpProtocolDetectionConfig,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct TcpProtocolDetectionConfig {
-    pub enabled: bool,
-    pub redis_port_hints: Vec<u16>,
-    pub memcached_port_hints: Vec<u16>,
-    pub kafka_port_hints: Vec<u16>,
-    pub overrides: Vec<TcpProtocolOverrideConfig>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct TcpProtocolOverrideConfig {
-    pub host: String,
-    pub port: u16,
-    pub protocol: TcpApplicationProtocol,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TcpApplicationProtocol {
-    Redis,
-    Memcached,
-    Kafka,
-    #[cfg(any())]
-    Motan,
-    Raw,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -447,24 +421,6 @@ impl Default for TcpGatewayConfig {
             https_ports: Vec::new(),
             protocol_detection: TcpProtocolDetectionConfig::default(),
         }
-    }
-}
-
-impl Default for TcpProtocolDetectionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            redis_port_hints: vec![6379],
-            memcached_port_hints: vec![11211],
-            kafka_port_hints: vec![9092],
-            overrides: Vec::new(),
-        }
-    }
-}
-
-impl TcpProtocolDetectionConfig {
-    fn is_default(&self) -> bool {
-        self == &Self::default()
     }
 }
 
@@ -776,8 +732,7 @@ mod tests {
             r#"
             [tcp_gateway.protocol_detection]
             enabled = true
-            redis_port_hints = [6379, 6380]
-            memcached_port_hints = [11211]
+            port_hints = { redis = [6379, 6380] }
 
             [[tcp_gateway.protocol_detection.overrides]]
             host = "cache.internal"
@@ -789,13 +744,13 @@ mod tests {
 
         assert!(config.tcp_gateway.protocol_detection.enabled);
         assert_eq!(
-            config.tcp_gateway.protocol_detection.redis_port_hints,
+            config.tcp_gateway.protocol_detection.port_hints["redis"],
             vec![6379, 6380]
         );
         assert_eq!(config.tcp_gateway.protocol_detection.overrides.len(), 1);
         assert_eq!(
             config.tcp_gateway.protocol_detection.overrides[0].protocol,
-            TcpApplicationProtocol::Redis
+            ProtocolName::from("redis")
         );
         let rendered = serde_yaml::to_string(&config).unwrap();
         assert!(rendered.contains("protocol_detection:"));

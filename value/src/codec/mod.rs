@@ -57,18 +57,6 @@ pub trait CodecProvider: Send + Sync {
     }
 
     fn prepare(&self, configuration: &Value) -> Result<Arc<dyn ValueCodec>>;
-    fn field_schema(&self, _configuration: &Value, _path: &str) -> Result<FieldSchema> {
-        Ok(FieldSchema::Dynamic)
-    }
-    fn fields_overlap(
-        &self,
-        _left_configuration: &Value,
-        left_path: &str,
-        _right_configuration: &Value,
-        right_path: &str,
-    ) -> Result<bool> {
-        Ok(crate::path::overlaps(left_path, right_path))
-    }
     fn merge(&self, configurations: &[&Value]) -> Result<Value> {
         let first = configurations
             .first()
@@ -83,8 +71,41 @@ pub trait CodecProvider: Send + Sync {
     }
 }
 
+/// A provider resolves both type and storage location from one prepared layout.
+/// Positions must be stable across compatible configurations of this codec.
+/// The default comparison treats them as pointer paths with wildcard segments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldBinding {
+    pub schema: FieldSchema,
+    pub position: String,
+}
+
 pub trait ValueCodec: Send + Sync {
+    /// Explicitly accept a named response envelope recognized by the carrier.
+    /// Raw payloads are always sent directly to the selected decoder.
+    fn accepts_response_envelope(&self, _name: &str) -> bool {
+        false
+    }
+
+    fn bind_field(&self, path: &str) -> Result<FieldBinding> {
+        Ok(FieldBinding {
+            schema: FieldSchema::Dynamic,
+            position: path.into(),
+        })
+    }
+
+    /// Receives two previously bound positions, including across rule boundaries.
+    fn fields_overlap(&self, left: &str, right: &str) -> Result<bool> {
+        Ok(crate::path::overlaps(left, right))
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>>;
+
+    /// Decode for read-only consumers that never encode or compare the wire.
+    /// The logical view and validation must be identical to `decode`.
+    fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        Ok(self.decode(bytes)?.value().clone())
+    }
 }
 
 /// Result of comparing a wire value without decoding a second document.

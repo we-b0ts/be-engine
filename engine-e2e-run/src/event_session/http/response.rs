@@ -13,9 +13,13 @@ use hyper::{
     header,
 };
 use serde_json::{Value, json};
+use traffic_protocol_http::interaction::{model::Protocol, stream::event_stream_protocol};
+use traffic_session_findings::Finding;
 use uuid::Uuid;
 
-use crate::primary_protocol::assertion::{ResponseAssertionOptions, ResponseAssertionRuntime};
+use crate::primary_protocol::assertion::{
+    ResponseAssertionOptions, ResponseAssertionRuntime, ResponseBlocker,
+};
 
 use super::references::ResponseReferences;
 use super::{Connection, Opened, ResponseValues};
@@ -36,8 +40,7 @@ pub(super) struct Response {
     reader: Option<BodyReader>,
     pending_trailers: Option<HeaderMap>,
     _connection: Connection,
-    streaming: bool,
-    sse: bool,
+    event_stream: Option<Protocol>,
     limit: usize,
     seen_target_bytes: usize,
     seen_source_bytes: usize,
@@ -58,19 +61,7 @@ impl Response {
         let (parts, incoming) = opened.response.into_parts();
         let source_headers: Headers = serde_json::from_value(expected["headers"].clone())
             .context("recorded primary response headers are unavailable")?;
-        let mut media_types = source_headers
-            .get(header::CONTENT_TYPE.as_str())
-            .into_iter()
-            .flatten()
-            .map(|value| value.split(';').next().unwrap_or_default().trim());
-        let sse = media_types
-            .clone()
-            .any(|value| value.eq_ignore_ascii_case("text/event-stream"));
-        let streaming = sse
-            || media_types.any(|value| {
-                value.eq_ignore_ascii_case("application/x-ndjson")
-                    || value.eq_ignore_ascii_case("application/ndjson")
-            });
+        let event_stream = event_stream_protocol(&source_headers);
         Ok(Self {
             expected,
             checked_headers: None,
@@ -85,8 +76,7 @@ impl Response {
             _connection: opened.connection,
             target_headers_at: Utc::now(),
             actual_body: BytesMut::new(),
-            streaming,
-            sse,
+            event_stream,
             limit,
             seen_target_bytes: 0,
             seen_source_bytes: 0,
@@ -109,7 +99,7 @@ impl Response {
             self.seen_source_bytes <= self.limit,
             "recorded primary HTTP body exceeds the response budget"
         );
-        if self.streaming {
+        if self.event_stream.is_some() {
             while self.actual_body.len() < expected.len() {
                 ensure!(
                     self.data().await?,
@@ -119,7 +109,9 @@ impl Response {
             let actual = &self.actual_body[..expected.len()];
             ensure!(
                 actual == expected
-                    || self.sse && sse_timestamp_ping(expected) && sse_timestamp_ping(actual),
+                    || self.event_stream == Some(Protocol::Sse)
+                        && sse_timestamp_ping(expected)
+                        && sse_timestamp_ping(actual),
                 "Target primary stream body differs at recorded part {part}"
             );
             self.actual_body.advance(expected.len());
@@ -234,7 +226,7 @@ impl Response {
                         .ok()
                         .context("unsupported Target HTTP frame")?;
                     ensure!(
-                        !self.streaming || data.is_empty(),
+                        self.event_stream.is_none() || data.is_empty(),
                         "Target sent extra HTTP stream data before trailers"
                     );
                     self.seen_target_bytes = self.seen_target_bytes.saturating_add(data.len());
@@ -264,12 +256,12 @@ impl Response {
         );
         while self.data().await? {
             ensure!(
-                !self.streaming || self.actual_body.is_empty(),
+                self.event_stream.is_none() || self.actual_body.is_empty(),
                 "Target sent extra primary stream data"
             );
         }
         ensure!(
-            !self.streaming || self.actual_body.is_empty(),
+            self.event_stream.is_none() || self.actual_body.is_empty(),
             "Target sent extra primary stream data"
         );
         Ok(())
@@ -297,9 +289,12 @@ impl Response {
         Ok(())
     }
 
-    pub(super) fn verify_headers(&mut self, verification: Verification<'_>) -> Result<Vec<String>> {
-        let checked = self.assert(verification, true)?;
-        let findings = checked.deferred_header_differences.clone();
+    pub(super) fn verify_headers(
+        &mut self,
+        verification: Verification<'_>,
+    ) -> Result<Vec<Finding>> {
+        let mut checked = self.assert(verification, true)?;
+        let findings = std::mem::take(&mut checked.findings);
         self.checked_headers = Some(checked);
         Ok(findings)
     }
@@ -315,7 +310,7 @@ impl Response {
                 .take()
                 .context("missing WebSocket handshake assertion");
         }
-        if !self.streaming {
+        if self.event_stream.is_none() {
             if let Some(decoded) =
                 decoded_body(&self.source_body, &self.source_headers, self.limit)?
             {
@@ -326,19 +321,26 @@ impl Response {
             {
                 self.actual_body = bytes::Bytes::from(decoded).into();
             }
-            if let Some(mut checked) = self.checked_headers.take()
-                && let Some(findings) = verification
-                    .assertions
-                    .verify_session_json(&self.source_body, &self.actual_body)
-            {
-                checked.deferred_optional_differences = findings?;
-                references.observe(&self.source_body, &self.actual_body, &checked.identities);
-                return Ok(checked);
+            if self.checked_headers.as_ref().is_some_and(|checked| {
+                checked.identities.is_empty() && checked.inferences.is_empty()
+            }) && let (Some(method), Some(uri)) = (
+                verification.request.as_value()["method"].as_str(),
+                verification.request.as_value()["uri"].as_str(),
+            ) && let Some(findings) = verification.assertions.verify_session_json(
+                method,
+                uri,
+                &self.source_body,
+                &self.actual_body,
+            ) {
+                return Ok(ResponseValues {
+                    findings: findings?,
+                    ..Default::default()
+                });
             }
         }
         self.expected["body"] = capture_body(&self.source_body);
         let values = self.assert(verification, false)?;
-        if !self.streaming {
+        if self.event_stream.is_none() {
             references.observe(&self.source_body, &self.actual_body, &values.identities);
         }
         Ok(values)
@@ -371,39 +373,48 @@ impl Response {
             actual_response: source.to_owned(),
             policy: policy.to_owned(),
         };
-        let (request, source, target) = (
-            serde_json::to_vec(request)?,
+        let (source, target) = (
             serde_json::to_vec(&self.expected)?,
             serde_json::to_vec(&target)?,
         );
         let proof = if headers_only {
-            assertions.assert_recorded_response_headers(options, &request, &source, &target)?
+            assertions.assert_prepared_response_headers(options, request, &source, &target)?
         } else {
-            assertions.assert_recorded_response(
+            assertions.assert_prepared_response(
                 options,
-                &request,
+                request,
                 &source,
                 &target,
                 &Default::default(),
             )?
         };
-        if let Some(first) = proof.differences.first()
-            && !proof.passed
+        if !proof.passed
+            && let Some(blocker) = ResponseBlocker::from_report(&proof)
         {
-            let pointer: String = first.pointer.chars().take(256).collect();
-            anyhow::bail!(
-                "Target primary HTTP response differs ({} differences). First difference {:?} at {:?}.",
-                proof.differences.len(),
-                first.kind,
-                pointer,
-            );
+            return Err(blocker.into());
         }
         ensure!(proof.passed, "Target primary HTTP response differs");
+        // The response head has its own Source sequence. Do not publish
+        // its differences again when the body requires the full assertion.
+        let mut findings = Vec::new();
+        if headers_only || self.checked_headers.is_none() {
+            findings.extend(
+                proof
+                    .deferred_header_differences
+                    .into_iter()
+                    .map(|header| Finding::ResponseHeader { header }),
+            );
+        }
+        findings.extend(
+            proof
+                .deferred_optional_differences
+                .into_iter()
+                .map(Finding::ResponseOptional),
+        );
         Ok(ResponseValues {
             identities: proof.identity_pairs,
             inferences: proof.inferences,
-            deferred_optional_differences: proof.deferred_optional_differences,
-            deferred_header_differences: proof.deferred_header_differences,
+            findings,
         })
     }
 }
@@ -421,7 +432,7 @@ fn sse_timestamp_ping(frame: &[u8]) -> bool {
 
 pub(super) struct Verification<'a> {
     pub(super) id: Uuid,
-    pub(super) request: &'a Value,
+    pub(super) request: &'a crate::request_headers::ReplayRequest<'a>,
     pub(super) request_headers: &'a Headers,
     pub(super) request_sent_at: DateTime<Utc>,
     pub(super) source: &'a Path,

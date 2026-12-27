@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{CodecDescriptor, CodecProvider, Recognition, ValueCodec, ValueDocument};
+use super::{CodecDescriptor, CodecProvider, FieldBinding, Recognition, ValueCodec, ValueDocument};
 use crate::Value;
 
 #[derive(Clone, Default)]
@@ -41,23 +41,18 @@ pub struct RecognizedSource {
 }
 
 impl CodecRegistry {
+    /// Registries cloned from one installation share its prepared plans. Equal
+    /// descriptor names and versions alone cannot establish that relationship.
+    pub fn owns(&self, prepared: &PreparedCodec) -> bool {
+        self.providers
+            .get(prepared.descriptor.id)
+            .is_some_and(|installed| Arc::ptr_eq(&installed.provider, &prepared.provider.0))
+    }
+
     pub fn installation_identity(&self, id: &str) -> Option<CodecIdentity> {
         self.providers
             .get(id)
             .map(|codec| CodecIdentity(codec.provider.clone()))
-    }
-
-    pub fn field_schema(
-        &self,
-        id: &str,
-        configuration: &Value,
-        path: &str,
-    ) -> Result<super::FieldSchema> {
-        self.providers
-            .get(id)
-            .with_context(|| format!("codec {id:?} is not installed"))?
-            .provider
-            .field_schema(configuration, path)
     }
 
     pub fn register(&mut self, provider: Arc<dyn CodecProvider>) -> Result<()> {
@@ -91,16 +86,16 @@ impl CodecRegistry {
     }
 
     pub fn prepare(&self, id: &str, configuration: &Value) -> Result<PreparedCodec> {
+        self.prepare_owned(id, configuration.clone())
+    }
+
+    pub fn prepare_owned(&self, id: &str, configuration: Value) -> Result<PreparedCodec> {
         let provider = &self
             .providers
             .get(id)
             .with_context(|| format!("codec {id:?} is not installed"))?
             .provider;
-        Ok(PreparedCodec {
-            descriptor: provider.descriptor(),
-            configuration: configuration.clone(),
-            codec: provider.prepare(configuration)?,
-        })
+        PreparedCodec::new(provider, configuration)
     }
     pub fn merge(&self, id: &str, configurations: &[&Value]) -> Result<Value> {
         self.providers
@@ -118,16 +113,15 @@ impl CodecRegistry {
         right_configuration: &Value,
         right_path: &str,
     ) -> Result<bool> {
-        self.providers
-            .get(id)
-            .with_context(|| format!("codec {id:?} is not installed"))?
-            .provider
-            .fields_overlap(
-                left_configuration,
-                left_path,
-                right_configuration,
-                right_path,
-            )
+        let codec = self.prepare(id, left_configuration)?;
+        let left = codec.bind_field(left_path)?;
+        let right = if right_configuration == left_configuration {
+            codec.bind_field(right_path)?
+        } else {
+            self.prepare(id, right_configuration)?
+                .bind_field(right_path)?
+        };
+        codec.fields_overlap(left_path, &left, right_path, &right)
     }
 
     pub fn recognize(&self, source: &[u8], metadata: &Value) -> Result<PreparedCodec> {
@@ -193,11 +187,7 @@ impl CodecRegistry {
         };
         ensure!(!ambiguous, "Source value has ambiguous codec recognition");
         Ok(Some(RecognizedSource {
-            codec: PreparedCodec {
-                descriptor: provider.descriptor(),
-                codec: provider.prepare(&configuration)?,
-                configuration,
-            },
+            codec: PreparedCodec::new(provider, configuration)?,
             document,
         }))
     }
@@ -221,8 +211,9 @@ impl CodecRegistry {
 
 #[derive(Clone)]
 pub struct PreparedCodec {
+    provider: CodecIdentity,
     descriptor: CodecDescriptor,
-    configuration: Value,
+    configuration: Option<Arc<Value>>,
     codec: Arc<dyn ValueCodec>,
 }
 
@@ -237,19 +228,93 @@ impl std::fmt::Debug for PreparedCodec {
 }
 
 impl PreparedCodec {
+    fn new(provider: &Arc<dyn CodecProvider>, configuration: Value) -> Result<Self> {
+        let codec = provider.prepare(&configuration)?;
+        let configuration = match configuration {
+            Value::Null => None,
+            configuration => Some(Arc::new(configuration)),
+        };
+        Ok(Self {
+            provider: CodecIdentity(provider.clone()),
+            descriptor: provider.descriptor(),
+            configuration,
+            codec,
+        })
+    }
+
     pub fn descriptor(&self) -> &CodecDescriptor {
         &self.descriptor
     }
 
     pub fn configuration(&self) -> &Value {
-        &self.configuration
+        self.configuration.as_deref().unwrap_or(&Value::Null)
+    }
+
+    /// Equal names alone cannot authorize sharing between two installations.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.provider == other.provider && self.configuration == other.configuration
+    }
+
+    /// Combine selected payload declarations through their original owner.
+    /// A private installation need not be visible in any global catalog.
+    pub fn merged<'a>(&'a self, others: impl IntoIterator<Item = &'a Self>) -> Result<Self> {
+        let mut inputs = vec![self.configuration()];
+        for other in others {
+            ensure!(
+                self.provider == other.provider,
+                "selected plans use different codec installations"
+            );
+            let next = other.configuration();
+            if !inputs.contains(&next) {
+                inputs.push(next);
+            }
+        }
+        if inputs.len() == 1 {
+            return Ok(self.clone());
+        }
+        let configuration = self.provider.0.merge(&inputs)?;
+        Self::new(&self.provider.0, configuration)
+    }
+
+    pub fn accepts_response_envelope(&self, name: &str) -> bool {
+        self.codec.accepts_response_envelope(name)
+    }
+
+    pub fn bind_field(&self, path: &str) -> Result<FieldBinding> {
+        self.codec.bind_field(path)
+    }
+
+    /// A projected field has to be unambiguous in both the logical tree and
+    /// the physical payload. A format may expose either kind of alias.
+    pub fn fields_overlap(
+        &self,
+        left_path: &str,
+        left: &FieldBinding,
+        right_path: &str,
+        right: &FieldBinding,
+    ) -> Result<bool> {
+        if self.codec.fields_overlap(&left.position, &right.position)? {
+            return Ok(true);
+        }
+        Ok((left.position != left_path || right.position != right_path)
+            && crate::path::overlaps(left_path, right_path))
     }
 
     pub fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
-        ensure!(
-            bytes.len() <= crate::MAX_VALUE_BYTES,
-            "payload exceeds the 64 MiB codec limit"
-        );
+        check_size(bytes)?;
         self.codec.decode(bytes)
     }
+
+    pub fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        check_size(bytes)?;
+        self.codec.decode_value(bytes)
+    }
+}
+
+fn check_size(bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= crate::MAX_VALUE_BYTES,
+        "payload exceeds the 64 MiB codec limit"
+    );
+    Ok(())
 }

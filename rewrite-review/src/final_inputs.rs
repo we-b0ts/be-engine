@@ -21,7 +21,7 @@ const FILES: &[&str] = &[
 fn paths(root: &Path) -> Result<(PathBuf, BTreeSet<PathBuf>)> {
     let repository = crate::repository::git_root(root)?;
     let mut paths = BTreeSet::new();
-    for directory in crate::e2e_run::resolve_managed_directories(root)? {
+    for directory in traffic_engine_config::project::delivery::resolve_managed_directories(root)? {
         let mut current = Some(directory.root.as_path());
         while let Some(parent) = current.filter(|path| path.starts_with(&repository)) {
             paths.extend(FILES.iter().map(|name| parent.join(name)));
@@ -78,7 +78,7 @@ pub fn ensure_committed(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn context(root: &Path, state: &RewriteState) -> Result<String> {
+pub fn context(root: &Path, state: &RewriteState, quality_check: &str) -> Result<String> {
     let mut inventory = state
         .api_inventory
         .iter()
@@ -93,7 +93,7 @@ pub fn context(root: &Path, state: &RewriteState) -> Result<String> {
                 Some(route) => route.clone(),
                 None => item
                     .api
-                    .parse::<traffic_engine::RecordingApi>()?
+                    .parse::<traffic_engine_config::recording_api::RecordingApi>()?
                     .path_pattern()
                     .to_string(),
             };
@@ -113,7 +113,7 @@ pub fn context(root: &Path, state: &RewriteState) -> Result<String> {
     };
     Ok(fingerprint::id(&[
         "pre-revalidation-context-v2",
-        &crate::e2e_run::resolve_project(root)?.1.quality_check,
+        quality_check,
         &state.workflow_id,
         &state.recording_run_id,
         &serde_json::to_string(&inventory)?,

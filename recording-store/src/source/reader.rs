@@ -376,7 +376,8 @@ impl RecordReader {
         self.read_source(&source, stamp, location)
     }
 
-    pub(super) fn read_value(
+    /// Consume a materialized compact record without a serialization round trip.
+    pub fn read_value(
         &mut self,
         path: &Path,
         stamp: &FileStamp,

@@ -2,7 +2,7 @@
 use crate::http::termination::{ClientTermination, FlushReceipt};
 use crate::recorder::ledger::CaptureReservation;
 use traffic_model::{DependencyTermination, trace::OutputKind};
-use traffic_protocol_http::wire_events::CaptureWire;
+use traffic_protocol_http_recording::wire_events::CaptureWire;
 
 struct Capture(CaptureReservation);
 impl CaptureWire for Capture {
@@ -35,7 +35,7 @@ pub fn record(
     capture: Option<CaptureReservation>,
     termination: ClientTermination,
 ) -> hyper::Response<http_body_util::combinators::BoxBody<bytes::Bytes, std::io::Error>> {
-    traffic_protocol_http::wire_events::record(
+    traffic_protocol_http_recording::wire_events::record(
         response,
         capture.map(|capture| {
             std::sync::Arc::new(Capture(capture)) as std::sync::Arc<dyn CaptureWire>
@@ -43,4 +43,3 @@ pub fn record(
         termination,
     )
 }
-pub use traffic_protocol_http::wire_events::replay;

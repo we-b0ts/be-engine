@@ -169,4 +169,6 @@ fn same_key(left: &n::NativeRule, right: &n::NativeRule) -> bool {
 }
 
 #[cfg(test)]
+mod bootstrap_tests;
+#[cfg(test)]
 mod tests;

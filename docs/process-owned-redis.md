@@ -69,6 +69,11 @@ zero subscribers. This declaration leaves the original request and reply
 available for one Replay consumption. Incoming notifications have their own
 scope and subscription evidence.
 
+The policy compiler checks the same port, channel and message constraints as
+the recorder. Each port and channel must be unique. Use exact channels and
+concrete message paths. Snapshot loading options such as
+`initial_load_timeout_ms` are invalid for a finite publication.
+
 For an existing sealed recording, publish the ownership rule through Source
 attribution planning, then bind the exact occurrences with the independent
 Source proof. This preserves the recording and requires no acquisition refresh.

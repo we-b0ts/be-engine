@@ -18,7 +18,7 @@ pub use traffic_engine_evidence::{
     ArtifactOwner, api_trigger, artifact_owner, case_group, dependency, dependency_index,
     policy_evidence, request_headers,
 };
-pub use traffic_engine_replay::{MitmCa, replay, tls};
+pub use traffic_engine_transport::{MitmCa, tls};
 pub use traffic_model::DependencyExchangeOutcome;
 pub use traffic_recording_model::network_probe;
 pub use traffic_recording_model::*;
@@ -56,6 +56,7 @@ use crate::recorder::connections::DependencyConnections;
 #[cfg(test)]
 use crate::recorder::readiness::PostReadyWaitOutcome;
 use crate::recording_control::RecordingLifecycle;
+use crate::tcp_gateway::routes::TcpRoutes;
 use anyhow::{Context, Result};
 use hyper_util::client::legacy::Client;
 use rustls::{ClientConfig, RootCertStore};
@@ -73,6 +74,7 @@ pub struct AppState {
 
 struct AppStateInner {
     config: AppConfig,
+    tcp_routes: TcpRoutes,
     providers: Arc<protocols::DependencyProviders>,
     recording_apis: Vec<RecordingApi>,
     recorder: Recorder,
@@ -163,7 +165,7 @@ impl AppState {
     }
 
     pub async fn new_with_recording_options_and_providers(
-        config: AppConfig,
+        mut config: AppConfig,
         run_id: Option<String>,
         recording_apis: Vec<RecordingApi>,
         artifact_owner: Option<ArtifactOwner>,
@@ -173,6 +175,11 @@ impl AppState {
         config
             .validate()
             .context("invalid recorder configuration")?;
+        if let Some(capture) = &mut config.capture {
+            capture.resolve(&providers)?;
+        }
+        let tcp_routes = TcpRoutes::compile(&config.tcp_gateway, &providers)
+            .context("invalid recorder TCP protocol detection configuration")?;
         recording_api::validate_selection(&recording_apis, &config.http_gateway.rules)
             .context("invalid recording API selection")?;
         let background_rules = config.process_owned_dependencies.clone();
@@ -230,6 +237,7 @@ impl AppState {
         Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
+                tcp_routes,
                 providers,
                 recording_apis,
                 recorder,
@@ -475,13 +483,15 @@ mod app_state_tests;
 pub mod test_support;
 
 pub mod interaction;
-pub use replay::ReplayEgressCounterReader;
-
-pub use replay::ReplayEgressCounterSnapshot;
+use traffic_engine_transport::egress_counter::{
+    ReplayEgressCounterReader, ReplayEgressCounterSnapshot,
+};
 pub use traffic_model::DiscoveredTcpTarget;
 
 #[cfg(test)]
-use traffic_engine_verification::{policy, primary_protocol, recorded_request};
+use traffic_engine_primary::recorded_request;
+#[cfg(test)]
+use traffic_engine_verification::{policy, primary_protocol};
 pub use traffic_model::{
     DependencyTermination, TerminationKind, TerminationScope, TerminationSide,
 };

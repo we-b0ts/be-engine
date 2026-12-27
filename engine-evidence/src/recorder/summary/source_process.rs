@@ -1,5 +1,5 @@
-//! Registered process-traffic projections from the recorder core.
-pub use traffic_recorder::source_process::*;
+//! Process traffic projections from the sealed recording.
+pub use traffic_recording_store::source_process::*;
 
 #[cfg(test)]
 mod tests;

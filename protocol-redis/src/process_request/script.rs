@@ -9,79 +9,23 @@ use crate::events::RedisExchangeEvent;
 
 use super::{EVENT_TYPES, capture_bytes, is_finite_response, recorded_args, recorded_port};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ScriptOperation {
-    #[serde(rename = "EVAL")]
-    Eval,
-    #[serde(rename = "EVAL_RO")]
-    EvalRo,
-}
+use traffic_protocol_redis_rules::script::{ScriptResource, ScriptSelector};
 
-impl ScriptOperation {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Eval => "EVAL",
-            Self::EvalRo => "EVAL_RO",
-        }
-    }
-}
-
-pub fn supports_script(operation: &str) -> bool {
-    [ScriptOperation::Eval, ScriptOperation::EvalRo]
-        .iter()
-        .any(|allowed| operation.eq_ignore_ascii_case(allowed.as_str()))
-}
-
-pub trait ScriptResource {
-    fn matches_endpoint(&self, host: &str, port: u16, db: i64) -> bool;
-}
-
+/// Bind a declared selector to the provider's capture and evidence matchers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScriptSelector<R> {
-    pub operation: ScriptOperation,
-    pub resource: R,
-    pub script: ScriptDigest,
-    pub keys: Vec<String>,
+#[serde(transparent)]
+pub struct ScriptRequest<R> {
+    pub declaration: ScriptSelector<R>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScriptDigest {
-    pub sha256: String,
-}
-
-impl<R> ScriptSelector<R> {
-    pub fn validate(&self) -> Result<()> {
-        let sha256 = &self.script.sha256;
-        ensure!(
-            sha256.len() == 64
-                && sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
-            "process Redis {} script.sha256 requires a full lowercase SHA-256 digest",
-            self.operation.as_str()
-        );
-        ensure!(
-            (1..=32).contains(&self.keys.len())
-                && self.keys.iter().all(|key| !key.trim().is_empty()
-                    && key.len() <= 1024
-                    && !key.contains(['\r', '\n', '\0'])),
-            "process Redis {} requires 1..32 ordered exact keys of at most 1024 bytes",
-            self.operation.as_str()
-        );
-        Ok(())
-    }
-}
-
-impl<R: ScriptResource> ScriptSelector<R> {
+impl<R: ScriptResource> ScriptRequest<R> {
     pub fn matches_exchange(&self, exchange: &RedisExchangeEvent) -> bool {
         !exchange.session_setup
             && exchange.replay_safe
             && exchange
                 .command
-                .eq_ignore_ascii_case(self.operation.as_str())
-            && self.resource.matches_endpoint(
+                .eq_ignore_ascii_case(self.declaration.operation.as_str())
+            && self.declaration.resource.matches_endpoint(
                 &exchange.target_host,
                 exchange.target_port,
                 exchange.database,
@@ -89,13 +33,13 @@ impl<R: ScriptResource> ScriptSelector<R> {
             && crate::script::matches_eval(
                 exchange.args.len(),
                 |index| crate::capture::response::complete(exchange.args.get(index)?),
-                &self.script.sha256,
-                &self.keys,
+                &self.declaration.script.sha256,
+                &self.declaration.keys,
             )
     }
 }
 
-impl<R: ScriptResource + Send + Sync> FiniteProcessRequest for ScriptSelector<R> {
+impl<R: ScriptResource + Send + Sync> FiniteProcessRequest for ScriptRequest<R> {
     fn event_types(&self) -> &'static [&'static str] {
         EVENT_TYPES
     }
@@ -105,16 +49,18 @@ impl<R: ScriptResource + Send + Sync> FiniteProcessRequest for ScriptSelector<R>
             event["target_host"].as_str(),
             recorded_port(event),
             event["database"].as_i64(),
-            recorded_args(event, self.operation.as_str()),
+            recorded_args(event, self.declaration.operation.as_str()),
         ) else {
             return false;
         };
-        self.resource.matches_endpoint(host, port, database)
+        self.declaration
+            .resource
+            .matches_endpoint(host, port, database)
             && crate::script::matches_eval(
                 args.len(),
                 |index| capture_bytes(args.get(index)?),
-                &self.script.sha256,
-                &self.keys,
+                &self.declaration.script.sha256,
+                &self.declaration.keys,
             )
     }
 
@@ -148,6 +94,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use sha2::{Digest, Sha256};
+    use traffic_protocol_redis_rules::script::supports_script;
 
     #[derive(Deserialize)]
     struct TestResource(String);
@@ -161,14 +108,14 @@ mod tests {
     #[test]
     fn read_only_script_is_an_exact_finite_process_rule() {
         let body = "return redis.call('GET', KEYS[1])";
-        let selector: ScriptSelector<TestResource> = serde_json::from_value(json!({
+        let selector: ScriptRequest<TestResource> = serde_json::from_value(json!({
             "operation": "EVAL_RO",
             "resource": "cache.test",
             "script": {"sha256": format!("{:x}", Sha256::digest(body))},
             "keys": ["task:pending"]
         }))
         .unwrap();
-        selector.validate().unwrap();
+        selector.declaration.validate().unwrap();
         assert!(supports_script("eval_ro"));
         assert!(!supports_script("EVALSHA_RO"));
 

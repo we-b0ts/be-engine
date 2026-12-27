@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use traffic_model::recording::ProtocolRef;
 use traffic_protocol::connection::DriverPrelude;
 use traffic_protocol::evidence::{
-    EvidenceAdapter, SessionScopeFacts, SourceTiming, TransactionReproofAnchors,
+    EvidenceAdapter, SessionScopeFacts, SessionSetup, SourceTiming, TransactionReproofAnchors,
 };
 use traffic_protocol::observation::{TrafficInteraction, optional_endpoint};
 
@@ -15,6 +15,14 @@ pub struct NativeEvidence;
 impl EvidenceAdapter for NativeEvidence {
     fn session_scope_facts(&self) -> Option<Box<dyn SessionScopeFacts>> {
         Some(Box::new(crate::native::source_scope::ScopeFacts::default()))
+    }
+
+    fn session_setup(&self) -> Option<SessionSetup> {
+        Some(SessionSetup {
+            proof: DriverPrelude::MysqlSqlalchemyPymysql,
+            prefix_records: crate::native::source_scope::SETUP_PREFIX_RECORDS,
+            facts: self.session_scope_facts()?,
+        })
     }
 
     fn session_transaction_reproof(
@@ -173,6 +181,16 @@ impl EvidenceAdapter for NativeEvidence {
             started_at: clock("request_started_at"),
             completed_at: clock("timestamp"),
         }
+    }
+    fn case_target(
+        &self,
+        event: &Value,
+    ) -> Result<Option<traffic_protocol::observation::CaseTarget>> {
+        Ok(traffic_protocol::observation::CaseTarget::from_command(
+            "mysql",
+            event,
+            (event["event_type"] == "mysql_exchange").then_some("query_sequence"),
+        ))
     }
     fn interaction(&self, event: &Value) -> Option<TrafficInteraction> {
         if event["event_type"] != "mysql_exchange" {

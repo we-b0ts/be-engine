@@ -793,6 +793,43 @@ async fn semantic_session_requires_commit_after_explicit_single_update() -> Resu
 }
 
 #[tokio::test]
+async fn rejected_mysql_command_is_visible_at_the_blocked_request() -> Result<()> {
+    let fixture = SessionFixture::new(&[("SELECT 1", 2, 2)]).await?;
+    let (mut client, task) = connect_mysql(&fixture.runtime).await;
+    let mut payload = vec![0x16];
+    payload.extend_from_slice(b"SELECT secret FROM private_notes WHERE id = ?");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            sequence_id: 0,
+            payload,
+        },
+    )
+    .await?;
+    let response = packet(&mut client).await.unwrap();
+    assert_eq!(response.payload[0], 0xff);
+    assert!(task.await?.is_err());
+    let status = fixture.control("session_status", 0).await;
+    let failure = &status["session_events"]["failure"];
+    let context = &failure["request_context"];
+    assert_eq!(failure["expected"]["sequence"], 3);
+    assert_eq!(context["total"], 1, "{failure}");
+    assert_eq!(context["source"]["operation"], "COM_QUERY");
+    let arrival = &context["arrivals"][0];
+    assert_eq!(arrival["rejection"], "command");
+    assert_eq!(arrival["operation"], "COM_STMT_PREPARE");
+    assert_eq!(arrival["owner"], "unknown");
+    assert_eq!(arrival["same_endpoint"], true);
+    assert_eq!(
+        arrival["target_observation_id"],
+        failure["target_observation_id"]
+    );
+    assert!(arrival.get("comparison").is_none());
+    assert!(!failure.to_string().contains("private_notes"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn semantic_session_rejects_autocommitting_an_update_that_source_rolled_back() -> Result<()> {
     let fixture =
         SessionFixture::new(&[("BEGIN", 2, 3), (WRITE, 3, 3), ("ROLLBACK", 3, 2)]).await?;
@@ -804,6 +841,11 @@ async fn semantic_session_rejects_autocommitting_an_update_that_source_rolled_ba
     );
     assert!(task.await?.is_err());
     let response = fixture.control("session_status", 0).await;
+    let context = &response["session_events"]["failure"]["request_context"];
+    assert_eq!(
+        context["arrivals"][0]["rejection"], "session_step",
+        "{context}"
+    );
     assert_eq!(response["session_events"]["expected"]["sequence"], 7);
     assert!(
         response["session_events"]["failure"]["reason"]

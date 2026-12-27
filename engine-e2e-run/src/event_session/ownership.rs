@@ -2,8 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    fs::File,
-    io::Read,
     path::Path,
 };
 
@@ -23,8 +21,13 @@ use uuid::Uuid;
 mod binary;
 use traffic_recording_store::session::ownership::GeneratedSite;
 
-pub(crate) const PATH: &str = ".traffic-e2e/regression.yaml";
-const LIMIT: u64 = 8 * 1024 * 1024;
+#[cfg(test)]
+use std::fs::File;
+use traffic_engine_config::project::session_inputs::regression as read;
+#[cfg(test)]
+use traffic_engine_config::project::session_inputs::{
+    REGRESSION as PATH, REGRESSION_LIMIT as LIMIT,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +89,11 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn corrected_task_ids(&self) -> BTreeSet<Uuid> {
-        self.task_ownership.keys().copied().collect()
+        self.task_ownership
+            .keys()
+            .copied()
+            .chain(self.task_parents.iter().map(|task| task.source_task_id))
+            .collect()
     }
 }
 
@@ -105,180 +112,8 @@ struct Ownership {
     dependency_seqs: Vec<u64>,
 }
 
-pub(crate) fn read(target: &Path) -> Result<Option<Vec<u8>>> {
-    let path = target.join(PATH);
-    let file = match File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
-    };
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= LIMIT,
-        "{PATH} exceeds the {LIMIT}-byte regression plan limit"
-    );
-    Ok(Some(bytes))
-}
-
-/// A derived HTTP exchange fills a gap immediately before the stalled request.
-/// Full preparation still validates ownership and both boundary events.
-pub fn added_http_exchange(
-    target: &Path,
-    report: &Path,
-    recording: &str,
-    seq: u64,
-) -> Result<bool> {
-    let Some(gap) = prepare(target, recording)?
-        .missing_http_exchanges
-        .into_iter()
-        .find(|row| row.before_request_seq == seq)
-    else {
-        return Ok(false);
-    };
-    gap.check()?;
-    match File::open(report.with_file_name(FROZEN_FILE)) {
-        Ok(file) => {
-            let frozen: OwnershipOverrides =
-                serde_json::from_reader(std::io::BufReader::new(file))?;
-            ensure!(frozen.recording_id == recording, "recording changed");
-            Ok(!frozen
-                .missing_http_exchanges
-                .iter()
-                .any(|row| row.before_request_seq == seq))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Admit a retry only for a newly supplied literal at this failed request.
-/// Replay preparation validates the original digest and lossy bytes.
-pub fn added_mysql_literal(
-    target: &Path,
-    report: &Path,
-    recording: &str,
-    seq: u64,
-) -> Result<bool> {
-    let plan = prepare(target, recording)?;
-    if !plan
-        .mysql_binary_literals
-        .iter()
-        .any(|row| row.request_seq == seq)
-    {
-        return Ok(false);
-    }
-    match File::open(report.with_file_name(FROZEN_FILE)) {
-        Ok(file) => {
-            let frozen: OwnershipOverrides =
-                serde_json::from_reader(std::io::BufReader::new(file))?;
-            ensure!(frozen.recording_id == recording, "recording changed");
-            Ok(!frozen.restored_mysql.contains_key(&seq))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// A lost child-task observation can leave a dependency without its parent.
-/// Only a new binding evidenced at the failed request permits another attempt.
-pub fn added_task_parent(target: &Path, report: &Path, recording: &str, seq: u64) -> Result<bool> {
-    let Some(row) = prepare(target, recording)?
-        .task_parents
-        .into_iter()
-        .find(|r| r.evidence_seq == seq)
-    else {
-        return Ok(false);
-    };
-    match File::open(report.with_file_name(FROZEN_FILE)) {
-        Ok(file) => {
-            let frozen: OwnershipOverrides =
-                serde_json::from_reader(std::io::BufReader::new(file))?;
-            ensure!(frozen.recording_id == recording, "recording changed");
-            Ok(!frozen
-                .inherited_tasks
-                .iter()
-                .any(|r| r.task_id == row.source_task_id))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e.into()),
-    }
-}
-
-pub(crate) fn added_sample(
-    target: &Path,
-    report: &Path,
-    recording: &str,
-    site: &str,
-) -> Result<bool> {
-    added_matching_sample(target, report, recording, |r| r.site == site)
-}
-
-// Missing intermediate draws can shift all subsequent values at the same
-// site. In that case the failure is a dependency mismatch, not a missing draw.
-pub(crate) fn added_sample_at(
-    target: &Path,
-    report: &Path,
-    recording: &str,
-    seq: u64,
-    case_request: Option<u64>,
-) -> Result<bool> {
-    added_matching_sample(target, report, recording, |r| {
-        // Inserting an earlier draw shifts subsequent uses of the same stream.
-        // Only retry the owning Case. Replay still validates every draw and request.
-        r.evidence_seq == seq
-            || (r.before_observation.is_some()
-                && case_request.is_some_and(|c| {
-                    r.case_request_seq == Some(c) && c < r.evidence_seq && r.evidence_seq < seq
-                }))
-    })
-}
-
-fn added_matching_sample(
-    target: &Path,
-    report: &Path,
-    recording: &str,
-    matches: impl Fn(&GeneratedEvidence) -> bool,
-) -> Result<bool> {
-    let current = prepare(target, recording)?;
-    // Compare evidence independently of its owner. A corrected task binding
-    // can supply a missing draw without changing the number or values of draws.
-    let samples = |rows: Vec<GeneratedEvidence>| -> Result<Vec<_>> {
-        let mut samples = rows
-            .into_iter()
-            .filter(&matches)
-            .map(|mut r| {
-                let owner = (r.case_request_seq.take(), r.source_task_id.take());
-                let count = r.repeat.take().map_or(1, |n| n.get());
-                Ok((serde_json::to_vec(&r)?, count, owner))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        samples.sort_unstable();
-        Ok(samples)
-    };
-    let next = samples(current.generated_inputs)?;
-    if next.is_empty() {
-        return Ok(false);
-    }
-    let saved = match File::open(report.with_file_name(FROZEN_FILE)) {
-        Ok(file) => {
-            let frozen: OwnershipOverrides =
-                serde_json::from_reader(std::io::BufReader::new(file))?;
-            ensure!(frozen.recording_id == recording, "recording changed");
-            samples(frozen.generated_inputs)?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
-    if next == saved {
-        return Ok(false);
-    }
-    // Require every previous sample, including duplicate occurrences.
-    let mut remaining = next.iter();
-    Ok(saved
-        .iter()
-        .all(|(key, count, _)| remaining.any(|(candidate, n, _)| candidate == key && n >= count)))
-}
+mod retry;
+pub use retry::{RecordingCorrection, recording_correction};
 
 pub(super) fn prepare(target: &Path, recording_id: &str) -> Result<Plan> {
     match read(target)? {
@@ -713,110 +548,28 @@ mod tests {
             root.path().join(PATH),
             "version: 1\nrecordings:\n  '42':\n    mysql_binary_literals: [{request_seq: 12, base64: '/w=='}]\n",
         )?;
-        assert!(added_mysql_literal(root.path(), &report, "42", 12)?);
-        assert!(!added_mysql_literal(root.path(), &report, "42", 13)?);
-        assert!(!added_mysql_literal(root.path(), &report, "43", 12)?);
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 12, None, None)?,
+            Some(RecordingCorrection::MysqlLiteral)
+        );
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 13, None, None)?,
+            None
+        );
+        assert_eq!(
+            recording_correction(root.path(), &report, "43", 12, None, None)?,
+            None
+        );
         std::fs::write(
             dir.join(FROZEN_FILE),
             serde_json::to_vec(&serde_json::json!({
                 "recording_id":"42","recording_epoch":Uuid::nil(),"dependencies":{},"restored_mysql":{"12":"restored"}
             }))?,
         )?;
-        assert!(!added_mysql_literal(root.path(), &report, "42", 12)?);
-        Ok(())
-    }
-
-    #[test]
-    fn added_sample_is_scoped_to_the_recording_and_site() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let dir = root.path().join(".traffic-e2e");
-        std::fs::create_dir_all(&dir)?;
-        let report = dir.join("report.json");
-        std::fs::write(
-            root.path().join(PATH),
-            br#"version: 1
-recordings:
-  "42":
-    generated_inputs:
-      - case_request_seq: 1
-        evidence_seq: 2
-        site: test.day
-        source: {kind: literal, input: {format: integer, value: 3}}
-"#,
-        )?;
-        assert!(added_sample_at(root.path(), &report, "42", 2, None)?);
-        assert!(!added_sample_at(root.path(), &report, "42", 3, None)?);
-        assert!(added_sample(root.path(), &report, "42", "test.day")?);
-        assert!(!added_sample(root.path(), &report, "42", "other")?);
-        assert!(!added_sample(root.path(), &report, "43", "test.day")?);
-        let rows = prepare(root.path(), "42")?.generated_inputs;
-        std::fs::write(
-            dir.join(FROZEN_FILE),
-            serde_json::to_vec(&serde_json::json!({
-                "recording_id":"42","recording_epoch":Uuid::nil(),"dependencies":{},"generated_inputs":rows
-            }))?,
-        )?;
-        assert!(!added_sample(root.path(), &report, "42", "test.day")?);
-        let path = root.path().join(PATH);
-        let original = std::fs::read_to_string(&path)?;
-        let anchored = original.replace(
-            "site: test.day",
-            "site: test.day\n        before_observation: 100",
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 12, None, None)?,
+            None
         );
-        std::fs::write(&path, anchored)?;
-        assert!(added_sample_at(root.path(), &report, "42", 3, Some(1))?);
-        assert!(!added_sample_at(root.path(), &report, "42", 3, Some(9))?);
-        assert!(!added_sample_at(root.path(), &report, "42", 3, None)?);
-        assert!(!added_sample_at(root.path(), &report, "42", 1, Some(1))?);
-        std::fs::write(&path, &original)?;
-        let extra = "extra generated input test.day for Process, task None";
-        assert!(!crate::execution_identity::added_generated_input(
-            root.path(),
-            &report,
-            "42",
-            extra,
-            9,
-            None
-        )?);
-        std::fs::write(
-            &path,
-            original
-                .replace("site: test.day", "site: test.day\n        repeat: 2")
-                .replace("format: integer", "format: unix_seconds"),
-        )?;
-        assert!(!crate::execution_identity::added_generated_input(
-            root.path(),
-            &report,
-            "42",
-            extra,
-            9,
-            None
-        )?);
-        std::fs::write(
-            &path,
-            original.replace("site: test.day", "site: test.day\n        repeat: 2"),
-        )?;
-        assert!(crate::execution_identity::added_generated_input(
-            root.path(),
-            &report,
-            "42",
-            extra,
-            9,
-            None
-        )?);
-        let rebound = original.replace(
-            "case_request_seq: 1",
-            "source_task_id: 11111111-1111-4111-8111-111111111111",
-        );
-        std::fs::write(&path, &rebound)?;
-        assert!(added_sample(root.path(), &report, "42", "test.day")?);
-        for modified in [
-            rebound.replace("value: 3", "value: 4"),
-            rebound.replace("evidence_seq: 2", "evidence_seq: 3"),
-        ] {
-            std::fs::write(&path, modified)?;
-            assert!(!added_sample(root.path(), &report, "42", "test.day")?);
-        }
         Ok(())
     }
 
@@ -833,9 +586,18 @@ recordings:
                 "version: 1\nrecordings:\n  '42':\n    task_parents:\n      - source_task_id: {id}\n        parent_path: worker\n        evidence_seq: 9\n"
             ),
         )?;
-        assert!(added_task_parent(root.path(), &report, "42", 9)?);
-        assert!(!added_task_parent(root.path(), &report, "42", 8)?);
-        assert!(!added_task_parent(root.path(), &report, "43", 9)?);
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 9, None, None)?,
+            Some(RecordingCorrection::TaskParent)
+        );
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 8, None, None)?,
+            None
+        );
+        assert_eq!(
+            recording_correction(root.path(), &report, "43", 9, None, None)?,
+            None
+        );
         let binding = InheritedTask {
             scope: RequestScope::Process,
             task_id: id,
@@ -847,7 +609,23 @@ recordings:
                 "recording_id":"42","recording_epoch":Uuid::nil(),"dependencies":{},"inherited_tasks":[binding]
             }))?,
         )?;
-        assert!(!added_task_parent(root.path(), &report, "42", 9)?);
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 9, None, None)?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parent_corrections_check_case_scopes_even_without_a_whole_task_override() -> Result<()> {
+        let task = uuid::Uuid::new_v4();
+        let yaml = format!(
+            "version: 1\nrecordings:\n  '123':\n    task_parents:\n      - source_task_id: {task}\n        parent_path: jobs/poll\n        evidence_seq: 12\n"
+        );
+        assert_eq!(
+            plan(yaml.as_bytes(), "123")?.corrected_task_ids(),
+            [task].into()
+        );
         Ok(())
     }
 
@@ -891,9 +669,18 @@ recordings:
         std::fs::create_dir_all(&dir)?;
         let report = dir.join("report.json");
         std::fs::write(root.path().join(PATH), yaml)?;
-        assert!(added_http_exchange(root.path(), &report, "42", 11)?);
-        assert!(!added_http_exchange(root.path(), &report, "42", 9)?);
-        assert!(!added_http_exchange(root.path(), &report, "43", 11)?);
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 11, None, None)?,
+            Some(RecordingCorrection::HttpExchange)
+        );
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 9, None, None)?,
+            None
+        );
+        assert_eq!(
+            recording_correction(root.path(), &report, "43", 11, None, None)?,
+            None
+        );
         std::fs::write(
             dir.join(FROZEN_FILE),
             serde_json::to_vec(&serde_json::json!({
@@ -901,7 +688,10 @@ recordings:
                 "missing_http_exchanges":plan.missing_http_exchanges
             }))?,
         )?;
-        assert!(!added_http_exchange(root.path(), &report, "42", 11)?);
+        assert_eq!(
+            recording_correction(root.path(), &report, "42", 11, None, None)?,
+            None
+        );
         Ok(())
     }
 

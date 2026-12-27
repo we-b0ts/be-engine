@@ -55,7 +55,7 @@ async fn native_process_notification_does_not_hold_an_active_case_open() -> Resu
     state.close_bootstrap("test ready").await?;
     let host = Host {
         state: state.clone(),
-        protocol: DependencyProtocol::Redis,
+        protocol: crate::protocols::REDIS,
         info: ConnectionInfo {
             endpoint: Endpoint {
                 host: "cache.test".into(),
@@ -151,7 +151,7 @@ async fn verify_session_notification(delivered: bool) -> Result<()> {
     };
     let host = Host {
         state: state.clone(),
-        protocol: DependencyProtocol::Redis,
+        protocol: crate::protocols::REDIS,
         info: ConnectionInfo {
             endpoint,
             client_addr: None,

@@ -1,9 +1,8 @@
 //! HTTP wire recognition and native message adaptation.
 pub mod body_capture;
-pub mod client;
 pub mod content_encoding;
 pub mod form;
-pub mod forward;
+mod generated;
 pub mod headers;
 pub mod index;
 pub mod interaction;
@@ -12,16 +11,12 @@ pub mod multipart;
 pub mod native;
 pub mod observation;
 pub mod origin;
-pub mod path_pattern;
-pub mod query_token;
+pub use traffic_protocol_http_rules::{path_pattern, query_token};
 pub mod request_metadata;
 pub mod request_sigv4;
 pub mod response_headers;
 pub mod session_websocket;
 pub mod sse;
-pub mod stream_capture;
-pub mod termination;
-pub mod wire_events;
 use traffic_protocol::{Peer, Probe, Recognition};
 
 pub fn recognize(probe: Probe<'_>) -> Recognition {
@@ -66,6 +61,8 @@ pub fn recognize(probe: Probe<'_>) -> Recognition {
 
 pub mod stream;
 
+pub const ID: traffic_protocol::ProtocolId = traffic_protocol::ProtocolId::new("http");
+
 /// HTTP uses Hyper's native framing, streaming and upgrade parser. Caller-owned
 /// transports and services retain scheduling, capture, policy and storage.
 pub struct HttpProvider;
@@ -98,8 +95,12 @@ impl HttpConnectionSession for NativeHttpSession {
 }
 
 impl traffic_protocol::DependencyProvider for HttpProvider {
+    fn generated_fields(&self) -> Option<Box<dyn traffic_protocol::generated::RequestFields>> {
+        Some(Box::<generated::Fields>::default())
+    }
+
     fn name(&self) -> &'static str {
-        "http"
+        ID.as_str()
     }
 
     fn aliases(&self) -> &'static [&'static str] {

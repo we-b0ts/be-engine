@@ -13,6 +13,7 @@ test-support = [
 ]
 
 [dependencies]
+traffic-session-findings = { workspace = true }
 traffic-engine-config = { workspace = true }
 traffic-engine-evidence = { workspace = true }
 traffic-engine-recording = { workspace = true, optional = true }

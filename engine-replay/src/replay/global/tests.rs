@@ -21,7 +21,7 @@ fn expected_phase(record: &DependencyRecord) -> Option<Phase> {
                 Phase::Exchanges
             },
         ),
-        DependencyRecord::ConnectFailure => Some(Phase::Exchanges),
+        DependencyRecord::ConnectFailure(_) => Some(Phase::Exchanges),
     }
 }
 

@@ -8,7 +8,6 @@ pub use http::contracts::{
 };
 pub use http::cross_case as http_cross_case;
 pub use http::cross_case::HttpCrossCaseSelector;
-pub use http::diagnosis as http_request_diagnosis;
 pub use traffic_protocol_redis::key_selector::RedisValueKeySelector;
 pub type RedisUnorderedField = traffic_protocol_redis::bindings::LegacyValueLocation<
     traffic_policy_schema::response::ProtobufFieldPath,
@@ -78,30 +77,21 @@ pub mod report;
 pub mod source;
 #[allow(non_upper_case_globals)]
 impl ReplayProtocol {
-    pub const Mysql: Self = Self::new(traffic_protocol::ProtocolId::new("mysql"));
-    pub const Http: Self = Self::new(traffic_protocol::ProtocolId::new("http"));
+    pub const Mysql: Self = Self::new(traffic_protocol_mysql::ID);
+    pub const Http: Self = Self::new(traffic_protocol_http::ID);
     pub const Https: Self = Self::new(traffic_protocol::ProtocolId::new("https"));
-    pub const Redis: Self = Self::new(traffic_protocol::ProtocolId::new("redis"));
+    pub const Redis: Self = Self::new(traffic_protocol_redis::ID);
 
     pub fn resolve(value: &str, providers: &crate::protocols::DependencyProviders) -> Result<Self> {
-        let known = [
-            Self::Auto,
-            Self::Mysql,
-            Self::Http,
-            Self::Https,
-            Self::Redis,
-        ];
-        known
-            .into_iter()
-            .find(|protocol| protocol.id().as_str() == value)
-            .or_else(|| {
-                providers
-                    .registrations()
-                    .iter()
-                    .find(|entry| entry.kind.as_str() == value)
-                    .map(|entry| Self::registered(entry.kind))
+        if value == Self::Auto.id().as_str() {
+            return Ok(Self::Auto);
+        }
+        providers
+            .protocol_id(value)
+            .map(Self::new)
+            .with_context(|| {
+                format!("dependency protocol {value:?} has no registered implementation")
             })
-            .context("dependency protocol has no registered implementation")
     }
 }
 

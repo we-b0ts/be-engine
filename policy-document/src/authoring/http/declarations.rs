@@ -1,7 +1,7 @@
 //! Compact HTTP carrier positions; native effects retain execution ownership.
 use super::*;
 use serde::{Deserialize, Deserializer, Serialize};
-use traffic_protocol_http::request_sigv4::SigV4RequestRule;
+use traffic_protocol_http_rules::request_sigv4::SigV4RequestRule;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -9,7 +9,7 @@ pub struct HttpDocument {
     #[serde(default, deserialize_with = "optional_headers")]
     pub headers: Option<BTreeMap<String, crate::GlobalField>>,
     #[serde(default)]
-    pub request_metadata: Vec<traffic_protocol_http::request_metadata::RequestMetadataRule>,
+    pub request_metadata: Vec<traffic_protocol_http_rules::request_metadata::RequestMetadataRule>,
     #[serde(default)]
     pub requests: Vec<RequestDeclaration>,
     #[serde(default)]

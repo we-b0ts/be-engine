@@ -1,0 +1,19 @@
+[package]
+name = "traffic-protocol-catalog"
+version.workspace = true
+edition.workspace = true
+description = "Feature-selected native protocols for configuration and runtime composition"
+
+[features]
+default = ["protocol-http", "protocol-mysql", "protocol-redis"]
+protocol-http = ["dep:traffic-protocol-http"]
+protocol-mysql = ["dep:traffic-protocol-mysql"]
+protocol-redis = ["dep:traffic-protocol-redis"]
+protocol-fixture = ["dep:traffic-protocol-fixture"]
+
+[dependencies]
+traffic-protocol = { workspace = true }
+traffic-protocol-http = { workspace = true, optional = true }
+traffic-protocol-mysql = { workspace = true, optional = true }
+traffic-protocol-redis = { workspace = true, optional = true }
+traffic-protocol-fixture = { workspace = true, optional = true }

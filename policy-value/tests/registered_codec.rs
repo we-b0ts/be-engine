@@ -45,6 +45,14 @@ impl CodecProvider for PrefixCodec {
 }
 
 impl ValueCodec for PrefixCodec {
+    fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
+        ensure!(matches!(path, "" | "/alias"), "unknown fixture field");
+        Ok(traffic_value::codec::FieldBinding {
+            position: String::new(),
+            schema: traffic_value::codec::FieldSchema::Scalar,
+        })
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
         let value = std::str::from_utf8(bytes)?
             .strip_prefix("fixture=")
@@ -291,4 +299,98 @@ fn scalar_codec_rendering_retains_original_tokens_and_numeric_identity_interpret
     assert!(source.is_literal_text());
     assert_eq!(source.logical, json!("12345678"));
     assert_eq!(source.encode(&json!("abcdef01")).unwrap(), b"abcdef01");
+}
+
+struct VersionedLayout {
+    version: u32,
+    prepares: std::sync::atomic::AtomicUsize,
+}
+
+impl CodecProvider for VersionedLayout {
+    fn descriptor(&self) -> CodecDescriptor {
+        CodecDescriptor {
+            id: "versioned-fixture",
+            version: self.version,
+        }
+    }
+    fn recognize(&self, _: &[u8], _: &Value) -> Result<Recognition> {
+        Ok(Recognition::Unrecognized)
+    }
+    fn prepare(&self, configuration: &Value) -> Result<Arc<dyn ValueCodec>> {
+        self.prepares
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        PrefixCodec.prepare(configuration)
+    }
+}
+
+fn installed(version: u32) -> (BindingRegistry, Arc<VersionedLayout>) {
+    let mut codecs = CodecRegistry::default();
+    let layout = Arc::new(VersionedLayout {
+        version,
+        prepares: Default::default(),
+    });
+    codecs.register(layout.clone()).unwrap();
+    (BindingRegistry::new(codecs), layout)
+}
+
+fn selected(id: &str, pointer: &str) -> RuleBinding {
+    RuleBinding {
+        rule: Arc::new(ValueRule {
+            id: id.into(),
+            contract: FieldContract::Exact,
+        }),
+        selector: json!("selected"),
+        codec: Codec::registered("versioned-fixture", serde_json::Value::Null).unwrap(),
+        pointer: pointer.into(),
+    }
+}
+
+#[test]
+fn registration_is_atomic_for_unknown_or_aliased_storage() -> Result<()> {
+    let (mut registry, _) = installed(1);
+    registry.register("a", MessageSide::Request, selected("original", ""), false)?;
+    let signature = registry.signature()?;
+    for pointer in ["/missing", "/alias", ""] {
+        let result =
+            registry.register("a", MessageSide::Request, selected("other", pointer), false);
+        assert!(
+            result.is_err(),
+            "registered conflicting selector {pointer:?}"
+        );
+        assert_eq!(registry.signature()?, signature);
+    }
+    assert_eq!(registry.for_protocol("a").request.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn versioned_layout_is_part_of_binding_evidence() -> Result<()> {
+    let signature = |version| {
+        let (mut registry, _) = installed(version);
+        registry.register("a", MessageSide::Request, selected("original", ""), false)?;
+        registry.signature()
+    };
+    assert_eq!(signature(1)?, signature(1)?);
+    assert_ne!(signature(1)?, signature(2)?);
+    Ok(())
+}
+
+#[test]
+fn prepare_one_layout_per_registry_across_protocols_and_sides() -> Result<()> {
+    let (mut registry, layout) = installed(1);
+    for protocol in ["a", "b"] {
+        for side in [MessageSide::Request, MessageSide::Response] {
+            registry.register(protocol, side, selected("original", ""), false)?;
+        }
+    }
+    let message = Message("fixture=id_42", "unchanged");
+    for _ in 0..5 {
+        let rules = registry.for_protocol("b");
+        PreparedMessage::compile(&message, &rules.request, &registry)?;
+    }
+    assert_eq!(
+        layout.prepares.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    Ok(())
 }

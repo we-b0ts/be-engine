@@ -1,18 +1,22 @@
 //! Consume non-deterministic inputs once in recording order within each owner/site.
-mod evidence;
-mod protected;
-mod sql;
+mod delivery;
+mod diagnosis;
+pub(super) use diagnosis::Rejected;
+mod load;
+mod references;
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
+    sync::Arc,
 };
+use traffic_model::observation::generated::diagnosis::Problem;
+pub(super) use traffic_model::observation::generated::diagnosis::Site as SiteEvidence;
 use traffic_model::observation::{
     RequestScope,
     generated::{Format, Input, Sample, validate_site},
 };
-use traffic_recording_store::session::ownership::OwnershipOverrides;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -27,27 +31,37 @@ pub(in crate::replay) struct Request {
 }
 
 type Owner = (RequestScope, Option<Uuid>);
-type Key = (Owner, String);
+/// Sidecar observation numbers and frozen traffic evidence numbers never
+/// share a namespace, even for recordings without receipt timestamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    Observation(u64),
+    Evidence(u64),
+}
 
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct SiteEvidence {
-    site: String,
-    consumed: usize,
-    last_observation: Option<u64>,
-    next_observation: Option<u64>,
-    remaining: usize,
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Observation(n) => write!(f, "observation {n}"),
+            Self::Evidence(n) => write!(f, "evidence seq {n}"),
+        }
+    }
 }
 
 #[derive(Default)]
 struct Stream {
-    queue: VecDeque<(u64, Sample, Option<u64>)>,
-    last: Option<u64>,
+    queue: VecDeque<(Origin, Sample, Option<u64>)>,
+    last: Option<Origin>,
     consumed: usize,
+    last_use: usize,
 }
 
 #[derive(Default)]
 pub(in crate::replay) struct Inputs {
-    streams: HashMap<Key, Stream>,
+    streams: HashMap<Owner, HashMap<String, Stream>>,
+    epoch: Option<Uuid>,
+    draws: usize,
+    deliveries: Arc<delivery::Receipts>,
     source_owners: HashMap<(RequestScope, Uuid), Owner>,
     bindings: HashMap<(RequestScope, Uuid), Uuid>,
     pending: usize,
@@ -62,203 +76,6 @@ impl std::fmt::Debug for Inputs {
 }
 
 impl Inputs {
-    pub(super) fn load(root: &Path, ownership: Option<&OwnershipOverrides>) -> Result<Self> {
-        let mut owners = HashMap::new();
-        if let Some(plan) = ownership {
-            for task in &plan.task_paths {
-                owners.insert((task.scope, task.task_id), task.task_id);
-            }
-            for task in &plan.inherited_tasks {
-                owners.insert((task.scope, task.task_id), task.owner);
-            }
-        }
-        let mut inputs = Self::default();
-        enum Reference {
-            Response(Input),
-            Sql(sql::Reference),
-            RequestField(usize),
-        }
-        let mut references = Vec::new();
-        let mut response_cases = std::collections::HashSet::new();
-        let mut requests = protected::Requests::default();
-        let mut literals = sql::Literals::default();
-        let mut sites = HashMap::new();
-        for site in ownership.into_iter().flat_map(|o| &o.generated_sites) {
-            validate_site(&site.target_site)?;
-            ensure!(
-                site.observation > 0 && sites.insert(site.observation, site).is_none(),
-                "invalid or duplicate generated observation {}",
-                site.observation
-            );
-        }
-        traffic_recording_store::observations::visit(root, |row| {
-            let event = row.event;
-            ensure!(
-                (event.kind == Some("generated_value")) == event.generated_value.is_some(),
-                "invalid generated input observation {}",
-                row.sequence
-            );
-            if let Some(mut sample) = event.generated_value {
-                ensure!(
-                    event.phase == Some("complete"),
-                    "incomplete generated input observation {}",
-                    row.sequence
-                );
-                let task = event.context.task_id;
-                let scope = ownership
-                    .and_then(|plan| plan.task_ownership.get(&task))
-                    .map_or(event.context.scope, |c| RequestScope::Case {
-                        case_id: c.case_id,
-                    });
-                let owner = owners.get(&(scope, task)).copied();
-                ensure!(
-                    owner.is_some() || scope != RequestScope::Process,
-                    "generated input {} at observation {} requires a named Source process task ({task})",
-                    sample.site,
-                    row.sequence
-                );
-                inputs.source_owners.insert((scope, task), (scope, owner));
-                if let Some((
-                    kind @ ("response_ref" | "sql_ref" | "http_ref" | "redis_ref"),
-                    site,
-                )) = sample.site.split_once('/')
-                {
-                    let RequestScope::Case { case_id } = scope else {
-                        anyhow::bail!("generated reference requires Case scope")
-                    };
-                    validate_site(site)?;
-                    let reference = if kind == "http_ref" || kind == "redis_ref" {
-                        Reference::RequestField(requests.register(
-                            case_id,
-                            sample.input,
-                            kind == "redis_ref",
-                        )?)
-                    } else if kind == "sql_ref" {
-                        Reference::Sql(literals.register(case_id, sample.input).with_context(
-                            || format!("SQL reference at observation {}", row.sequence),
-                        )?)
-                    } else {
-                        response_cases.insert(case_id);
-                        Reference::Response(sample.input)
-                    };
-                    references.push((
-                        case_id,
-                        owner,
-                        row.sequence,
-                        row.received_offset_micros,
-                        site.to_owned(),
-                        reference,
-                    ));
-                    return Ok(());
-                }
-                if let Some(site) = sites.remove(&row.sequence) {
-                    ensure!(
-                        sample.site == site.source_site,
-                        "wrong generated source site at observation {}",
-                        row.sequence
-                    );
-                    sample.site.clone_from(&site.target_site);
-                }
-                inputs.push(
-                    (scope, owner),
-                    row.sequence,
-                    sample,
-                    row.received_offset_micros,
-                )?;
-            }
-            Ok(())
-        })?;
-        ensure!(
-            sites.is_empty(),
-            "missing generated observation for site correction"
-        );
-        let bodies = traffic_recording_store::session::referenced_responses(root, &response_cases)?;
-        literals.load(root)?;
-        requests.load(root)?;
-        for (case_id, owner, sequence, offset, site, reference) in references {
-            let scope = RequestScope::Case { case_id };
-            let sample = match reference {
-                Reference::Response(input) => {
-                    let body = bodies
-                        .get(&case_id)
-                        .context("missing referenced response")?;
-                    evidence::resolve_response(site, input, body)
-                        .with_context(|| format!("response reference at observation {sequence}"))?
-                }
-                Reference::RequestField(index) => requests.resolve(index, site)?,
-                Reference::Sql(reference) => literals
-                    .resolve(case_id, site, reference)
-                    .with_context(|| format!("SQL reference at observation {sequence}"))?,
-            };
-            ensure!(
-                !inputs
-                    .streams
-                    .contains_key(&((scope, owner), sample.site.clone())),
-                "duplicate or conflicting generated reference at observation {sequence}"
-            );
-            inputs.push((scope, owner), sequence, sample, offset)?;
-        }
-        let mut supplements = Vec::new();
-        for (plan, reference) in ownership
-            .into_iter()
-            .flat_map(|p| p.generated_inputs.iter().map(move |r| (p, r)))
-        {
-            let owner = match (reference.case_request_seq, reference.source_task_id) {
-                (Some(seq), task) => (
-                    RequestScope::Case {
-                        case_id: *plan
-                            .generated_cases
-                            .get(&seq)
-                            .context("missing frozen Case identity")?,
-                    },
-                    task,
-                ),
-                (None, Some(task)) => (RequestScope::Process, Some(task)),
-                _ => anyhow::bail!("invalid frozen input owner"),
-            };
-            let sample = evidence::recover(root, reference, owner.0).with_context(|| {
-                format!(
-                    "generated input {} from evidence {}",
-                    reference.site, reference.evidence_seq
-                )
-            })?;
-            if let Some(anchor) = reference
-                .before_observation
-                .or(reference.after_last_observation)
-            {
-                ensure!(
-                    reference.before_observation.is_none()
-                        || reference.after_last_observation.is_none(),
-                    "choose only one observation anchor"
-                );
-                ensure!(
-                    reference.repeat.is_none(),
-                    "anchored evidence requires one draw"
-                );
-                inputs.insert_anchored(
-                    owner,
-                    anchor,
-                    reference.evidence_seq,
-                    sample,
-                    reference.after_last_observation.is_some(),
-                )?;
-                continue;
-            }
-            ensure!(
-                !inputs.streams.keys().any(|((s, task), site)| *s == owner.0
-                    && (owner.1.is_none() || *task == owner.1)
-                    && site == &sample.site),
-                "cannot override recorded input {}",
-                sample.site
-            );
-            supplements.push((owner, reference.evidence_seq, sample, reference.repeat));
-        }
-        for (owner, seq, sample, repeat) in supplements {
-            inputs.supplement(owner, seq, sample, repeat)?;
-        }
-        Ok(inputs)
-    }
-
     fn insert_anchored(
         &mut self,
         owner: Owner,
@@ -270,12 +87,13 @@ impl Inputs {
         sample.validate()?;
         let stream = self
             .streams
-            .get_mut(&(owner, sample.site.clone()))
+            .get_mut(&owner)
+            .and_then(|sites| sites.get_mut(&sample.site))
             .context("missing recorded stream for anchored input")?;
         let index = stream
             .queue
             .iter()
-            .position(|(id, _, offset)| *id == anchor && offset.is_some())
+            .position(|(id, _, _)| *id == Origin::Observation(anchor))
             .context("anchor must be a recorded observation on the same owner and site")?;
         ensure!(
             stream.queue[index].1.input.format() == sample.input.format(),
@@ -287,12 +105,16 @@ impl Inputs {
                     .queue
                     .iter()
                     .skip(index + 1)
-                    .all(|(_, _, offset)| offset.is_none()),
+                    .all(|(origin, _, _)| matches!(origin, Origin::Evidence(_))),
                 "tail anchor must be the last recorded observation"
             );
-            stream.queue.push_back((seq, sample, None));
+            stream
+                .queue
+                .push_back((Origin::Evidence(seq), sample, None));
         } else {
-            stream.queue.insert(index, (seq, sample, None));
+            stream
+                .queue
+                .insert(index, (Origin::Evidence(seq), sample, None));
         }
         self.pending += 1;
         Ok(())
@@ -318,10 +140,20 @@ impl Inputs {
                 ),
             "only clock evidence can be repeated"
         );
+        sample.validate()?;
+        let queue = &mut self
+            .streams
+            .entry(owner)
+            .or_default()
+            .entry(sample.site.clone())
+            .or_default()
+            .queue;
         for _ in 1..count {
-            self.push(owner, seq, sample.clone(), None)?;
+            queue.push_back((Origin::Evidence(seq), sample.clone(), None));
         }
-        self.push(owner, seq, sample, None)
+        queue.push_back((Origin::Evidence(seq), sample, None));
+        self.pending += usize::from(count);
+        Ok(())
     }
 
     pub(in crate::replay) fn push(
@@ -333,10 +165,16 @@ impl Inputs {
     ) -> Result<()> {
         sample.validate()?;
         self.streams
-            .entry((owner, sample.site.clone()))
+            .entry(owner)
+            .or_default()
+            .entry(sample.site.clone())
             .or_default()
             .queue
-            .push_back((sequence, sample, received_offset_micros));
+            .push_back((
+                Origin::Observation(sequence),
+                sample,
+                received_offset_micros,
+            ));
         self.pending += 1;
         Ok(())
     }
@@ -345,7 +183,12 @@ impl Inputs {
         self.bindings.insert((scope, target), source);
     }
 
-    pub(in crate::replay) fn take(&mut self, request: Request) -> Result<Input> {
+    #[cfg(test)]
+    fn take(&mut self, request: Request) -> Result<Input> {
+        self.claim(&request)
+    }
+
+    fn claim(&mut self, request: &Request) -> Result<Input> {
         let Request {
             version,
             generated_value: site,
@@ -355,76 +198,63 @@ impl Inputs {
             candidate,
         } = request;
         ensure!(
-            version == 1 && !task_id.is_nil(),
+            *version == 1 && !task_id.is_nil(),
             "generated input requires version 1 and Target task ID"
         );
-        validate_site(&site)?;
-        let owner = self.bindings.get(&(scope, task_id)).copied();
-        ensure!(
-            scope != RequestScope::Process || owner.is_some(),
-            "generated input {site}: unbound Target process task {task_id}; check named task path and BrzCtx"
-        );
-        let key = ((scope, owner), site);
-        let stream = self.streams.get_mut(&key).with_context(|| {
-            format!(
-                "generated input {} ({format:?}) has no Source event for {scope:?}, task {owner:?}; check site, BrzCtx and Source instrumentation",
-                key.1
-            )
-        })?;
-        let queue = &mut stream.queue;
-        let (seq, next, _) = queue.front().with_context(|| {
-            format!(
-                "extra generated input {} for {scope:?}, task {owner:?}",
-                key.1
-            )
-        })?;
-        ensure!(
-            next.input.format() == format,
-            "generated input {} for {scope:?}, task {owner:?} at observation {seq}: expected {:?}, got {format:?}",
-            key.1,
-            next.input.format()
-        );
-        next.validate_candidate(candidate.as_deref()).map_err(|error| {
-            anyhow::anyhow!("generated input {} for {scope:?}, task {owner:?} at observation {seq}: invalid Target candidate for {format:?}: {error}", key.1)
-        })?;
-        stream.last = Some(*seq);
+        validate_site(site)?;
+        let task = self.bindings.get(&(*scope, *task_id)).copied();
+        let owner = (*scope, task);
+        if *scope == RequestScope::Process && task.is_none() {
+            return Err(self.rejected(
+                request,
+                Problem::UnboundTask,
+                format!("generated input {site}: unbound Target process task {task_id}"),
+            ));
+        }
+        let Some(stream) = self
+            .streams
+            .get_mut(&owner)
+            .and_then(|sites| sites.get_mut(site))
+        else {
+            return Err(self.rejected(request, Problem::MissingSite,
+                format!("generated input {site} ({format:?}) has no Source event for {scope:?}, task {task:?}")));
+        };
+        let Some((origin, next, _)) = stream.queue.front() else {
+            return Err(self.rejected(
+                request,
+                Problem::ExtraDraw,
+                format!("extra generated input {site} for {scope:?}, task {task:?}"),
+            ));
+        };
+        if next.input.format() != *format {
+            let reason = format!(
+                "generated input {site} at {origin}: expected {:?}, got {format:?}",
+                next.input.format()
+            );
+            return Err(self.rejected(request, Problem::WrongFormat, reason));
+        }
+        if let Err(error) = next.validate_candidate(candidate.as_deref()) {
+            let reason = format!(
+                "generated input {site} at {origin}: invalid Target candidate for {format:?}: {error}"
+            );
+            return Err(self.rejected(request, Problem::InvalidCandidate, reason));
+        }
+        self.draws += 1;
+        stream.last_use = self.draws;
+        stream.last = Some(*origin);
         stream.consumed += 1;
         self.pending -= 1;
-        Ok(queue.pop_front().expect("checked input").1.input)
-    }
-
-    // Snapshot only the failing owner's recent sites. Values never enter failure reports.
-    pub(super) fn evidence(
-        &self,
-        context: traffic_model::observation::RequestObservation,
-    ) -> Vec<SiteEvidence> {
-        let scope = context.scope;
-        let owner = self
-            .source_owners
-            .get(&(scope, context.task_id))
-            .copied()
-            .unwrap_or((scope, Some(context.task_id)));
-        let mut sites: Vec<_> = self
-            .streams
-            .iter()
-            .filter(|((key, _), _)| *key == owner)
-            .map(|((_, site), stream)| SiteEvidence {
-                site: site.clone(),
-                consumed: stream.consumed,
-                last_observation: stream.last,
-                next_observation: stream.queue.front().map(|item| item.0),
-                remaining: stream.queue.len(),
-            })
-            .collect();
-        sites.sort_by_key(|s| (std::cmp::Reverse(s.last_observation), s.next_observation));
-        sites.truncate(4);
-        sites
+        Ok(stream.queue.pop_front().expect("checked input").1.input)
     }
 
     // Older collectors started their own clock after capture began, so their
     // offsets are lower bounds. Only a strictly later receipt proves cleanup.
     pub(super) fn stop(&mut self, offset_micros: u64) {
-        for stream in self.streams.values_mut() {
+        for stream in self
+            .streams
+            .values_mut()
+            .flat_map(|sites| sites.values_mut())
+        {
             let before = stream.queue.len();
             stream
                 .queue
@@ -434,17 +264,9 @@ impl Inputs {
     }
 
     pub(super) fn verify(&self) -> Result<()> {
+        self.deliveries.verify()?;
         if self.pending > 0 {
-            let ((owner, site), seq, format) = self
-                .streams
-                .iter()
-                .filter_map(|(key, q)| q.queue.front().map(|(s, v, _)| (key, s, v.input.format())))
-                .min_by_key(|(_, seq, _)| *seq)
-                .context("missing generated input queue")?;
-            anyhow::bail!(
-                "{} unconsumed generated inputs; first observation {seq}, {owner:?}, site {site}, format {format:?}; check Target branch and SDK call",
-                self.pending
-            );
+            return Err(self.unconsumed());
         }
         Ok(())
     }

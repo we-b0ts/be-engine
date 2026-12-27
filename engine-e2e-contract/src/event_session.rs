@@ -38,21 +38,14 @@ impl E2eEventSessionProgress {
         self.deferred_repairs().map(|finding| finding.count).sum()
     }
 
-    fn deferred_repairs(&self) -> impl Iterator<Item = &E2eEventSessionDeferredFindings> {
+    pub fn deferred_repairs(&self) -> impl Iterator<Item = &E2eEventSessionDeferredFindings> {
         self.deferred_findings
             .iter()
             .chain(self.deferred_http_header_findings.iter())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct E2eEventSessionDeferredFindings {
-    pub first_sequence: u64,
-    pub count: usize,
-    /// Number of complete JSONL records published in `evidence`.
-    pub retained: usize,
-    pub evidence: PathBuf,
-}
+pub use traffic_session_findings::Summary as E2eEventSessionDeferredFindings;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -39,17 +39,19 @@ impl RequestContracts {
         );
         let path = anchor.dir.join("request.json");
         let raw = std::fs::read(&path)?;
+        let digest = crate::policy_evidence::digest(&raw);
         ensure!(
             self.state
                 .lock()
                 .expect("request contracts")
                 .source_request_digests
                 .get(case)
-                == Some(&crate::policy_evidence::digest(&raw)),
+                == Some(&digest),
             "immutable Source input changed after replay loading"
         );
-        let source: Value =
-            serde_json::from_slice(&crate::request_headers::load_request_file(&path)?)?;
+        // Reconstruct from the bytes authenticated above, even if the path
+        // changes while other Cases are being prepared.
+        let source = crate::request_headers::ReplayRequest::from_bytes(&raw, &path)?.into_value();
         let root = match self
             .input_origin
             .as_ref()

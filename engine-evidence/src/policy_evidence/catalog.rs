@@ -3,9 +3,9 @@
 use super::limits::MAX_CATALOG_BYTES;
 use super::*;
 use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
-    sync::Arc,
+    fs::OpenOptions,
+    io::Write,
+    sync::{Arc, OnceLock},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,31 +14,97 @@ pub struct GraphArtifact {
     pub sha256: String,
 }
 
-impl WitnessManifest {
-    pub fn graph(&self) -> Option<&ObservationGraph> {
-        self.observations
-            .as_ref()
-            .or_else(|| self.graph_cache.get().map(|(_, graph)| graph.as_ref()))
+/// Only the byte-identical external directory can share verification. Inline
+/// graphs and all fields of the public manifest remain mutable by their owner.
+pub(super) struct Catalog {
+    sha256: String,
+    pub(super) graph: ObservationGraph,
+    records: source::RecordIndex,
+    verified: OnceLock<[u8; 32]>,
+}
+
+impl std::fmt::Debug for Catalog {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Catalog")
+            .field("sha256", &self.sha256)
+            .finish_non_exhaustive()
     }
-    pub(super) fn externalize(&mut self, base: &Path, key: &[u8]) -> Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let graph = self
-            .observations
-            .take()
-            .context("missing observation directory")?;
-        let mut sources = std::collections::BTreeMap::new();
-        for blob in &graph.blobs {
-            if let Some(source) = &blob.source {
-                let record = &source.record;
-                if let std::collections::btree_map::Entry::Vacant(entry) =
-                    sources.entry((&record.path, record.view.as_ref().map(|(path, _)| path)))
-                {
-                    record.validate()?;
-                    entry.insert(());
-                }
+}
+
+impl PartialEq for Catalog {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || (self.sha256 == other.sha256 && self.graph == other.graph)
+    }
+}
+
+impl Catalog {
+    pub(super) fn validate_sources(&self) -> Result<()> {
+        self.records.validate(&self.graph)
+    }
+
+    pub(super) fn verified(&self) -> bool {
+        self.verified.get().is_some()
+    }
+
+    pub(super) fn verified_for(&self, key: &[u8]) -> Result<bool> {
+        let Some(expected) = self.verified.get() else {
+            return Ok(false);
+        };
+        ensure!(
+            *expected == <[u8; 32]>::from(Sha256::digest(key)),
+            "observation signing key differs from the verified directory"
+        );
+        Ok(true)
+    }
+
+    /// Call after verifying the current manifest and resolving its managed key.
+    /// Never retain the key or cache errors. Concurrent readers can publish
+    /// only an equivalent successful verification of this immutable graph.
+    pub(super) fn authenticate(&self, key: &[u8]) -> Result<()> {
+        if !self.verified_for(key)? {
+            self.graph.validate(key)?;
+            if self.verified.set(Sha256::digest(key).into()).is_err() {
+                self.verified_for(key)?;
             }
         }
-        let bytes = serde_json::to_vec(&graph)?;
+        Ok(())
+    }
+}
+
+impl WitnessManifest {
+    pub(super) fn catalog(&self) -> Option<&Arc<Catalog>> {
+        if self.version != 4 || self.observations.is_some() {
+            return None;
+        }
+        let reference = self.graph_artifact.as_ref()?;
+        self.graph_cache
+            .get()
+            .filter(|cached| cached.sha256 == reference.sha256)
+    }
+
+    pub fn graph(&self) -> Option<&ObservationGraph> {
+        match self.version {
+            2 | 3 => self.observations.as_ref(),
+            4 => self.catalog().map(|catalog| &catalog.graph),
+            _ => None,
+        }
+    }
+
+    pub(super) fn externalize(
+        &mut self,
+        base: &Path,
+        key: &[u8],
+        graph: &mut ObservationGraph,
+    ) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        ensure!(
+            graph.authentication.is_empty() && self.graph_cache.get().is_none(),
+            "observation directory was already published"
+        );
+        let records = source::RecordIndex::new(graph)?;
+        records.validate(graph)?;
+        let bytes = serde_json::to_vec(graph)?;
         ensure!(
             bytes.len() as u64 <= MAX_CATALOG_BYTES,
             "policy observation directory exceeds its metadata budget"
@@ -50,10 +116,8 @@ impl WitnessManifest {
         let path = base.with_file_name(&artifact);
         let sha256 = digest(&bytes);
         if path.exists() {
-            ensure!(
-                read_catalog(&path)?.0 == sha256,
-                "policy observation directory changed before sealing"
-            );
+            VerifiedArtifact::verify(&path, &sha256, MAX_CATALOG_BYTES)
+                .context("policy observation directory changed before sealing")?;
         } else {
             let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             let mut file = OpenOptions::new()
@@ -70,17 +134,28 @@ impl WitnessManifest {
             artifact,
             sha256: sha256.clone(),
         });
-        self.graph_cache
-            .set((sha256, Arc::new(graph)))
-            .map_err(|_| anyhow::anyhow!("observation directory was already published"))?;
-        if !self.graph().unwrap().key_envelope.is_empty() {
+        if !graph.key_envelope.is_empty() {
             self.authentication = super::v2::manifest_signature(self, key)?;
         }
+        // Publication can fail and be retried. Transfer ownership only
+        // after all writes and authentication succeeded.
+        self.graph_cache
+            .set(Arc::new(Catalog {
+                sha256,
+                graph: std::mem::take(graph),
+                records,
+                verified: OnceLock::new(),
+            }))
+            .map_err(|_| anyhow::anyhow!("observation directory was already published"))?;
         Ok(())
     }
     pub fn load_graph(&self, report: &Path) -> Result<()> {
+        self.load_catalog(report).map(|_| ())
+    }
+
+    pub(super) fn load_catalog(&self, report: &Path) -> Result<Option<VerifiedArtifact>> {
         if self.version != 4 {
-            return Ok(());
+            return Ok(None);
         }
         ensure!(
             self.observations.is_none(),
@@ -90,44 +165,34 @@ impl WitnessManifest {
             .graph_artifact
             .as_ref()
             .context("missing policy observation directory reference")?;
-        let (sha256, graph) =
-            read_catalog(&super::storage::named_path(report, &reference.artifact)?)?;
-        ensure!(
-            sha256 == reference.sha256 && graph.authentication.is_empty(),
-            "policy observation directory changed after publication"
-        );
-        if let Some((cached, _)) = self.graph_cache.get() {
-            ensure!(
-                cached == &sha256,
-                "policy observation directory cache belongs to another artifact"
-            );
+        let path = storage::named_path(report, &reference.artifact)?;
+        let file = if self.graph_cache.get().is_some() {
+            // Digest the actual file, even on cache hits. Do not allocate a
+            // second copy of a potentially large catalog or trust timestamps.
+            VerifiedArtifact::verify(&path, &reference.sha256, MAX_CATALOG_BYTES)?
         } else {
-            let _ = self.graph_cache.set((sha256, Arc::new(graph)));
-        }
-        Ok(())
+            let (file, bytes) =
+                VerifiedArtifact::read(&path, &reference.sha256, MAX_CATALOG_BYTES)?;
+            let graph: ObservationGraph = serde_json::from_slice(&bytes)?;
+            ensure!(
+                graph.authentication.is_empty(),
+                "external observation directory contains inline authentication"
+            );
+            let records = source::RecordIndex::new(&graph)?;
+            let _ = self.graph_cache.set(Arc::new(Catalog {
+                sha256: file.sha256.clone(),
+                graph,
+                records,
+                verified: OnceLock::new(),
+            }));
+            file
+        };
+        ensure!(
+            self.catalog().is_some(),
+            "policy observation directory cache belongs to another artifact"
+        );
+        Ok(Some(file))
     }
-}
-
-fn read_catalog(path: &Path) -> Result<(String, ObservationGraph)> {
-    let bytes = read_catalog_bytes(path)?;
-    Ok((digest(&bytes), serde_json::from_slice(&bytes)?))
-}
-
-fn read_catalog_bytes(path: &Path) -> Result<Vec<u8>> {
-    let size = super::storage::regular_file_len(path)?;
-    ensure!(
-        size <= MAX_CATALOG_BYTES,
-        "policy observation directory exceeds its metadata budget"
-    );
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_CATALOG_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 == size,
-        "policy observation directory size changed"
-    );
-    Ok(bytes)
 }
 
 pub(super) fn stage(source: &Path, destination: &Path, manifest: &WitnessManifest) -> Result<()> {
@@ -147,7 +212,7 @@ pub(super) fn stage(source: &Path, destination: &Path, manifest: &WitnessManifes
         .context("missing policy observation directory reference")?;
     let src = super::storage::named_path(source, &reference.artifact)?;
     let dst = super::storage::named_path(destination, &reference.artifact)?;
-    let bytes = read_catalog_bytes(&src)?;
+    let (_, bytes) = VerifiedArtifact::read(&src, &reference.sha256, MAX_CATALOG_BYTES)?;
     let index: SegmentIndex = serde_json::from_slice(&bytes)?;
     super::storage::stage(source, destination, &index.segments)?;
     super::storage::stage_file(&src, &dst, Some(bytes.len() as u64))

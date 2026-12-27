@@ -28,7 +28,11 @@ Workspace members use short directory names beside `src/`. For example,
 `engine-replay/` contains the `traffic-engine-replay` package. Version
 requirements and shared paths live in `[workspace.dependencies]`. Each member
 declares the features it uses.
-`traffic-e2e-app` owns default composition and compatibility wrappers.
+`traffic-e2e-app` owns default composition. It links live recording gateways
+alongside Replay and rewrite services for the three CLI entrypoints.
+`traffic-engine` and the rewrite packages use the recording model and
+evidence readers directly. A change to a recording gateway only rebuilds
+the recording implementation and its application consumers.
 `be-replay` calls the managed Source session and evidence services
 through the shared application facade. `traffic-rewrite` retains the Case
 workflow library, including assignment coordination, policy transactions,
@@ -50,7 +54,10 @@ coordinator supplies evidence admission and owns workflow transitions, policy
 application and recovery. `traffic-rewrite-runtime` owns
 traffic-operation reservations and Replay admission checks. `traffic-rewrite-review`
 owns source-change analysis, source review, candidate identity and quality-receipt
-validation, including final Cargo/toolchain input bindings.
+validation, including final Cargo/toolchain input bindings. Review and
+agent assignment read managed roots and workspace identities from
+`traffic-engine-config::project`. The coordinator supplies the resolved
+quality tool when checking the final review context.
 `traffic-rewrite-evidence` owns bounded Case diagnostics, issue-bound query
 identities, rule hints, authenticated witness-value and Target observation readers,
 bounded attribution occurrence/hypothesis projections and actual Replay evidence
@@ -91,9 +98,22 @@ and policy bindings use the shared service packages.
 `traffic-engine-e2e-run` in `engine-e2e-run/` owns managed E2E execution,
 selected Case lifecycles, assertion and session publication, Target OCI
 build/start/stop, runtime preflight assets, and execution input identities.
+`traffic-engine-config::project::identity` owns repository file, revision,
+configuration, binary and startup fingerprints. The `session_inputs` module
+reads the bounded dispatch and regression documents used for both fingerprinting
+and Session execution. The runner binds installed policy semantics, timer
+plans, and the selected engine executable to these inputs.
 Modules live directly under `engine-e2e-run/src/`. The `e2e_run` module
 exposes public managed-run services. `traffic-engine-e2e-contract` supplies
 run inputs and published result types to execution and their consumers.
+`traffic-session-findings` owns the bounded, value-free failure journal shared
+by primary response assertions and dependency request verification. Each
+writer publishes the count and byte boundary of complete rows. The CLI reads
+only that prefix for Case dispatch and explicit diagnosis. The journal merges
+the streams at their published row boundaries. CLI `event_session/findings`
+selects the registered attempt and active assignment, renders follow-up
+queries and pins page cursors to the attempt. The journal does not
+link any protocol, runtime, coordinator or application implementation.
 Project configuration comes from `traffic-engine-config`. The `execution`
 module owns lifecycle ordering and
 interruption dispatch through `ExecutionDriver`. The E2E application driver binds
@@ -118,15 +138,33 @@ Shared engine responsibilities are assigned to the following packages.
   Source policy projections.
 - `traffic-engine-evidence` owns authenticated evidence queries, witnesses,
   attribution defaults and provider composition for stored dependency indexes.
-- `traffic-engine-replay` owns shared Replay preparation, reports, TLS and
-  asynchronous completion adapters.
+- `traffic-engine-replay` owns shared Replay preparation and reports.
+- `traffic-engine-transport` owns non-consuming prefix detection, TLS
+  termination and egress counter sampling for both gateways. It accepts
+  protocol contracts directly, independent of the application catalog,
+  project configuration, evidence readers and policy compiler.
+- `traffic-engine-completion` owns synchronous selection of asynchronous API
+  scenarios and matching their end conditions against native or recorded
+  events. It reads event contracts without requiring an evidence store.
+- `traffic-engine-primary` owns Target requests, execution clocks and
+  independent observations. The primary driver receives a prepared
+  `RequestTransform` through `traffic-engine-replay::input_rules`.
+  `traffic-engine-evidence::primary_input` reads the recorded identity
+  and checks the observation metadata without linking the Target client.
 - `traffic-engine-verification` owns runtime policy execution, request rules,
   primary assertions, value comparison and authenticated Source validation.
 - `traffic-engine-recording` owns recording supervision, capture adapters,
-  gateways and local interception.
+  gateway routes compiled from project settings and provider hints, and
+  local interception.
 
-`traffic-engine` composes these services for E2E execution and Target process
-isolation. Compatibility exports retain existing engine module paths.
+`traffic-engine` composes E2E execution and Target process isolation.
+`traffic-e2e-app` binds the live recording service. Reading sealed evidence
+in the engine or rewrite coordinator must not pull in a recording gateway
+or the Recorder writer. Shared Case context and JSONL mode belong to
+`traffic-model::recording`. Protocol-independent failure events and replay
+eligibility belong to `traffic-protocol`. The serialized Source process summary
+and its reader live in `traffic-recording-store::source_process`. Recorder
+aggregates the observations while writing.
 
 `traffic-recorder` owns recording clocks, captured events, recording-local
 extensions, capture admission, the bounded writer queue, central ledger,
@@ -143,15 +181,25 @@ Extract libraries incrementally when their responsibility and dependency
 direction are explicit. `traffic-model` owns protocol-independent recording
 identities, ownership and outcomes. `traffic-protocol-mysql` and
 `traffic-protocol-redis` own their native framing and messages.
+`traffic-protocol-redis-rules` owns container declarations, key matching and
+overlap, script selectors and publication predicates. Neither policy tooling nor
+its tests require the RESP implementation.
 `traffic-protocol-mysql-sql` owns bounded SQL analysis, selectors, templates,
 field projections and parameter binding. Policy libraries use those contracts
 directly. The MySQL provider uses the same contracts for capture and Replay.
+`traffic-protocol-http-rules` owns static path and header selectors, query token
+locations and HTTP rule validation. Policy crates share these declarations and
+`http` types without linking the Hyper driver. The application uses
+`traffic-policy-document`'s `HttpPolicy` directly.
 Lower libraries must not depend on the root application, its configuration, `AppState`, or
 `ReplayState`. Protocol extensions publish typed facts through the framework's
 event contract; the application owns capture and Replay execution.
 
 `traffic-protocol` owns registration and bounded frame I/O, and the HTTP provider
-owns its native Hyper driver and response stream model. `traffic-recording-store`
+owns its native Hyper driver, response stream model and media selection.
+`traffic-protocol-http-recording` owns the upstream proxy client, HTTP forwarding,
+downstream disconnect observation, incremental capture and actual write receipts.
+Only the recording service links that client. `traffic-recording-store`
 owns the physical dependency ledger, event and payload encoding, authenticated
 Source access, portable lookup indexes and canonical frozen-attribution
 identities. The Recorder supplies capture ownership and the application supplies
@@ -171,8 +219,10 @@ session snapshots include only active built-in execution inventories.
 `traffic-value` owns format-independent values, codec recognition, prepared
 document access and logical edit authorization. `traffic-codec-json` owns
 duplicate-rejecting decoding and token-preserving JSON rendering.
-`traffic-codec-protobuf` owns typed projections, schema preparation and original
-wire remainders. String and opaque-byte codecs retain independent implementations.
+`traffic-codec-protobuf-schema` owns typed field declarations, checks logical
+aliases against physical paths and resolves each relative projection once.
+`traffic-codec-protobuf` installs the provider, caches validated layouts and
+owns byte decoding, field positions and preservation of unknown wire data. String and opaque-byte codecs retain independent implementations.
 `traffic-policy` owns registered comparison, transformation and evidence-analysis
 contracts. Open policy definitions persist implementation identity, version and
 options. Implementations choose Source applicability and expose child-rule
@@ -188,8 +238,13 @@ position, and the correspondence store validates complete candidate commits.
 `traffic-policy-value` compiles string identity patterns and projects their
 named captures through the same correspondence contract. Delivery applies
 those correspondences to the original string through the shared value path.
-`traffic-extensions` is the
-application extension catalog, with feature-selected installations in one file.
+`traffic-extensions` installs codecs and policies. `traffic-protocol-catalog`
+installs native protocol providers for configuration and evidence services.
+Their feature sets are independent so building a policy tool never installs a
+network driver through feature unification.
+Policy tests run with the same lower-level dependencies. Tests of recorder policy
+projection, bootstrap and application belong to `traffic-engine-config`. Tests
+of the resulting evidence digests belong to `traffic-engine-evidence`.
 Framework crates depend on the extension contracts and receive their execution
 owners through application composition.
 Native providers install their report codecs together with their connection and
@@ -234,6 +289,12 @@ bindings. Compilation implements this port beside its carrier selectors.
 Selected fields retain declared or inferred origins, so explicit ownership and
 delivery permissions apply to every registered implementation. Codec-group caches
 retain installation identities alongside their prepared inputs.
+`traffic-policy-compiler::native_compile::payload` binds a primary response
+declaration to that compilation's installation. The native ownership validator
+checks overlapping routes before execution. `traffic-value` defines the
+field binding interface. Each codec resolves logical types and physical aliases.
+`traffic-policy-content::body` separates supported outer envelopes from the
+payload. The response assertion and rule preflight share the compiled decoder.
 `traffic-policy-generated` owns typed UUID, random, named-template and encrypted
 document value contracts. It receives the codec installations, comparison
 metadata, plaintext format host and frozen key bytes explicitly. Its field
@@ -258,9 +319,10 @@ authenticated key material through `VerificationKey`. The application retains
 key resolution, immutable evidence checks, Case reports and result publication.
 Opaque body declarations and automatic diagnostic recognition delegate to this
 content owner. These pure entrypoints also serve Source preflight.
-Native HTTP interaction framing, Source transcripts, namespace-session facts and
-client execution live under `traffic-protocol-http::interaction`. Client drivers
-receive timing and actual-observation ports from their host. Authenticated Source
+`traffic-protocol-http::interaction` owns native framing, Source transcripts and
+namespace-session facts. Its `input` module supplies event order, timing and
+observation contracts to the scheduler and the `traffic-protocol-http-client`
+Target driver. Configuration and scheduling build without that driver. Authenticated Source
 loading, Case admission, persistence and dependency cleanup remain application
 responsibilities. Its `verification` module owns transport identity, native ACK
 correlation, stream envelopes and complete interaction closure. `ValueComparator`
@@ -410,8 +472,9 @@ termination through the `accept_tls` port. Protocols
 select upgrade timing and ALPN. HTTPS upstream certificate verification uses the
 system trust roots in the HTTP connector.
 HTTP's `client`, `termination`, `wire_events` and `stream_capture` own native
-connection and streaming mechanics. Recording adapters supply capture receipts,
-ownership, invalidation and publication through focused ports. Evidence providers
+connection and streaming mechanics. `wire_events` attaches recording receipts to
+the HTTP flush. Native Replay uses the shared finite output driver. Recording
+adapters supply ownership, invalidation and publication through focused ports. Evidence providers
 own compact Source projections, lookup keys and notification identities; shared
 index builders own authenticated locations and paging. MySQL's `index` and
 `source_intervals` own SQL metadata and native status continuity. Historical
@@ -463,9 +526,13 @@ decisions, capture ownership, persistence, certificates and actual output receip
 through the native host interface. The recorder's registry and ledger retain
 connection cancellation, attribution and sealed storage.
 Native `OutputStream` plans supply encoded chunks and finite header/part/end
-boundaries. `traffic-replay::output` owns transport writes, flushes, ordered
-barriers and contiguous part receipts. The caller retains final wire publication
-and semantic commit. MySQL response, PREPARE and continuation framing belong to
+boundaries. `traffic-protocol::output::delivery` checks chunk continuity,
+reports write and flush outcomes to the provider and delivers unsequenced
+connection-local responses. `traffic-replay::output` uses the same boundary
+tracker for ordered barriers, batching, peer termination and contiguous part
+receipts. The caller retains final wire publication and semantic commit.
+Native providers may exercise the Replay scheduler in tests. Their production
+drivers use protocol contracts for I/O and the host port for ordered delivery. MySQL response, PREPARE and continuation framing belong to
 its protocol library. Registered native encoders enter the same delivery path
 through `MessageEncoder::output`, including multipart native frames.
 `traffic-protocol-mysql::server` owns server greeting, CLIENT_SSL negotiation,
@@ -585,8 +652,8 @@ record validator and report projection. Recorder's Source preparation capability
 supplies native indexes and portable reports, while Recorder retains preparation
 ordering, artifact ownership and best-effort failure handling. Asynchronous
 scenario ordering, early signals, event deduplication, generations and completion
-masks remain under `recorder/async_api`. Application completion bindings under
-`protocols/recording/async_api` supply `CompletionRule` and cached
+masks belong to `traffic-engine-completion`. Application completion bindings under
+`traffic-engine-completion::native` supply `CompletionRule` and cached
 `CompletionEvent` projections. MySQL transaction continuity for terminal
 observations lives in `traffic-protocol-mysql::completion`. Redis reply framing
 and terminal response facts live in `traffic-protocol-redis::capture::response`.
@@ -649,9 +716,11 @@ files follow the same responsibility and 1000-line requirements as the root
   The HTTP owner preserves the actual cancellation outcome.
 
 - `protocol_contract` owns closed protocol, role and native-version identities.
-  `primary_protocol` adapts immutable HTTP/Motan inputs to genuine native
-  execution and independent observations; `engine-e2e-run/src/primary_driver` owns caller
-  lifecycle and assertion inputs. The executor never reads expected outputs.
+  `engine-evidence/src/primary_input` reads the input version and API
+  identity. `engine-e2e-run/src/primary_driver` owns caller lifecycle and
+  assertion inputs. `engine-primary` drives the HTTP input and produces
+  independent Target observations. Socket.IO timing may inspect Source
+  event order but never uses Source response bytes as Target output.
   `replay/adapters` resolves original finite dependency references and delegates
   real delivery state to native owners. It cannot manufacture consumption.
 
@@ -674,8 +743,11 @@ files follow the same responsibility and 1000-line requirements as the root
 
 - `replay/preparation` binds an immutable Source scope and applicable contracts
   into a Case execution plan after native registration. `replay/native_index`
-  owns ordered postings and immutable lane membership; HTTP, Redis and MySQL
-  candidate adapters retain their protocol keys. Live admission, ordering and
+  uses `traffic-replay::index` for snapshot postings and physical lane membership.
+  The streaming exchange inventory retires a sorted batch by Source position
+  only after both native consumption and the last scheduled receipt. Each
+  affected posting is rebuilt once. Outstanding cursors retain their snapshots.
+  HTTP, Redis and MySQL candidate adapters retain their protocol keys. Live admission, ordering and
   protocol eligibility remain with native matchers; the shared runtime owns
   finite claim transitions. Deferred loading registers appended
   ranges, and candidate lookup does not enumerate unrelated Cases.
@@ -738,7 +810,7 @@ files follow the same responsibility and 1000-line requirements as the root
   and an independently observed live SID, then queues the original notification
   without changing Global ownership. `control/native_event` admits bounded
   metadata from the trusted transport driver within the active request epoch;
-  `traffic-protocol-http::interaction::client/feedback` carries that observation interface separately
+  `traffic-protocol-http::interaction::input/feedback` carries that observation interface separately
   from protocol parsing and control transport. No expected output enters the
   input executor, and recorded ACK payloads retain their existing references.
   `replay/global/notifications` exposes authenticated Unattributed notification
@@ -792,7 +864,7 @@ files follow the same responsibility and 1000-line requirements as the root
   `replay/control/input_timing/fast` owns ordered Socket.IO cuts using original
   Case request identities, actual native admission and the stream interval cap.
   It projects clean tail timing, frame counts and native ACK receipt identities
-  separately from payloads. `traffic-protocol-http::interaction::client/heartbeat_tail` recognizes
+  separately from payloads. `traffic-protocol-http::interaction::input/heartbeat_tail` recognizes
   Source heartbeat-timeout candidates from the Engine.IO handshake, wire tail
   and paired ACKs. The Socket.IO executor uses real outputs and dependency
   delivery before cutting an eligible tail. Response assertion keeps comparing
@@ -824,7 +896,7 @@ files follow the same responsibility and 1000-line requirements as the root
   `traffic-engine-evidence::interaction::private` reads historical encrypted input
   and output envelopes; its old writers exist only as compatibility test fixtures.
   New initial and upgrade request headers reuse Recorder's configured header capture.
-  `traffic-protocol-http::interaction::client/timing` owns the replay timing choice, monotonic Source-offset
+  `traffic-protocol-http::interaction::input/timing` owns the replay timing choice, monotonic Source-offset
   mapping and metadata feedback interface. `replay/control/input_timing` admits
   active-case timing queries from immutable inputs and finite dependency facts;
   its Source reader never opens expected outputs. Redis adapters project exact
@@ -837,11 +909,11 @@ files follow the same responsibility and 1000-line requirements as the root
   await the input driver's actual transport cancellation, without changing
   response completion or finite dependency consumption.
   `recorded_request/socketio_order` projects the recorded server event and ACK
-  identities and offsets before execution. `traffic-protocol-http::interaction::client/event_order`
+  identities and offsets before execution. `traffic-protocol-http::interaction::input/event_order`
   tracks their live arrivals across namespaces. Ordered fast dispatch requires
   both the preceding server events and admission of the proven Redis, MySQL,
   and HTTP Case request prefix. Ambiguous timestamps keep conservative timing
-  and cannot create a request barrier. `traffic-protocol-http::interaction::client/socketio/dispatch` supplies readiness
+  and cannot create a request barrier. `traffic-protocol-http-client::socketio/dispatch` supplies readiness
   and diagnostic feedback. The driver bounds each dispatch, including its wire
   send, to five seconds after the previous actual send. `input_timing/fast`
   owns the existing compression cap and commits clock cuts only after both
@@ -850,7 +922,7 @@ files follow the same responsibility and 1000-line requirements as the root
   Native coalescing/retiming retains native ownership; successful native completion
   projects exact covered Source references into the delivery journal for compression.
   `heartbeat` records and validates the input program's causal PING/PONG bindings;
-  `traffic-protocol-http::interaction::client/socketio/heartbeat` schedules those responses from actual
+  `traffic-protocol-http-client::socketio/heartbeat` schedules those responses from actual
   Target PING packets, separately from business completion barriers. Explicit
   peer Close observations retain pending business identities without inventing
   completion or accepting unobserved transport truncation.
@@ -879,23 +951,23 @@ files follow the same responsibility and 1000-line requirements as the root
   message predicates without changing the existing key-based declarations.
   Its `redis_response` child owns optional native `any`/`nil` reply conditions
   and canonical serialization that preserves omitted/default-any fingerprints.
-  `recorder/async_api/selection` owns first-matching scenario selection and
-  independent early signals and fresh end generations; `recorder/async_api` matches complete observed
-  SQL, Redis operations or successful HTTP exchanges;
-  its `recorded` adapter reads immutable semantic JSONL through the same
+  `traffic-engine-completion::selection` owns first-matching scenario selection,
+  independent early signals and fresh end generations. Its `native` adapter
+  matches complete SQL, Redis operations or successful HTTP exchanges.
+  The `native::recorded` adapter reads immutable semantic JSONL through the same
   completion and occurrence checks. `redis/key_slots` owns physical key
   positions shared by recording completion and replay identity translation.
-  `recorder/async_api/publish` shares complete native PUBLISH and JSON-message
+  `native::publish` shares complete native PUBLISH and JSON-message
   terminal matching between live recording and immutable recorded evidence;
   channels are not physical Redis keys.
-  `recorder/async_api/response` validates complete native Redis replies for live
+  `native::response` validates complete native Redis replies for live
   and recorded end matching; missing captures never serve as nil evidence.
-  `recorder/async_api/redis_event` owns lazy parsing shared by all end selectors
+  `native::redis_event` owns lazy parsing shared by all end selectors
   and early scenarios for one exchange, including cached unsuccessful parses.
-  `recorder/async_api/templates` prepares immutable key and SQL patterns once per
+  `native::templates` prepares immutable key and SQL patterns once per
   Case scenario matcher; clones share that bounded cache without a global index.
   Matched ends and pending transactional matches use fixed-size bitmaps;
-  `recorder/async_api/transaction` releases matches only at a proven commit.
+  `traffic-protocol-mysql::completion` releases matches only at a proven commit.
   `recorder/connect_failure` records actual failed upstream connects and the
   explicit client reset delivered by Recorder. `replay/connect_failure` owns
   finite case/endpoint matching and faithful timed transport delivery; neither
@@ -925,10 +997,10 @@ files follow the same responsibility and 1000-line requirements as the root
   `recording_case` wires these case lifecycle operations into application state;
   its `interaction` child owns the lease/publication barrier. `record_service/proxy` owns
   external admission lease scheduling and transparent ingress transport; the
-  gateway SDK owns atomic Redis reservation operations. `traffic-protocol-http::interaction::client`
-  drives only recorded inputs against fresh Target connections; response assertion
+  gateway SDK owns atomic Redis reservation operations. `traffic-protocol-http-client`
+  drives recorded inputs against fresh Target connections. Response assertion
   compares independent output observations.
-  `traffic-protocol-http::interaction::client/socketio/transport` retains its reader through normal
+  `traffic-protocol-http-client::socketio/transport` retains its reader through normal
   peer-close completion, so flushing a client close cannot release the Case
   while the peer is processing an earlier namespace disconnect. The scheduler
   bounds that close I/O and interrupts it on an actual dependency rejection;
@@ -1205,6 +1277,9 @@ files follow the same responsibility and 1000-line requirements as the root
   project header policy; business bodies and response headers are not selected.
   Version-3 coverage groups authenticate the exact visited candidate membership;
   the borrowed witness index selects original identities before proof expansion.
+  `policy_evidence/store/seal` projects live counts without materializing the
+  graph. It signs completed candidate groups once and transfers the graph
+  to the sealed manifest only after publication succeeds.
   `policy_evidence/catalog` publishes the sealed directory separately from the
   version-4 manifest and verifies its authenticated reference before expansion.
   `policy_evidence/limits` keeps whole-session observation, candidate membership
@@ -1652,10 +1727,25 @@ files follow the same responsibility and 1000-line requirements as the root
 - `src/bin/be-replay/` adapts Source event regression, evidence queries,
   finding planning and project startup inputs to the CLI.
   `engine-e2e-run/src/event_session.rs` owns managed attempt execution.
-  Its `state` child registers attempts and reads status from attempt locks
+  Its `primary` child owns request dispatch, ordered response commits,
+  diagnostics and Case completion. `api_progress` retains header failures per
+  exchange until its completion or cancellation. Verification's
+  `primary_protocol/assertion/session_json` enumerates value-free locations
+  for a completed managed response without authority to infer bindings.
+  The JSON codec enforces the node budget while decoding.
+  Assertion `session_failure` projects bounded blocking differences for the
+  Session control channel. The runtime accepts them only on the current
+  primary response and keeps the first failure immutable.
+  The `state` child registers attempts and reads status from attempt locks
   and snapshots. `engine-evidence::session` owns sealed Source evidence,
   protected Target observations, the sealed HTTP API inventory, and
-  timeline push filtering for display.
+  timeline push filtering for display. Its `events` child projects private
+  HTTP and job data only on request and owns event filters and pagination.
+  `traffic-recording-store::session_timeline` decodes ordered primary,
+  dependency and timer rows. Its `query` child gives diagnostic readers
+  access to the current primary document without opening skipped payloads.
+  Its `position` child locates a sequence by byte offset only for complete,
+  immutable local diagnostic inputs. Partial reads authenticate the prefix.
   The Replay sequence uses the complete sealed recording. `rewrite::event_work`
   owns the finding schema and scope validation. CLI handoff modules own
   API grouping coverage and catalog publication, grouped dispatch, runtime
@@ -1806,7 +1896,7 @@ files follow the same responsibility and 1000-line requirements as the root
   typed Source-policy overlay; no application-specific sandbox plugin is
   required.
 - `local_interception/egress_counters` owns read-only firewall command parsing.
-  `replay/egress_counter` owns bounded sampling and per-case counter differences;
+  `traffic-engine-transport::egress_counter` samples and compares packet counts.
   `engine-e2e-run/src/result/egress` projects this evidence only for failed verification.
   Counter observations never become dependency mismatches or gate inputs.
 - `local_interception/dns` owns fixed-UID DNS redirects and the corresponding
@@ -2225,8 +2315,8 @@ explicit repository-wide audit.
   planning and atomic configuration application.
   `config/process_owned_dependencies/redis` validates finite Redis task selectors,
   including exact-key process writes without snapshot permission.
-  `traffic-protocol-redis::process_request` owns finite script and publication
-  selectors and native evidence validation. `traffic-engine-evidence::process_ownership`
+  `traffic-protocol-redis::process_request` binds the shared declarations to
+  finite request matching and native evidence validation. `traffic-engine-evidence::process_ownership`
   uses the same finite request interface for rule validation and attribution.
   The config `pubsub` sibling validates exact
   received-notification scope and original subscription
@@ -2383,11 +2473,11 @@ explicit repository-wide audit.
   and offline re-verification for every structured response-body codec.
 
 - `protocols/replay/http/recording` owns bounded standard-run HTTP evidence traversal;
-  `protocols/replay/http/diagnosis` owns read-only published HTTP request queries and
+  `traffic-rewrite-evidence::evidence::http_requests::diagnosis` owns read-only published HTTP request queries and
   protocol envelope projection; its `observations` child selects authenticated
-  identities before expanding one requested pair. `rewrite/evidence/http_requests`
+  identities before expanding one requested pair. `http_requests`
   binds query cursors to the API issue and published report and returns commands.
-  `value_contract/json/diagnosis` owns bounded original-value difference display;
+  `traffic-policy-value::diagnosis::bodies` owns bounded original-value difference display;
   rule-aware residuals come from the existing runtime value-contract comparator.
   `policy_evidence` retains authenticated independent Target reads, including
   orphan requests, without turning candidate associations into successful matches.

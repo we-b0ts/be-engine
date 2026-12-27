@@ -42,17 +42,6 @@ impl SequenceBinding {
         }
     }
 
-    /// The outer Option distinguishes a prepared strict trace from low-level
-    /// unscoped native fixtures. Only the current Source slot is visited.
-    pub fn expected_index(&self) -> Option<Option<usize>> {
-        let runtime = self.runtime.as_ref()?;
-        Some(
-            runtime
-                .admissible_request()
-                .and_then(|event| self.positions.get(&event.dependency_sequence).copied()),
-        )
-    }
-
     pub fn merge(bindings: Vec<Self>) -> Self {
         let mut combined = Self::default();
         for binding in bindings {
@@ -69,23 +58,15 @@ impl SequenceBinding {
         combined
     }
 
-    pub fn expected_in(&self, source: crate::ReplaySource) -> Option<Arc<[usize]>> {
-        if source == crate::ReplaySource::Case {
-            self.expected_index()
-                .map(|index| index.into_iter().collect::<Vec<_>>().into())
-        } else {
-            let run = self.run.as_ref()?;
-            Some(
-                run.runtimes
-                    .iter()
-                    .filter_map(|runtime| {
-                        let event = runtime.admissible_request()?;
-                        run.position(runtime, event.dependency_sequence)
-                    })
-                    .collect::<Vec<_>>()
-                    .into(),
-            )
-        }
+    /// Absent means no schedule is bound, so native lookup is permitted.
+    /// A bound schedule with no eligible head must never fall back to lookup.
+    /// Snapshot both scopes before any comparison. A Session has one runtime.
+    pub(crate) fn expected_in(
+        &self,
+        source: crate::ReplaySource,
+    ) -> Option<smallvec::SmallVec<[usize; 1]>> {
+        self.admissible_indices(source, SequenceRuntime::admissible_request)
+            .map(Iterator::collect)
     }
 
     pub fn expected_messages(&self, source: crate::ReplaySource) -> Option<Vec<usize>> {
@@ -96,6 +77,14 @@ impl SequenceBinding {
         &self,
         source: crate::ReplaySource,
     ) -> Option<impl Iterator<Item = usize> + '_> {
+        self.admissible_indices(source, SequenceRuntime::admissible_message)
+    }
+
+    fn admissible_indices(
+        &self,
+        source: crate::ReplaySource,
+        admissible: fn(&SequenceRuntime) -> Option<crate::SourceEvent>,
+    ) -> Option<impl Iterator<Item = usize> + '_> {
         let (binding, runtimes) = if source == crate::ReplaySource::Case {
             (self, std::slice::from_ref(self.runtime.as_ref()?))
         } else {
@@ -103,7 +92,7 @@ impl SequenceBinding {
             (run, run.runtimes.as_slice())
         };
         Some(runtimes.iter().filter_map(move |runtime| {
-            let event = runtime.admissible_message()?;
+            let event = admissible(runtime)?;
             binding.position(runtime, event.dependency_sequence)
         }))
     }

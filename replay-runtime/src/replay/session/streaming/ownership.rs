@@ -1,6 +1,6 @@
 //! Apply explicit recording-local Case ownership before candidate indexing.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -10,26 +10,17 @@ use traffic_model::{
     recording::{CaptureMetadata, CapturePhase},
 };
 use traffic_recording_store::{
-    session::ownership::{CaseOwner, FROZEN_FILE, OwnershipOverrides},
+    session::ownership::{CaseOwner, OwnershipOverrides},
     source::recording,
 };
 use uuid::Uuid;
 
 pub(in crate::replay) fn load(root: &Path, report: &Path) -> Result<Option<OwnershipOverrides>> {
-    let path = report.with_file_name(FROZEN_FILE);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    let Some(overrides) = OwnershipOverrides::read(report)? else {
+        return Ok(None);
     };
-    let overrides: OwnershipOverrides =
-        serde_json::from_slice(&bytes).with_context(|| format!("decode {}", path.display()))?;
     let (_, manifest) = recording::manifest(root)?;
-    ensure!(
-        overrides.recording_id == manifest.run_id
-            && overrides.recording_epoch == manifest.run_epoch,
-        "ownership corrections belong to a different Source recording"
-    );
+    overrides.require_recording(&manifest)?;
     Ok(Some(overrides))
 }
 

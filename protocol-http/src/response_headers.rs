@@ -4,7 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hyper::HeaderMap;
 
-pub use crate::headers::{STANDARD_RESPONSE_HEADERS, X_REQUEST_ID};
+pub use traffic_protocol_http_rules::headers::{STANDARD_RESPONSE_HEADERS, X_REQUEST_ID};
 
 pub fn snapshot_standard(headers: &HeaderMap) -> BTreeMap<String, Vec<String>> {
     let mut snapshot = BTreeMap::<String, Vec<String>>::new();

@@ -13,10 +13,15 @@ use traffic_engine_evidence::session::SessionApiCounts;
 use traffic_recording_store::session_summary::{self, SessionRouteSummary};
 use uuid::Uuid;
 
+struct InFlight {
+    api: usize,
+    header_failed: bool,
+}
+
 pub(super) struct ApiProgress {
     by_route: HashMap<String, HashMap<String, usize>>,
     apis: Vec<(String, SessionApiCounts)>,
-    in_flight: HashMap<Uuid, usize>,
+    in_flight: HashMap<Uuid, InFlight>,
     verified: usize,
     in_scope: usize,
     cases_completed: u64,
@@ -32,7 +37,7 @@ impl ApiProgress {
         Self::new(summary.routes, &patterns)
     }
 
-    fn new(routes: Vec<SessionRouteSummary>, patterns: &[String]) -> Result<Self> {
+    pub(super) fn new(routes: Vec<SessionRouteSummary>, patterns: &[String]) -> Result<Self> {
         let mut by_route = HashMap::<_, HashMap<_, _>>::new();
         let mut by_label = HashMap::new();
         let mut apis = Vec::new();
@@ -94,14 +99,26 @@ impl ApiProgress {
 
     pub(super) fn start(&mut self, exchange: Uuid, api: Option<usize>) {
         if let Some(api) = api {
-            self.in_flight.insert(exchange, api);
+            self.in_flight.insert(
+                exchange,
+                InFlight {
+                    api,
+                    header_failed: false,
+                },
+            );
+        }
+    }
+
+    pub(super) fn header_failed(&mut self, exchange: Uuid) {
+        if let Some(active) = self.in_flight.get_mut(&exchange) {
+            active.header_failed = true;
         }
     }
 
     pub(super) fn finish(&mut self, exchange: Uuid, verified: bool) -> Result<()> {
-        if let Some(index) = self.in_flight.remove(&exchange) {
-            let counts = &mut self.apis[index].1;
-            if verified {
+        if let Some(active) = self.in_flight.remove(&exchange) {
+            let counts = &mut self.apis[active.api].1;
+            if verified && !active.header_failed {
                 ensure!(
                     counts.verified < counts.recorded,
                     "matched more primary exchanges than were recorded"
@@ -138,8 +155,8 @@ impl ApiProgress {
     }
 
     pub(super) fn close_at_stop(&mut self) -> Result<()> {
-        for index in std::mem::take(&mut self.in_flight).into_values() {
-            self.exclude_case(index)?;
+        for active in std::mem::take(&mut self.in_flight).into_values() {
+            self.exclude_case(active.api)?;
         }
         Ok(())
     }

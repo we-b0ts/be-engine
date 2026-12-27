@@ -36,6 +36,13 @@ storage budget; they are not silently truncated to meet a metadata size target.
 - Final classification and aggregation borrow one loaded report. Classification
   remains reversible, and full session/sibling coverage and path checks remain.
 
+During Replay the witness manifest is a bounded coverage summary with
+`sealed: false`. A status snapshot never signs candidate groups or copies the
+observation graph. Successful finalization and interrupted publication both
+seal the observations they captured. Only a sealed manifest can authorize
+private reads. If publication fails, the store retains the graph for retry.
+Adding a candidate invalidates the affected group's signature.
+
 Incomplete retention is explicitly reported and cannot authorize a rule plan.
 Evidence storage limits must not independently change native protocol matching
 results for traffic already supported by that protocol.

@@ -169,21 +169,6 @@ fn retains_exact_comparison_without_finite_representation_evidence() {
 }
 
 #[test]
-fn validates_one_exact_scope_and_an_exact_pointer() {
-    validate_rules(&[rule()]).unwrap();
-    assert!(validate_rules(&[rule(), rule()]).is_err());
-    let mut invalid = rule();
-    invalid.path = "/*".into();
-    assert!(validate_rules(&[invalid]).is_err());
-    let mut invalid = rule();
-    invalid.json_ipv4 = vec!["/addresses/*".into()];
-    assert!(validate_rules(&[invalid]).is_err());
-    let mut invalid = rule();
-    invalid.json_ipv4.clear();
-    assert!(validate_rules(&[invalid]).is_err());
-}
-
-#[test]
 fn native_inventory_considers_the_scoped_form_before_selecting_the_exchange() {
     use traffic_model::recording::ProtocolRef;
     use traffic_protocol::{

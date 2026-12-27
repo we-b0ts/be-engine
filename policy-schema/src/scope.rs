@@ -37,19 +37,8 @@ impl NativeScopeGuard {
         path: &str,
         source_body: Option<&serde_json::Value>,
     ) -> bool {
-        self.selector.api.as_deref().is_none_or(|api| {
-            api.split_once(' ')
-                .is_some_and(|(expected_method, expected_path)| {
-                    expected_method == method
-                        && traffic_protocol_http::path_pattern::matches_path_pattern(
-                            expected_path,
-                            path,
-                        )
-                })
-        }) && self
-            .when
-            .as_ref()
-            .is_none_or(|condition| source_body.is_some_and(|body| condition.matches_body(body)))
+        self.selector.matches_route(method, path)
+            && condition_matches(self.when.as_ref(), source_body)
     }
 
     pub fn matches_capture_resource(
@@ -83,6 +72,41 @@ impl NativeScopeGuard {
             .iter()
             .any(|resource| matches_resource(resource, protocol, target, database, username))
     }
+}
+
+impl crate::native::NativeRule {
+    pub fn matches_case(
+        &self,
+        method: &str,
+        path: &str,
+        source_body: Option<&serde_json::Value>,
+    ) -> bool {
+        self.selector.matches_route(method, path)
+            && condition_matches(self.when.as_ref(), source_body)
+    }
+}
+
+impl crate::native::NativeMatch {
+    /// Ignore body predicates when ruling a route out before decoding its request.
+    pub fn matches_route(&self, method: &str, path: &str) -> bool {
+        self.api.as_deref().is_none_or(|api| {
+            api.split_once(' ')
+                .is_some_and(|(expected_method, expected_path)| {
+                    expected_method == method
+                        && traffic_protocol_http_rules::path_pattern::matches_path_pattern(
+                            expected_path,
+                            path,
+                        )
+                })
+        })
+    }
+}
+
+fn condition_matches(
+    when: Option<&SourceCondition>,
+    source_body: Option<&serde_json::Value>,
+) -> bool {
+    when.is_none_or(|condition| source_body.is_some_and(|body| condition.matches_body(body)))
 }
 
 fn matches_resource(

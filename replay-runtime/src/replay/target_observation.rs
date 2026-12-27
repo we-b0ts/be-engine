@@ -13,6 +13,29 @@ pub(crate) struct CoverageError {
     pub reason: String,
 }
 
+/// Capture the Case anchor together with its admission epoch. An observation
+/// prepared outside the matching lock can outlive the active Case.
+#[derive(Clone, Default)]
+pub(super) struct ObservationScope {
+    pub case: Option<String>,
+    pub epoch: u64,
+    request_started: Option<DateTime<Utc>>,
+}
+
+impl<P: ReplayProtocolSet> RuntimeState<P> {
+    pub(super) fn observation_scope(&self) -> ObservationScope {
+        ObservationScope {
+            case: self.active_case_id.clone(),
+            epoch: self.admission_epoch,
+            request_started: self
+                .active_case_id
+                .as_deref()
+                .zip(self.replay_policy.as_ref())
+                .and_then(|(case, policy)| policy.contracts().request_times(case).target),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TargetObservations {
     store: WitnessStore,
@@ -123,16 +146,16 @@ impl TargetObservations {
             }
         }
     }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record(
+    pub(super) fn record(
         &self,
         id: Uuid,
-        case: Option<&str>,
+        scope: &ObservationScope,
         resource: Option<crate::policy::Resource>,
         operation: &str,
         observed: DateTime<Utc>,
         payload: &[u8],
     ) -> Result<ObservationRetention> {
+        let case = scope.case.as_deref();
         if let Some(case) = case
             && self.abort_tail.watching.load(Ordering::Acquire)
             && let Some((owner, at)) = self
@@ -159,7 +182,12 @@ impl TargetObservations {
                 resource,
                 operation: operation.into(),
                 clocks: WitnessClocks {
-                    case: ClockPair::default(),
+                    case: ClockPair {
+                        source: None,
+                        // An arrival can precede request_begin while its connection
+                        // waits for the runtime lock. Never backdate that anchor.
+                        target: scope.request_started.filter(|&start| start <= observed),
+                    },
                     dependency: ClockPair {
                         source: None,
                         target: Some(observed),

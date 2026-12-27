@@ -46,6 +46,10 @@ impl CurrentAttempt {
         Ok(Self { latest, prior })
     }
 
+    pub fn into_handoff(self) -> E2eEventSessionStatus {
+        self.prior.unwrap_or(self.latest)
+    }
+
     pub fn handoff(&self) -> &E2eEventSessionStatus {
         self.prior.as_ref().unwrap_or(&self.latest)
     }

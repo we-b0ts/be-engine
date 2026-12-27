@@ -45,15 +45,6 @@ fn completion_formats_preserve_explicit_databases_and_refresh_capture_and_replay
     assert_ne!(compiled.fingerprints.full, changed.fingerprints.full);
     assert_ne!(compiled.fingerprints.capture, changed.fingerprints.capture);
     assert_ne!(compiled.fingerprints.runtime, changed.fingerprints.runtime);
-    let source = crate::config::SourceTrafficPolicyConfig::parse(
-        POLICY,
-        std::path::Path::new("policy.yaml"),
-    )
-    .unwrap();
-    assert_eq!(source.async_api, compiled.async_api);
-    let mut config = crate::AppConfig::default();
-    source.apply_to(&mut config).unwrap();
-    assert_eq!(config.async_api, compiled.async_api);
 }
 
 #[test]

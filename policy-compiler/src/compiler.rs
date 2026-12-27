@@ -1,8 +1,10 @@
 //! Prepared field rules and conflict validation, independent of application state.
 use super::*;
+use crate::capability::fields::{Claims, FieldBindings};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use traffic_value::codec::PreparedCodec;
 mod field_selection;
 pub mod interaction;
 #[derive(Debug, Clone, Serialize)]
@@ -17,6 +19,8 @@ pub struct CompiledRule {
     pub field_proofs: BTreeMap<String, Proof>,
     #[serde(skip)]
     pub codec_plan: std::sync::Arc<traffic_contract::codec::CodecPlan>,
+    #[serde(skip)]
+    claims: std::sync::Arc<Claims>,
     #[serde(skip)]
     pub execution_plan: std::sync::Arc<crate::plan::RuleExecutionPlan>,
 }
@@ -70,7 +74,8 @@ pub fn compile_rule(rule: &Rule, context: &crate::CompilationContext<'_>) -> Res
         !rule.contract.is_empty() && rule.contract.len() <= 128,
         "each rule requires 1..128 explicit field contracts"
     );
-    validate_codec(&rule.codec, context)?;
+    let codec_plan = compile_codec(&rule.codec, context)?;
+    let mut bindings = FieldBindings::new(codec_plan.prepared());
     for (path, contract) in &rule.contract {
         if let FieldContract::Conditional { when, contract } = contract {
             ensure!(
@@ -92,10 +97,7 @@ pub fn compile_rule(rule: &Rule, context: &crate::CompilationContext<'_>) -> Res
             );
         }
         validate_pointer(path, true)?;
-        if let Some(definition) = contract.unconditional().registered_definition(false) {
-            context.policies.prepare_definition(&definition)?;
-        }
-        validate_contract_binding(&rule.codec, path, contract, context)?;
+        bindings.validate(path, contract, context)?;
         if let Some(time) = contract.unconditional().time() {
             time.clock_scope.validate(path)?;
             ensure!(
@@ -148,7 +150,8 @@ pub fn compile_rule(rule: &Rule, context: &crate::CompilationContext<'_>) -> Res
             FieldContract::Conditional { .. } => unreachable!("nested field conditions rejected"),
         }
     }
-    validate_field_overlaps(&rule.contract, context)?;
+    let claims = bindings.into_claims(&rule.contract);
+    validate_field_overlaps(&rule.contract, &claims, codec_plan.prepared(), context)?;
     let mut delivery_time = BTreeMap::new();
     if let Some(delivery) = &rule.delivery {
         ensure!(
@@ -173,14 +176,7 @@ pub fn compile_rule(rule: &Rule, context: &crate::CompilationContext<'_>) -> Res
             );
         }
     }
-    let mut capabilities = rule
-        .contract
-        .values()
-        .map(CapabilityId::for_contract)
-        .collect::<BTreeSet<_>>();
-    if !delivery_time.is_empty() {
-        capabilities.insert(CapabilityId::RebaseTime);
-    }
+    let execution_plan = crate::capability::coverage::execution_plan(rule)?;
     Ok(CompiledRule {
         rule: rule.clone(),
         effect: if rule.surface == Surface::DependencyResponse
@@ -192,15 +188,16 @@ pub fn compile_rule(rule: &Rule, context: &crate::CompilationContext<'_>) -> Res
             RuleEffect::Compare
         },
         delivery_time,
-        capabilities: capabilities.into_iter().collect(),
+        capabilities: execution_plan.capabilities.iter().copied().collect(),
         fingerprint: digest("traffic-policy/rule/v1", &(rule, context.semantics()))?,
         field_proofs: rule
             .contract
             .keys()
             .map(|path| (path.clone(), rule.proof.clone()))
             .collect(),
-        codec_plan: std::sync::Arc::new(crate::compiler::compile_codec(&rule.codec, context)?),
-        execution_plan: std::sync::Arc::new(super::validate_rule_coverage(rule, context)?),
+        codec_plan: std::sync::Arc::new(codec_plan),
+        claims: std::sync::Arc::new(claims),
+        execution_plan: std::sync::Arc::new(execution_plan),
     })
 }
 
@@ -432,26 +429,32 @@ pub use traffic_contract::path::validate_pointer;
 
 fn validate_field_overlaps(
     fields: &BTreeMap<String, FieldContract>,
+    claims: &Claims,
+    codec: &PreparedCodec,
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
-    let paths = fields.keys().collect::<Vec<_>>();
-    for (index, left) in paths.iter().enumerate() {
-        for right in &paths[index + 1..] {
-            let left_segments = pointer_segments(left);
-            let right_segments = pointer_segments(right);
-            if !pointer_prefixes_overlap(&left_segments, &right_segments) {
+    let paths = claims.iter().collect::<Vec<_>>();
+    for (index, &(left, a)) in paths.iter().enumerate() {
+        for &(right, b) in &paths[index + 1..] {
+            if !codec.fields_overlap(left, a, right, b)? {
                 continue;
             }
+            // An alias is a conflict even if the spelling has more segments.
+            // Only policies on a logical collection can authorize its children.
+            let left_segments = pointer_segments(left);
+            let right_segments = pointer_segments(right);
             ensure!(
-                left_segments.len() != right_segments.len(),
+                left_segments.len() != right_segments.len()
+                    && a.position != b.position
+                    && traffic_value::path::overlaps(left, right),
                 "overlapping field selectors {left:?} and {right:?} own the same leaf"
             );
-            let (parent, child_segments) = if left_segments.len() < right_segments.len() {
-                (*left, &right_segments)
-            } else {
-                (*right, &left_segments)
-            };
-            let parent_length = pointer_segments(parent).len();
+            let (parent, parent_length, child_segments) =
+                if left_segments.len() < right_segments.len() {
+                    (left, left_segments.len(), &right_segments)
+                } else {
+                    (right, right_segments.len(), &left_segments)
+                };
             ensure!(
                 fields[parent].supports_child_rules(context.policies)?
                     && child_segments[parent_length] == "*",
@@ -466,6 +469,15 @@ pub fn validate_rule_overlaps(
     rules: &[CompiledRule],
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
+    // Prepared claims include codec-specific storage positions. Never compare
+    // them through an unrelated provider with the same name and version.
+    for rule in rules {
+        ensure!(
+            context.codecs.owns(rule.codec_plan.prepared()),
+            "rule {:?} was compiled against a different codec installation",
+            rule.rule.id
+        );
+    }
     for (index, left) in rules.iter().enumerate() {
         for right in &rules[index + 1..] {
             if left.rule.surface != right.rule.surface
@@ -479,21 +491,14 @@ pub fn validate_rule_overlaps(
             {
                 continue;
             }
-            ensure!(
-                codecs_compatible(&left.rule.codec, &right.rule.codec, context),
+            validate_merged_codec(&left.rule.codec, &right.rule.codec, context).with_context(|| format!(
                 "rules {:?} and {:?} select incompatible codecs or wire types for the same payload scope",
-                left.rule.id,
-                right.rule.id
-            );
-            for left_path in left.rule.contract.keys() {
-                for right_path in right.rule.contract.keys() {
-                    let overlap = crate::compiler::fields_overlap(
-                        &left.rule.codec,
-                        left_path,
-                        &right.rule.codec,
-                        right_path,
-                        context,
-                    )?;
+                left.rule.id, right.rule.id
+            ))?;
+            let codec = left.codec_plan.prepared();
+            for (left_path, a) in left.claims.iter() {
+                for (right_path, b) in right.claims.iter() {
+                    let overlap = codec.fields_overlap(left_path, a, right_path, b)?;
                     ensure!(
                         !overlap,
                         "rules {:?} and {:?} own overlapping fields {left_path:?}/{right_path:?}; combine contracts in one rule",
@@ -513,12 +518,6 @@ fn pointer_segments(pointer: &str) -> Vec<&str> {
     } else {
         pointer.split('/').skip(1).collect()
     }
-}
-
-fn pointer_prefixes_overlap(left: &[&str], right: &[&str]) -> bool {
-    left.iter()
-        .zip(right)
-        .all(|(left, right)| left == right || *left == "*" || *right == "*")
 }
 
 fn selectors_overlap(left: &MatchSpec, right: &MatchSpec) -> bool {
@@ -593,12 +592,25 @@ fn optional_paths_overlap(left: Option<&str>, right: Option<&str>, api: bool) ->
         left = left_path;
         right = right_path;
     }
-    left == right || traffic_protocol_http::path_pattern::path_patterns_overlap(left, right)
+    left == right || traffic_protocol_http_rules::path_pattern::path_patterns_overlap(left, right)
 }
 
-fn codecs_compatible(left: &Codec, right: &Codec, context: &crate::CompilationContext<'_>) -> bool {
+/// Both inputs are already validated. Only a newly merged declaration
+/// needs preparation to check that its combined layout can be decoded.
+pub(crate) fn validate_merged_codec(
+    left: &Codec,
+    right: &Codec,
+    context: &crate::CompilationContext<'_>,
+) -> Result<()> {
+    if left == right {
+        return Ok(());
+    }
     let mut merged = left.clone();
-    crate::compiler::merge_codec(&mut merged, right, context).is_ok()
+    merge_codec(&mut merged, right, context)?;
+    if merged != *left && merged != *right {
+        validate_codec(&merged, context)?;
+    }
+    Ok(())
 }
 
 pub fn disjoint_conditions(
@@ -628,7 +640,7 @@ pub fn disjoint_conditions(
 }
 
 pub fn validate_api(api: &str) -> Result<()> {
-    let (_, path) = traffic_protocol_http::path_pattern::api_selector(api)
+    let (_, path) = traffic_protocol_http_rules::path_pattern::api_selector(api)
         .context("match.api requires a valid 'METHOD /path' selector")?;
     validate_path(path)
 }
@@ -638,7 +650,7 @@ pub fn validate_path(path: &str) -> Result<()> {
         path.len() <= 4096 && !path.contains([' ', '\t']),
         "path must be bounded and contain no whitespace"
     );
-    traffic_protocol_http::path_pattern::validate_path_selector(path)
+    traffic_protocol_http_rules::path_pattern::validate_path_selector(path)
 }
 
 fn text(value: &str, name: &str, max: usize) -> Result<()> {
@@ -658,43 +670,11 @@ pub fn compile_codec(
     traffic_contract::codec::CodecPlan::compile(codec, context.codecs)
 }
 
-pub fn fields_overlap(
-    left: &Codec,
-    left_path: &str,
-    right: &Codec,
-    right_path: &str,
-    context: &crate::CompilationContext<'_>,
-) -> Result<bool> {
-    ensure!(
-        left.id() == right.id(),
-        "overlapping values use different codecs"
-    );
-    let left_configuration = serde_json::from_value(left.configuration().clone())?;
-    let right_configuration = serde_json::from_value(right.configuration().clone())?;
-    context.codecs.fields_overlap(
-        left.id(),
-        &left_configuration,
-        left_path,
-        &right_configuration,
-        right_path,
-    )
-}
-
 pub fn merge_codec(
     codec: &mut Codec,
     next: &Codec,
     context: &crate::CompilationContext<'_>,
 ) -> Result<()> {
-    if codec == next {
-        return Ok(());
-    }
-    ensure!(
-        codec.id() == next.id(),
-        "selected rules disagree on the payload codec"
-    );
-    let left = serde_json::from_value(codec.configuration().clone())?;
-    let right = serde_json::from_value(next.configuration().clone())?;
-    let configuration = context.codecs.merge(codec.id(), &[&left, &right])?;
-    *codec = Codec::registered(codec.id().to_owned(), serde_json::to_value(configuration)?)?;
+    *codec = Codec::merged(&[codec, next], context.codecs)?;
     Ok(())
 }

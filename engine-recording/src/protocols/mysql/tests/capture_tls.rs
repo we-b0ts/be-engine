@@ -26,7 +26,7 @@ async fn capture() {
     let (mut client, proxy_client) = pair().await;
     let (mut upstream, proxy_upstream) = pair().await;
     let handler = tokio::spawn(crate::recorder::native::handle_connected(
-        crate::protocols::DependencyProtocol::Mysql,
+        crate::protocols::MYSQL,
         proxy_client,
         proxy_upstream,
         state.clone(),

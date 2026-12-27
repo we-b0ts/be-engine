@@ -127,6 +127,15 @@ fn large_source_response_uses_original_record_and_detects_mutation() {
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
     let pair = manifest.witnesses().unwrap().remove(0);
     assert_eq!(read(&path, &pair, &artifacts).unwrap().0, raw);
+    let mut graph = manifest.graph().unwrap().clone();
+    let mut second = graph.blobs[0].clone();
+    let record = &mut second.source.as_mut().unwrap().record;
+    record.location.line += 1;
+    graph.blobs.push(second);
+    let records = source::RecordIndex::new(&graph).unwrap();
+    records.validate(&graph).unwrap();
+    graph.blobs[1].source.as_mut().unwrap().record.stamp.size += 1;
+    assert!(source::RecordIndex::new(&graph).is_err());
     std::fs::write(source, b"changed").unwrap();
     assert!(verify(&artifacts.join("replay.json"), &manifest).is_err());
     assert!(read(&path, &pair, &artifacts).is_err());
@@ -174,4 +183,50 @@ fn large_target_is_chunked_segmented_portable_and_never_borrows_source() {
     let extra = manifest.graph().unwrap().segments.last().unwrap();
     std::fs::write(output.join(&extra.artifact), b"tampered").unwrap();
     assert!(verify(&published, &manifest).is_err());
+}
+
+#[test]
+fn previews_are_bounded_and_a_failed_seal_can_accept_more_candidates() -> Result<()> {
+    let (_temp, artifacts, _unused, mut metadata) = setup();
+    let store = bound(&artifacts);
+    let target = "retry-target";
+    store.record_target(
+        target,
+        TargetMetadata::from_pair(&metadata),
+        &artifacts,
+        b"actual",
+    )?;
+    store.associate(&metadata, target, &artifacts, Some(b"first"))?;
+    v2::tests::reset();
+    let preview = store.manifest()?;
+    assert_eq!((preview.observed, preview.recorded), (2, 2));
+    assert!(!preview.sealed && preview.complete);
+    assert!(preview.graph().is_none() && preview.authentication.is_empty());
+    assert!(verify(&artifacts.join("replay.json"), &preview).is_err());
+    assert_eq!(v2::tests::groups_signed(), 0);
+
+    let conflict = artifacts.join(preview.artifact.replace(".jsonl", "-graph.jsonl"));
+    std::fs::write(&conflict, b"{}")?;
+    assert!(store.sealed_manifest().is_err());
+    assert_eq!(v2::tests::groups_signed(), 1);
+    assert!(store.sealed_manifest().is_err());
+    assert_eq!(v2::tests::groups_signed(), 1);
+    std::fs::remove_file(conflict)?;
+    metadata.source.sequence = Some(2);
+    store.associate(&metadata, target, &artifacts, Some(b"second"))?;
+    let sealed = store.sealed_manifest()?;
+    assert_eq!(v2::tests::groups_signed(), 2);
+    assert_eq!(sealed.recorded, 3);
+    assert!(sealed.sealed && sealed.complete);
+    assert_eq!(sealed.graph().unwrap().groups[0].sources, [0, 1]);
+    verify(&artifacts.join("replay.json"), &sealed)?;
+    assert_eq!(store.manifest()?, sealed);
+    assert_eq!(store.sealed_manifest()?, sealed);
+    assert_eq!(v2::tests::groups_signed(), 2);
+    let id = target_observation_id(target, metadata.surface, metadata.target_role);
+    let (checkpoint, _) = store.hypothesis_checkpoint(&id)?;
+    assert_eq!(checkpoint["target"]["id"], id);
+    metadata.target_role = TargetRole::Unavailable;
+    assert!(store.prepare_request_source(&metadata).is_err());
+    Ok(())
 }

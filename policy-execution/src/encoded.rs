@@ -13,16 +13,18 @@ pub fn merged_codec<R: ValueRule + ?Sized>(
     context: &ExecutionContext<'_>,
     rules: &[&R],
 ) -> Result<Codec> {
-    let mut codec = rules
-        .first()
-        .context("value comparison requires selected rules")?
-        .binding()
-        .codec
-        .clone();
-    for rule in rules.iter().skip(1) {
-        merge_codec(context, &mut codec, rule.binding().codec)?;
+    if let [rule] = rules {
+        return Ok(rule.binding().codec.clone());
     }
-    Ok(codec)
+    // The group cache is independent of selection order. Give registered
+    // providers the same deterministic input order on a cold cache too.
+    let mut selected = rules.iter().map(|rule| rule.binding()).collect::<Vec<_>>();
+    selected.sort_unstable_by_key(|binding| binding.id);
+    let declarations = selected
+        .iter()
+        .map(|binding| binding.codec)
+        .collect::<Vec<_>>();
+    Codec::merged(&declarations, context.codecs)
 }
 
 /// Common carriers reuse their load-time plan without cloning PB schemas.
@@ -134,16 +136,6 @@ pub fn comparison_paths<R: ValueRule + ?Sized>(
 }
 
 pub fn merge_codec(context: &ExecutionContext<'_>, codec: &mut Codec, next: &Codec) -> Result<()> {
-    if codec == next {
-        return Ok(());
-    }
-    ensure!(
-        codec.id() == next.id(),
-        "selected rules disagree on the payload codec"
-    );
-    let left = serde_json::from_value(codec.configuration().clone())?;
-    let right = serde_json::from_value(next.configuration().clone())?;
-    let configuration = context.codecs.merge(codec.id(), &[&left, &right])?;
-    *codec = Codec::registered(codec.id().to_owned(), serde_json::to_value(configuration)?)?;
+    *codec = Codec::merged(&[codec, next], context.codecs)?;
     Ok(())
 }

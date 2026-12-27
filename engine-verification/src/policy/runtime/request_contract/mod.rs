@@ -247,7 +247,11 @@ impl RequestContracts {
             .context("request rule has no case metadata")
     }
     pub fn request_times(&self, case: &str) -> crate::primary_protocol::assertion::RequestTimes {
-        self.anchor(case)
+        self.state
+            .lock()
+            .expect("request contracts")
+            .cases
+            .get(case)
             .map(|anchor| crate::primary_protocol::assertion::RequestTimes {
                 source: anchor.recorded,
                 target: anchor.actual,

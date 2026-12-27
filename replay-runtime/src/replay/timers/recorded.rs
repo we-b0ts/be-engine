@@ -45,13 +45,14 @@ impl Recorded {
             .context("Source time out of range")
     }
 
-    pub(super) fn load(root: &Path) -> Result<Self> {
+    pub(super) fn load(root: &Path, timer_rows: Option<u64>) -> Result<Self> {
         let mut index = Self {
             origin_micros: traffic_recording_store::session_timeline::clock_origin_micros(root)?,
             ..Self::default()
         };
         let mut pending = HashMap::<_, (u64, SourceTimerEvent)>::new();
-        for row in timers_for_replay(root)? {
+        for row in timers_for_replay(root, timer_rows)? {
+            let row = row?;
             let id = row.event.context.operation_id;
             if row.event.transition == TimerTransition::Register {
                 ensure!(

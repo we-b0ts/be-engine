@@ -58,7 +58,7 @@ pub enum Slot {
     RedisValue(RedisContainer),
 }
 
-pub use traffic_protocol_redis::values::RedisContainer;
+pub use traffic_protocol_redis_rules::RedisContainer;
 
 /// Select using immutable Source framing and, explicitly, its business JSON type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,7 +183,7 @@ impl MatchSpec {
                 .is_some_and(|(expected_method, expected_path)| {
                     expected_method == method
                         && (expected_path == path
-                            || traffic_protocol_http::path_pattern::matches_path_pattern(
+                            || traffic_protocol_http_rules::path_pattern::matches_path_pattern(
                                 expected_path,
                                 path,
                             ))
@@ -342,7 +342,7 @@ impl KeySelector {
     }
 }
 
-pub use traffic_codec_protobuf::{ProtobufCodec, ProtobufField, ProtobufType};
+pub use traffic_codec_protobuf_schema::{ProtobufCodec, ProtobufField, ProtobufType};
 pub use traffic_contract::codec::Codec;
 use traffic_contract::codec::unique_map;
 

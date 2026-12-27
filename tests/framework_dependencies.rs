@@ -92,6 +92,7 @@ fn service_libraries_keep_application_composition_above_them() {
                             "traffic-e2e-app",
                             "traffic-recorder",
                             "traffic-recording-store",
+                            "traffic-replay",
                             "traffic-replay-runtime"
                         ]
                         .contains(&dependency),
@@ -150,9 +151,59 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
     for (package, excluded) in [
         (
             "traffic-engine-recording",
-            &["traffic-engine-verification"][..],
+            &[
+                "traffic-engine-verification",
+                "traffic-engine-replay",
+                "traffic-replay",
+            ][..],
         ),
-        ("traffic-engine-e2e-run", &["traffic-engine-recording"]),
+        (
+            "traffic-engine-transport",
+            &[
+                "traffic-engine-config",
+                "traffic-engine-evidence",
+                "traffic-policy-compiler",
+                "traffic-extensions",
+                "traffic-engine-recording",
+                "traffic-engine-replay",
+                "traffic-recorder",
+            ],
+        ),
+        (
+            "traffic-engine-completion",
+            &[
+                "traffic-engine-recording",
+                "traffic-engine-replay",
+                "traffic-engine-evidence",
+                "traffic-recorder",
+            ],
+        ),
+        (
+            "traffic-engine-replay",
+            &["traffic-engine-recording", "traffic-recorder"],
+        ),
+        (
+            "traffic-recording-model",
+            &["traffic-recorder", "traffic-recording-store"],
+        ),
+        ("traffic-engine-config", &["traffic-recorder"]),
+        ("traffic-engine-evidence", &["traffic-recorder"]),
+        (
+            "traffic-engine-e2e-run",
+            &["traffic-engine-recording", "traffic-recorder"],
+        ),
+        (
+            "traffic-engine",
+            &["traffic-engine-recording", "traffic-recorder"],
+        ),
+        (
+            "traffic-rewrite",
+            &[
+                "traffic-engine-recording",
+                "traffic-replay-runtime",
+                "traffic-recorder",
+            ],
+        ),
         (
             "traffic-replay-runtime",
             &[
@@ -178,10 +229,6 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
             ],
         ),
         ("traffic-rewrite-rules", &["traffic-engine"]),
-        ("traffic-policy-schema", &["traffic-protocol-mysql"]),
-        ("traffic-policy-compiler", &["traffic-protocol-mysql"]),
-        ("traffic-policy-document", &["traffic-protocol-mysql"]),
-        ("traffic-policy-content", &["traffic-protocol-mysql"]),
         (
             MYSQL_SQL_CONTRACT,
             &[
@@ -193,35 +240,185 @@ fn standalone_services_skip_unrelated_runtime_dependencies() {
             ],
         ),
     ] {
-        let output = Command::new(env!("CARGO"))
-            .args([
-                "tree",
-                "--locked",
-                "--package",
-                package,
-                "--edges",
-                "normal,build",
-                "--prefix",
-                "none",
-                "--format",
-                "{p}",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
+        assert_dependency_tree_excludes(package, "normal,build", excluded);
+    }
+}
+
+#[test]
+fn policy_tools_and_their_tests_build_without_network_drivers() {
+    let without_transports: &[&str] = &[
+        "traffic-engine-config",
+        "traffic-engine-evidence",
+        "traffic-protocol-catalog",
+        "traffic-protocol-redis",
+        "redis-protocol",
+        "traffic-protocol-mysql",
+        "traffic-protocol-http",
+        "hyper",
+        "hyper-rustls",
+        "rustls",
+        "tokio-rustls",
+        "tokio-tungstenite",
+    ];
+    for package in [
+        "traffic-engine-policy",
+        "traffic-extensions",
+        "traffic-contract",
+        "traffic-protocol-http-rules",
+        "traffic-protocol-redis-rules",
+        "traffic-policy-schema",
+        "traffic-policy-compiler",
+        "traffic-policy-document",
+        "traffic-policy-content",
+        "traffic-policy-value",
+        "traffic-policy-execution",
+        "traffic-policy-generated",
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build,dev", without_transports);
+    }
+}
+
+fn assert_dependency_tree_excludes(package: &str, edges: &str, excluded: &[&str]) {
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--package",
+            package,
+            "--edges",
+            edges,
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for dependency in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+    {
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            !excluded.contains(&dependency),
+            "{package} pulls {dependency} into its {edges} dependency tree"
         );
-        for dependency in String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-        {
-            assert!(
-                !excluded.contains(&dependency),
-                "{package} pulls {dependency} into its production dependency tree"
-            );
-        }
+    }
+}
+
+#[test]
+fn replay_and_source_readers_build_without_recording_http_clients() {
+    for package in [
+        "traffic-protocol-http",
+        "traffic-engine-config",
+        "traffic-engine-evidence",
+        "traffic-engine-replay",
+        "traffic-engine-verification",
+        "traffic-engine-e2e-run",
+        "traffic-engine-primary",
+        "traffic-replay-runtime",
+    ] {
+        assert_dependency_tree_excludes(
+            package,
+            "normal,build",
+            &["traffic-protocol-http-recording", "hyper-rustls"],
+        );
+    }
+}
+
+#[test]
+fn scheduling_and_recording_build_without_the_target_input_driver() {
+    assert_dependency_tree_excludes(
+        "traffic-engine-primary",
+        "normal,build",
+        &[
+            "traffic-engine-verification",
+            "traffic-engine-e2e-run",
+            "traffic-engine-recording",
+        ],
+    );
+    assert_dependency_tree_excludes(
+        "traffic-protocol-http",
+        "normal,build",
+        &["traffic-protocol-http-client", "tower-service"],
+    );
+    for package in [
+        "traffic-engine-config",
+        "traffic-engine-evidence",
+        "traffic-engine-recording",
+        "traffic-engine-replay",
+        "traffic-engine-verification",
+        "traffic-rewrite-model",
+        "traffic-replay-runtime",
+        "traffic-protocol-http-recording",
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build", &["traffic-protocol-http-client"]);
+    }
+}
+
+#[test]
+fn configuration_tests_build_without_replay_or_evidence() {
+    assert_dependency_tree_excludes(
+        "traffic-engine-config",
+        "normal,build,dev",
+        &[
+            "traffic-engine-evidence",
+            "traffic-engine-replay",
+            "traffic-engine-verification",
+            "traffic-protocol-http-client",
+            "traffic-replay",
+        ],
+    );
+}
+
+#[test]
+fn protobuf_policy_declarations_do_not_install_wire_decoders() {
+    for package in [
+        "traffic-policy-schema",
+        "traffic-policy-compiler",
+        "traffic-policy-content",
+        "traffic-policy-document",
+        "traffic-codec-protobuf-schema",
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build", &["traffic-codec-protobuf"]);
+    }
+}
+
+#[test]
+fn isolated_library_tests_avoid_unrelated_integration_stacks() {
+    for (package, excluded) in [
+        ("traffic-engine", &["sqlx", "sqlx-mysql"][..]),
+        (
+            "traffic-engine-e2e-run",
+            &[
+                "traffic-engine-recording",
+                "traffic-protocol-http-recording",
+            ],
+        ),
+        ("traffic-rewrite", &["traffic-replay-runtime"]),
+        ("traffic-engine-evidence", &["traffic-engine-verification"]),
+    ] {
+        assert_dependency_tree_excludes(package, "normal,build,dev", excluded);
+    }
+}
+
+#[test]
+fn source_review_and_agent_assignment_do_not_drive_target_execution() {
+    for package in ["traffic-rewrite-review", "traffic-rewrite-agents"] {
+        assert_dependency_tree_excludes(
+            package,
+            "normal,build,dev",
+            &[
+                "traffic-engine",
+                "traffic-engine-e2e-run",
+                "traffic-engine-primary",
+                "traffic-protocol-http-client",
+            ],
+        );
     }
 }

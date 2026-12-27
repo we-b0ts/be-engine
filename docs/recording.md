@@ -580,10 +580,22 @@ from that location. Keep the native generator and the original result in
 Source. Declare ID format or clock unit in that event. During Replay, ID
 generators supply a candidate for the same format check, while clocks read
 the recorded instant directly. The recorder validates the event and seals it in
-`source-observations.jsonl`. Replay supplies the corresponding input to
+`source-generated-inputs.jsonl`. Preserve it together with the
+[activity log](request-observation.md#application-instrumentation). Inspect
+`be-replay inputs --recording-run-id ID` after sealing to check draw counts,
+sites and units. Replay supplies the corresponding input to
 Target once per owner, site and occurrence. See the
 [Source and SDK contract](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md).
 Keep samples out of logs, source control and status output.
+
+Use `generated_value.input` for an ordinary draw. For a high-entropy string
+already present in a protected request or complete response, use
+[`generated_value.reference`](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#referencing-protected-inputs)
+with the same site and a Case owner. The recorder checks the envelope and the
+installed provider's selector before writing the event. Replay checks evidence
+availability and the extracted value before starting the session. A cancelled
+response cannot supply a complete body. Update adapters that encoded a locator
+as text inside a prefixed site and capture fresh observations.
 
 ## Direct standby and run identity
 

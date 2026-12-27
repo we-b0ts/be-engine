@@ -8,7 +8,8 @@ test-support = []
 
 [dependencies]
 sha2 = { workspace = true }
-traffic-engine = { workspace = true }
+traffic-engine-config = { workspace = true }
+traffic-engine-environment = { workspace = true }
 traffic-rewrite-model = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -18,4 +19,4 @@ syn = { workspace = true, features = ["full", "visit"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-traffic-engine = { workspace = true, features = ["test-support"] }
+traffic-engine-config = { workspace = true, features = ["test-support"] }

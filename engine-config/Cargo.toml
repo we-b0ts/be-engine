@@ -11,7 +11,6 @@ test-support = ["dep:tempfile", "traffic-engine-environment/test-support"]
 traffic-recording-model = { workspace = true }
 traffic-engine-policy = { workspace = true }
 traffic-engine-environment = { workspace = true }
-traffic-recorder = { workspace = true }
 traffic-codec-json = { workspace = true }
 traffic-policy-compiler = { workspace = true }
 traffic-policy-schema = { workspace = true, features = ["cli"] }
@@ -23,6 +22,7 @@ traffic-extensions = { workspace = true, default-features = true }
 traffic-response-rewrite = { workspace = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
+traffic-protocol-catalog = { workspace = true, default-features = true }
 traffic-protocol-http = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 traffic-protocol-redis = { workspace = true }
@@ -34,7 +34,6 @@ clap = { workspace = true, features = ["derive", "env"] }
 flate2 = { workspace = true }
 sha2 = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
-redis-protocol = { workspace = true, features = ["bytes"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
@@ -46,6 +45,6 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
-traffic-engine-replay = { workspace = true, features = ["test-support"] }
+traffic-engine-environment = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 toml = { workspace = true }

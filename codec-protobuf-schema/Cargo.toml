@@ -1,0 +1,10 @@
+[package]
+name = "traffic-codec-protobuf-schema"
+version.workspace = true
+edition.workspace = true
+description = "Typed Protobuf declarations, logical field bindings and checked wire layouts"
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+traffic-value = { workspace = true }

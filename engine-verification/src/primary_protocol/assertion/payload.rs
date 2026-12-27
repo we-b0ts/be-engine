@@ -39,9 +39,9 @@ pub fn response_rule_payload_pair(
     target: Option<&serde_json::Value>,
 ) -> Result<ResponsePayloadPair> {
     let original_request = request;
-    let request: RecordedRequest = serde_json::from_value(request.clone())?;
+    let request = RecordedRequest::deserialize(request)?;
     request.gateway_protocol()?;
-    let source: ExpectedResponse = serde_json::from_value(source.clone())?;
+    let mut source = ExpectedResponse::deserialize(source)?;
     ensure!(
         source.sse_observation.is_none(),
         "legacy SSE observation recordings require re-recording with the interaction lifecycle"
@@ -55,7 +55,7 @@ pub fn response_rule_payload_pair(
         .map(|status| status.code())
         .or(oneway.then_some(204))
         .context("Source response status is absent")?;
-    let bytes = match source.body.as_ref().or(source.frame.as_ref()) {
+    let bytes = match source.body.take().or_else(|| source.frame.take()) {
         _ if !body_available => vec![],
         Some(body) => decode_body(body, "Source response")?,
         None if oneway => vec![],
@@ -91,10 +91,10 @@ pub fn response_rule_payload_pair(
         target_headers: None,
     };
     if let Some(target) = target {
-        let target: ActualResponse = serde_json::from_value(target.clone())?;
+        let target = ActualResponse::deserialize(target)?;
         if let Some(primary) = &target.primary {
             primary.validate_observation(
-                &serde_json::to_vec(original_request)?,
+                original_request,
                 request.timestamp,
                 target.request_sent_at,
             )?;
@@ -112,7 +112,7 @@ pub fn response_rule_payload_pair(
             if target.interaction.is_some() {
                 vec![]
             } else {
-                decode_body(&target.body, "Target response")?
+                decode_body(target.body, "Target response")?
             },
             oneway,
             "Target response",

@@ -3,10 +3,11 @@ pub mod bindings;
 pub mod builtins;
 pub mod client_info;
 pub mod expiration;
+mod generated;
 pub mod index;
 pub mod key_selector;
 pub mod key_slots;
-pub mod keys;
+pub use traffic_protocol_redis_rules::keys;
 pub mod message;
 pub mod native;
 pub mod process_request;
@@ -79,6 +80,8 @@ pub struct RedisFrame {
     pub kind: RedisFrameKind,
 }
 
+pub const ID: traffic_protocol::ProtocolId = traffic_protocol::ProtocolId::new("redis");
+
 #[derive(Default)]
 pub struct RedisProvider;
 
@@ -88,8 +91,12 @@ pub struct RedisDecoder;
 pub type RedisSession = Box<dyn FrameDecoder<Frame = RedisFrame>>;
 
 impl traffic_protocol::DependencyProvider for RedisProvider {
+    fn generated_fields(&self) -> Option<Box<dyn traffic_protocol::generated::RequestFields>> {
+        Some(Box::<generated::Fields>::default())
+    }
+
     fn name(&self) -> &'static str {
-        "redis"
+        ID.as_str()
     }
 
     fn native_protocol(
@@ -106,6 +113,12 @@ impl traffic_protocol::DependencyProvider for RedisProvider {
         Some(std::sync::Arc::new(evidence::NativeEvidence))
     }
 
+    fn tcp_detection(&self) -> traffic_protocol::TcpDetection {
+        traffic_protocol::TcpDetection {
+            default_ports: &[6379],
+            reject_initial_tls: true,
+        }
+    }
     fn recognize(&self, probe: traffic_protocol::Probe<'_>) -> traffic_protocol::Recognition {
         recognize(probe)
     }

@@ -158,7 +158,7 @@ fn an_observed_http_engine_gap_can_retry_before_the_window_is_confirmed() -> Res
     failed.engine_revision = Some("older-engine".into());
     failed.events.last_sequence = Some(9);
     failed.events.deferred_http_header_findings = Some(serde_json::from_value(json!({
-        "first_sequence":8,"count":1,"retained":1,"evidence":"headers.jsonl"
+        "first_sequence":8,"count":1,"retained":1,"bytes":96,"evidence":"headers.jsonl"
     }))?);
     let mut workflow = json!({
         "failure":{"attempt_id":failed.attempt_id,"seq":8},
@@ -913,6 +913,7 @@ fn deferred_response_findings_wait_until_replay_stops() {
             "first_sequence": 7,
             "count": 3,
             "retained": 3,
+            "bytes": 384,
             "evidence": evidence,
         }))
         .unwrap(),
@@ -939,6 +940,7 @@ fn outgoing_http_repairs_dispatch_and_keep_the_first_owner_when_response_repairs
             "first_sequence": sequence,
             "count": 1,
             "retained": 1,
+            "bytes": 96,
             "evidence": attempt.report.with_file_name(file),
         }))
         .unwrap()

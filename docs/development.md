@@ -5,6 +5,9 @@ testing details. Keep `AGENTS.md` as the short navigation map.
 
 [Source session regression](session-regression.md) covers concurrent recording,
 event-based replay, failure evidence, and publication of API progress.
+The [engine review and measurements](replay-engine-review.md) describe
+failure handling, extension points, build dependencies and reproducible
+benchmarks for the current architecture.
 
 Use the [traffic policy](replay-policy.md) for generated times, IDs and tokens,
 and [Replay timers](replay-timers.md) for a Target wait tied to a recorded
@@ -93,6 +96,30 @@ encryption/header positions and default multipart comparison.
 shared request admission, codecs, native constraints and prepared rule/index
 requirements. [Per-Case performance](replay-protocol-performance.md) records the
 fixed-revision comparison and reproducible synthetic HTTP-to-Redis/MySQL benchmark.
+
+To isolate the streaming Session matcher, run the same release test on both
+revisions. Compare medians over several runs on an idle host.
+
+```bash
+cargo test --release -p traffic-replay measure_session_exchanges -- --ignored --nocapture
+```
+
+Each row exercises 16,384 synthetic protocol exchanges. The test times rolling
+registration, matching through delivery receipt, and retirement separately.
+It checks the sequence cursor after every refill and requires complete delivery.
+It excludes recording I/O, actual network writes and Target execution.
+
+Profile local Session reading separately with a warm synthetic journal.
+
+```bash
+cargo test --release -p traffic-recording-store measure_session_timeline -- --ignored --nocapture
+```
+
+This reads one million dependency events plus four primary events, with
+and without 5,000 timer transitions. It measures startup timer discovery,
+the streaming timeline and the primary reader. The total sums three sequential
+reads of the same file. Replay may overlap these stages with Target execution.
+Fixture creation and sealing are outside the measured interval.
 
 [Rule candidate pre-matching](replay-pre-matching.md) collects supported value
 differences without certifying them; managed streaming Replay can also skip
@@ -390,8 +417,11 @@ Use `be-replay init` for one-time Target setup and `be-replay startup`
 for Target startup inputs. `status` guides round entry, attempt inspection,
 and verification of the integrated candidate. `run` verifies the bound Source
 recording. `events`, `dependency` and `target` expose bounded evidence and
-protected observations. `plan` records reviewed findings and selects independent
-work. `report` registers fix commits and the published candidate.
+protected observations. `findings` pages through observed differences for
+an attempt or assignment. `inputs` locates generated input metadata in a
+sealed recording or under the corrections frozen for an attempt.
+`plan` records reviewed findings and selects independent work. `report`
+registers fix commits and the published candidate.
 [Source session regression](session-regression.md)
 
 Use `traffic-e2e` for direct traffic operations. `config init` initializes a
@@ -975,7 +1005,15 @@ controlled case `begin` and `end`. This requires no NFLOG or packet observer.
 IP address, source classification, or per-event timestamp. Counts include
 retries and background traffic from the same UID. Failed reads or changed/reset
 rules yield `rejected_packets: null`, never a fabricated zero. `--no-intercept`
-does not sample firewall counters. Standard recording does not install Replay's
+does not sample firewall counters.
+
+For a direct TCP test with `--no-intercept`, bind `--tcp-listen` to the recorded
+fake IPv4 address and port. If Linux cannot return `SO_ORIGINAL_DST`, Replay
+can resolve this exact listener without conntrack. A wildcard listener, an
+unrecorded port or a different original destination cannot select the recorded
+endpoint. Intercepted Replay still requires the kernel destination.
+
+Standard recording does not install Replay's
 REJECT policy, so successful direct-IP traffic during recording is not detected
 by this diagnostic.
 

@@ -12,7 +12,7 @@ pub(super) fn evaluate_response(
         times,
         request_times,
         case_id,
-        request,
+        mut request,
         request_path,
         expected_request_headers,
         actual_request_headers,
@@ -44,7 +44,7 @@ pub(super) fn evaluate_response(
     let path = uri_path(&request.uri);
     let source_request_body = request
         .body
-        .as_ref()
+        .take()
         .map(|body| decode_body(body, "immutable Source request"))
         .transpose()?
         .filter(|_| {
@@ -99,15 +99,13 @@ pub(super) fn evaluate_response(
         }
         Err(error) => return Err(error),
     };
-    let native_body_ids = native_selected.iter().filter(|rule|
-        matches!(&rule.rule.effect, crate::policy::NativeEffect::ResponseBody(effect) if effect.codec != crate::policy::native::BodyCodec::Json))
-        .map(|rule| rule.rule.id.clone()).collect::<Vec<_>>();
     let native_headers = loaded
         .compiled
         .as_ref()
         .map(|_| {
-            let rules = native_selected.iter().copied().cloned().collect::<Vec<_>>();
-            crate::policy::runtime::native_projection::project_native(&rules)
+            crate::policy::runtime::native_projection::project_native(
+                native_selected.iter().copied(),
+            )
         })
         .transpose()?;
     let response_rules = native_headers
@@ -305,7 +303,7 @@ pub(super) fn evaluate_response(
             clocks,
         )?
     {
-        report.body_codec = diagnosis.codec;
+        report.body_codec = diagnosis.codec.clone();
         report.body_diagnosis = Some(diagnosis);
         report.inferences.merge(inferences);
         if !passes {
@@ -313,14 +311,7 @@ pub(super) fn evaluate_response(
                 .differences
                 .push(ResponseDifference::body_value_mismatch());
         }
-        if let Some(difference) = expected_body.type_difference(&actual_body) {
-            report.differences.push(difference);
-        }
-        if !expected_body.gateway_metadata_matches(&actual_body) {
-            report
-                .differences
-                .push(ResponseDifference::gateway_metadata_mismatch());
-        }
+        expected_body.compare_carrier(&actual_body, &mut report);
         report.finish(&[], &[]);
         return Ok(report);
     }
@@ -363,9 +354,8 @@ pub(super) fn evaluate_response(
         && native_context
             .as_ref()
             .filter(|context| !context.is_empty())
-            .map(|context| context.payload_codec(&[]))
-            .transpose()?
-            .is_none_or(|codec| codec == crate::policy::Codec::Json)
+            .and_then(native::NativeResponseContext::codec_id)
+            .is_none_or(|id| id == "json")
     {
         let authored = global_json
             .into_iter()
@@ -379,7 +369,11 @@ pub(super) fn evaluate_response(
         report.deferred_optional_differences =
             optional::normalize(&expected_body, &mut actual_body, authored, &mut decoded)?;
     }
+    let native_body = native_context
+        .as_ref()
+        .filter(|context| !context.is_empty());
     let global_body_selected = global_json
+        .filter(|_| native_body.is_none())
         .map(|plan| {
             if decoded.is_some() || !plan.fields.is_empty() {
                 return Ok(true);
@@ -405,38 +399,45 @@ pub(super) fn evaluate_response(
         })
         .transpose()?
         .unwrap_or(false);
-    if global_body_selected && body_rules.is_empty()
-        || native_context
-            .as_ref()
-            .is_some_and(|context| !context.is_empty())
-    {
+    if global_body_selected && body_rules.is_empty() || native_body.is_some() {
         let mut applicable_ids = Vec::new();
-        if let Some(context) = native_context
-            .as_ref()
-            .filter(|context| !context.is_empty())
-        {
-            let codec = context.payload_codec(&[])?;
+        if let Some(context) = native_body {
+            let codec_id = context.codec_id().context("native response has no codec")?;
+            report.body_codec = ResponseBodyCodec::for_payload(codec_id);
             ensure!(
-                body_rules.is_empty()
-                    || crate::value_codec::protobuf_schema(&codec).is_some()
-                        && body_rules
-                            .iter()
-                            .all(|rule| rule.codec == ResponseBodyCodec::Protobuf),
+                body_rules
+                    .iter()
+                    .all(|rule| rule.codec == report.body_codec),
                 "native value contracts cannot consume another opaque body codec"
             );
-            let mut comparison = context.compare_encoded_global(
+            let mut comparison = match context.compare_encoded_global(
                 expected_body.body(),
                 actual_body.body(),
                 &[],
                 global_json,
                 clocks,
-            )?;
-            applicable_ids.extend(context.rule_ids());
-            report.body_codec = if crate::value_codec::protobuf_schema(&codec).is_some() {
-                ResponseBodyCodec::Protobuf
-            } else {
-                ResponseBodyCodec::Json
+            ) {
+                Ok(comparison) => comparison,
+                Err(error) => {
+                    let kind = match error.downcast_ref::<native::TargetPayloadError>() {
+                        Some(native::TargetPayloadError::Envelope) => {
+                            ResponseDifferenceKind::BodyEnvelopeMismatch
+                        }
+                        Some(native::TargetPayloadError::Decode) => {
+                            ResponseDifferenceKind::BodyDecodeFailed
+                        }
+                        None => return Err(error),
+                    };
+                    report.differences.push(ResponseDifference {
+                        kind,
+                        ..ResponseDifference::body_value_mismatch()
+                    });
+                    expected_body.compare_carrier(&actual_body, &mut report);
+                    report.finish(&[], &context.rule_ids());
+                    return Ok(report);
+                }
             };
+            applicable_ids.extend(context.rule_ids());
             if report.body_codec == ResponseBodyCodec::Protobuf
                 && !comparison.passed()
                 && let Ok(mut diagnosis) = diagnose_response_body(
@@ -451,20 +452,13 @@ pub(super) fn evaluate_response(
             }
             comparison.scope_identity_positions(&["primary-response"]);
             report.identity_pairs.extend(comparison.identity_pairs());
-            comparison.inferences.scope(Some(codec.id()), None, None);
+            comparison.inferences.scope(Some(codec_id), None, None);
             report.inferences.merge(comparison.inferences);
             report.applied_body_rule_ids.extend(comparison.evaluated);
             for diff in comparison.differences {
                 report.differences.push(unified::contract_difference(diff));
             }
-            if let Some(difference) = expected_body.type_difference(&actual_body) {
-                report.differences.push(difference);
-            }
-            if !expected_body.gateway_metadata_matches(&actual_body) {
-                report
-                    .differences
-                    .push(ResponseDifference::gateway_metadata_mismatch());
-            }
+            expected_body.compare_carrier(&actual_body, &mut report);
         } else {
             ensure!(
                 body_rules.is_empty(),
@@ -495,47 +489,32 @@ pub(super) fn evaluate_response(
             actual_body.body(),
             times,
         )?;
-        report.body_codec = body_diagnosis.codec;
+        report.body_codec = body_diagnosis.codec.clone();
 
-        if loaded.compiled.is_some() {
-            report.applied_body_rule_ids.extend(native_body_ids.clone());
+        let ids = if loaded.compiled.is_some() {
+            native_selected
+                .iter()
+                .filter(|rule| rule.response_codec.is_none() && rule.rule.effect.is_response_body())
+                .map(|rule| rule.rule.id.clone())
+                .collect::<Vec<_>>()
         } else {
-            report.applied_body_rule_ids.push(rule.id.clone());
-        }
+            vec![rule.id.clone()]
+        };
+        report.applied_body_rule_ids.extend(ids.iter().cloned());
         report.body_diagnosis = Some(body_diagnosis);
-        let body_type_difference = expected_body.type_difference(&actual_body);
-        if !body_matches
-            || body_type_difference.is_some()
-            || !expected_body.gateway_metadata_matches(&actual_body)
-        {
-            if !body_matches {
-                report
-                    .differences
-                    .push(ResponseDifference::body_value_mismatch());
-            }
-            if let Some(difference) = body_type_difference {
-                report.differences.push(difference);
-            }
-            if !expected_body.gateway_metadata_matches(&actual_body) {
-                report
-                    .differences
-                    .push(ResponseDifference::gateway_metadata_mismatch());
-            }
+        if !body_matches {
+            report
+                .differences
+                .push(ResponseDifference::body_value_mismatch());
         }
-        report.finish(
-            &[],
-            if loaded.compiled.is_some() {
-                &native_body_ids
-            } else {
-                std::slice::from_ref(&rule.id)
-            },
-        );
+        expected_body.compare_carrier(&actual_body, &mut report);
+        report.finish(&[], &ids);
         return Ok(report);
     }
 
     if let Some(codec) = expected_body
         .protocol_body_codec()
-        .filter(|codec| actual_body.protocol_body_codec() == Some(*codec))
+        .filter(|codec| actual_body.protocol_body_codec().as_ref() == Some(codec))
     {
         ensure!(
             response_fields.is_empty(),
@@ -547,21 +526,14 @@ pub(super) fn evaluate_response(
             expected_body.body(),
             actual_body.body(),
         )?;
-        report.body_codec = diagnosis.codec;
+        report.body_codec = diagnosis.codec.clone();
         report.body_diagnosis = Some(diagnosis);
         if !body_matches {
             report
                 .differences
                 .push(ResponseDifference::body_value_mismatch());
         }
-        if let Some(difference) = expected_body.type_difference(&actual_body) {
-            report.differences.push(difference);
-        }
-        if !expected_body.gateway_metadata_matches(&actual_body) {
-            report
-                .differences
-                .push(ResponseDifference::gateway_metadata_mismatch());
-        }
+        expected_body.compare_carrier(&actual_body, &mut report);
         report.finish(&[], &[]);
         return Ok(report);
     }
@@ -583,14 +555,7 @@ pub(super) fn evaluate_response(
             report.body_codec = ResponseBodyCodec::Json;
             let applicable_fields =
                 compare_json(&expected, &actual, &response_fields, &mut report, clocks);
-            if let Some(difference) = expected_body.type_difference(&actual_body) {
-                report.differences.push(difference);
-            }
-            if !expected_body.gateway_metadata_matches(&actual_body) {
-                report
-                    .differences
-                    .push(ResponseDifference::gateway_metadata_mismatch());
-            }
+            expected_body.compare_carrier(&actual_body, &mut report);
             report.finish(&applicable_fields, &[]);
         }
         _ => {
@@ -618,18 +583,11 @@ pub(super) fn evaluate_response(
                     expected_body_value,
                     actual_body_value,
                 )? {
-                    report.body_codec = diagnosis.codec;
+                    report.body_codec = diagnosis.codec.clone();
                     report.body_diagnosis = Some(diagnosis);
                 }
             }
-            if let Some(difference) = body_type_difference {
-                report.differences.push(difference);
-            }
-            if !expected_body.gateway_metadata_matches(&actual_body) {
-                report
-                    .differences
-                    .push(ResponseDifference::gateway_metadata_mismatch());
-            }
+            expected_body.compare_carrier(&actual_body, &mut report);
             report.finish(&[], &[]);
         }
     }

@@ -118,3 +118,34 @@ fn malformed_or_old_event_rows_are_rejected() {
         assert!(decode_event(row, Uuid::nil()).is_err(), "{row}");
     }
 }
+
+#[test]
+fn journal_headers_validate_both_numbers_and_preserve_empty_columns() -> Result<()> {
+    let row = Row::parse(b"+1\t18446744073709551615\tmessage_started\r\n")?;
+    let event = row.stream_event(Uuid::nil())?.unwrap();
+    assert_eq!((event.sequence, event.offset_micros), (1, u64::MAX));
+    for field in ["", "+", "-1", " 1", "2.5", "0x11", "18446744073709551616"] {
+        for row in [
+            format!("{field}\t2\tmessage_started"),
+            format!("1\t{field}\tmessage_started"),
+        ] {
+            assert!(Row::parse(row.as_bytes()).is_err(), "{row:?}");
+        }
+    }
+    for row in [
+        "1\t2\tmessage_started\t\n",
+        "1\t2\tcapture_sealed\t\r\n",
+        "1\t2\twire_output\t1\theaders\t",
+        "1\t2\twire_output\t1",
+    ] {
+        assert!(
+            Row::parse(row.as_bytes())?
+                .stream_event(Uuid::nil())
+                .is_err(),
+            "{row:?}"
+        );
+    }
+    let descriptor = Row::parse(b"1\t2\tdependency\t\xff")?;
+    assert!(descriptor.stream_event(Uuid::nil())?.is_none());
+    Ok(())
+}

@@ -596,17 +596,20 @@ leave only that end in `missing_required_query_sequences`. Inspect
 Older reports without the comparison retain their original evidence; only a
 fresh Replay captures it.
 
-Run the actual-client and focused protocol tests with:
+Run the protocol tests and the socket tests for recording and replay separately.
 
 ```sh
-cargo test --lib mysql
+cargo test -p traffic-protocol-mysql
+cargo test -p traffic-engine-recording client_ssl_records
+cargo test -p traffic-replay-runtime client_ssl_uses
+cargo test -p traffic-e2e --test proxy_integration mysql
 ```
 
-`sqlx_tests` exercises an ordinary SQLx client over a TLS socket, including its
-default initialization, strict-policy text recordings, strings, NULL, binary
-values, unsigned BIGINT, fractional timestamps, decimals, statement reuse,
-writes, commit, rollback and errors. These tests have an explicit time bound.
-SQLx is a development dependency only.
+The protocol tests check SQLx and PyMySQL startup statements and transaction
+controls such as named savepoints. The socket tests exercise MySQL TLS using
+test peers, including an independent upstream CA on capture and the shared
+Replay certificate on delivery. Testing a specific SQLx version against the
+engine requires a separate client.
 
 ## SELECT column compatibility
 
@@ -670,12 +673,9 @@ changes: dependency JSONL files remain immutable, and no rule application or
 new recording is required for this compatibility. Process-owned classification
 below is a separate ownership decision and retains its explicit SQL selectors.
 
-The SQLx tests exercise subset/reorder/alias mapping over TLS in both text and
-prepared protocols, cached parameter rebinding, COUNT and constant projections,
-rejection of changed conditions, scope isolation and immutable recordings.
-DISTINCT tests also cover the models/unified query shape, empty results,
-both protocol directions, reordered AND predicates, finite evidence consumption,
-and cached parameter rebinding.
+Run `cargo test -p traffic-protocol-mysql projection::tests` for physical
+column matching, aliases, DISTINCT, constants, changed conditions, and
+recording immutability.
 
 ## SELECT predicate order compatibility
 
@@ -830,10 +830,8 @@ are bound once per semantic lookup; cached templates never retain previous
 execution parameters, selected exchanges, responses or policy decisions.
 The cache is discarded with the Replay runtime and never written to recordings.
 
-The actual SQLx/TLS tests cover all four text/prepared protocol combinations,
-reordered integer/string lists and conditions, partial literal/parameter lists,
-column mapping, cached rebinding, wrong values, scope and finite consumption.
-Focused checks: `cargo test --lib mysql`.
+Run `cargo test -p traffic-protocol-mysql sql_match::cache` for predicate
+order, prepared bindings and rejection of changed values or query structure.
 
 ## Process-owned MySQL reads
 

@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-traffic-engine = { workspace = true }
+traffic-engine-config = { workspace = true }
+traffic-engine-environment = { workspace = true }
 traffic-rewrite-model = { workspace = true }
 traffic-rewrite-review = { workspace = true }
 anyhow = { workspace = true }

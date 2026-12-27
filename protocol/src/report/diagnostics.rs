@@ -15,6 +15,9 @@ pub struct Diagnosis {
 pub enum Direction {
     Provisional,
     UnusedRecorded,
+    /// A request that may be selected by observation ID for attribution.
+    /// Unsupported and unsafe events still use TargetOnly.
+    UnmatchedTarget,
     TargetOnly,
     Paired,
 }
@@ -25,6 +28,17 @@ pub struct Field {
     pub reason: &'static str,
     pub direction: Direction,
     pub label: Option<&'static str>,
+}
+
+impl Field {
+    pub const fn unmatched(name: &'static str) -> Self {
+        Self {
+            name,
+            reason: "unmatched_target",
+            direction: Direction::UnmatchedTarget,
+            label: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,12 +56,7 @@ pub struct Observation {
 }
 
 const FIELDS: &[Field] = &[
-    Field {
-        name: "unmatched",
-        reason: "unmatched_target",
-        direction: Direction::TargetOnly,
-        label: None,
-    },
+    Field::unmatched("unmatched"),
     Field {
         name: "unsupported",
         reason: "unsupported_target",
@@ -68,7 +77,41 @@ const FIELDS: &[Field] = &[
     },
 ];
 
+/// A provider-owned, value-free position for compact Session diagnosis.
+/// The slot is a constant such as "argument". Indexes are zero-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RequestPosition {
+    pub slot: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+}
+
+impl RequestPosition {
+    pub fn named(slot: &'static str) -> Self {
+        Self { slot, index: None }
+    }
+
+    /// Extract only a numeric native index. Nested document paths and names
+    /// can contain application data and stay in the private observation.
+    pub fn indexed(slot: &'static str, pointer: &str, prefix: &str) -> Option<Self> {
+        let index = pointer.strip_prefix(prefix)?.split('/').next()?;
+        if index.is_empty() || index.len() > 10 || !index.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        Some(Self {
+            slot,
+            index: Some(index.parse().ok()?),
+        })
+    }
+}
+
 pub trait DiagnosticSchema: Send + Sync {
+    /// Opt in only for positions safe to report without a private payload.
+    fn request_position(&self, _pointer: &str) -> Option<RequestPosition> {
+        None
+    }
+
     fn diagnose(&self, _facts: &Value) -> Diagnosis {
         Diagnosis::default()
     }
@@ -142,3 +185,26 @@ pub trait DiagnosticSchema: Send + Sync {
 pub struct Standard;
 pub static STANDARD: Standard = Standard;
 impl DiagnosticSchema for Standard {}
+
+#[test]
+fn public_positions_discard_payload_paths_and_require_a_native_index() {
+    let index = |pointer| RequestPosition::indexed("parameter", pointer, "/params/");
+    let slot = index("/params/7/private_field/3").unwrap();
+    assert_eq!(
+        serde_json::json!(slot),
+        serde_json::json!({"slot":"parameter","index":7})
+    );
+    for invalid in [
+        "/params",
+        "/params/",
+        "/params//",
+        "/params/secret",
+        "/params/+1",
+        "/params/-9",
+        "/params/12345678901",
+        "/body/0",
+    ] {
+        assert_eq!(index(invalid), None, "{invalid}");
+    }
+    assert_eq!(STANDARD.request_position("/params/7"), None);
+}

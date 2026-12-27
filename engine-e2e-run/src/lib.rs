@@ -83,9 +83,10 @@ use traffic_engine_evidence::{
     api_trigger, case_group, coordination, dependency, dependency_index, policy_evidence,
     request_headers, verification_progress,
 };
+use traffic_engine_primary::recorded_request;
 use traffic_engine_replay::replay;
 use traffic_engine_verification::{
-    interaction, policy, primary_protocol, recorded_request, request_rules, value_contract,
+    interaction, policy, primary_protocol, request_rules, value_contract,
 };
 use traffic_recording_model::network_probe;
 
@@ -95,7 +96,7 @@ mod protocols {
 }
 
 #[cfg(test)]
-use traffic_engine_recording::test_support;
+use traffic_engine_config::test_support;
 
 /// Immutable target image tag shared with repository initialization.
 pub fn target_image_tag(root: &std::path::Path) -> anyhow::Result<String> {

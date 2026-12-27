@@ -4,22 +4,24 @@ use serde_json::{Value, json};
 
 const PAGE_SIZE: usize = 8;
 
-pub(super) fn record(case: &mut CaseExecution, status: Value, result: &anyhow::Result<Vec<u8>>) {
+pub(super) fn record(
+    case: &mut CaseExecution,
+    status: Value,
+    result: &anyhow::Result<super::primary_driver::CapturedResponse>,
+) {
     if status["failed"] != true {
         return;
     }
     let observed_status = result
         .as_ref()
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-        .and_then(|response| response["status"].as_u64())
+        .map(|response| response.completion.status)
         .or_else(|| {
             result
                 .as_ref()
                 .err()?
                 .downcast_ref::<crate::dependency::execution::UnmatchedDependency>()?
                 .observed_status
-                .map(u64::from)
         });
     let kind = status["kind"].as_str().unwrap_or("dependency_unmatched");
     let mut failure = json!({"kind":kind,"request_completed":false,"case_id":case.case_id,"failures":status["failures"]});

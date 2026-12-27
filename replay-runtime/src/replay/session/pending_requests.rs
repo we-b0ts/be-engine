@@ -1,5 +1,6 @@
 //! Live Target observations and their bounded arbitration at one Source slot.
 pub(super) mod evidence;
+use crate::replay::target_observation::ObservationScope;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, Weak},
@@ -7,7 +8,9 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use tokio::time::Instant;
-use traffic_engine_replay::replay::native::request::SessionOwner;
+use traffic_engine_replay::replay::native::{
+    diagnosis::CandidateDiagnostics, request::SessionOwner,
+};
 use traffic_protocol::{
     ProtocolId,
     connection::{Endpoint, RequestSession},
@@ -34,18 +37,13 @@ struct Entry {
     endpoint: Endpoint,
     retained: bool,
     candidate: Option<PendingCandidate>,
+    comparisons: Weak<CandidateDiagnostics>,
 }
 
 struct Grace {
     head: usize,
     until: Instant,
     runtime: Weak<SequenceRuntime>,
-}
-
-#[derive(Clone, Default)]
-pub(in crate::replay) struct ObservationScope {
-    pub case: Option<String>,
-    pub epoch: u64,
 }
 
 struct Arrival {
@@ -79,11 +77,8 @@ impl std::fmt::Debug for PendingRequests {
 }
 
 impl PendingRequests {
-    pub(in crate::replay) fn set_scope(&self, case: Option<&str>, epoch: u64) {
-        self.queue.lock().expect("pending requests").scope = ObservationScope {
-            case: case.map(str::to_owned),
-            epoch,
-        };
+    pub(in crate::replay) fn set_scope(&self, scope: ObservationScope) {
+        self.queue.lock().expect("pending requests").scope = scope;
     }
 
     // The issuing future owns the input. Publication keeps its projected
@@ -107,6 +102,7 @@ impl PendingRequests {
                         endpoint: endpoint.clone(),
                         retained: false,
                         candidate: Some(candidate),
+                        comparisons: Weak::new(),
                     },
                 },
             );
@@ -135,6 +131,7 @@ impl PendingRequests {
                 endpoint: endpoint.clone(),
                 retained,
                 candidate,
+                comparisons: Weak::new(),
             },
         );
         PendingObservation {
@@ -276,6 +273,20 @@ pub(in crate::replay) struct PendingObservation {
 }
 
 impl PendingObservation {
+    /// Only the active request owns the result. A retry or a dropped waiter
+    /// releases the old comparison without extending any payload lifetime.
+    pub(in crate::replay) fn publish_comparisons(&self, diagnostics: &Arc<CandidateDiagnostics>) {
+        if let Some(entry) = self
+            .queue
+            .lock()
+            .expect("pending requests")
+            .entries
+            .get_mut(&self.key)
+        {
+            entry.comparisons = Arc::downgrade(diagnostics);
+        }
+    }
+
     pub(in crate::replay) fn reserved_read_slot(&self) -> Option<usize> {
         self.read_slot.as_ref().map(|(slot, _)| *slot)
     }

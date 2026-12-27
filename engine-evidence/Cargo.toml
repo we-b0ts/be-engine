@@ -12,14 +12,14 @@ traffic-engine-config = { workspace = true }
 traffic-recording-model = { workspace = true }
 traffic-engine-policy = { workspace = true }
 traffic-engine-environment = { workspace = true }
-traffic-recorder = { workspace = true }
 traffic-contract = { workspace = true }
 traffic-policy-value = { workspace = true }
 traffic-extensions = { workspace = true, default-features = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
+traffic-protocol-catalog = { workspace = true, default-features = true }
 traffic-protocol-http = { workspace = true }
-traffic-recording-store = { workspace = true }
+traffic-recording-store = { workspace = true, features = ["accelerated-sha256"] }
 traffic-protocol-mysql = { workspace = true }
 traffic-protocol-redis = { workspace = true }
 aes-gcm = { workspace = true }
@@ -29,6 +29,7 @@ bytes = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 getrandom = { workspace = true }
 hmac = { workspace = true }
+http = { workspace = true }
 sha2 = { workspace = true }
 ring = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
@@ -42,9 +43,8 @@ url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
 tempfile = { workspace = true, optional = true }
 
-
 [dev-dependencies]
+traffic-recorder = { workspace = true }
 traffic-engine-recording = { workspace = true, features = ["test-support"] }
 traffic-engine-replay = { workspace = true, features = ["test-support"] }
-traffic-engine-verification = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

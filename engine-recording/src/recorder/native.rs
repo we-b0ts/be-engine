@@ -125,7 +125,7 @@ impl CaptureHost for Host {
         // Stop admitting unsolicited input when the managed Source drains.
         // Keep request admission open for its unsubscribe and cleanup I/O.
         if self.state.session_events()
-            && self.protocol == DependencyProtocol::Redis
+            && self.protocol == crate::protocols::REDIS
             && self.state.inner.active_cases.is_quiescing()
         {
             return Box::pin(async { Ok(None) });

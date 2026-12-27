@@ -2,13 +2,24 @@
 use super::{DateTime, Utc, http_request_auth, http_request_time, policy, stored};
 use crate::protocols::DependencyProviders;
 use anyhow::{Result, ensure};
+use std::borrow::Cow;
 use traffic_contract::{compare::AnchorClocks, compare::Comparison};
 use traffic_model::recording::CaptureMetadata;
-use traffic_policy_value::PreparedMessage;
+use traffic_policy_value::{PreparedMessage, RuleBinding};
 use traffic_protocol::connection::RecordedExchange;
 use traffic_protocol::message::MessageEncoder;
 
 mod redis_expiration;
+
+fn append(bindings: &mut Cow<'_, [RuleBinding]>, extra: Vec<RuleBinding>) {
+    if !extra.is_empty() {
+        if bindings.is_empty() {
+            *bindings = Cow::Owned(extra);
+        } else {
+            bindings.to_mut().extend(extra);
+        }
+    }
+}
 
 pub(super) type PreparedPair = (Option<PreparedMessage>, Option<PreparedMessage>);
 
@@ -34,39 +45,48 @@ impl MessagePreparation<'_> {
             .for_protocol(exchange.reference.protocol());
         let http = matches!(exchange.reference.protocol(), "http" | "https");
         let managed_http_request = http && self.event_session;
-        let (mut request_bindings, request_policy, infer_unclaimed) =
-            match contracts.native_request_bindings(exchange)? {
-                Some(bindings) => (bindings, None, false),
-                None => {
-                    let mut bindings = rules.request;
-                    if managed_http_request {
-                        bindings.extend(contracts.reviewed_http_query_bindings(exchange)?);
-                    }
-                    if let Some(request) = exchange.request() {
-                        bindings.extend(contracts.additional_request_bindings(request)?);
-                        bindings.extend(http_request_time::binding(request, clocks, &bindings)?);
-                    }
-                    let document = if managed_http_request {
-                        contracts.managed_http_request_document_policy(clocks)
-                    } else if self.event_session {
-                        contracts.native_request_document_policy(
-                            exchange.reference.protocol(),
-                            exchange.request(),
-                            clocks,
-                        )
-                    } else {
-                        contracts.document_policy(clocks)
-                    };
-                    (bindings, document, true)
+        let (mut request_bindings, request_policy, infer_unclaimed) = match contracts
+            .native_request_bindings(exchange)?
+        {
+            Some(bindings) => (Cow::Owned(bindings), None, false),
+            None => {
+                let mut bindings = Cow::Borrowed(rules.request.as_slice());
+                if managed_http_request {
+                    append(
+                        &mut bindings,
+                        contracts.reviewed_http_query_bindings(exchange)?,
+                    );
                 }
-            };
+                if let Some(request) = exchange.request() {
+                    append(
+                        &mut bindings,
+                        contracts.additional_request_bindings(request)?,
+                    );
+                    if let Some(binding) = http_request_time::binding(request, clocks, &bindings)? {
+                        bindings.to_mut().push(binding);
+                    }
+                }
+                let document = if managed_http_request {
+                    contracts.managed_http_request_document_policy(clocks)
+                } else if self.event_session {
+                    contracts.native_request_document_policy(
+                        exchange.reference.protocol(),
+                        exchange.request(),
+                        clocks,
+                    )
+                } else {
+                    contracts.document_policy(clocks)
+                };
+                (bindings, document, true)
+            }
+        };
         let align_callback = if self.event_session
             && !infer_unclaimed
             && exchange.reference.protocol() == "redis"
             && exchange
                 .request()
                 .is_some_and(|request| request.replay_has_correlated_callback())
-            && let Some(binding) = request_bindings.iter_mut().find(|binding| {
+            && let Some(binding) = request_bindings.to_mut().iter_mut().find(|binding| {
                 use traffic_contract::rule::{FieldContract, IdentityFormat};
                 binding.pointer == traffic_protocol_redis::socketio_rpc::CALLBACK_ID_POINTER
                     && binding.codec == traffic_contract::codec::Codec::Json
@@ -90,10 +110,11 @@ impl MessagePreparation<'_> {
         let prepared_request = exchange
             .request()
             .map(|request| -> Result<_> {
-                let mut prepared = crate::value_extensions::prepare_message_with_policy(
+                let mut prepared = PreparedMessage::compile_with_policy(
                     request,
                     &request_bindings,
                     request_policy,
+                    self.providers.bindings(),
                 )?;
                 if exchange.reference.protocol() == "redis"
                     && let Some(fallback) = redis_expiration::Fallback::select(request, contracts)
@@ -232,13 +253,7 @@ pub(super) fn prepare_response(
     let rules = providers.bindings().for_protocol(protocol);
     if event_session && rules.response.is_empty() && contracts.can_skip_response_rules(protocol) {
         // Retain native slots for protocol framing and dependency ordering.
-        return PreparedMessage::compile_response(
-            response,
-            &[],
-            None,
-            crate::value_extensions::codecs(),
-            true,
-        );
+        return PreparedMessage::compile_response(response, &[], None, providers.bindings(), true);
     }
     let policy = contracts.document_policy(stored::response_policy_clocks(clocks, delivered));
     let field_bindings = contracts.response_field_bindings(response, clocks.dependency.source)?;
@@ -247,13 +262,13 @@ pub(super) fn prepare_response(
         .filter(|binding| binding.rule.contract.time().is_some())
         .map(|binding| binding.rule.id.clone())
         .collect();
-    let mut bindings = rules.response;
-    bindings.extend(field_bindings);
+    let mut bindings = Cow::Borrowed(rules.response.as_slice());
+    append(&mut bindings, field_bindings);
     Ok(PreparedMessage::compile_response(
         response,
         &bindings,
         policy,
-        crate::value_extensions::codecs(),
+        providers.bindings(),
         event_session,
     )?
     .with_response_time_rebases(time_rebases))

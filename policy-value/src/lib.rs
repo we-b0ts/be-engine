@@ -6,12 +6,12 @@ pub mod inference;
 mod message;
 mod metadata;
 pub use message::{
-    BindingRegistry, DocumentPolicy, DocumentPolicyPreparation, MessageSide, PrefetchedMessage,
-    PreparedDeliveryGuard, PreparedDocumentComparison, PreparedDocumentDelivery, PreparedMessage,
-    RenderedMessage, RequestIntegrity, RuleBinding, StoredValue, ValueRule,
+    BindingRegistry, DocumentPolicy, DocumentPolicyPreparation, MessageCodecs, MessageSide,
+    PrefetchedMessage, PreparedDeliveryGuard, PreparedDocumentComparison, PreparedDocumentDelivery,
+    PreparedMessage, RenderedMessage, RequestIntegrity, RuleBinding, StoredValue, ValueRule,
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MessageRules {
     pub request: Vec<RuleBinding>,
     pub response: Vec<RuleBinding>,

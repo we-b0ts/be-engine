@@ -26,10 +26,14 @@ pub use store::{
     WitnessStore,
 };
 mod publication;
+mod report;
 pub use publication::stage;
+pub use report::ReportCases;
 mod v2;
 pub use v2::read_target;
 pub use v2::{ObservationGraph, RunWitnessOwner, TargetMetadata};
+mod verified;
+pub use verified::{VerifiedArtifact, VerifiedInventory};
 mod witnesses;
 pub use witnesses::{WitnessEntries, WitnessEntry};
 
@@ -142,7 +146,7 @@ pub struct WitnessRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_observation_id: Option<String>,
     #[serde(skip)]
-    proof: Option<Box<v2::PairProof>>,
+    proof: Option<v2::PairProof>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -165,7 +169,7 @@ pub struct WitnessManifest {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub authentication: String,
     #[serde(skip)]
-    graph_cache: std::sync::OnceLock<(String, std::sync::Arc<ObservationGraph>)>,
+    graph_cache: std::sync::OnceLock<std::sync::Arc<catalog::Catalog>>,
 }
 
 impl WitnessManifest {
@@ -200,29 +204,6 @@ impl WitnessManifest {
             .map(|entry| Ok(entry?.expand()?.into_owned()))
             .collect()
     }
-}
-
-pub fn verify_case_clock(witness: &WitnessRef, report: &serde_json::Value) -> Result<()> {
-    if witness.target_sha256.is_none() {
-        return Ok(());
-    }
-    let case = report["cases"]
-        .as_array()
-        .and_then(|cases| {
-            cases
-                .iter()
-                .find(|case| case["case_id"] == witness.metadata.source.case_id)
-        })
-        .context("Target witness Case is absent from the Replay report")?;
-    let clock = case["target_request_started_at"]
-        .as_str()
-        .map(str::parse::<DateTime<Utc>>)
-        .transpose()?;
-    ensure!(
-        target_case_clock_matches(witness.metadata.surface, &witness.metadata.clocks, clock),
-        "protected Target Case clock differs from the current Replay report"
-    );
-    Ok(())
 }
 
 fn target_case_clock_matches(
@@ -292,6 +273,12 @@ pub fn artifact_path(report: &Path, manifest: &WitnessManifest) -> Result<PathBu
 }
 
 pub fn verify(report: &Path, manifest: &WitnessManifest) -> Result<PathBuf> {
+    Ok(verify_inventory(report, manifest)?.payload)
+}
+
+/// Verify the manifest and every referenced file exactly once for this call.
+/// The returned digests describe that snapshot even if files later change.
+pub fn verify_inventory(report: &Path, manifest: &WitnessManifest) -> Result<VerifiedInventory> {
     if matches!(manifest.version, 2..=4) {
         return v2::verify(report, manifest);
     }
@@ -305,18 +292,7 @@ pub fn verify(report: &Path, manifest: &WitnessManifest) -> Result<PathBuf> {
         "policy payload coverage is incomplete; run fresh genuine Replay before planning"
     );
     let path = artifact_path(report, manifest)?;
-    let metadata = std::fs::symlink_metadata(&path)?;
-    ensure!(
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.len() <= 64 * 1024 * 1024,
-        "policy witness artifact must be a regular file"
-    );
-    let bytes = std::fs::read(&path)?;
-    ensure!(
-        digest(&bytes) == manifest.sha256,
-        "policy witness artifact changed after publication"
-    );
+    let file = VerifiedArtifact::verify(&path, &manifest.sha256, 64 * 1024 * 1024)?;
     let mut offset = 0_u64;
     let mut ids = std::collections::BTreeSet::new();
     for witness in &manifest.witnesses {
@@ -331,10 +307,13 @@ pub fn verify(report: &Path, manifest: &WitnessManifest) -> Result<PathBuf> {
             .context("policy witness index overflow")?;
     }
     ensure!(
-        offset == u64::try_from(bytes.len())?,
+        offset == file.length,
         "policy witness index does not cover its complete artifact"
     );
-    Ok(path)
+    Ok(VerifiedInventory {
+        payload: path,
+        artifacts: vec![file],
+    })
 }
 
 pub fn read(

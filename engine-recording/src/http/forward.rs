@@ -1,2 +1,2 @@
 //! Compatibility facade; native HTTP behavior belongs to its provider.
-pub use traffic_protocol_http::forward::*;
+pub use traffic_protocol_http_recording::forward::*;

@@ -38,7 +38,7 @@ pub struct RecordingConfig {
     pub access_rules: Vec<RecordingAccessRuleConfig>,
 }
 
-pub use traffic_recorder::TrafficJsonlMode;
+pub use traffic_model::recording::TrafficJsonlMode;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "protocol", rename_all = "snake_case", deny_unknown_fields)]

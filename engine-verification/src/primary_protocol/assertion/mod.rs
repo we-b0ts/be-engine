@@ -9,20 +9,24 @@ pub use headers::date::ResponseHeaderDateCandidate;
 mod interaction;
 mod json_optional;
 pub mod jwt;
+mod session_failure;
+mod session_json;
 pub use json_optional::{OptionalDifference, OptionalState};
+pub use session_failure::{BlockedLocation, ResponseBlocker};
 mod model;
 pub mod time;
 pub use time::RequestTimes;
 mod payload;
 pub use interaction::{compare_outputs_global as compare_interaction_global, decode_sse};
 pub use payload::{ResponsePayloadPair, response_payload_pair, response_rule_payload_pair};
-pub mod protobuf;
 mod sse;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::request_headers::ReplayRequest;
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 
 use self::artifact::{ActualResponse, ExpectedResponse, RecordedRequest, decode_body};
 use self::compare::compare_json;
@@ -52,55 +56,6 @@ pub struct ResponseAssertionRuntime {
 }
 
 impl ResponseAssertionRuntime {
-    /// Complete an already verified HTTP head without packaging the two live
-    /// bodies as recording artifacts. A hard mismatch is final. Only return
-    /// None when the regular assertion must handle this payload or policy.
-    pub fn verify_session_json(
-        &self,
-        source: &[u8],
-        target: &[u8],
-    ) -> Option<Result<Vec<OptionalDifference>>> {
-        let compiled = self.policy.compiled.as_ref()?;
-        let plan = compiled.global_json.as_ref()?;
-        if !plan.opaque_response_values()
-            || !plan.fields.is_empty()
-            || plan.infers_positional_identities()
-            || compiled
-                .native
-                .iter()
-                .any(|rule| rule.rule.effect.is_response_body())
-            || !matches!(
-                source.iter().find(|b| !b.is_ascii_whitespace()),
-                Some(b'{' | b'[')
-            )
-        {
-            return None;
-        }
-        // Identical wire bodies require no parsing or codec classification.
-        if source == target {
-            return Some(Ok(Vec::new()));
-        }
-        if let Some(comparison) =
-            crate::value_contract::global::plain_session_json(source, target, plan, true)
-        {
-            if let Some(diff) = comparison.differences.into_iter().next() {
-                let diff = unified::contract_difference(diff);
-                let pointer: String = diff.pointer.chars().take(256).collect();
-                return Some(Err(anyhow::anyhow!(
-                    "Target primary HTTP response differs. First difference {:?} at {:?}.",
-                    diff.kind,
-                    pointer
-                )));
-            }
-            return Some(Ok(Vec::new()));
-        }
-        // Optional candidates still need exact evidence and array order checks.
-        let source = crate::json_value::parse(source)?;
-        let mut target = crate::json_value::parse(target)?;
-        let findings = json_optional::normalize(&source, &mut target, |_| false);
-        (source == target).then_some(Ok(findings))
-    }
-
     pub fn needs_time_copies(&self) -> bool {
         self.policy
             .compiled
@@ -116,6 +71,22 @@ impl ResponseAssertionRuntime {
         let mut policy = load_replay_policy(policy)?;
         policy.use_opaque_response_values();
         Self::from_policy(policy)
+    }
+
+    /// Bind request transforms to this same compiled policy snapshot. Session
+    /// response opacity only affects the response comparator.
+    pub fn request_rules(
+        &self,
+        target_root: &Path,
+    ) -> Result<crate::request_rules::RequestRuleRuntime> {
+        crate::request_rules::RequestRuleRuntime::from_projection(
+            target_root,
+            self.policy
+                .compiled
+                .as_deref()
+                .context("compiled policy is absent")?,
+            &self.policy.document.request_rules,
+        )
     }
 
     fn from_policy(policy: LoadedReplayPolicy) -> Result<Self> {
@@ -142,17 +113,37 @@ impl ResponseAssertionRuntime {
         )
     }
 
-    /// Verify an observed primary response head before its body events arrive.
-    pub fn assert_recorded_response_headers(
+    /// Reuse the authenticated, unmodified input retained by the driver.
+    pub fn assert_prepared_response(
         &self,
         options: ResponseAssertionOptions,
-        request_bytes: &[u8],
+        request: &ReplayRequest<'_>,
+        expected_bytes: &[u8],
+        actual_bytes: &[u8],
+        time_copies: &crate::value_contract::time_copies::DeliveredTimeCopies,
+    ) -> Result<ResponseAssertionCaseReport> {
+        assert_prepared(
+            options,
+            request,
+            expected_bytes,
+            actual_bytes,
+            &self.policy,
+            time_copies,
+            ResponseExtent::Complete,
+        )
+    }
+
+    /// Verify an observed primary response head before its body events arrive.
+    pub fn assert_prepared_response_headers(
+        &self,
+        options: ResponseAssertionOptions,
+        request: &ReplayRequest<'_>,
         expected_bytes: &[u8],
         actual_bytes: &[u8],
     ) -> Result<ResponseAssertionCaseReport> {
-        assert_recorded_response_with_policy_and_time_copies(
+        assert_prepared(
             options,
-            request_bytes,
+            request,
             expected_bytes,
             actual_bytes,
             &self.policy,
@@ -220,38 +211,57 @@ fn assert_recorded_response_with_policy_and_time_copies(
     extent: ResponseExtent,
 ) -> Result<ResponseAssertionCaseReport> {
     policy.prepare_signatures()?;
-    let decrypted_request =
-        crate::request_headers::decrypt_request_bytes(request_bytes, &options.request)?;
-    let request_bytes = decrypted_request.as_deref().unwrap_or(request_bytes);
-    let decrypted_expected =
-        interaction::decrypt_output_bytes(expected_bytes, &options.expected_response)?;
-    let expected_content = decrypted_expected.as_deref().unwrap_or(expected_bytes);
-    let decrypted_actual =
-        interaction::decrypt_output_bytes(actual_bytes, &options.actual_response)?;
-    let actual_content = decrypted_actual.as_deref().unwrap_or(actual_bytes);
-    let request: RecordedRequest = serde_json::from_slice(request_bytes)
+    let request = ReplayRequest::from_bytes(request_bytes, &options.request)?;
+    assert_prepared(
+        options,
+        &request,
+        expected_bytes,
+        actual_bytes,
+        policy,
+        time_copies,
+        extent,
+    )
+}
+
+fn assert_prepared(
+    options: ResponseAssertionOptions,
+    input: &ReplayRequest<'_>,
+    expected_bytes: &[u8],
+    actual_bytes: &[u8],
+    policy: &LoadedReplayPolicy,
+    time_copies: &crate::value_contract::time_copies::DeliveredTimeCopies,
+    extent: ResponseExtent,
+) -> Result<ResponseAssertionCaseReport> {
+    let mut request = RecordedRequest::deserialize(input.as_value())
         .with_context(|| format!("invalid recorded request {}", options.request.display()))?;
     request.gateway_protocol()?;
-    let expected: ExpectedResponse =
-        serde_json::from_slice(expected_content).with_context(|| {
+    let mut expected: ExpectedResponse =
+        interaction::decode_output(expected_bytes, &options.expected_response).with_context(
+            || {
+                format!(
+                    "invalid expected response {}",
+                    options.expected_response.display()
+                )
+            },
+        )?;
+    let actual: ActualResponse = interaction::decode_output(actual_bytes, &options.actual_response)
+        .with_context(|| {
             format!(
-                "invalid expected response {}",
-                options.expected_response.display()
+                "invalid actual response {}",
+                options.actual_response.display()
             )
         })?;
-    let actual: ActualResponse = serde_json::from_slice(actual_content).with_context(|| {
-        format!(
-            "invalid actual response {}",
-            options.actual_response.display()
-        )
-    })?;
     ensure!(
         actual.version == 1,
         "unsupported actual response version {}; expected 1",
         actual.version
     );
     if let Some(primary) = &actual.primary {
-        primary.validate_observation(request_bytes, request.timestamp, actual.request_sent_at)?;
+        primary.validate_input(
+            &crate::primary_protocol::PrimaryProtocol::from_request(input)?,
+            request.timestamp,
+            actual.request_sent_at,
+        )?;
     }
     ensure!(
         expected.sse_observation.is_none() && actual.sse_observation.is_none(),
@@ -283,7 +293,7 @@ fn assert_recorded_response_with_policy_and_time_copies(
         None => anyhow::bail!("expected response has no status"),
     };
     let headers_only = extent == ResponseExtent::Headers;
-    let expected_body = match expected.body.as_ref().or(expected.frame.as_ref()) {
+    let expected_body = match expected.body.take().or_else(|| expected.frame.take()) {
         _ if headers_only || expected_interaction.is_some() => Vec::new(),
         Some(body) => decode_body(body, "expected response")?,
         None if oneway => Vec::new(),
@@ -292,7 +302,7 @@ fn assert_recorded_response_with_policy_and_time_copies(
     let actual_body = if headers_only || actual_interaction.is_some() {
         Vec::new()
     } else {
-        decode_body(&actual.body, "actual response")?
+        decode_body(actual.body, "actual response")?
     };
     let actual_status = actual.status;
     let times = RequestTimes {
@@ -307,7 +317,7 @@ fn assert_recorded_response_with_policy_and_time_copies(
         source: expected.interaction_started_at(),
         target: actual.interaction_started_at,
     };
-    let expected_request_headers = request.headers.clone();
+    let expected_request_headers = request.headers.take();
     let expected_body =
         payload::business_body(&request, expected_body, oneway, "expected response")?;
     let actual_body = payload::business_body(&request, actual_body, oneway, "actual response")?;
@@ -405,6 +415,17 @@ impl AssertionBody {
         }
     }
 
+    fn compare_carrier(&self, actual: &Self, report: &mut ResponseAssertionCaseReport) {
+        if let Some(difference) = self.type_difference(actual) {
+            report.differences.push(difference);
+        }
+        if !self.gateway_metadata_matches(actual) {
+            report
+                .differences
+                .push(ResponseDifference::gateway_metadata_mismatch());
+        }
+    }
+
     fn gateway_metadata_matches(&self, actual: &Self) -> bool {
         match (self, actual) {
             (Self::Bytes(_), Self::Bytes(_)) => true,
@@ -463,3 +484,6 @@ fn read_regular(path: &Path, label: &str) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod measurement;

@@ -49,23 +49,7 @@ pub struct NativeMatch {
     pub table_series: Option<traffic_protocol_mysql_sql::table_selector::MysqlTableSeries>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum NativeKeySelector {
-    Exact {
-        value: String,
-    },
-    Affix {
-        prefix: String,
-        #[serde(default)]
-        suffix: String,
-    },
-    Numeric {
-        prefix: String,
-        #[serde(default)]
-        suffix: String,
-    },
-}
+pub use traffic_protocol_redis_rules::KeySelector as NativeKeySelector;
 
 /// Plan proposals may attach Source evidence. Runtime contracts need only the
 /// declared behavior; absence of evidence is represented explicitly.

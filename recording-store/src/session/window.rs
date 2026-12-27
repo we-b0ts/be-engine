@@ -29,7 +29,7 @@ use crate::{
 
 mod case_work;
 mod cases;
-pub use case_work::{CaseWorkOwner, SourceCaseWork, source_case_work};
+pub use case_work::{CaseWorkItem, CaseWorkOwner, SourceCaseWork, source_case_work};
 pub use cases::{assigned_case_sequences, primary_case_sequences};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,17 +64,24 @@ pub fn primary_dispatch_window(
 
 fn open_scanner(root: &Path) -> Result<(WindowScanner, impl BufRead)> {
     let (root, manifest) = recording::manifest(root)?;
+    open_scanner_with(&root, &manifest)
+}
+
+fn open_scanner_with(
+    root: &Path,
+    manifest: &traffic_model::recording::RecordingManifest,
+) -> Result<(WindowScanner, impl BufRead + use<>)> {
     ensure!(
         manifest.readable_session(),
         "Source session capture is incomplete"
     );
-    let input = session_integrity::events(&root, &manifest)?;
+    let input = session_integrity::events(root, manifest)?;
     let has_summary = manifest
         .files
         .iter()
         .any(|file| file.path == session_summary::FILE);
     let summary = if has_summary {
-        session_summary::read(&root)?
+        session_summary::read(root)?
     } else {
         session_summary::SessionSummary::default()
     };
@@ -83,15 +90,15 @@ fn open_scanner(root: &Path) -> Result<(WindowScanner, impl BufRead)> {
         .iter()
         .any(|file| file.path == session_schedule::FILE)
     {
-        Box::new(session_schedule::read(&root)?)
+        Box::new(session_schedule::read(root)?)
     } else {
         Box::new(std::iter::empty())
     };
     Ok((
         WindowScanner {
             epoch: manifest.run_epoch,
-            segments: SegmentWindow::new_copying(root)
-                .with_manifest(&manifest, recording::ReadPurpose::Evidence),
+            segments: SegmentWindow::new_copying(root.to_owned())
+                .with_manifest(manifest, recording::ReadPurpose::Evidence),
             primary_requests: BTreeMap::new(),
             active_admissions: BTreeMap::new(),
             source_stopped: false,
@@ -143,7 +150,11 @@ impl WindowScanner {
         let mut window = PrimaryDispatchWindow::default();
         let mut end_offset = None;
         while input.read_until(b'\n', &mut row)? != 0 {
-            let (sequence, offset, kind, fields) = parse_prefix(&row)?;
+            let event = event_format::Row::parse(&row)?;
+            let sequence = event.sequence;
+            let offset = event.offset_micros;
+            let kind = event.kind;
+            let fields = event.payload();
             ensure!(
                 sequence > previous.0 && offset >= previous.1,
                 "unordered session event {sequence}"
@@ -162,7 +173,7 @@ impl WindowScanner {
                 }
                 window.through_sequence = sequence;
             }
-            self.observe(sequence, kind, fields, &row)?;
+            self.observe(event)?;
             if sequence == failed_sequence {
                 window.failure_owner = self.failure_owner(sequence, kind, fields)?;
                 if duration_micros == 0 {
@@ -180,8 +191,10 @@ impl WindowScanner {
         Ok(window)
     }
 
-    fn observe(&mut self, sequence: u64, kind: &[u8], fields: &[u8], row: &[u8]) -> Result<()> {
-        match kind {
+    fn observe(&mut self, row: event_format::Row<'_>) -> Result<()> {
+        let sequence = row.sequence;
+        let fields = row.payload();
+        match row.kind {
             b"primary_request" => {
                 self.primary_requests
                     .insert(sequence, RequestRoute::Encoded(fields.to_vec()));
@@ -381,8 +394,8 @@ impl WindowScanner {
         }
     }
 
-    fn admission_owner(&self, row: &[u8]) -> Result<Option<OwnerLink>> {
-        let Some(event) = event_format::decode_stream_event(row, self.epoch)? else {
+    fn admission_owner(&self, row: event_format::Row<'_>) -> Result<Option<OwnerLink>> {
+        let Some(event) = row.stream_event(self.epoch)? else {
             return Ok(None);
         };
         let CaptureEvent::Started {
@@ -663,6 +676,19 @@ mod tests {
                 },
             )
             .await?;
+        ledger
+            .append_event(
+                &mut files,
+                &RecordedEvent {
+                    sequence: 18,
+                    offset_micros: 60_000_064,
+                    event: CaptureEvent::Output {
+                        dependency_sequence: 6,
+                        output: OutputKind::End,
+                    },
+                },
+            )
+            .await?;
         let decisions = vec![session_schedule::SessionDecision {
             sequence: 11,
             step: None,
@@ -671,8 +697,19 @@ mod tests {
         let identities = ledger.seal_with_schedule(&mut files, decisions).await?;
         write_session_manifest(root, epoch, process, identities)?;
 
-        let work = source_case_work(root, 13, &[12, 13].into_iter().collect())?;
-        assert!(matches!(work.owners[&13], CaseWorkOwner::Startup));
+        let pending = source_case_work(root, 6, &BTreeSet::from([6]), None)?;
+        assert_eq!(pending.through_sequence, 16);
+        assert_eq!(
+            pending.items.keys().copied().collect::<Vec<_>>(),
+            [6],
+            "post-stop cleanup cannot create business work"
+        );
+
+        let work = source_case_work(root, 13, &[12, 13].into_iter().collect(), None)?;
+        assert!(matches!(
+            work.items[&13].owner,
+            Some(CaseWorkOwner::Startup)
+        ));
         assert!(!work.requests.contains_key(&13));
         assert_eq!(work.requests[&12].path, "/included");
 
@@ -812,6 +849,13 @@ mod tests {
         let identities = ledger.seal_with_schedule(&mut files, decisions).await?;
         write_session_manifest(root, epoch, process, identities)?;
 
+        let work = source_case_work(root, 2, &BTreeSet::from([2, 12]), None)?;
+        assert_eq!(work.through_sequence, 13);
+        assert_eq!(
+            work.items.keys().copied().collect::<Vec<_>>(),
+            [2, 3, 4, 6, 12, 13],
+            "a cancelled write and its storage terminal must not reappear as Case work"
+        );
         let window = primary_dispatch_window(root, 3, 60_000_000, 0)?;
         assert_eq!(window.through_sequence, 13);
         assert_eq!(window.dependencies, [(12, None)].into());

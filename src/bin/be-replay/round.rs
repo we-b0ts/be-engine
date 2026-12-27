@@ -2,6 +2,8 @@
 mod action_checkpoint;
 mod git;
 mod inspection;
+mod snapshot;
+mod storage;
 #[cfg(test)]
 mod tests;
 mod worktrees;
@@ -9,7 +11,7 @@ mod worktrees;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{BufWriter, ErrorKind, Read, Write},
+    io::ErrorKind,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -29,8 +31,10 @@ use traffic_e2e::{
 use uuid::Uuid;
 
 use super::handoff::{ApiBacklog, Workflow};
-pub(crate) use action_checkpoint::{SnapshotStamp, StatusDecisions};
+pub(crate) use action_checkpoint::StatusDecisions;
 pub(super) use inspection::{RoundInspectionCache, RoundLocation};
+pub(crate) use storage::{ArtifactStamp, SnapshotStamp, persist, persist_serialized};
+use storage::{parse_round, read_round_bytes};
 
 #[derive(Debug)]
 pub(super) struct Repository {
@@ -66,6 +70,8 @@ pub(super) struct Round {
     #[serde(skip)]
     pub api_backlog: ApiBacklog,
     pub workflow: Workflow,
+    #[serde(skip)]
+    source: Option<snapshot::Source>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -74,20 +80,10 @@ struct ApiInventoryState {
     ungrouped: usize,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(from = "StoredBranchRounds")]
-struct BranchRounds {
-    #[serde(flatten)]
-    active: Round,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    inactive: BTreeMap<String, Round>,
-    api_backlog: Option<ApiBacklog>,
-}
-
 // Read the existing top-level fields directly. Serde flatten would buffer the
 // active round's workflow in a generic representation before decoding it.
 #[derive(Deserialize)]
-struct StoredBranchRounds<W = Workflow, I = Round, A = ApiBacklog> {
+struct StoredBranchRounds<W = Workflow, I = Box<serde_json::value::RawValue>, A = ApiBacklog> {
     branch: String,
     pr_base: String,
     base_commit: String,
@@ -122,38 +118,11 @@ impl<W, I, A> StoredBranchRounds<W, I, A> {
                 api_inventory: self.api_inventory,
                 api_backlog: ApiBacklog::default(),
                 workflow: workflow(self.workflow),
+                source: None,
             },
             self.inactive,
             self.api_backlog,
         )
-    }
-}
-
-impl From<StoredBranchRounds> for BranchRounds {
-    fn from(stored: StoredBranchRounds) -> Self {
-        let (active, inactive, api_backlog) = stored.into_parts(|workflow| workflow);
-        Self {
-            active,
-            inactive,
-            api_backlog,
-        }
-    }
-}
-
-impl BranchRounds {
-    fn take_api_backlog(&mut self) -> ApiBacklog {
-        self.api_backlog.take().unwrap_or_else(|| {
-            let mut backlog = ApiBacklog::default();
-            for round in std::iter::once(&self.active).chain(self.inactive.values()) {
-                round.workflow.restore_api_backlog(&mut backlog);
-            }
-            backlog
-        })
-    }
-
-    fn into_active(mut self) -> Round {
-        self.active.api_backlog = self.take_api_backlog();
-        self.active
     }
 }
 
@@ -197,7 +166,8 @@ impl Repository {
     }
 
     pub fn read_round(&self) -> Result<Option<Round>> {
-        Ok(self.branch_rounds()?.map(BranchRounds::into_active))
+        self.inspect_round(None, &mut RoundInspectionCache::default())
+            .map(|(round, _)| round)
     }
 
     fn round_snapshot_path(&self) -> Option<PathBuf> {
@@ -205,27 +175,6 @@ impl Repository {
             .as_deref()
             .filter(|_| !self.on_base())
             .map(|branch| self.round_path(branch))
-    }
-
-    fn branch_rounds(&self) -> Result<Option<BranchRounds>> {
-        let Some(path) = self.round_snapshot_path() else {
-            return Ok(None);
-        };
-        let Some(rounds) = read_rounds(&path)? else {
-            return Ok(None);
-        };
-        let matches_branch = |round: &Round| self.matches_branch(&round.branch, &round.pr_base);
-        ensure!(
-            matches_branch(&rounds.active)
-                && rounds
-                    .inactive
-                    .iter()
-                    .all(|(id, round)| id == &round.recording_id
-                        && id != &rounds.active.recording_id
-                        && matches_branch(round)),
-            "stored round does not match the current branch and configured pr_base"
-        );
-        Ok(Some(rounds))
     }
 
     fn matches_branch(&self, branch: &str, pr_base: &str) -> bool {
@@ -308,22 +257,18 @@ impl Repository {
             branch.to_string()
         };
         let path = self.round_path(&branch);
-        let (mut inactive, api_backlog) = if let Some(mut current) = self.branch_rounds()? {
-            if current.active.recording_id == recording.id {
-                current.active.validate_recording(&recording)?;
-                current.active.validate_run_key(run_key.as_deref())?;
-                return Ok(current.into_active());
+        let (mut inactive, api_backlog) = if let Some(current) = self.read_round()? {
+            if current.recording_id == recording.id {
+                current.validate_recording(&recording)?;
+                current.validate_run_key(run_key.as_deref())?;
+                return Ok(current);
             }
-            let api_backlog = current.take_api_backlog();
-            current.active.workflow.clear_runtime_handles();
-            current
-                .inactive
-                .insert(current.active.recording_id.clone(), current.active);
-            (current.inactive, api_backlog)
+            current.archive(&path)?
         } else {
             (BTreeMap::new(), ApiBacklog::default())
         };
-        let mut round = if let Some(mut round) = inactive.remove(&recording.id) {
+        let mut round = if let Some(raw) = inactive.remove(&recording.id) {
+            let mut round: Round = parse_round(raw.get().as_bytes(), &path)?;
             round.workflow.load_case_dispatch(&path)?;
             round.validate_recording(&recording)?;
             round.validate_run_key(run_key.as_deref())?;
@@ -332,16 +277,11 @@ impl Repository {
             self.new_round(branch, recording, run_key)?
         };
         round.api_inventory = None;
-        let rounds = BranchRounds {
-            active: round,
-            inactive,
-            api_backlog: Some(api_backlog),
-        };
+        round.api_backlog = api_backlog;
         // Publish the binding before switching so an interruption after Git changes HEAD
         // still leaves a resumable round on the new branch.
         self.check_checkout(lock)?;
-        persist_branch_rounds(&path, &rounds)?;
-        let round = rounds.into_active();
+        let round = round.store(&path, inactive)?;
         if on_base {
             self.check_checkout(lock)?;
             if let Err(error) = git::switch(&self.root, &round.branch, &self.head) {
@@ -385,33 +325,8 @@ impl Repository {
             api_inventory: None,
             api_backlog: ApiBacklog::default(),
             workflow: Workflow::default(),
+            source: None,
         })
-    }
-
-    pub fn save_round(&self, lock: &RoundLock, mut round: Round) -> Result<Round> {
-        self.check_checkout(lock)?;
-        ensure!(
-            self.branch.as_deref() == Some(&round.branch)
-                && !self.on_base()
-                && self.pr_base == round.pr_base,
-            "cannot update a round from a different branch or pr_base"
-        );
-        let path = self.round_path(&round.branch);
-        let mut rounds = self.branch_rounds()?.context("current round disappeared")?;
-        let current = &rounds.active;
-        ensure!(
-            current.branch == round.branch
-                && current.pr_base == round.pr_base
-                && current.recording_id == round.recording_id
-                && current.recording_identity == round.recording_identity
-                && current.base_commit == round.base_commit
-                && current.run_key == round.run_key,
-            "round identity changed during be-replay operation"
-        );
-        rounds.api_backlog = Some(std::mem::take(&mut round.api_backlog));
-        rounds.active = round;
-        persist_branch_rounds(&path, &rounds)?;
-        Ok(rounds.into_active())
     }
 
     fn rounds_dir(&self) -> PathBuf {
@@ -432,12 +347,7 @@ impl Repository {
             if path
                 .extension()
                 .is_some_and(|extension| extension == "json")
-                && let Some(rounds) = read_rounds(&path)?
-                && (matches_recording_key(&rounds.active, recording_id, run_key)
-                    || rounds
-                        .inactive
-                        .get(recording_id)
-                        .is_some_and(|round| matches_recording_key(round, recording_id, run_key)))
+                && inspection::has_run(&path, recording_id, run_key)?
             {
                 return Ok(false);
             }
@@ -664,79 +574,6 @@ fn optional_entries(path: &Path) -> Result<Option<fs::ReadDir>> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read directory {}", path.display())),
     }
-}
-
-fn matches_recording_key(round: &Round, recording_id: &str, key: &str) -> bool {
-    round.recording_id == recording_id && round.run_key == key
-}
-
-fn read_rounds(path: &Path) -> Result<Option<BranchRounds>> {
-    let Some((bytes, snapshot)) = read_round_bytes(path)? else {
-        return Ok(None);
-    };
-    let mut rounds: BranchRounds = parse_round(&bytes, path)?;
-    action_checkpoint::load(path, &snapshot, &mut rounds.active)?;
-    rounds.active.workflow.load_case_dispatch(path)?;
-    Ok(Some(rounds))
-}
-
-fn read_round_bytes(path: &Path) -> Result<Option<(Vec<u8>, action_checkpoint::SnapshotStamp)>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(error).with_context(|| format!("read Replay round {}", path.display()));
-        }
-    };
-    let metadata = file.metadata()?;
-    let mut bytes = Vec::with_capacity(metadata.len().try_into()?);
-    file.read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
-        "Replay round {} must be a JSON object",
-        path.display()
-    );
-    Ok(Some((bytes, (&metadata).into())))
-}
-
-fn parse_round<'a, T: Deserialize<'a>>(bytes: &'a [u8], path: &Path) -> Result<T> {
-    serde_json::from_slice(bytes).with_context(|| format!("parse Replay round {}", path.display()))
-}
-
-fn persist_branch_rounds(path: &Path, rounds: &BranchRounds) -> Result<()> {
-    persist(path, rounds)?;
-    if let Err(error) =
-        action_checkpoint::publish_round(path, &rounds.active, StatusDecisions::default())
-    {
-        // The checkpoint is derived from the committed snapshot. A later
-        // status call can reconstruct it if this best-effort publication fails.
-        tracing::debug!(%error, "could not refresh Replay action checkpoint");
-    }
-    Ok(())
-}
-
-pub(crate) fn persist(path: &Path, value: &impl Serialize) -> Result<()> {
-    let directory = path.parent().context("round path has no parent")?;
-    fs::create_dir_all(directory)?;
-    let temporary = directory.join(format!(".round-{}.tmp", Uuid::new_v4().simple()));
-    let result = (|| -> Result<()> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        let mut writer = BufWriter::with_capacity(64 * 1024, file);
-        serde_json::to_writer(&mut writer, value)?;
-        writer.write_all(b"\n")?;
-        writer.flush()?;
-        drop(writer);
-        fs::rename(&temporary, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result.with_context(|| format!("save Replay round {}", path.display()))
 }
 
 fn open_lock(path: &Path) -> Result<File> {

@@ -7,8 +7,11 @@ use std::{
 use anyhow::{Result, ensure};
 use traffic_protocol::connection::RecordedInput;
 
-use super::{CandidateKey, ExchangeInventory, PreparedExchange, SourceContext};
-use crate::{index::ScopePartition, rules::RuleRuntime};
+use super::{ExchangeInventory, PreparedExchange, SourceContext};
+use crate::{
+    index::{Retired, ScopePartition},
+    rules::RuleRuntime,
+};
 
 pub struct ExchangeEntries<R: RuleRuntime> {
     frozen: Vec<PreparedExchange<R>>,
@@ -133,42 +136,51 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         Ok(())
     }
 
-    pub fn discard_completed(&mut self, sequence: &crate::SequenceRuntime) -> Result<()> {
+    pub fn discard_completed(&mut self, sequence: &crate::SequenceRuntime) {
         let Some(stream) = &mut self.exchanges.stream else {
-            return Ok(());
+            return;
         };
-        let completed: Vec<_> = stream
+        let mut completed: Vec<_> = stream
             .values()
-            .filter(|exchange| {
-                exchange.status.is_consumed() && !sequence.contains(exchange.index as u64)
-            })
+            .filter(|exchange| exchange.status.is_consumed())
             .map(|exchange| exchange.index)
             .collect();
-        for index in completed {
-            let exchange = stream.remove(&index).expect("completed Session exchange");
+        if completed.is_empty() {
+            return;
+        }
+        sequence.exclude_live_slots(&mut completed);
+        if completed.is_empty() {
+            return;
+        }
+        // ExchangeEntries is ordered by Source admission. Evict by immutable
+        // position, without rebuilding request shapes or task bindings.
+        let retired = Retired::new(&completed);
+        self.candidates.discard(retired);
+        self.cases.discard(retired);
+        self.lanes.discard(retired, |index| {
+            let exchange = &stream[&index];
             let scope =
                 ScopePartition::new(exchange.source.source, exchange.source.case_id.as_deref());
-            if let Some(request) = exchange.request {
-                let key = CandidateKey {
-                    scope: scope.clone(),
-                    observation_scope: exchange.native.observation_scope(),
-                    task: self.tasks.source_task(
-                        exchange
-                            .native
-                            .request()
-                            .and_then(|message| message.request_observation()),
-                    ),
-                    protocol: exchange.protocol,
-                    endpoint: exchange.native.endpoint.clone(),
-                    structure: serde_json::to_vec(R::indexed_structure(&request))?,
-                };
-                self.candidates.discard(&key, index);
+            if let Some(lane) = &exchange.native.lane {
+                self.lane_ids.remove(&(
+                    scope,
+                    exchange.protocol,
+                    exchange.native.endpoint.clone(),
+                    lane.clone(),
+                ));
             }
-            if self.lanes.discard(index)
-                && let Some(lane) = exchange.native.lane
+        });
+        for index in completed {
+            let exchange = stream.remove(&index).expect("completed Session exchange");
+            if let Some(case) = exchange.source.case_id.as_ref()
+                && let Some(references) = self.references.get_mut(case)
             {
-                self.lane_ids
-                    .remove(&(scope, exchange.protocol, exchange.native.endpoint, lane));
+                if references.get(&exchange.native.reference) == Some(&Some(index)) {
+                    references.remove(&exchange.native.reference);
+                }
+                if references.is_empty() || self.cases.for_case(case).is_empty() {
+                    self.references.remove(case);
+                }
             }
             if let RecordedInput::Emission { after, .. } = exchange.native.input
                 && let Some(emissions) = self.emissions.get_mut(&after)
@@ -181,6 +193,5 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
             self.transaction_starts.remove(&index);
             self.lifecycle.discard(index);
         }
-        Ok(())
     }
 }

@@ -125,6 +125,6 @@ process_dependencies:
         "operation: PUBLISH",
         "operation: PUBLISH\n            initial_load_timeout_ms: 1000",
     );
-    let invalid = crate::policy::parse_and_compile_policy(&snapshot).unwrap();
-    assert!(crate::config::native_policy::project_source_policy(&invalid.native).is_err());
+    let invalid = crate::policy::parse_and_compile_policy(&snapshot).unwrap_err();
+    assert!(format!("{invalid:#}").contains("finite exchanges"));
 }

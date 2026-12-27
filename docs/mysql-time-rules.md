@@ -188,6 +188,7 @@ Other proven engine failures that surface as HTTP errors can enter
 dirty-cluster evidence. Response-only evidence cannot select this route. Repair
 verification retains the same recording and returns to Replay validation.
 
-Acceptance: `cargo test --lib sql_time`, `cargo test --lib count_distinct` and
-`cargo test --lib rewrite::repair` cover actual SQLx/TLS clients, protocol
-directions, cached rebinding, stable fields, errors and finite evidence.
+Run `cargo test -p traffic-engine-verification sql_time` for rule parsing
+and retirement checks, `cargo test -p traffic-rewrite mysql_time` for
+evidence persistence, and `cargo test -p traffic-protocol-mysql count_distinct`
+for session cleanup. See the [MySQL tests](mysql-replay.md) for TLS coverage.

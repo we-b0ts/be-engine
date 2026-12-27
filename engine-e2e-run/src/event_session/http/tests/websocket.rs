@@ -50,8 +50,8 @@ async fn check(wrong_payload: bool, wrong_close: bool) -> Result<()> {
         }
         Ok::<(), anyhow::Error>(())
     });
-    let prepared = http.prepare(&request, id, 42, &control).await?;
-    http.start(id, request, prepared, 42, &control)?;
+    let prepared = http.prepare(request, id, 42, &control).await?;
+    http.start(id, prepared, 42, &control)?;
     http.headers(id,json!({"status":101,"headers":{"upgrade":["websocket"],"connection":["Upgrade"],"sec-websocket-accept":["s3pPLMBiTxaQ9kYGzzhZRbK+xOo="]}})).await?;
     let expected = Message::binary(vec![255, 0, if wrong_payload { 24 } else { 23 }]);
     let first = http.part(id, 1, &encode(Sender::Server, &expected)?).await;

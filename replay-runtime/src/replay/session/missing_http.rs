@@ -160,6 +160,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn derived_receipts_stay_in_the_report_without_overflowing_driver_progress() -> Result<()> {
+        let runtime = SequenceRuntime::new(SequencePlan::compile([SourceEvent {
+            sequence: 12_000,
+            dependency_sequence: 0,
+            offset_micros: 0,
+            kind: EventKind::PrimaryRequest,
+        }])?);
+        let mut session = Session::new(runtime, Duration::from_secs(1));
+        for index in 0..512 {
+            let entry: Exchange = serde_json::from_value(serde_json::json!({
+                "case_request_seq":index*10+1,"after_response_seq":index*10+5,"before_request_seq":index*10+8,
+                "provenance":"derived","request":{"authority":"192.0.2.7:8080",
+                "method":"POST","path":"/probe","headers":{"x-v":"1"},"body":"{}"},
+                "response":{"status":200,"body":"{}"}
+            }))?;
+            entry.check()?;
+            session.missing_http.0.push(Gap {
+                entry,
+                case: Uuid::new_v4(),
+                claimed: true,
+                delivered: Arc::new(AtomicBool::new(true)),
+            });
+        }
+        session.missing_http.verify()?;
+        let complete = serde_json::to_value(session.report())?;
+        assert_eq!(
+            complete["derived_http_exchanges"].as_array().unwrap().len(),
+            512
+        );
+        assert_eq!(complete["derived_http_exchanges"][511]["delivered"], true);
+        let status = session.response(None);
+        let bytes = serde_json::to_vec(&status)?.len();
+        eprintln!(
+            "full report {} bytes, driver progress {bytes} bytes",
+            serde_json::to_vec(&complete)?.len()
+        );
+        assert!(bytes < 1024, "driver reads are bounded, got {bytes}");
+        assert_eq!(status["session_events"]["expected"]["sequence"], 12_000);
+        assert!(
+            status["session_events"]
+                .get("derived_http_exchanges")
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn missing_http_requires_exact_endpoint_case_bounds_and_receipt() -> Result<()> {
         let addr = "192.0.2.7:8080".parse()?;
         let case = Uuid::new_v4();

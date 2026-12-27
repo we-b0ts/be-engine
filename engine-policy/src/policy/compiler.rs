@@ -83,7 +83,7 @@ fn compile_expanded(
     let http = document
         .http
         .as_ref()
-        .map(HttpPolicy::compile)
+        .map(|http| http.compile(traffic_extensions::policies()))
         .transpose()?;
     let async_api = compile_async_api(&document.async_api.clone().unwrap_or_default())?;
     let mut ids = BTreeSet::new();
@@ -104,7 +104,6 @@ fn compile_expanded(
     }
     rules.sort_by(|left, right| left.rule.id.cmp(&right.rule.id));
     order::native(&mut native);
-    validate_rule_overlaps(&rules)?;
     traffic_policy_compiler::compiler::interaction::validate_identity_scopes(&rules)?;
     validate_field_claims(&rules, &native)?;
     let mut expanded = expanded_rules.iter().collect::<Vec<_>>();
@@ -250,8 +249,4 @@ pub use traffic_policy_compiler::compiler::{
 
 pub fn compile_rule(rule: &Rule) -> Result<CompiledRule> {
     traffic_policy_compiler::compiler::compile_rule(rule, &super::compilation_context())
-}
-
-fn validate_rule_overlaps(rules: &[CompiledRule]) -> Result<()> {
-    traffic_policy_compiler::compiler::validate_rule_overlaps(rules, &super::compilation_context())
 }

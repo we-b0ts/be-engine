@@ -151,7 +151,7 @@ async fn replay_case(case: &Path, target: SocketAddr) -> OutputObservation {
     let client = Client::builder(TokioExecutor::new()).build_http();
     let replay = timeout(
         Duration::from_secs(3),
-        crate::interaction::replay::execute(
+        traffic_protocol_http_client::execute(
             &client,
             &origin,
             request,

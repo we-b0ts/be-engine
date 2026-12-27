@@ -17,13 +17,15 @@ use crate::{
 };
 
 use super::policy_review::{PendingReview, REVIEWED_POLICY_PATH};
-#[cfg(test)]
 use crate::handoff::AssignmentDetail;
 
 mod case_gate;
 mod coordinator_view;
 mod diagnostic_retry;
 mod engine_failure;
+mod evidence;
+pub(super) use evidence::attach_evidence;
+use evidence::failure_view;
 mod input_stamps;
 pub(super) mod recording_retry;
 mod settled_work;
@@ -575,7 +577,7 @@ fn historical_status(
     let recording = Recording::load(&repo.root, id)?;
     let status = status_e2e_event_session(&repo.root, &recording.root, key, attempt_id)?;
     let attempt = status.attempt.as_ref();
-    let mut output = attempt_fields(&status, &recording.root);
+    let mut output = attempt_fields(&status, &recording, AssignmentDetail::Full);
     output["recording_id"] = json!(id);
     output["run_key"] = json!(attempt.map(|attempt| attempt.run_key.as_str()).or(key));
     output["state"] = json!(status.state);
@@ -583,9 +585,13 @@ fn historical_status(
     Ok(output)
 }
 
-fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {
+fn attempt_fields(
+    status: &E2eEventSessionStatus,
+    recording: &Recording,
+    detail: AssignmentDetail,
+) -> Value {
     let attempt = status.attempt.as_ref();
-    let progress = attempt.map(|attempt| status_progress(attempt, status, root));
+    let progress = attempt.map(|attempt| status_progress(attempt, status, &recording.root));
     let mut fields = json!({
         "engine_revision": build_info::ENGINE_FINGERPRINT,
         "phase": attempt.map(|attempt| attempt.phase),
@@ -598,28 +604,19 @@ fn attempt_fields(status: &E2eEventSessionStatus, root: &Path) -> Value {
             session
         }),
     });
-    if let Some(failure) = attempt.and_then(failure_view) {
-        let mut view = json!(failure);
-        if status.state == E2eEventSessionState::Failed
-            && failure.expected.is_some()
-            && let Some(seq) = failure.seq
-            && let Some(previous) = &status.previous_attempt
-            && progress
-                .as_ref()
-                .and_then(|progress| progress.previous_last_seq)
-                .is_some_and(|last| seq <= last)
-        {
-            view["previous_attempt"] = json!(previous);
-        }
-        fields["failure"] = view;
-    }
-    if let Some(repairs) = attempt.and_then(|attempt| attempt.events.deferred_findings.as_ref()) {
-        fields["response_repairs"] = json!(repairs);
-    }
-    if let Some(repairs) =
-        attempt.and_then(|attempt| attempt.events.deferred_http_header_findings.as_ref())
+    if let Some(attempt) = attempt
+        && let Some(failure) = attach_evidence(&mut fields, &recording.id, attempt, detail)
+        && detail == AssignmentDetail::Full
+        && status.state == E2eEventSessionState::Failed
+        && failure.expected.is_some()
+        && let Some(seq) = failure.seq
+        && let Some(previous) = &status.previous_attempt
+        && progress
+            .as_ref()
+            .and_then(|progress| progress.previous_last_seq)
+            .is_some_and(|last| seq <= last)
     {
-        fields["http_header_repairs"] = json!(repairs);
+        fields["failure"]["previous_attempt"] = json!(previous);
     }
     fields
 }
@@ -672,37 +669,16 @@ fn reached_sequence(last_seq: Option<u64>, complete: bool, end_seq: Option<u64>)
     end_seq.filter(|_| complete).or(last_seq)
 }
 
-#[derive(Serialize)]
-struct Failure<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    seq: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    expected: Option<Expected<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    request_context: Option<&'a Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    target_observation_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    observation_role: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    later_source_seq: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    optimistic_timer_wakes: Option<&'a Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    origin: Option<&'static str>,
-}
-
-#[derive(Serialize)]
-struct Expected<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dependency_sequence: Option<u64>,
-}
-
 pub(super) fn timer_review_sequence(attempt: &E2eEventSessionResult) -> Option<u64> {
+    if attempt
+        .events
+        .failure
+        .as_ref()?
+        .get("generated_context")
+        .is_some()
+    {
+        return None;
+    }
     let frontier = mismatch_sequence(attempt)?;
     mismatch(attempt)
         .map(|(_, seq)| seq)
@@ -713,8 +689,14 @@ pub(super) fn mismatch_sequence(attempt: &E2eEventSessionResult) -> Option<u64> 
     if is_engine_failure(attempt) {
         return None;
     }
+    // Keep the actual blocked cursor in the report. Route generated draws
+    // by their own Case, even if verified only at the Source exit.
     mismatch(attempt)
-        .map(|(_, seq)| seq)
+        .map(|(_, seq)| {
+            session::generated_failure(attempt.events.failure.as_ref())
+                .and_then(|failure| failure.focus.case_request_seq)
+                .unwrap_or(seq)
+        })
         .or_else(|| attempt.events.first_deferred_sequence())
 }
 
@@ -769,44 +751,6 @@ fn mismatch(attempt: &E2eEventSessionResult) -> Option<(&Value, u64)> {
                 Some(reported) == attempt.events.last_sequence && reported < seq
             });
     (!source_read_failed && !starting_target_failed).then_some((expected, seq))
-}
-
-fn failure_view(attempt: &E2eEventSessionResult) -> Option<Failure<'_>> {
-    let failure = attempt.events.failure.as_ref();
-    if failure.is_none() && attempt.error.is_none() {
-        return None;
-    }
-    let engine_failure = is_engine_failure(attempt);
-    let expected = if engine_failure {
-        failure.and_then(|failure| expected_failure_event(attempt, failure))
-    } else {
-        mismatch(attempt)
-    };
-    let seq = expected
-        .map(|(_, seq)| seq)
-        .or_else(|| failure?["reported_sequence"].as_u64());
-    let expected = expected.and_then(|(event, _)| {
-        let kind = event["kind"].as_str();
-        let dependency_sequence = event["dependency_sequence"].as_u64().filter(|seq| *seq > 0);
-        (kind.is_some() || dependency_sequence.is_some()).then_some(Expected {
-            kind,
-            dependency_sequence,
-        })
-    });
-    Some(Failure {
-        seq,
-        expected,
-        request_context: failure.and_then(|f| f.get("request_context")),
-        optimistic_timer_wakes: failure.and_then(|failure| failure.get("optimistic_timer_wakes")),
-        reason: failure
-            .and_then(|failure| failure["reason"].as_str())
-            .or(attempt.error.as_deref()),
-        target_observation_id: failure
-            .and_then(|failure| failure["target_observation_id"].as_str()),
-        observation_role: failure.and_then(|failure| failure["observation_role"].as_str()),
-        later_source_seq: failure.and_then(|failure| failure["later_source_seq"].as_u64()),
-        origin: engine_failure.then_some("engine"),
-    })
 }
 
 #[cfg(test)]
@@ -915,14 +859,18 @@ mod tests {
             previous_attempt: serde_json::from_value(baseline.clone()).unwrap(),
             previous_replay_attempt: None,
         };
-        let recording = Path::new("/recording");
-        let fields = attempt_fields(&status, recording);
+        let recording = Recording {
+            id: "recording".into(),
+            root: "/recording".into(),
+            identity: String::new(),
+        };
+        let fields = attempt_fields(&status, &recording, AssignmentDetail::Full);
         assert_eq!(fields["failure"]["previous_attempt"], baseline);
         assert_eq!(fields["progress"]["previous_last_seq"], 11);
 
         status.previous_events.as_mut().unwrap().last_sequence = Some(9);
         assert!(
-            attempt_fields(&status, recording)["failure"]
+            attempt_fields(&status, &recording, AssignmentDetail::Full)["failure"]
                 .get("previous_attempt")
                 .is_none()
         );

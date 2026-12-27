@@ -20,4 +20,4 @@ ring = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-traffic-extensions = { workspace = true, features = ["policy-time", "policy-identity", "codec-protobuf"] }
+traffic-extensions = { workspace = true, features = ["policy-time", "policy-identity", "codec-json", "codec-protobuf"] }

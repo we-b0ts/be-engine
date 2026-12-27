@@ -91,17 +91,16 @@ impl Source {
 
     pub(super) fn record(
         &mut self,
-        raw: &[u8],
+        event: &Value,
         evidence: &traffic_protocol::evidence::EvidenceRegistry,
     ) -> Result<()> {
         if !self.covered {
             return Ok(());
         }
-        let event: Value = serde_json::from_slice(raw)?;
         if event["capture"]["semantic_required"] == false {
             return Ok(());
         }
-        let (started_at, completed_at) = match evidence.source_timing(&event) {
+        let (started_at, completed_at) = match evidence.source_timing(event) {
             SourceTiming::Request {
                 started_at,
                 completed_at,
@@ -120,7 +119,7 @@ impl Source {
                 return Ok(());
             }
         };
-        let reference = match dependency_tail::recorded_reference(&event, evidence) {
+        let reference = match dependency_tail::recorded_reference(event, evidence) {
             Ok(Some(reference)) => reference,
             Ok(None) => return Ok(()),
             Err(_) => {
@@ -833,9 +832,7 @@ mod tests {
         };
         let event = serde_json::json!({"event_type":"external_call", "native_stream":"orders", "ordinal":7,
             "native_started":"2026-11-15T00:00:00.002Z", "native_completed":"2026-11-15T00:00:00.003Z"});
-        source
-            .record(&serde_json::to_vec(&event).unwrap(), &registry)
-            .unwrap();
+        source.record(&event, &registry).unwrap();
         assert!(source.covered);
         assert_eq!(source.requests.len(), 1);
         let request = &source.requests[0];

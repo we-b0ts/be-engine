@@ -27,7 +27,8 @@ impl ResponseJwtRule {
             }) && json(parts[1]).is_some_and(|v| v.is_object())
                 && URL_SAFE_NO_PAD.decode(parts[2]).is_ok()
         };
-        compact(raw) || traffic_protocol_http::query_token::has_candidate_matching(raw, compact)
+        compact(raw)
+            || traffic_protocol_http_rules::query_token::has_candidate_matching(raw, compact)
     }
 
     pub fn parse_json(raw: &str) -> std::result::Result<Self, String> {

@@ -69,14 +69,23 @@ be-replay --target-root /absolute/target status
 
 Each `run` verifies the whole Source timeline in an isolated Target, starting
 with startup and including concurrent HTTP, dependencies and shutdown. Use
-`status` to inspect the bound round and its attempt. A failed run includes a Source `seq`
-and follow-up evidence queries. Use `events` for the timeline, `dependency` for
-a protected Source exchange, `target` for a retained Target observation, and
-`plan` to group reviewed findings. Use `events --with-push-event` to include
-server notifications in a timeline page. Submit fix and candidate receipts
-with `report`, then use the bound recording to verify the integrated commit.
-Use `--pretty` to display the JSON interactively.
-[Source session regression](docs/session-regression.md)
+`status` to inspect the bound round and its attempt. Start with the returned
+`action`. A setup failure can occur before the first Source event.
+
+- For a blocked sequence, follow `failure.queries`. Use `events` for the
+  timeline, `dependency` for the recorded exchange, `target` for the observed
+  request, and `inputs` for generated input ownership and occurrences.
+- For differences already observed, run `findings.query` from status or
+  `task.guide.findings` for your assignment. Pass the returned argument
+  array to `be-replay` and follow each `next` page. When `failure.seq_role`
+  is `first_finding` the event already ran. A later blocker can coexist
+  with earlier differences that other API owners can fix immediately.
+- Group reviewed findings with `plan` and submit fixes and candidate receipts
+  with `report`. Verify the integrated commit against the bound recording.
+
+Use `--pretty` for interactive output and `events --with-push-event` to include
+server notifications. See the [role guide](plugins/ai-engine/skills/be-replay/SKILL.md)
+and [Source session commands](docs/session-regression.md).
 
 `traffic-e2e` owns direct recording, replay, configuration and diagnostics.
 `be-replay startup` manages Target startup inputs.
@@ -148,12 +157,12 @@ private writable work directory, and drops to the fixed numeric identity
 developer-owned process; the target process must not access the replay session
 or control socket.
 
-Replay supports recorded HTTP/HTTPS, MySQL, Redis, and Memcached dependencies.
-Redis and Memcached exchanges are normally consumed in recorded connection
-order. Exact-key Redis `GET`, `SCARD`, and `HGETALL` exchanges and Memcached
-`get` exchanges explicitly recorded by a process-scoped process-owned rule remain
-single-use but are matched without source
-connection binding or lane blockers. The
+The default installation replays HTTP/HTTPS, MySQL, and Redis dependencies.
+Additional protocols require an installed provider with native recording and
+Replay support. Historical Memcached, Kafka and Motan reports remain readable.
+Ordinary Session Replay selects the first unclaimed request on each recorded
+connection. See the [provider contract](docs/dependency-provider.md) for Fast
+mode and pipelined FIFO delivery. The
 v5 replay report keeps complete unmatched, unsupported, unsafe, and unused
 evidence, records exact success totals, and retains a bounded prefix of success
 details. `traffic-e2e diagnose replay-control end/report --fail-on-dirty`
@@ -352,14 +361,13 @@ https_ports = []
 
 [tcp_gateway.protocol_detection]
 enabled = true
-redis_port_hints = [6379]
-memcached_port_hints = [11211]
-kafka_port_hints = [9092]
+# Optional. Replace a provider's default port list, or use [] to disable it.
+port_hints = { redis = [6379, 6380] }
 
 [[tcp_gateway.protocol_detection.overrides]]
 host = "cache.internal"
 port = 6380
-protocol = "redis" # redis | memcached | kafka | raw
+protocol = "redis" # installed provider name, alias, or raw
 ```
 
 Set up local DNS capture. This keeps the recorder on non-privileged port
@@ -467,11 +475,12 @@ MITM. Clients with certificate pinning, or clients that require HTTP/2 only, may
 reject the recorder certificate or protocol negotiation.
 
 MySQL upstreams are detected from the server handshake after fake-IP routing.
-Redis RESP array commands and Memcached Basic Text/Binary frames are detected
-from client wire prefixes on any port. Detection uses complete protocol
+The Redis provider detects RESP array commands from client wire prefixes on
+any port. Detection uses complete protocol
 metadata, preserves peeked bytes, waits at most one second for a fragmented
 prefix, and falls back to raw forwarding when the bytes clearly do not match.
-Overrides take precedence; default ports are only hints for incomplete input.
+Exact host and port overrides take precedence. Port hints apply only to
+incomplete input. Ambiguous recognition fails with the competing provider names.
 Other TCP protocols are forwarded transparently and recorded as connection-level
 `tcp_gateway_connection` events with domain, fake address, upstream address,
 byte counts, and timing.
@@ -479,16 +488,14 @@ byte counts, and timing.
 Redis recording supports plaintext standalone RESP2/RESP3 request-response
 traffic, pipelines, connection reuse, and `MULTI/EXEC`. It excludes inline
 commands, Pub/Sub, `MONITOR`, RESP3 Push, Cluster/Sentinel, TLS, and Unix
-sockets. Memcached supports plaintext TCP Basic Text and Binary, including
-multi-get, CAS, `noreply`, quiet commands, and NOOP barriers. Meta Text, SASL,
-TLS, and UDP are excluded. Entering an excluded or unparseable cache mode marks
+sockets. Entering an excluded or unparseable cache mode marks
 the dependency unsafe so the case is failed instead of publishing incomplete
 replay evidence.
 
 Cache replay returns the recorded response; it does not implement a general
 cache state machine or reproduce response timing. Redis authentication and
 common connection initialization are handled by the replay server. Passwords
-from Redis `AUTH`/`HELLO AUTH` and Memcached SASL payloads are never stored.
+from Redis `AUTH`/`HELLO AUTH` are excluded from captured evidence.
 Keys and values are required replay evidence and are recorded in full by
 default, so the recording directory must be handled as sensitive data.
 
@@ -496,8 +503,8 @@ default, so the recording directory must be handled as sensitive data.
 
 When using `dns_mock + tcp_gateway`, you do not need to configure `[mysql]`.
 MySQL traffic is captured through fake IP routing. The gateway detects the
-server handshake, records login metadata without auth response bytes, rejects
-MySQL TLS, and records parseable query metadata plus grouped server response
+server handshake, records login metadata without auth response bytes, terminates
+MySQL `CLIENT_SSL` on both sides, and records query metadata and server response
 payloads as `mysql_connection`, `mysql_query`, `mysql_response`, or
 `mysql_exchange` records. By default, `mysql_response` records one concatenated
 response payload and omits the raw packet list. `mysql_exchange` is the
@@ -563,9 +570,11 @@ If two database hostnames resolve to the exact same recorder IP and port, the
 recorder cannot tell them apart. Use different recorder IP aliases for
 different upstreams when the port must remain the same.
 
-MySQL TLS is not implemented in v1. If the client sends a `CLIENT_SSL` upgrade
-request, the proxy records a `mysql_tls_rejected` event and closes the
-connection. Disable MySQL SSL/TLS in the client for recorded sessions.
+The recorder terminates a MySQL `CLIENT_SSL` upgrade on each side so the
+session can still produce semantic evidence. Only the recording connector to
+a MySQL upstream accepts a self-signed certificate. HTTPS verification remains
+strict. Replay accepts the same upgrade and serves a certificate from the
+Replay CA.
 
 ## JSONL Events
 
@@ -578,17 +587,8 @@ Records are appended to the current run's `traffic.jsonl`. Event types include:
 - `mysql_response`
 - `mysql_exchange`
 - `mysql_packet` (legacy/debug packet-level records)
-- `mysql_tls_rejected`
 - `redis_connection`
 - `redis_exchange`
-- `memcached_connection`
-- `memcached_exchange`
-- `kafka_connection`
-- `kafka_produce`
-- `kafka_fetch`
-- `kafka_delivery`
-- `motan_connection`
-- `motan_exchange`
 - `proxy_error`
 
 HTTP/HTTPS bodies and binary-safe cache arguments, values, and response frames

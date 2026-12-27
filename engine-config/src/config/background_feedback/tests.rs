@@ -85,19 +85,13 @@ fn report_with_unused() -> Value {
 }
 
 #[test]
-fn retries_policy_application_after_report_reclassification() {
+fn retries_policy_application_without_mutating_the_replay_report() {
     let fixture = Fixture::new(report_with_unused());
+    let original_report = fs::read(&fixture.replay_report).unwrap();
     plan_background_dependency(fixture.feedback())
         .unwrap()
         .apply()
         .unwrap();
-    crate::protocols::replay::report::ownership::reclassify_background_dependencies(
-        &fixture.config,
-        &fixture.replay_report,
-        &Default::default(),
-    )
-    .unwrap();
-    let classified = fs::read(&fixture.replay_report).unwrap();
     let rules = fs::read(&fixture.config).unwrap();
 
     let retry = plan_background_dependency(fixture.feedback()).unwrap();
@@ -107,9 +101,9 @@ fn retries_policy_application_after_report_reclassification() {
     assert_eq!(retry.report().matched_case_ids, ["case-a", "case-b"]);
     assert!(retry.apply().unwrap().applied);
     assert_eq!(fs::read(&fixture.config).unwrap(), rules);
-    assert_eq!(fs::read(&fixture.replay_report).unwrap(), classified);
+    assert_eq!(fs::read(&fixture.replay_report).unwrap(), original_report);
 
-    let mut report: Value = serde_json::from_slice(&classified).unwrap();
+    let mut report: Value = serde_json::from_slice(&original_report).unwrap();
     report["http_request_header_mismatches"] =
         json!([evidence("case-a", "config.internal", 80, "GET", "/refresh")]);
     fs::write(&fixture.replay_report, report.to_string()).unwrap();

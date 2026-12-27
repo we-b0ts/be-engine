@@ -530,7 +530,7 @@ pub(super) async fn execute_case(
                 super::primary_driver::capture_case(
                     config,
                     case_view.request_path(),
-                    case_view.replay_request(),
+                    case_view.request(),
                     &actual_response,
                     runtime.request_rules.clone(),
                     (&state.replay_session, case_id),
@@ -543,23 +543,11 @@ pub(super) async fn execute_case(
             "failed to prepare replay request for case {case_id}: {error:#}"
         )),
     };
-    let interaction_end = assertion_command
+    let completion = assertion_command
         .as_ref()
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
-        .and_then(|mut response| {
-            use crate::interaction::model::{EndObservation, Protocol};
-            let interaction = response.get_mut("interaction")?;
-            let protocol =
-                serde_json::from_value::<Protocol>(interaction.get_mut("protocol")?.take()).ok()?;
-            let end = serde_json::from_value::<EndObservation>(interaction.get_mut("end")?.take())
-                .ok()?;
-            Some((protocol, end))
-        });
-    if interaction_end
-        .as_ref()
-        .is_some_and(|(protocol, end)| end.observes_replay_close_tail(*protocol))
-    {
+        .map(|output| output.completion);
+    if completion.is_some_and(|observed| observed.closes_replay_tail) {
         control(state, "case_close_tail", Some(case_id), false, false).await?;
     }
     let execution_status =
@@ -583,7 +571,7 @@ pub(super) async fn execute_case(
         &assertion_command,
     );
     let mut response_assertion = if let Some(response_assertions) = &runtime.response_assertions {
-        if let (Ok(actual_bytes), Ok(case_view)) = (&assertion_command, &case_view) {
+        if let (Ok(captured), Ok(case_view)) = (&assertion_command, &case_view) {
             let expected_response = super::source_response::path(case_dir);
             std::fs::read(&expected_response)
                 .with_context(|| {
@@ -593,7 +581,7 @@ pub(super) async fn execute_case(
                     )
                 })
                 .and_then(|expected_bytes| {
-                    response_assertions.assert_recorded_response(
+                    response_assertions.assert_prepared_response(
                         ResponseAssertionOptions {
                             case_id: case_id.to_string(),
                             request: case_view.request_path().to_path_buf(),
@@ -603,7 +591,7 @@ pub(super) async fn execute_case(
                         },
                         case_view.request(),
                         &expected_bytes,
-                        actual_bytes,
+                        &captured.bytes,
                         &response_times,
                     )
                 })
@@ -644,9 +632,7 @@ pub(super) async fn execute_case(
         .map(super::primary_driver::response_unavailable_reason);
     // A different primary status (or no usable response) ends the normal
     // business path. Body-only differences retain the recorded async contract.
-    let dependency_failed = interaction_end.as_ref().is_some_and(|(_, end)| {
-        end.reason == crate::interaction::model::EndReason::DependencyFailure
-    });
+    let dependency_failed = completion.is_some_and(|observed| observed.dependency_failed);
     let primary_failed = assertion_command.is_err()
         || dependency_failed
         || state.cases[case_index].execution_failure.is_some()

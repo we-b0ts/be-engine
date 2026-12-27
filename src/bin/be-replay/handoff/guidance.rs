@@ -103,57 +103,33 @@ pub(crate) fn guide(view: &mut Value, progress: Option<&CaseProgress>) {
     if let Some(progress) = progress {
         view["case_review"] = json!(progress);
     }
-    let attempt = view
-        .get("attempt_id")
-        .unwrap_or(&view["session"]["attempt_id"])
-        .clone();
-    let Some(failure) = view.get_mut("failure") else {
+    let Some(seq) = view["failure"]["seq"].as_u64().filter(|seq| *seq > 0) else {
         return;
     };
-    let Some(seq) = failure["seq"].as_u64() else {
-        return;
-    };
-    let mut queries = json!({"event":["events","--seq",seq.to_string()]});
+    let repair_seq = view["failure"]["generated_context"]["focus"]["case_request_seq"]
+        .as_u64()
+        .unwrap_or(seq);
     if let Some(owner) = progress
         .and_then(|p| p.owner.as_ref())
-        .filter(|o| o.seq == seq)
+        .filter(|o| o.seq == repair_seq)
         && let Some(request) = owner.case_request_seq
     {
-        queries["case"] = json!(["sequences", "--case-request-seq", request.to_string()]);
+        view["failure"]["queries"]["case"] = json!([
+            "sequences",
+            "--case-request-seq",
+            request.to_string(),
+            "--recording-run-id",
+            view["recording_id"]
+        ]);
     }
-    if let Some(admission) = failure["expected"]["dependency_sequence"].as_u64() {
-        queries["dependency"] = json!(["dependency", admission.to_string()]);
-    }
-    if let Some(id) = failure["target_observation_id"].as_str()
-        && attempt.is_string()
-    {
-        queries["target"] = json!(["target", "--attempt", attempt, id]);
-    }
-    if let Some(later) = failure["later_source_seq"].as_u64() {
-        queries["later"] = json!(["events", "--seq", later.to_string()]);
-    }
-    if let Some(arrivals) = failure["request_context"]["arrivals"].as_array() {
-        let targets: Vec<_> = arrivals
-            .iter()
-            .filter_map(|item| item["target_observation_id"].as_str())
-            .filter(|id| {
-                attempt.is_string() && Some(*id) != failure["target_observation_id"].as_str()
-            })
-            .map(|id| json!(["target", "--attempt", attempt, id]))
-            .collect();
-        if !targets.is_empty() {
-            queries["other_targets"] = json!(targets);
-        }
-    }
-    failure["queries"] = queries;
 }
 
-pub(super) fn worker_guide(id: &str, group: &Value) -> Value {
+pub(super) fn worker_guide(id: &str, group: &str) -> Value {
     json!({
         "sequences":["sequences","--assignment-id",id],
-        "verify":"Use failure.queries to inspect the evidence. Check request_context scope and task binding before values. JSON comparison stops at the first blocking difference. Check the rest of the payload and follow the assigned Case or task through its last dependency, including post-response work. Fix related branches together.",
+        "verify":"Follow task.next_cases until absent. Merge slices by request_seq. Use task.guide.findings when present. Follow next and group assigned locations by producer. Use failure.queries for the blocker. Compare owner, operation, rejection and order first. On each arrival, comparison covers failed checks and byte_changes suggests related positions to inspect. Inspect the rest of each limited response and follow the Case or task through post-response work. Fix related branches together.",
         "diagnosis":"references/api-implementer-diagnosis.md",
-        "generated_inputs":"See references/generated-inputs.md. Trace the first differing field back to its producer. Check request_context.generated_inputs for recent Source observation numbers and counts by site, then compare owner, site and draw order. Instrument omitted Source inputs for future captures. Compare derived values exactly.",
+        "generated_inputs":"Run task.guide.inputs when present for your assigned draws. See references/generated-inputs.md. Trace the first differing field back to its producer. For a generated_context failure check focus and kind. Only unconsumed makes other_sites separate failures. For a request mismatch, request_context.generated_inputs gives recent sites. Compare owner, format and draw order. Only evidence_seq numbers belong to the traffic timeline. Instrument omitted Source inputs for future captures. Compare derived values exactly.",
         "deliver":"Return receipt files to the coordinator. Use confirmed for unchanged sequences, fixes for tested commits, or a rule plan for proven value semantics. Keep private recording corrections local. Cover every member before or with its Case request.",
         "confirmed":{"kind":"confirmed","assignment_id":id,"group":group,"format":"matches","sequences_file":"<matched-seqs.txt>"},
         "fixes":{"kind":"fixes","fixes":[{"group":group,"assignment_id":id,"sequences_file":"<repaired-seqs.txt>","commit":"<full-commit>","checks":["<focused test and result>"]}]},

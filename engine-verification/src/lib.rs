@@ -15,7 +15,8 @@ pub mod interaction;
 pub mod policy;
 pub mod primary_protocol;
 pub mod protocols;
-pub mod recorded_request;
+#[cfg(test)]
+use traffic_engine_primary::recorded_request;
 pub mod recorder;
 mod replay_exports;
 pub mod request_rules;

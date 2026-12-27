@@ -25,17 +25,12 @@ pub fn verify(
         let source_body = capture(&request["body"])
             .ok()
             .and_then(|bytes| crate::json_value::parse(&bytes));
-        let native_applicable = crate::primary_protocol::assertion::native::selected(
+        let native_response = crate::primary_protocol::assertion::native::selected(
             policy,
             method,
             &path,
             source_body.as_ref(),
         );
-        let native_response = native_applicable
-            .iter()
-            .copied()
-            .filter(|rule| api::is_response(rule))
-            .collect::<Vec<_>>();
         if native_response
             .iter()
             .any(|r| selected.contains(&r.rule.id))

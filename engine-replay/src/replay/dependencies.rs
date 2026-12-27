@@ -1,14 +1,18 @@
 //! Authenticated source traversal and shared transport outcome validation.
 use super::*;
-use serde::de::DeserializeOwned;
+use crate::dependency_index::{FileIndex, FileStamp, RecordLocation, scoped};
 
-pub fn validate_outcome(value: &Value) -> Result<()> {
-    if value["event_type"] == "dependency_connect_failure" {
-        let failure: connect_failure::RecordedFailure = serde_json::from_value(value.clone())?;
-        failure.validate()?;
-    }
+/// Implementations must check the same common transport fields in validate
+/// and TryFrom. The latter owns the already decoded native envelope.
+pub trait SourceRecord: TryFrom<Value, Error = anyhow::Error> + Send + 'static {
+    fn validate(value: &Value) -> Result<()>;
+    fn native_event(&self) -> Option<&Value>;
+    fn connection_failure(&self) -> Option<&connect_failure::RecordedFailure>;
+}
+
+pub(crate) fn validate_exchange_outcome(value: &Value) -> Result<()> {
     if let Some(outcome) = value.get("outcome") {
-        let outcome = serde_json::from_value::<crate::DependencyExchangeOutcome>(outcome.clone())?;
+        let outcome = crate::DependencyExchangeOutcome::deserialize(outcome)?;
         outcome.validate()?;
         if outcome.termination().is_some() {
             anyhow::ensure!(
@@ -29,55 +33,86 @@ pub struct RecordedProxyError {
     pub error: String,
 }
 
+/// Witnesses point to physical Source coordinates. Only the eager path with
+/// policy needs an extra location per decoded row; deferred Cases have an index.
+pub struct SourceLocations {
+    pub source: scoped::Source,
+    pub stamp: FileStamp,
+    pub rows: Vec<RecordLocation>,
+}
+
+pub enum SourceEvidence<'a> {
+    Streamed(&'a SourceLocations),
+    Indexed {
+        index: &'a FileIndex,
+        bytes: &'a [u8],
+    },
+}
+
 pub struct SourceRecords<R> {
     pub records: Vec<(usize, R)>,
     pub scope: execution_plan::SourceScopeIdentity,
     pub facts: Vec<report::unused_source::CaptureFact>,
+    pub locations: Option<SourceLocations>,
 }
 
-pub async fn read_dependency_file<R: DeserializeOwned + Send + 'static>(
+pub async fn read_dependency_file<R: SourceRecord>(
     path: &Path,
+    retain_locations: bool,
 ) -> Result<SourceRecords<R>> {
     let original = path.to_owned();
-    let (records, scope, facts) = tokio::task::spawn_blocking(move || -> Result<_> {
+    tokio::task::spawn_blocking(move || -> Result<_> {
         use sha2::Digest;
         let mut hash = sha2::Sha256::new();
         let mut source_bytes = 0_u64;
         let mut input = crate::dependency_index::RecordStream::open_for_replay(&original)?;
+        let mut locations = retain_locations.then(|| SourceLocations {
+            source: input.source().clone(),
+            stamp: input.stamp.clone(),
+            rows: Vec::new(),
+        });
         let mut records = Vec::new();
         let mut facts = Vec::new();
-        while let Some((location, raw)) = input.next()? {
+        while let Some((location, raw, value)) = if retain_locations {
+            input.next_value()?
+        } else {
+            input.next_replay_value()?
+        } {
             hash.update(raw);
             source_bytes += raw.len() as u64;
-            if raw.iter().all(u8::is_ascii_whitespace) {
+            let Some(value) = value else {
                 continue;
-            }
-            let value: Value = serde_json::from_slice(raw)?;
-            validate_outcome(&value)?;
+            };
             if let Some(fact) = report::unused_source::CaptureFact::from_record(&value) {
                 facts.push(fact);
             }
-            records.push((location.line, serde_json::from_value::<R>(value)?));
+            let record = R::try_from(value).with_context(|| {
+                format!(
+                    "invalid dependency record {} line {}",
+                    original.display(),
+                    location.line
+                )
+            })?;
+            records.push((location.line, record));
+            if let Some(locations) = &mut locations {
+                locations.rows.push(location);
+            }
         }
-        Ok((
+        Ok(SourceRecords {
             records,
-            super::execution_plan::SourceScopeIdentity {
+            scope: execution_plan::SourceScopeIdentity {
                 sha256: format!("{:x}", hash.finalize()),
                 source_bytes,
             },
             facts,
-        ))
+            locations,
+        })
     })
     .await
-    .context("dependency scope read task failed")??;
-    Ok(SourceRecords {
-        records,
-        scope,
-        facts,
-    })
+    .context("dependency scope read task failed")?
 }
 
-pub fn parse_dependency_records<R: DeserializeOwned>(
+pub fn parse_dependency_records<R: SourceRecord>(
     path: &Path,
     raw: &str,
 ) -> Result<Vec<(usize, R)>> {
@@ -87,15 +122,14 @@ pub fn parse_dependency_records<R: DeserializeOwned>(
         if line.is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_str(line)?;
-        validate_outcome(&value).with_context(|| {
+        let value: Value = serde_json::from_str(line).with_context(|| {
             format!(
-                "invalid dependency termination at line {} in {}",
+                "invalid dependency JSON at line {} in {}",
                 line_index + 1,
                 path.display()
             )
         })?;
-        let record: R = serde_json::from_value(value).with_context(|| {
+        let record = R::try_from(value).with_context(|| {
             format!(
                 "failed to parse dependency replay line {} in {}",
                 line_index + 1,

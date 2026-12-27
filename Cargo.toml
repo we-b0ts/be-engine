@@ -4,10 +4,12 @@ members = [
     "codec-bytes",
     "codec-json",
     "codec-protobuf",
+    "codec-protobuf-schema",
     "codec-string",
     "contract",
     "e2e-app",
     "engine",
+    "engine-completion",
     "engine-config",
     "engine-e2e-contract",
     "engine-e2e-run",
@@ -16,7 +18,9 @@ members = [
     "engine-policy",
     "engine-recording",
     "engine-replay",
+    "engine-transport",
     "engine-verification",
+    "engine-primary",
     "extensions",
     "jwt",
     "model",
@@ -31,11 +35,16 @@ members = [
     "policy-time",
     "policy-value",
     "protocol",
+    "protocol-catalog",
     "protocol-fixture",
     "protocol-http",
+    "protocol-http-client",
+    "protocol-http-recording",
+    "protocol-http-rules",
     "protocol-mysql",
     "protocol-mysql-sql",
     "protocol-redis",
+    "protocol-redis-rules",
     "recorder",
     "recording-model",
     "recording-store",
@@ -52,6 +61,7 @@ members = [
     "rewrite-review",
     "rewrite-rules",
     "rewrite-runtime",
+    "session-findings",
     "time",
     "value",
 ]
@@ -60,10 +70,12 @@ default-members = [
     "codec-bytes",
     "codec-json",
     "codec-protobuf",
+    "codec-protobuf-schema",
     "codec-string",
     "contract",
     "e2e-app",
     "engine",
+    "engine-completion",
     "engine-config",
     "engine-e2e-contract",
     "engine-e2e-run",
@@ -72,7 +84,9 @@ default-members = [
     "engine-policy",
     "engine-recording",
     "engine-replay",
+    "engine-transport",
     "engine-verification",
+    "engine-primary",
     "extensions",
     "jwt",
     "model",
@@ -87,11 +101,16 @@ default-members = [
     "policy-time",
     "policy-value",
     "protocol",
+    "protocol-catalog",
     "protocol-fixture",
     "protocol-http",
+    "protocol-http-client",
+    "protocol-http-recording",
+    "protocol-http-rules",
     "protocol-mysql",
     "protocol-mysql-sql",
     "protocol-redis",
+    "protocol-redis-rules",
     "recorder",
     "recording-model",
     "recording-store",
@@ -108,6 +127,7 @@ default-members = [
     "rewrite-review",
     "rewrite-rules",
     "rewrite-runtime",
+    "session-findings",
     "time",
     "value",
 ]
@@ -122,10 +142,12 @@ edition = "2024"
 traffic-codec-bytes = { path = "codec-bytes" }
 traffic-codec-json = { path = "codec-json" }
 traffic-codec-protobuf = { path = "codec-protobuf" }
+traffic-codec-protobuf-schema = { path = "codec-protobuf-schema" }
 traffic-codec-string = { path = "codec-string" }
 traffic-contract = { path = "contract" }
 traffic-e2e-app = { path = "e2e-app" }
 traffic-engine = { path = "engine" }
+traffic-engine-completion = { path = "engine-completion" }
 traffic-engine-config = { path = "engine-config" }
 traffic-engine-e2e-contract = { path = "engine-e2e-contract" }
 traffic-engine-e2e-run = { path = "engine-e2e-run" }
@@ -134,7 +156,9 @@ traffic-engine-evidence = { path = "engine-evidence" }
 traffic-engine-policy = { path = "engine-policy" }
 traffic-engine-recording = { path = "engine-recording" }
 traffic-engine-replay = { path = "engine-replay" }
+traffic-engine-transport = { path = "engine-transport" }
 traffic-engine-verification = { path = "engine-verification" }
+traffic-engine-primary = { path = "engine-primary" }
 traffic-extensions = { path = "extensions", default-features = false }
 traffic-jwt = { path = "jwt" }
 traffic-model = { path = "model" }
@@ -149,11 +173,16 @@ traffic-policy-schema = { path = "policy-schema" }
 traffic-policy-time = { path = "policy-time" }
 traffic-policy-value = { path = "policy-value" }
 traffic-protocol = { path = "protocol" }
+traffic-protocol-catalog = { path = "protocol-catalog", default-features = false }
 traffic-protocol-fixture = { path = "protocol-fixture" }
 traffic-protocol-http = { path = "protocol-http" }
+traffic-protocol-http-client = { path = "protocol-http-client" }
+traffic-protocol-http-recording = { path = "protocol-http-recording" }
+traffic-protocol-http-rules = { path = "protocol-http-rules" }
 traffic-protocol-mysql = { path = "protocol-mysql" }
 traffic-protocol-mysql-sql = { path = "protocol-mysql-sql" }
 traffic-protocol-redis = { path = "protocol-redis" }
+traffic-protocol-redis-rules = { path = "protocol-redis-rules" }
 traffic-recorder = { path = "recorder" }
 traffic-recording-model = { path = "recording-model" }
 traffic-recording-store = { path = "recording-store" }
@@ -169,6 +198,7 @@ traffic-rewrite-model = { path = "rewrite-model" }
 traffic-rewrite-review = { path = "rewrite-review" }
 traffic-rewrite-rules = { path = "rewrite-rules" }
 traffic-rewrite-runtime = { path = "rewrite-runtime" }
+traffic-session-findings = { path = "session-findings" }
 traffic-time = { path = "time" }
 traffic-value = { path = "value" }
 
@@ -217,7 +247,6 @@ sha1 = "0.10"
 sha2 = "0.10"
 smallvec = "1"
 sqlparser = { version = "0.62.0", default-features = false }
-sqlx = { version = "0.8.6", default-features = false }
 subtle = "2"
 syn = "2"
 tempfile = "3"
@@ -242,6 +271,7 @@ default-run = "traffic-e2e"
 
 [dependencies]
 traffic-e2e-app = { workspace = true }
+traffic-session-findings = { workspace = true }
 traffic-rewrite-review = { workspace = true }
 traffic-rewrite-rules = { workspace = true }
 anyhow = { workspace = true }
@@ -263,12 +293,10 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 [dev-dependencies]
 traffic-model = { workspace = true }
 traffic-recorder = { workspace = true, features = ["test-support"] }
-traffic-policy-execution = { workspace = true, features = ["test-support"] }
 traffic-recording-store = { workspace = true, features = ["test-support"] }
 traffic-protocol-fixture = { workspace = true }
 traffic-contract = { workspace = true, features = ["test-support"] }
 traffic-protocol-mysql = { workspace = true, features = ["test-support"] }
-sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "mysql", "chrono", "bigdecimal"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 traffic-protocol-http = { workspace = true }

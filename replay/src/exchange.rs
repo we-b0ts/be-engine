@@ -1,7 +1,6 @@
 //! Shared finite inventory for protocol-projected dependency exchanges.
 use std::{
     borrow::Cow,
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
@@ -34,7 +33,7 @@ pub use stream::ExchangeEntries;
 use crate::{
     Barrier, ClaimKind, ClaimTicket, Finish, Lifecycle, PublishedMessageBatch,
     ReplayExchangeStatus, ReplaySource,
-    command::{CommandExchangeScope, PreferredMatch, preferred_match_indexed_with_priority},
+    command::{self, Candidate, CommandExchangeScope, PreferredMatch},
     index::{
         CandidateCursor, CandidateIndex, CaseMembership, LaneIndex, LaneKey, LaneOwner,
         ScopePartition,
@@ -657,48 +656,6 @@ impl<R: RuleRuntime> ExchangeInventory<R> {
         index
             .map(Some)
             .context("native semantic reference is ambiguous in its Case inventory")
-    }
-
-    /// Inspect the unique eligible Source request at the live sequence heads.
-    /// Rejected commands never claim or advance an exchange.
-    pub fn expected_request(
-        &self,
-        protocol: ProtocolId,
-        endpoint: &Endpoint,
-        active_case: Option<&str>,
-        session: &RequestSession,
-    ) -> Option<&PreparedExchange<R>> {
-        let expected = [
-            self.lifecycle.sequence.expected_in(ReplaySource::Case),
-            self.lifecycle.sequence.expected_in(ReplaySource::Startup),
-        ];
-        let mut eligible = expected
-            .iter()
-            .flatten()
-            .flat_map(|indices| indices.iter())
-            .map(|&index| &self.exchanges[index])
-            .filter(|exchange| {
-                let source = &exchange.source;
-                (source.source.is_run_owned()
-                    || source.source == ReplaySource::Case
-                        && source.case_id.as_deref() == active_case)
-                    && exchange.protocol == protocol
-                    && &exchange.native.endpoint == endpoint
-                    && self
-                        .lifecycle
-                        .live_status(exchange.index, exchange.status)
-                        .is_available()
-                    && self.sessions.accepts(
-                        protocol,
-                        endpoint,
-                        exchange.native.lane.as_deref(),
-                        None,
-                    )
-                    && accepts_session(exchange.session_step.as_ref(), Some(session))
-                    && self.lane_blocker(exchange.index).is_none()
-            });
-        let exchange = eligible.next()?;
-        eligible.next().is_none().then_some(exchange)
     }
 
     fn lane_blocker(&self, index: usize) -> Option<usize> {

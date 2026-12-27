@@ -58,8 +58,11 @@ fn open(path: &Path) -> Result<File> {
         .mode(0o600)
         .open(path)?)
 }
-fn file_digest(path: &Path) -> Result<String> {
-    let mut input = File::open(path)?;
+pub(super) fn file_digest(path: &Path, size: u64) -> Result<String> {
+    let mut input = File::open(path)?.take(
+        size.checked_add(1)
+            .context("policy artifact length overflow")?,
+    );
     let mut hash = Sha256Context::new(&SHA256);
     let mut bytes = [0; 64 * 1024];
     loop {
@@ -69,6 +72,10 @@ fn file_digest(path: &Path) -> Result<String> {
         }
         hash.update(&bytes[..n]);
     }
+    ensure!(
+        input.limit() == 1,
+        "policy artifact size changed while reading"
+    );
     Ok(format_digest(hash.finish()))
 }
 impl Writer {
@@ -101,6 +108,13 @@ impl Writer {
             sha256: format_digest(self.hash.clone().finish()),
         }
     }
+    pub(super) fn first_digest(&self) -> String {
+        self.sealed.first().map_or_else(
+            || format_digest(self.hash.clone().finish()),
+            |first| first.sha256.clone(),
+        )
+    }
+
     pub(super) fn segments(&self) -> Vec<Segment> {
         let mut segments = self.sealed.clone();
         segments.push(self.segment());
@@ -186,10 +200,11 @@ impl Writer {
     }
 }
 
-pub(super) fn verify(
+pub(super) fn verify_files(
     report: &Path,
     manifest: &WitnessManifest,
     graph: &ObservationGraph,
+    files: &mut Vec<VerifiedArtifact>,
 ) -> Result<()> {
     ensure!(
         !graph.segments.is_empty()
@@ -197,21 +212,28 @@ pub(super) fn verify(
             && graph.segments[0].sha256 == manifest.sha256,
         "policy segment inventory missing"
     );
-    let mut offsets = BTreeMap::new();
     for segment in &graph.segments {
         let path = named_path(report, &segment.artifact)?;
-        let meta = std::fs::symlink_metadata(&path)?;
+        let file = VerifiedArtifact::verify(&path, &segment.sha256, SEGMENT_BYTES)?;
+        ensure!(file.length == segment.length, "invalid policy segment");
+        files.push(file);
+    }
+    if let Some(catalog) = manifest.catalog() {
+        catalog.validate_sources()?;
+    } else {
+        source::RecordIndex::new(graph)?.validate(graph)?;
+    }
+    Ok(())
+}
+
+/// File contents and Source stamps are checked separately on every open.
+/// This index is immutable only in a successfully authenticated catalog.
+pub(super) fn validate_index(graph: &ObservationGraph) -> Result<()> {
+    let mut offsets = BTreeMap::new();
+    for segment in &graph.segments {
         ensure!(
-            meta.is_file()
-                && !meta.file_type().is_symlink()
-                && meta.len() == segment.length
-                && meta.len() <= SEGMENT_BYTES
-                && offsets.insert(segment.artifact.as_str(), 0u64).is_none(),
-            "invalid policy segment"
-        );
-        ensure!(
-            file_digest(&path)? == segment.sha256,
-            "policy segment changed after publication"
+            offsets.insert(segment.artifact.as_str(), 0u64).is_none(),
+            "duplicate policy segment"
         );
     }
     let mut ids = std::collections::BTreeSet::new();
@@ -220,12 +242,11 @@ pub(super) fn verify(
             ids.insert((&blob.id, blob.source.is_some())),
             "duplicate policy payload"
         );
-        if let Some(source) = &blob.source {
+        if blob.source.is_some() {
             ensure!(
                 blob.chunks.is_empty() && blob.length == 0 && blob.offset == 0,
                 "referenced Source evidence changed"
             );
-            source.record.validate()?;
             continue;
         }
         ensure!(

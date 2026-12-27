@@ -9,7 +9,8 @@ test-support = ["dep:tempfile", "traffic-engine-config/test-support", "traffic-r
 gateway-integration-tests = ["brz-http-gateway/http-gateway"]
 
 [dependencies]
-traffic-engine-replay = { workspace = true }
+traffic-engine-completion = { workspace = true }
+traffic-engine-transport = { workspace = true }
 traffic-engine-evidence = { workspace = true }
 traffic-engine-config = { workspace = true }
 traffic-recording-model = { workspace = true }
@@ -18,7 +19,7 @@ traffic-recorder = { workspace = true }
 traffic-model = { workspace = true }
 traffic-protocol = { workspace = true }
 traffic-protocol-http = { workspace = true }
-traffic-replay = { workspace = true }
+traffic-protocol-http-recording = { workspace = true }
 traffic-protocol-mysql = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
@@ -32,20 +33,16 @@ sha2 = { workspace = true }
 http-body-util = { workspace = true }
 http-body = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1", "server"] }
-hyper-rustls = { workspace = true, features = ["http1", "webpki-roots"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "server", "tokio"] }
-tower-service = { workspace = true }
 libc = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
-serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 toml = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
 webpki-roots = { workspace = true }
@@ -53,6 +50,11 @@ tempfile = { workspace = true, optional = true }
 
 
 [dev-dependencies]
+traffic-engine-primary = { workspace = true, features = ["test-support"] }
+traffic-protocol-http-client = { workspace = true }
+hyper-rustls = { workspace = true, features = ["http1", "webpki-roots"] }
+serde_yaml = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 traffic-engine-config = { workspace = true, features = ["test-support"] }
 traffic-engine-verification = { workspace = true, features = ["test-support"] }
 traffic-recorder = { workspace = true, features = ["test-support"] }

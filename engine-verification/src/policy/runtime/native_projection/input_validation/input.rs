@@ -1,93 +1,112 @@
 //! Verify the immutable input token with the same startup key and JWS owner.
 use super::*;
-use crate::request_rules::jwt;
+use crate::request_rules::{JwtProfile, JwtTokenLocation, jwt};
 
-pub(super) fn validate(
-    compiled: &CompiledPolicy,
-    root: &Path,
-    case: &SourceInputCase<'_>,
-    checked: &mut SourceInputValidation,
-) -> Result<()> {
-    let body = super::super::super::case_condition::request_body(case.request);
-    let path = super::super::super::pattern::uri_path(
-        case.request["uri"]
-            .as_str()
-            .context("Source input URI is absent")?,
-    );
-    let rules = compiled
-        .native
-        .iter()
-        .filter(|compiled| {
-            matches!(compiled.rule.effect, NativeEffect::InputJwt(_))
-                && NativeScopeGuard::from_rule(&compiled.rule).matches_case(
-                    case.request["method"].as_str().unwrap_or_default(),
-                    &path,
-                    body.as_ref(),
-                )
-        })
-        .collect::<Vec<_>>();
-    if rules.is_empty() {
-        return Ok(());
-    }
-    // The caller may hold the protected recording or its decrypted Source view.
-    // Accept neither an edited request nor a Target-generated token as Source.
-    let (original, decrypted) =
-        crate::request_headers::read_request_file_parts(&case.dir.join("request.json"))?;
-    let original: Value = serde_json::from_slice(&original)?;
-    let source = decrypted
-        .as_deref()
-        .map(serde_json::from_slice::<Value>)
-        .transpose()?
-        .unwrap_or_else(|| original.clone());
-    ensure!(
-        *case.request == original || *case.request == source,
-        "Source input request differs from its immutable recording"
-    );
-    jwt::request_timestamp(&source)?;
-    for compiled in rules {
-        let projection = project_native(std::slice::from_ref(compiled))?;
-        let config = &projection.document.request_rules.jwt;
-        let rule = config
-            .rules
-            .first()
-            .context("native input rule was not projected")?;
-        let profile = config
-            .profiles
-            .get(&rule.profile)
-            .context("native input profile missing")?;
-        let Some(raw) = jwt::request_token(&source, &rule.location()?)? else {
-            continue;
-        };
-        let Some(token) = jwt::Token::parse(&raw)? else {
-            continue;
-        };
-        if token.algorithm != profile.algorithm || !token.has_time_claims() {
-            continue;
+struct Input {
+    location: JwtTokenLocation,
+    profile: JwtProfile,
+    // One successful, bounded compact token per rule and preflight. Startup
+    // material is frozen until SigningInputs::finish. Never log these bytes.
+    last_verified: Option<String>,
+}
+
+pub(super) struct JwtInputs(BTreeMap<String, Input>);
+
+impl JwtInputs {
+    pub(super) fn prepare(inputs: &[&CompiledNativeRule]) -> Result<Self> {
+        let config = project_native(
+            inputs
+                .iter()
+                .copied()
+                .filter(|native| matches!(native.rule.effect, NativeEffect::InputJwt(_))),
+        )?
+        .document
+        .request_rules
+        .jwt;
+        let mut rules = BTreeMap::new();
+        for rule in config.rules {
+            let location = rule.location()?;
+            let profile = config
+                .profiles
+                .get(&rule.profile)
+                .context("native input profile missing")?;
+            rules.insert(
+                rule.id,
+                Input {
+                    location,
+                    profile: profile.clone(),
+                    last_verified: None,
+                },
+            );
         }
-        let key = crate::request_rules::keys::resolve(
-            root,
-            profile
-                .signing_key_source
-                .as_ref()
-                .context("native input key source missing")?,
-        )?;
-        if !token.verify(key.bytes()) {
-            continue;
-        }
-        let claims = token.claims.clone();
-        let header = token.header_value()?;
-        let shifted = token.shift(0, key.bytes())?;
-        let shifted =
-            jwt::Token::parse(&shifted)?.context("Source input self translation is invalid")?;
-        ensure!(
-            shifted.claims == claims
-                && shifted.header_value()? == header
-                && shifted.verify(key.bytes()),
-            "Source input self translation changed an unselected claim or header"
-        );
-        key.ensure_current()?;
-        checked.key_witnesses.extend(key.witnesses().cloned());
-        *checked.rules.entry(compiled.rule.id.clone()).or_default() += 1;
+        Ok(Self(rules))
     }
-    Ok(())
+
+    pub(super) fn validate(
+        &mut self,
+        matching: &[&CompiledNativeRule],
+        source: &Value,
+        signing: &mut SigningInputs<'_>,
+        checked: &mut SourceInputValidation,
+    ) -> Result<()> {
+        let mut rules = matching
+            .iter()
+            .filter(|native| matches!(native.rule.effect, NativeEffect::InputJwt(_)))
+            .peekable();
+        if rules.peek().is_none() {
+            return Ok(());
+        }
+        jwt::request_timestamp(source)?;
+        for compiled in rules {
+            let Input {
+                location,
+                profile,
+                last_verified,
+            } = self
+                .0
+                .get_mut(&compiled.rule.id)
+                .context("native input rule was not projected")?;
+            let Some(raw) = jwt::request_token(source, location)? else {
+                continue;
+            };
+            if last_verified.as_ref() == Some(&raw) {
+                *checked.rules.entry(compiled.rule.id.clone()).or_default() += 1;
+                continue;
+            }
+            let Some(token) = jwt::Token::parse(&raw)? else {
+                continue;
+            };
+            if token.algorithm != profile.algorithm || !token.has_time_claims() {
+                continue;
+            }
+            let key = signing.resolve(
+                &compiled.rule.id,
+                profile
+                    .signing_key_source
+                    .as_ref()
+                    .context("native input key source missing")?,
+            )?;
+            if !token.verify(key) {
+                continue;
+            }
+            let claims = token.claims.clone();
+            let header = token.header_value()?;
+            let shifted = token.shift(0, key)?;
+            // The original compact token was authenticated above. A different
+            // serialization must prove the claim set, header and signature anew.
+            if shifted != raw {
+                let shifted = jwt::Token::parse(&shifted)?
+                    .context("Source input self translation is invalid")?;
+                ensure!(
+                    shifted.claims == claims
+                        && shifted.header_value()? == header
+                        && shifted.verify(key),
+                    "Source input self translation changed an unselected claim or header"
+                );
+            }
+            *last_verified = Some(raw);
+            *checked.rules.entry(compiled.rule.id.clone()).or_default() += 1;
+        }
+        Ok(())
+    }
 }

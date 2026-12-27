@@ -53,7 +53,7 @@ impl CodecPlan {
     ) -> Result<Self> {
         let codec = registry.recognize(source, metadata)?;
         Ok(Self {
-            kind: CodecKind(std::borrow::Cow::Owned(codec.descriptor().id.into())),
+            kind: CodecKind(Cow::Borrowed(codec.descriptor().id)),
             codec,
         })
     }
@@ -63,7 +63,7 @@ impl CodecPlan {
         registry: &CodecRegistry,
     ) -> Result<Option<Self>> {
         Ok(registry.try_recognize(source, metadata)?.map(|codec| Self {
-            kind: CodecKind(std::borrow::Cow::Owned(codec.descriptor().id.into())),
+            kind: CodecKind(Cow::Borrowed(codec.descriptor().id)),
             codec,
         }))
     }
@@ -94,12 +94,29 @@ impl CodecPlan {
     pub fn compile(codec: &Codec, registry: &CodecRegistry) -> Result<Self> {
         #[cfg(any(test, feature = "test-support"))]
         COMPILE_CALLS.with(|calls| calls.set(calls.get() + 1));
-        let configuration = serde_json::from_value(codec.configuration().clone())?;
-        let prepared = registry.prepare(codec.id(), &configuration)?;
+        let configuration = traffic_value::Value::deserialize(codec.configuration())?;
+        let prepared = registry.prepare_owned(codec.id(), configuration)?;
         Ok(Self {
-            kind: CodecKind::of(codec),
+            kind: CodecKind(Cow::Borrowed(prepared.descriptor().id)),
             codec: prepared,
         })
+    }
+    pub fn merged<'a>(&'a self, others: impl IntoIterator<Item = &'a Self>) -> Result<Self> {
+        let codec = self
+            .codec
+            .merged(others.into_iter().map(|plan| &plan.codec))?;
+        Ok(Self {
+            kind: self.kind.clone(),
+            codec,
+        })
+    }
+
+    pub fn id(&self) -> &'static str {
+        self.codec.descriptor().id
+    }
+
+    pub fn prepared(&self) -> &PreparedCodec {
+        &self.codec
     }
     pub fn decode(&self, bytes: &[u8]) -> Result<DecodedDocument> {
         ValueCodec::decode(self, bytes)

@@ -600,6 +600,28 @@ async fn managed_http_uri_fallback_keeps_the_request_endpoint_and_method() -> Re
             .await?;
         assert!(served.is_err());
         assert!(!delivered.ends_with("recorded body"));
+        let status = fixture.control("session_status").await?;
+        let context = &status["session_events"]["failure"]["request_context"];
+        let changes = &context["arrivals"][0]["byte_changes"]["positions"];
+        let slots = changes
+            .as_array()
+            .with_context(|| format!("missing positions: {context}"))?
+            .iter()
+            .map(|p| p["slot"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(slots.contains(&"path_segment"), "{context}");
+        assert!(slots.contains(&"query_parameter"), "{context}");
+        assert_eq!(slots.contains(&"body"), method == "POST");
+        for private in [
+            "private-source",
+            "192.0.2",
+            "term",
+            "target-value",
+            "localIp",
+        ] {
+            assert!(!context.to_string().contains(private), "{context}");
+        }
+
         assert!(
             fixture
                 .runtime

@@ -136,8 +136,9 @@ pub(crate) fn current(root: &Path, state: &RewriteState) -> bool {
             accepted.report_path == accepted_path(root),
             "final receipt path changed"
         );
+        let (_, project) = crate::e2e_run::resolve_project(root)?;
         ensure!(
-            accepted.context == context(root, state)?,
+            accepted.context == context(root, state, &project.quality_check)?,
             "final scope changed"
         );
         let report: RewriteReviewReport = read_json(&accepted.report_path)?;
@@ -149,7 +150,6 @@ pub(crate) fn current(root: &Path, state: &RewriteState) -> bool {
             report.pre_revalidation.as_deref() == Some(accepted.context.as_str()),
             "final receipt binding changed"
         );
-        let (_, project) = crate::e2e_run::resolve_project(root)?;
         candidate::validate_accepted(root, state, &report, &project)
     };
     validate().is_ok()
@@ -230,7 +230,8 @@ pub(super) fn admit(
     if current(root, state) {
         return Ok(());
     }
-    let context = context(root, state)?;
+    let (_, project) = crate::e2e_run::resolve_project(root)?;
+    let context = context(root, state, &project.quality_check)?;
     ensure!(
         report.pre_revalidation.as_deref() == Some(context.as_str()),
         "final review scope is stale"

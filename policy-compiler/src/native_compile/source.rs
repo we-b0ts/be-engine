@@ -22,7 +22,7 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                 "capture scope requires 1..4096 paths"
             );
             for path in &effect.case_paths {
-                traffic_protocol_http::path_pattern::validate_path_pattern(path)?;
+                traffic_protocol_http_rules::path_pattern::validate_path_pattern(path)?;
             }
         }
         NativeEffect::CaptureHttpResponse(effect) => {
@@ -33,21 +33,21 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                 "capture response requires bounded authorities and methods"
             );
             for authority in &effect.authorities {
-                authority.parse::<hyper::http::uri::Authority>()?;
+                authority.parse::<http::uri::Authority>()?;
             }
             for method in &effect.methods {
                 ensure!(
-                    method.parse::<hyper::Method>().is_ok()
+                    method.parse::<http::Method>().is_ok()
                         && method == &method.to_ascii_uppercase(),
                     "capture response requires uppercase methods"
                 );
             }
             match &effect.path {
                 CapturePath::Exact { value } => {
-                    traffic_protocol_http::path_pattern::validate_literal_path(value)?
+                    traffic_protocol_http_rules::path_pattern::validate_literal_path(value)?
                 }
                 CapturePath::Pattern { value } => {
-                    traffic_protocol_http::path_pattern::validate_path_pattern(value)?
+                    traffic_protocol_http_rules::path_pattern::validate_path_pattern(value)?
                 }
             }
             ensure!(
@@ -142,10 +142,10 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                         "process HTTP requires bounded authorities, methods and paths"
                     );
                     for authority in authorities {
-                        authority.parse::<hyper::http::uri::Authority>()?;
+                        authority.parse::<http::uri::Authority>()?;
                     }
                     for method in methods {
-                        method.parse::<hyper::Method>()?;
+                        method.parse::<http::Method>()?;
                     }
                     for prefix in path_prefixes {
                         ensure!(
@@ -184,6 +184,7 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                     key_templates,
                     key_sequence,
                     script,
+                    when_message,
                     ..
                 } => {
                     ensure!(
@@ -199,7 +200,15 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                         "process Redis keys exceed bounds"
                     );
                     for key in keys {
-                        validate_key(key)?;
+                        key.validate()?;
+                    }
+                    if effect.is_redis_publication()? {
+                        validate_publish(
+                            &rule.id,
+                            ports,
+                            keys.iter().map(|key| key.exact().unwrap_or_default()),
+                            when_message,
+                        )?;
                     }
                     if let Some(script) = script {
                         proven(script, |script| {
@@ -219,7 +228,7 @@ pub fn validate(rule: &NativeRule, context: &crate::CompilationContext<'_>) -> R
                                 "origin script KEYS/ARGV exceeds bounds"
                             );
                             for key in &script.keys {
-                                validate_key(key)?;
+                                key.validate()?;
                             }
                             Ok(())
                         })?;

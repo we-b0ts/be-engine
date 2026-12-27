@@ -3,8 +3,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -13,27 +12,20 @@ use tokio::{
 
 use super::E2eEventSessionProgress;
 use crate::{
-    primary_protocol::assertion::OptionalDifference,
     replay::control::MAX_CONTROL_BYTES,
     value_contract::{identities::IdentityPair, response_constraints::validate_pair_count},
 };
 
-const REPLY_LIMIT: usize = 16 * 1024;
+// A bounded failure can contain both timer samples and several arrivals.
+// This is a read limit. The small persistent acknowledgement allocates on demand.
+const REPLY_LIMIT: usize = 64 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct ResponseValues {
     pub(super) identities: Vec<IdentityPair>,
     pub(super) inferences: traffic_contract::compare::InferenceTrace,
-    pub(super) deferred_optional_differences: Vec<OptionalDifference>,
-    pub(super) deferred_header_differences: Vec<String>,
-}
-
-impl ResponseValues {
-    pub(super) fn has_deferred_findings(&self) -> bool {
-        !self.deferred_optional_differences.is_empty()
-            || !self.deferred_header_differences.is_empty()
-    }
+    pub(super) findings: Vec<traffic_session_findings::Finding>,
 }
 
 #[derive(Clone)]
@@ -47,6 +39,39 @@ struct Connection {
     frame: Vec<u8>,
     reply: Vec<u8>,
 }
+
+#[derive(Deserialize)]
+struct Reply {
+    ok: bool,
+    error: Option<String>,
+    #[serde(default)]
+    keep_alive: bool,
+    session_events: Option<Box<E2eEventSessionProgress>>,
+    targets: Option<Vec<Option<String>>>,
+}
+
+impl Reply {
+    fn require_success(&self) -> Result<()> {
+        ensure!(
+            self.ok,
+            "{}",
+            self.error
+                .as_deref()
+                .unwrap_or("Replay event control command was rejected")
+        );
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct Query<T> {
+    command: &'static str,
+    #[serde(flatten)]
+    arguments: T,
+}
+
+#[derive(Serialize)]
+struct Empty {}
 
 #[derive(Serialize)]
 struct EventRequest<'a> {
@@ -89,13 +114,16 @@ impl SessionControl {
         let raw = tokio::fs::read(path)
             .await
             .context("read Replay session identity")?;
-        let session: Value = serde_json::from_slice(&raw)?;
-        let socket = session["control_socket"]
-            .as_str()
-            .map(Path::new)
-            .filter(|socket| socket.is_absolute())
-            .context("Replay session has no absolute control socket")?;
-        Ok(Self::new(socket.to_owned()))
+        #[derive(Deserialize)]
+        struct Identity {
+            control_socket: std::path::PathBuf,
+        }
+        let session: Identity = serde_json::from_slice(&raw)?;
+        ensure!(
+            session.control_socket.is_absolute(),
+            "Replay session has no absolute control socket"
+        );
+        Ok(Self::new(session.control_socket))
     }
 
     pub(super) async fn wait(
@@ -111,14 +139,26 @@ impl SessionControl {
     }
 
     pub(super) async fn wait_before_dependency(&self, sequence: u64) -> Result<()> {
-        let reply = self.request(
-            json!({"command":"session_wait","sequence":sequence,"before_dependency_request":true}),
-            None,
-        ).await?;
+        #[derive(Serialize)]
+        struct Boundary {
+            sequence: u64,
+            before_dependency_request: bool,
+        }
+        let reply = self
+            .query(
+                "session_wait",
+                Boundary {
+                    sequence,
+                    before_dependency_request: true,
+                },
+                None,
+            )
+            .await?;
+        reply.require_success()?;
         ensure!(
             reply
-                .pointer("/session_events/failure")
-                .is_none_or(Value::is_null),
+                .session_events
+                .is_none_or(|events| events.failure.is_none()),
             "Replay ended while a primary request awaited its dependency boundary"
         );
         Ok(())
@@ -142,21 +182,30 @@ impl SessionControl {
         if !response.inferences.is_empty() {
             request.policy_inferences = Some(&response.inferences);
         }
-        request.deferred_response = response.has_deferred_findings().then_some(true);
+        request.deferred_response = (!response.findings.is_empty()).then_some(true);
         self.ordered_event(request, Some(COMMAND_TIMEOUT)).await
     }
 
-    pub(super) async fn fail(&self, sequence: u64, reason: &str) -> Result<()> {
+    pub(super) async fn fail(&self, sequence: u64, error: &anyhow::Error) -> Result<()> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            sequence: u64,
+            reason: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            response_context: Option<&'a crate::primary_protocol::assertion::ResponseBlocker>,
+        }
+        let report = Report {
+            sequence,
+            reason: super::short_error(error),
+            response_context: error.downcast_ref(),
+        };
         let reply = self
-            .exchange(
-                json!({"command":"session_fail","sequence":sequence,"reason":reason}),
-                Some(COMMAND_TIMEOUT),
-            )
+            .query("session_fail", report, Some(COMMAND_TIMEOUT))
             .await?;
         ensure!(
             reply
-                .pointer("/session_events/failure")
-                .is_some_and(|failure| !failure.is_null()),
+                .session_events
+                .is_some_and(|events| events.failure.is_some()),
             "Replay did not retain the event failure"
         );
         Ok(())
@@ -164,34 +213,46 @@ impl SessionControl {
 
     pub(super) async fn status(&self) -> Result<E2eEventSessionProgress> {
         let reply = self
-            .exchange(json!({"command":"session_status"}), Some(COMMAND_TIMEOUT))
+            .query("session_status", Empty {}, Some(COMMAND_TIMEOUT))
             .await?;
-        Ok(serde_json::from_value(reply["session_events"].clone())?)
+        if !reply
+            .session_events
+            .as_ref()
+            .is_some_and(|events| events.failure.is_some())
+        {
+            reply.require_success()?;
+        }
+        Ok(*reply
+            .session_events
+            .context("Replay did not return Session progress")?)
     }
 
     pub(super) async fn publish_policy_inference_preview(&self) -> Result<()> {
-        self.request(
-            json!({"command":"session_policy_inference_preview"}),
+        self.query(
+            "session_policy_inference_preview",
+            Empty {},
             Some(COMMAND_TIMEOUT),
         )
-        .await?;
-        Ok(())
+        .await?
+        .require_success()
     }
 
     /// Query the dependency runtime after the Session has reached this request.
     /// Missing values stay unbound and must not establish an identity pair.
     pub(super) async fn uuid_references(&self, keys: &[&str]) -> Result<Vec<Option<String>>> {
-        #[derive(serde::Deserialize)]
-        struct References {
-            targets: Vec<Option<String>>,
+        #[derive(Serialize)]
+        struct References<'a> {
+            keys: &'a [&'a str],
         }
         let reply = self
-            .request(
-                json!({"command":"session_uuid_references","keys":keys}),
+            .query(
+                "session_uuid_references",
+                References { keys },
                 Some(COMMAND_TIMEOUT),
             )
             .await?;
-        let References { targets } = serde_json::from_value(reply)?;
+        reply.require_success()?;
+        let targets = reply.targets.context("missing UUID reference reply")?;
         ensure!(
             targets.len() == keys.len()
                 && targets
@@ -203,9 +264,15 @@ impl SessionControl {
         Ok(targets)
     }
 
-    async fn request(&self, request: Value, timeout: Option<Duration>) -> Result<Value> {
-        let reply = self.exchange(request, timeout).await?;
-        Self::require_success(&reply)?;
+    async fn query(
+        &self,
+        command: &'static str,
+        arguments: impl Serialize,
+        timeout: Option<Duration>,
+    ) -> Result<Reply> {
+        let (reply, _) = self
+            .exchange_frame(command, &Query { command, arguments }, timeout, None)
+            .await?;
         Ok(reply)
     }
 
@@ -218,31 +285,10 @@ impl SessionControl {
         let (reply, stream) = self
             .exchange_frame(request.command, &request, timeout, connection.take())
             .await?;
-        if reply["keep_alive"] == true {
+        if reply.keep_alive {
             *connection = Some(stream);
         }
-        Self::require_success(&reply)
-    }
-
-    fn require_success(reply: &Value) -> Result<()> {
-        ensure!(
-            reply["ok"] == true,
-            "{}",
-            reply["error"]
-                .as_str()
-                .unwrap_or("Replay event control command was rejected")
-        );
-        Ok(())
-    }
-
-    async fn exchange(&self, request: Value, timeout: Option<Duration>) -> Result<Value> {
-        let command = request["command"]
-            .as_str()
-            .expect("internal Replay command");
-        let (reply, _) = self
-            .exchange_frame(command, &request, timeout, None)
-            .await?;
-        Ok(reply)
+        reply.require_success()
     }
 
     async fn exchange_frame(
@@ -251,7 +297,7 @@ impl SessionControl {
         request: &impl Serialize,
         timeout: Option<Duration>,
         connection: Option<Connection>,
-    ) -> Result<(Value, Connection)> {
+    ) -> Result<(Reply, Connection)> {
         let started = tokio::time::Instant::now();
         let mut connection = tokio::time::timeout_at(started + COMMAND_TIMEOUT, async {
             let mut connection = match connection {
@@ -288,7 +334,11 @@ impl SessionControl {
                 connection.reply.len() <= REPLY_LIMIT,
                 "Replay control reply exceeds its limit"
             );
-            let reply: Value = serde_json::from_slice(&connection.reply)?;
+            ensure!(
+                connection.reply.ends_with(b"\n"),
+                "incomplete Replay control reply ({command})"
+            );
+            let reply: Reply = serde_json::from_slice(&connection.reply)?;
             Ok(reply)
         };
         let reply = match timeout {
@@ -304,6 +354,86 @@ impl SessionControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn primary_failure_transfers_known_locations_through_the_control_frame() -> Result<()> {
+        use crate::primary_protocol::assertion::{ResponseBlocker, ResponseDifference};
+        let temp = tempfile::tempdir()?;
+        let socket = temp.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let task = tokio::spawn(async move {
+            let mut first = ResponseDifference::body_value_mismatch();
+            first.pointer = "/bad".into();
+            let second = ResponseDifference::exact_body_mismatch();
+            let error =
+                anyhow::Error::new(ResponseBlocker::from_differences(&[first, second]).unwrap())
+                    .context("response end");
+            SessionControl::new(socket).fail(42, &error).await
+        });
+        let (stream, _) = listener.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await?;
+        let frame = serde_json::from_str::<Value>(&line)?;
+        assert_eq!(frame["command"], "session_fail");
+        assert_eq!(frame["sequence"], 42);
+        assert_eq!(frame["response_context"]["count"], 2);
+        let locations = &frame["response_context"]["differences"];
+        assert_eq!(
+            locations[0],
+            json!({"kind":"value_mismatch","pointer":"/bad"})
+        );
+        assert_eq!(
+            locations[1],
+            json!({"kind":"exact_body_mismatch","pointer":"$body"})
+        );
+        let reply = json!({"ok":false,"session_events":{"matched":41,"complete":false,"failure":{"reported_sequence":42}}});
+        stream
+            .get_mut()
+            .write_all(format!("{reply}\n").as_bytes())
+            .await?;
+        task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn driver_accepts_a_complete_failure_and_rejects_large_or_incomplete_frames() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let socket = temp.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let driver = tokio::spawn(async move {
+            let control = SessionControl::new(socket);
+            let status = control.status().await?;
+            assert_eq!(status.failure.unwrap()["reason"], "mismatch");
+            for reason in ["incomplete", "exceeds", "bad command"] {
+                let error = control.status().await.unwrap_err();
+                assert!(error.to_string().contains(reason), "{error:#}");
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        let evidence = json!({"ok":false, "session_events":{
+            "complete":false, "matched":4, "failure":{"reason":"mismatch",
+            "request_context":{"arrivals":vec!["a".repeat(2200);8]}}
+        }});
+        let large = format!("{evidence}\n");
+        assert!(large.len() > 16 * 1024);
+        for frame in [
+            large,
+            evidence.to_string(),
+            format!("{}\n", "X".repeat(REPLY_LIMIT)),
+            format!("{}\n", json!({"ok":false,"error":"bad command"})),
+        ] {
+            let (stream, _) = listener.accept().await?;
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await?;
+            stream.get_mut().write_all(frame.as_bytes()).await?;
+        }
+        driver.await??;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn session_status_preserves_streaming_totals_and_failure_evidence() {

@@ -24,7 +24,9 @@ fn proposal() -> Value {
 fn event(name: &str, data: Value, index: usize) -> Value {
     assert_eq!(data["type"], name);
     let bytes = format!("data: {data}\n\n");
-    let mut decoder = crate::interaction::stream::StreamDecoder::new(Protocol::Sse, 65536).unwrap();
+    let mut decoder =
+        traffic_protocol_http::interaction::stream::StreamDecoder::new(Protocol::Sse, 65536)
+            .unwrap();
     let mut messages = Vec::new();
     for chunk in bytes.as_bytes().chunks(3) {
         messages.extend(decoder.feed(chunk).unwrap());
@@ -32,7 +34,7 @@ fn event(name: &str, data: Value, index: usize) -> Value {
     messages.extend(decoder.finish().unwrap());
     assert_eq!(messages.len(), 1);
     let message = messages.pop().unwrap();
-    let envelope: crate::interaction::stream::SseEvent =
+    let envelope: traffic_protocol_http::interaction::stream::SseEvent =
         serde_json::from_str(&message.message.data).unwrap();
     assert_eq!(envelope.event, None);
     json!({"sequence":index+1,"offset_ms":index*10,"heartbeat":message.heartbeat,

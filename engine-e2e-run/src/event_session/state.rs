@@ -14,7 +14,8 @@ use traffic_engine_e2e_contract::{
     E2eEventSessionIdentity, E2eEventSessionPhase, E2eEventSessionSequenceProgress,
     E2eEventSessionStatusProgress,
 };
-use traffic_engine_evidence::session::SessionApiCounts;
+use traffic_engine_evidence::session::{InputPage, InputSelection, SessionApiCounts};
+use traffic_recording_store::session::ownership::{FROZEN_FILE, OwnershipOverrides};
 use uuid::Uuid;
 
 use super::{
@@ -231,6 +232,60 @@ pub fn event_session_report(
     run_key: &str,
     attempt_id: Uuid,
 ) -> Result<PathBuf> {
+    let (report, scope) = registered_report(target_root, recording_root, run_key, attempt_id)?;
+    let resolved = report
+        .canonicalize()
+        .with_context(|| format!("Replay attempt {attempt_id} has no readable Target report"))?;
+    ensure!(
+        resolved.starts_with(scope),
+        "Target report is outside the registered Replay attempt"
+    );
+    Ok(resolved)
+}
+
+/// Use only the plan frozen under this attempt. A preparation failure may
+/// leave the plan available without a final Target report.
+pub fn event_session_inputs(
+    target_root: &Path,
+    recording_root: &Path,
+    attempt: Option<(&str, Uuid)>,
+    selection: &InputSelection,
+    cursor: Option<&str>,
+    limit: u16,
+) -> Result<InputPage> {
+    let plan = if let Some((run_key, id)) = attempt {
+        let (report, scope) = registered_report(target_root, recording_root, run_key, id)?;
+        let frozen = report.with_file_name(FROZEN_FILE);
+        match frozen.canonicalize() {
+            Ok(path) => {
+                ensure!(
+                    path.starts_with(scope),
+                    "frozen plan is outside the registered Replay attempt"
+                );
+                OwnershipOverrides::read_at(&path)?
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+        }
+    } else {
+        None
+    };
+    InputPage::read(
+        recording_root,
+        plan.as_ref(),
+        attempt.map(|(_, id)| id),
+        selection,
+        cursor,
+        limit,
+    )
+}
+
+fn registered_report(
+    target_root: &Path,
+    recording_root: &Path,
+    run_key: &str,
+    attempt_id: Uuid,
+) -> Result<(PathBuf, PathBuf)> {
     let (status, attempts) =
         inspect_status(target_root, recording_root, Some(run_key), Some(attempt_id))?;
     let attempt = status
@@ -241,16 +296,11 @@ pub fn event_session_report(
         attempt.report.starts_with(&directory),
         "Target report is outside the registered Replay attempt"
     );
-    let resolved = attempt
-        .report
-        .canonicalize()
-        .with_context(|| format!("Replay attempt {attempt_id} has no readable Target report"))?;
     let scope = attempts.parent().context("missing Replay attempt scope")?;
-    ensure!(
-        resolved.starts_with(scope.canonicalize()?.join(directory.strip_prefix(scope)?)),
-        "Target report is outside the registered Replay attempt"
-    );
-    Ok(resolved)
+    Ok((
+        attempt.report,
+        scope.canonicalize()?.join(directory.strip_prefix(scope)?),
+    ))
 }
 
 fn inspect_status(
@@ -322,6 +372,9 @@ fn inspect_status(
             && attempt.recording_root == recording_root,
         "event attempt identity does not match the selected Source recording"
     );
+    // Resolve evidence relative to the selected registry entry, even when a
+    // terminal snapshot was copied from a staging directory.
+    attempt.progress = directory.join(PROGRESS);
     if attempt.engine_revision.is_none() {
         attempt.engine_revision = legacy_engine_revision(&directory, &attempt);
     }

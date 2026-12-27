@@ -51,3 +51,19 @@ fn literal_recording_and_public_selectors_preserve_slashes_and_scope() {
     assert!("POST /api/*/".parse::<RecordingApi>().is_err());
     assert!("MOTAN /service/method/".parse::<RecordingApi>().is_err());
 }
+
+#[test]
+fn recording_selectors_distinguish_trailing_and_repeated_slashes() {
+    let paths = ["/api/items", "/api/items/", "/api//items"];
+    for path in paths {
+        let api = format!("GET {path}");
+        let selector = api.parse::<RecordingApi>().unwrap();
+        for candidate in paths {
+            assert_eq!(
+                selector.matches(&Method::GET, &candidate.parse().unwrap()),
+                candidate == path
+            );
+        }
+        assert!(!selector.matches(&Method::POST, &path.parse().unwrap()));
+    }
+}

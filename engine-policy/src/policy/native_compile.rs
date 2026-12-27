@@ -7,8 +7,8 @@ use anyhow::Result;
 use traffic_policy_compiler::native_compile::time::validate_time;
 pub use traffic_policy_compiler::native_compile::{
     ClaimSurface, CompiledNativeRule, NativeDomain, NativeFieldClaim, NativeOwnedSlot,
-    OwnedElement, OwnedFieldCondition, OwnedLocation, native_field_claims, semantic_rule,
-    validate_startup_key, value_sql_scopes_overlap, value_sql_slots_overlap,
+    OwnedFieldCondition, OwnedLocation, native_field_claims, semantic_rule, validate_startup_key,
+    value_sql_scopes_overlap, value_sql_slots_overlap,
 };
 
 pub(super) fn compile_definition(rule: &super::NativeRule) -> anyhow::Result<CompiledNativeRule> {

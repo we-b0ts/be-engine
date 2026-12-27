@@ -51,7 +51,10 @@ pub(super) fn project(output: &mut NativeRuntimeProjection, rule: &n::NativeRule
         n::NativeEffect::ResponseBody(effect) => {
             // Codec selection itself is a strict body contract, including zero
             // relaxed fields. Preserve it in the typed domain projection.
-            match effect.codec {
+            match &effect.codec {
+                // The selected NativeResponseContext carries the provider's
+                // prepared plan directly, without a legacy format projection.
+                n::BodyCodec::Registered { .. } => {}
                 n::BodyCodec::Json => {
                     output
                         .document
@@ -70,15 +73,6 @@ pub(super) fn project(output: &mut NativeRuntimeProjection, rule: &n::NativeRule
                 }
                 n::BodyCodec::Hessian2 => {
                     anyhow::bail!("Hessian2 response comparison is disabled");
-                }
-                #[cfg(any())]
-                n::BodyCodec::Hessian2 => {
-                    output
-                        .document
-                        .response_rules
-                        .hessian2
-                        .entry(api.into())
-                        .or_default();
                 }
                 n::BodyCodec::Docx => {
                     output

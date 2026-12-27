@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use traffic_e2e::protocols::{
-    DependencyProtocol, DependencyProvider, DependencyProviders, Probe, Recognition, Session,
-    default_providers,
+    DependencyProvider, DependencyProviders, HTTP, Probe, Recognition, Session, default_providers,
 };
 use traffic_protocol_http::{HttpConnectionSession, HttpSession};
 
@@ -52,13 +51,10 @@ pub(super) fn counted_http_provider() -> (Arc<DependencyProviders>, Arc<AtomicUs
     let configured = Arc::new(AtomicUsize::new(0));
     let mut providers = defaults.as_ref().clone();
     providers
-        .replace(
-            DependencyProtocol::Http,
-            Arc::new(CountedProvider {
-                inner: defaults.provider(DependencyProtocol::Http).unwrap().clone(),
-                configured: configured.clone(),
-            }),
-        )
+        .replace(Arc::new(CountedProvider {
+            inner: defaults.provider(HTTP).unwrap().clone(),
+            configured: configured.clone(),
+        }))
         .unwrap();
     (Arc::new(providers), configured)
 }

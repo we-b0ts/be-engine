@@ -5,51 +5,31 @@ use std::io::{Read, Seek, SeekFrom};
 pub(in crate::policy_evidence) fn verify(
     report: &Path,
     manifest: &WitnessManifest,
-) -> Result<PathBuf> {
-    manifest.load_graph(report)?;
+) -> Result<VerifiedInventory> {
+    let catalog = manifest.load_catalog(report)?;
     let graph = manifest
         .graph()
         .context("policy observation graph is missing")?;
-    let report_value = std::fs::read(report)
-        .ok()
-        .map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes))
-        .transpose()?;
+    let report_value = report::ReplayBinding::read(report)?;
     if let Some(binding) = &graph.replay {
         let report = report_value
             .as_ref()
             .context("bound policy observations require their original Replay report")?;
         ensure!(
-            report["session_id"].as_str() == Some(binding.session_id.as_str())
-                && report["replay_policy"]["fingerprint"]
-                    .as_str()
-                    .or_else(|| report["target_observation_policy_fingerprint"].as_str())
-                    == Some(binding.policy_fingerprint.as_str()),
+            report.session_id.as_deref() == Some(binding.session_id.as_str())
+                && report.fingerprint() == Some(binding.policy_fingerprint.as_str()),
             "policy observation inventory belongs to another Replay session or policy"
         );
         for target in &graph.targets {
             if let Some(owner) = &target.metadata.run_owner {
                 target.metadata.validate()?;
                 ensure!(
-                    graph
-                        .replay
-                        .as_ref()
-                        .is_some_and(|binding| owner.session_id == binding.session_id),
+                    owner.session_id == binding.session_id,
                     "Target Run observation belongs to another session"
                 );
                 continue;
             }
-            let case = report["cases"]
-                .as_array()
-                .and_then(|cases| {
-                    cases
-                        .iter()
-                        .find(|case| case["case_id"] == target.metadata.case_id)
-                })
-                .context("Target observation Case is absent from the Replay report")?;
-            let clock = case["target_request_started_at"]
-                .as_str()
-                .map(str::parse::<DateTime<Utc>>)
-                .transpose()?;
+            let clock = report.cases.clock(&target.metadata.case_id)?;
             ensure!(
                 target_case_clock_matches(target.metadata.surface, &target.metadata.clocks, clock),
                 "Target observation Case clock differs from the Replay report"
@@ -59,7 +39,7 @@ pub(in crate::policy_evidence) fn verify(
         ensure!(
             report_value
                 .as_ref()
-                .is_none_or(|report| report.get("session_id").is_none()),
+                .is_none_or(|report| report.session_id.is_none()),
             "unbound observations cannot authorize a production Replay report"
         );
     }
@@ -73,21 +53,11 @@ pub(in crate::policy_evidence) fn verify(
         "policy payload coverage is incomplete; run fresh genuine Replay before planning"
     );
     let path = artifact_path(report, manifest)?;
+    let mut artifacts = Vec::with_capacity(graph.segments.len() + 1);
     if !graph.segments.is_empty() {
-        super::super::storage::verify(report, manifest, graph)?;
+        super::super::storage::verify_files(report, manifest, graph, &mut artifacts)?;
     } else {
-        let metadata = std::fs::symlink_metadata(&path)?;
-        ensure!(
-            metadata.is_file()
-                && !metadata.file_type().is_symlink()
-                && metadata.len() <= 64 * 1024 * 1024,
-            "policy observation artifact must be a bounded regular file"
-        );
-        let bytes = std::fs::read(&path)?;
-        ensure!(
-            digest(&bytes) == manifest.sha256,
-            "policy observation artifact changed after publication"
-        );
+        let file = VerifiedArtifact::verify(&path, &manifest.sha256, 64 * 1024 * 1024)?;
         let mut offset = 0_u64;
         let mut ids = BTreeSet::new();
         for blob in &graph.blobs {
@@ -111,39 +81,33 @@ pub(in crate::policy_evidence) fn verify(
                 .context("policy payload index overflow")?;
         }
         ensure!(
-            offset == u64::try_from(bytes.len())?
-                && graph.payload_bytes
-                    == graph
-                        .blobs
-                        .iter()
-                        .map(|blob| blob.plaintext_bytes)
-                        .sum::<usize>(),
+            offset == file.length,
             "policy payload index does not cover the complete artifact"
         );
+        artifacts.push(file);
     }
-    ensure!(
-        graph.payload_bytes == graph.blobs.iter().map(|b| b.plaintext_bytes).sum::<usize>(),
-        "policy payload accounting differs"
-    );
+    artifacts.extend(catalog);
+    let inventory = VerifiedInventory {
+        payload: path,
+        artifacts,
+    };
     if graph.sources.is_empty() && graph.targets.is_empty() && graph.key_envelope.is_empty() {
         ensure!(
-            graph.blobs.is_empty() && graph.associations.is_empty() && graph.groups.is_empty(),
+            graph.payload_bytes == 0
+                && graph.blobs.is_empty()
+                && graph.associations.is_empty()
+                && graph.groups.is_empty(),
             "empty policy inventory has references"
         );
-        return Ok(path);
+        if !graph.segments.is_empty() {
+            super::super::storage::validate_index(graph)?;
+        }
+        return Ok(inventory);
     }
     // Published reports may live outside .traffic-e2e/local. Their immutable
     // case directories retain the existing managed-key resolution context.
     let context = report_value
-        .and_then(|value| {
-            if let Some(context) = value["target_observation_key_context"].as_str() {
-                return Some(PathBuf::from(context));
-            }
-            value["cases"]
-                .as_array()?
-                .iter()
-                .find_map(|case| case["case_dir"].as_str().map(PathBuf::from))
-        })
+        .and_then(report::ReplayBinding::key_context)
         .unwrap_or_else(|| report.to_path_buf());
     let key = graph.key(&context)?;
     let mut unsigned = manifest.clone();
@@ -154,24 +118,18 @@ pub(in crate::policy_evidence) fn verify(
         unsigned
             .observations
             .as_mut()
-            .unwrap()
+            .context("missing inline observation graph")?
             .authentication
             .clear();
         &graph.authentication
     };
     authenticate(&key, "manifest", &unsigned, authentication)?;
-    graph.validate(&key)?;
-    let used = graph
-        .sources
-        .iter()
-        .map(|source| source.blob)
-        .chain(graph.targets.iter().map(|target| target.blob))
-        .collect::<BTreeSet<_>>();
-    ensure!(
-        used.len() == graph.blobs.len(),
-        "policy inventory contains unowned payloads"
-    );
-    Ok(path)
+    if let Some(catalog) = manifest.catalog() {
+        catalog.authenticate(&key)?;
+    } else {
+        graph.validate(&key)?;
+    }
+    Ok(inventory)
 }
 
 pub(in crate::policy_evidence) fn read(
@@ -180,98 +138,18 @@ pub(in crate::policy_evidence) fn read(
     proof: &PairProof,
     key_context: &Path,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
-    let key = crate::request_headers::decrypt_evidence(
-        key_context,
-        &key_label(&proof.session_id),
-        &proof.key_envelope,
-    )?;
-    ensure!(key.len() == 32, "invalid observation signing key");
-    authenticate(
-        &key,
-        "source",
-        &(
-            &proof.session_id,
-            &proof.source.id,
-            &proof.source.metadata,
-            &proof.source_blob,
-        ),
-        &proof.source.authentication,
-    )?;
-    let mut expected = proof.source.metadata.clone();
-    let target = if let Some((target, blob)) = &proof.target {
-        target.metadata.validate()?;
-        ensure!(
-            compatible(&expected, &target.metadata),
-            "candidate association crosses Case, surface, resource or operation"
-        );
-        authenticate(
-            &key,
-            "target",
-            &(&proof.session_id, &target.id, &target.metadata, blob),
-            &target.authentication,
-        )?;
-        match proof
-            .association
-            .as_ref()
-            .context("candidate association authentication is missing")?
-        {
-            AssociationProof::Pair(authentication) => authenticate(
-                &key,
-                "association",
-                &(&proof.session_id, &proof.source.id, &target.id),
-                authentication,
-            )?,
-            AssociationProof::Group {
-                target: id,
-                sources,
-                authentication,
-            } => {
-                ensure!(
-                    id == &target.id && sources.contains(&proof.source.id),
-                    "observation is outside candidate coverage"
-                );
-                authenticate(
-                    &key,
-                    "candidate-group",
-                    &(&proof.session_id, id, sources),
-                    authentication,
-                )?;
-            }
-        }
-        expected.target_role = target.metadata.role;
-        expected.clocks.case.target = target.metadata.clocks.case.target;
-        expected.clocks.dependency.target = target.metadata.clocks.dependency.target;
-        expected.clocks.delivery.target = target.metadata.clocks.delivery.target;
-        Some(read_blob(path, &proof.session_id, blob, key_context)?)
-    } else {
-        ensure!(
-            proof.association.is_none(),
-            "Source-only inventory has a candidate association"
-        );
-        None
-    };
-    let id = proof.target.as_ref().map_or_else(
-        || proof.source.id.clone(),
-        |(target, _)| format!("{}:{}", proof.source.id, target.id),
-    );
-    ensure!(
-        witness.id == id
-            && witness.metadata == expected
-            && witness.source_sha256 == proof.source_blob.id
-            && witness.target_sha256 == proof.target.as_ref().map(|(_, blob)| blob.id.clone())
-            && witness.target_observation_id
-                == proof.target.as_ref().map(|(target, _)| target.id.clone())
-            && witness.offset == proof.source_blob.offset
-            && witness.length == proof.source_blob.length
-            && witness.sha256 == proof.source_blob.sha256,
-        "policy witness metadata or payload reference differs from its authenticated observations"
-    );
-    expected.validate_roles(target.is_some())?;
+    let pair = proof.authenticate(key_context)?;
+    pair.check(witness)?;
+    let target = pair
+        .target
+        .map(|(_, blob)| read_blob(path, pair.session_id, blob, key_context))
+        .transpose()?;
     Ok((
-        read_blob(path, &proof.session_id, &proof.source_blob, key_context)?,
+        read_blob(path, pair.session_id, pair.source_blob, key_context)?,
         target,
     ))
 }
+
 pub fn read_target(
     path: &Path,
     manifest: &WitnessManifest,
@@ -296,12 +174,19 @@ pub fn read_target(
         .get(target.blob)
         .context("Target payload is missing")?;
     let key = graph.key(context)?;
-    authenticate(
-        &key,
-        "target",
-        &(&graph.session_id, &target.id, &target.metadata, blob),
-        &target.authentication,
-    )?;
+    if !manifest
+        .catalog()
+        .map(|catalog| catalog.verified_for(&key))
+        .transpose()?
+        .unwrap_or(false)
+    {
+        authenticate(
+            &key,
+            "target",
+            &(&graph.session_id, &target.id, &target.metadata, blob),
+            &target.authentication,
+        )?;
+    }
     read_blob(path, &graph.session_id, blob, context)
 }
 

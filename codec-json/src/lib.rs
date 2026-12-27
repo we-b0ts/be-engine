@@ -8,7 +8,9 @@ use traffic_value::{
 };
 
 mod parse;
-pub use parse::{compare_containers, parse, parse_with_limit};
+pub use parse::{
+    compare_containers, parse, parse_document, parse_with_limit, parse_with_node_limit,
+};
 pub mod render;
 
 pub const MAX_VALUE_BYTES: usize = traffic_value::MAX_VALUE_BYTES;
@@ -42,10 +44,6 @@ impl CodecProvider for JsonScalarCodec {
         false
     }
 
-    fn field_schema(&self, _: &Value, _: &str) -> Result<traffic_value::codec::FieldSchema> {
-        Ok(traffic_value::codec::FieldSchema::Scalar)
-    }
-
     fn descriptor(&self) -> CodecDescriptor {
         CodecDescriptor {
             id: "scalar",
@@ -67,13 +65,24 @@ impl CodecProvider for JsonScalarCodec {
 }
 
 impl ValueCodec for JsonScalarCodec {
+    fn bind_field(&self, path: &str) -> Result<traffic_value::codec::FieldBinding> {
+        Ok(traffic_value::codec::FieldBinding {
+            schema: traffic_value::codec::FieldSchema::Scalar,
+            position: path.into(),
+        })
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
-        let document = JsonCodec.decode(bytes)?;
+        Ok(json_document(bytes, self.decode_value(bytes)?))
+    }
+
+    fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        let logical = JsonCodec.decode_value(bytes)?;
         ensure!(
-            !matches!(document.value(), Value::Array(_) | Value::Object(_)),
+            !matches!(logical, Value::Array(_) | Value::Object(_)),
             "native scalar codec rejects structured payloads"
         );
-        Ok(document)
+        Ok(logical)
     }
 }
 
@@ -119,9 +128,12 @@ impl CodecProvider for JsonCodec {
 
 impl ValueCodec for JsonCodec {
     fn decode(&self, bytes: &[u8]) -> Result<Arc<dyn ValueDocument>> {
-        let logical = parse::parse_logical(bytes)
-            .context("payload requires complete JSON without duplicate members")?;
-        Ok(json_document(bytes, logical))
+        Ok(json_document(bytes, self.decode_value(bytes)?))
+    }
+
+    fn decode_value(&self, bytes: &[u8]) -> Result<Value> {
+        parse::parse_logical(bytes)
+            .context("payload requires complete JSON without duplicate members")
     }
 }
 

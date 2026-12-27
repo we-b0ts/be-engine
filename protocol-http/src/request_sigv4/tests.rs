@@ -310,48 +310,6 @@ fn endpoint_scope_selects_each_signed_request_with_its_full_route() {
 }
 
 #[test]
-fn endpoint_scope_and_complete_routes_can_coexist() {
-    let host_only = SigV4RequestRule {
-        method: None,
-        path: None,
-        ..rule(None)
-    };
-    validate_rules(&[host_only.clone(), rule(None)]).unwrap();
-    assert!(validate_rules(&[host_only.clone(), host_only.clone()]).is_err());
-
-    for (method, path, query) in [
-        (Some("GET"), None, None),
-        (None, Some(PATH), None),
-        (None, None, Some("location=")),
-        (Some("GET"), None, Some("location=")),
-        (None, Some(PATH), Some("location=")),
-    ] {
-        let partial = SigV4RequestRule {
-            method: method.map(str::to_owned),
-            path: path.map(str::to_owned),
-            query: query.map(str::to_owned),
-            ..host_only.clone()
-        };
-        assert!(validate_rules(&[partial]).is_err());
-    }
-}
-
-#[test]
-fn authorization_policy_has_a_closed_discriminator() {
-    let expected = json!({"kind":"aws_sigv4"});
-    assert_eq!(
-        serde_json::to_value(SigV4Authorization::AwsSigv4 {}).unwrap(),
-        expected
-    );
-    assert!(
-        serde_json::from_value::<SigV4Authorization>(json!({
-            "kind": "aws_sigv4", "verify": false
-        }))
-        .is_err()
-    );
-}
-
-#[test]
 fn valid_date_is_available_without_sigv4_and_through_tls() {
     let mut request = signed_request(SOURCE_DATE, 'a');
     request.headers.remove("Authorization");

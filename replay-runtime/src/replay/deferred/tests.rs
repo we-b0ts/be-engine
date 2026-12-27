@@ -140,10 +140,40 @@ async fn lazy_inventory_matches_eager_and_never_replenishes_consumption() {
 }
 
 #[tokio::test]
+async fn discovery_leaves_indexed_http_cold_and_cannot_hide_a_truncated_record() {
+    let temp = tempfile::tempdir().unwrap();
+    fixture(temp.path()).await;
+    let (runtime, _) = load(temp.path(), true).await;
+    let reader = runtime
+        .state
+        .lock()
+        .await
+        .deferred
+        .as_ref()
+        .unwrap()
+        .reader
+        .clone();
+    assert_eq!(reader.lock().unwrap().source_bytes, 0);
+    std::fs::write(temp.path().join("a/dependencies.jsonl"), "{}\n").unwrap();
+    let begin = begin_case(&request("begin", "a"), runtime.state.clone()).await;
+    assert_eq!(begin["ok"], false, "{begin}");
+    assert!(
+        begin["error"]
+            .as_str()
+            .unwrap()
+            .contains("case dependency preparation failed")
+    );
+    let state = runtime.state.lock().await;
+    assert!(state.active_case_id.is_none());
+    assert!(state.native.core.exchanges.is_empty());
+}
+
+#[tokio::test]
 async fn cached_dependencies_do_not_recheck_source_files_when_activating_a_case() {
     let temp = tempfile::tempdir().unwrap();
     fixture(temp.path()).await;
     let (runtime, _) = load(temp.path(), true).await;
+    warm_case_a(&runtime).await;
     std::fs::write(temp.path().join("a/dependencies.jsonl"), "{}\n").unwrap();
     assert_eq!(
         begin_case(&request("begin", "a"), runtime.state.clone()).await["ok"],
@@ -213,6 +243,18 @@ async fn read_ahead_warms_bytes_without_installing_exchanges() {
     let temp = tempfile::tempdir().unwrap();
     fixture(temp.path()).await;
     let (runtime, _) = load(temp.path(), true).await;
+    let reader = warm_case_a(&runtime).await;
+    let loaded = reader.lock().unwrap().source_bytes;
+    assert!(runtime.state.lock().await.native.core.exchanges.is_empty());
+    assert!(runtime.state.lock().await.active_case_id.is_none());
+    let begin = begin_case(&request("begin", "a"), runtime.state.clone()).await;
+    assert_eq!(begin["ok"], true, "{begin}");
+    let reader = reader.lock().unwrap();
+    assert_eq!(reader.source_bytes, loaded);
+    assert_eq!(reader.hits, 1);
+}
+
+async fn warm_case_a(runtime: &ReplayRuntime) -> Arc<std::sync::Mutex<RecordReader>> {
     assert!(
         prefetch::enqueue(runtime.state.clone(), Some("a"))
             .await
@@ -238,10 +280,6 @@ async fn read_ahead_warms_bytes_without_installing_exchanges() {
     })
     .await
     .unwrap();
-    assert!(runtime.state.lock().await.native.core.exchanges.is_empty());
-    assert!(runtime.state.lock().await.active_case_id.is_none());
-    let begin = begin_case(&request("begin", "a"), runtime.state.clone()).await;
-    assert_eq!(begin["ok"], true, "{begin}");
-    assert_eq!(reader.lock().unwrap().hits, 2);
     worker.abort();
+    reader
 }

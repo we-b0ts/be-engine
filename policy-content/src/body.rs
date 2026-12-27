@@ -4,6 +4,22 @@ use anyhow::{Context, Result, ensure};
 use traffic_policy_schema::response::{ResponseBodyCodec, ResponseBodyRuleMatch};
 type BodyRecognizer = fn(&[u8]) -> bool;
 
+pub use crate::binary_body::BodyEnvelope;
+
+/// Only unwrap an envelope when the selected implementation accepts it. The
+/// actual field decoder retains responsibility for validating the payload.
+pub fn response_payload<'a>(
+    codec: &traffic_value::codec::PreparedCodec,
+    bytes: &'a [u8],
+) -> (BodyEnvelope, &'a [u8]) {
+    if codec.accepts_response_envelope(BodyEnvelope::SimpleByteArray.as_str())
+        && let Some(payload) = crate::binary_body::simple_payload(bytes)
+    {
+        return (BodyEnvelope::SimpleByteArray, payload);
+    }
+    (BodyEnvelope::Raw, bytes)
+}
+
 pub fn diagnose(
     policies: &traffic_policy::PolicyRegistry,
     expected: &[u8],
@@ -31,7 +47,7 @@ pub fn evaluate(
         rule.unordered_paths.is_empty() && rule.unordered_joined_string_paths.is_empty(),
         "unordered body policies were retired; preserve Source order in Target with brz-collections"
     );
-    match rule.codec {
+    match &rule.codec {
         ResponseBodyCodec::Protobuf => compare_protobuf(expected, actual, true),
         ResponseBodyCodec::Hessian2 => anyhow::bail!("Hessian2 response comparison is disabled"),
         ResponseBodyCodec::Docx => {
@@ -50,7 +66,7 @@ fn compare_protobuf(
     let (envelope, equal, differences) = protobuf::compare(expected, actual)?;
     let codec = ResponseBodyCodec::Protobuf;
     let report = ResponseBodyAssertionReport {
-        codec,
+        codec: codec.clone(),
         envelope: envelope.as_str().into(),
         configured,
         used_for_verdict: configured,
@@ -98,12 +114,12 @@ pub fn discover(
     let candidates = recognizers
         .iter()
         .filter(|(_, recognizes)| recognizes(expected) && recognizes(actual))
-        .map(|(codec, _)| *codec)
+        .map(|(codec, _)| codec.clone())
         .collect::<Vec<_>>();
     let Some(codec) = candidates.first() else {
         return Ok(None);
     };
-    let mut diagnosis = diagnose(policies, expected, actual, *codec)?;
+    let mut diagnosis = diagnose(policies, expected, actual, codec.clone())?;
     diagnosis.codec_candidates = candidates;
     Ok(Some(diagnosis))
 }

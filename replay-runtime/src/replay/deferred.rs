@@ -185,7 +185,7 @@ pub(crate) async fn prepare_case<P: ReplayProtocolSet>(
         let input = control::input_timing::PreparedSource::load(
             &recording,
             fast_cap,
-            Some(&raw),
+            Some(&records),
             &evidence,
         );
         Ok((inventory, raw, records, input))
@@ -258,6 +258,16 @@ fn install<P: ReplayProtocolSet>(
 ) -> Result<()> {
     // Preserve assigned addresses and validate late targets against the startup inventory.
     let mut targets = deferred.known_targets.clone();
+    if let Some(policy) = &state.replay_policy {
+        policy.observe_source(
+            case_id,
+            &records,
+            dependencies::SourceEvidence::Indexed {
+                index: &inventory.index,
+                bytes: raw,
+            },
+        )?;
+    }
     let appended = state.protocols.register_source(
         dependencies::SourceBatch {
             path,
@@ -277,7 +287,6 @@ fn install<P: ReplayProtocolSet>(
     );
     state.protocols.index_source(&appended);
     if let Some(policy) = &mut state.replay_policy {
-        policy.observe_source(case_id, raw, Some(&inventory.index))?;
         state.protocols.observe_source(&appended, policy);
     }
     state.prepare_native_candidates();

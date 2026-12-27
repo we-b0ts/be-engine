@@ -272,3 +272,90 @@ fn merged_plan_cache_retains_the_installed_codec_implementation() {
         &encoded::prepared_codec(&context, &[&right, &left]).unwrap(),
     ));
 }
+
+#[test]
+fn identical_declarations_require_an_installed_local_provider_even_without_a_merge() {
+    let policies = PolicyRegistry::default();
+    let metadata = RegisteredRules(&policies);
+    let mut registry = CodecRegistry::default();
+    registry
+        .register(Arc::new(MergingCodec(Default::default())))
+        .unwrap();
+    let left = rule(
+        "left",
+        serde_json::json!({"kind":"test.merge", "part":1}),
+        "",
+        &registry,
+    );
+    let right = rule(
+        "right",
+        serde_json::json!({"kind":"test.merge", "part":1}),
+        "",
+        &registry,
+    );
+    let empty = CodecRegistry::default();
+    let mut other_registry = CodecRegistry::default();
+    let other_calls = Arc::new(AtomicUsize::new(0));
+    other_registry
+        .register(Arc::new(MergingCodec(other_calls.clone())))
+        .unwrap();
+    for rules in [&[&left][..], &[&left, &right][..]] {
+        let local = ExecutionContext {
+            codecs: &registry,
+            metadata: &metadata,
+        };
+        let missing = ExecutionContext {
+            codecs: &empty,
+            metadata: &metadata,
+        };
+        let other = ExecutionContext {
+            codecs: &other_registry,
+            metadata: &metadata,
+        };
+        assert!(Arc::ptr_eq(
+            &left.codec_plan,
+            &encoded::prepared_codec(&local, rules).unwrap()
+        ));
+        assert!(encoded::prepared_codec(&missing, rules).is_err());
+        let plan = encoded::prepared_codec(&other, rules).unwrap();
+        assert!(!Arc::ptr_eq(&left.codec_plan, &plan));
+        assert!(Arc::ptr_eq(
+            &plan,
+            &encoded::prepared_codec(&other, rules).unwrap()
+        ));
+    }
+    assert_eq!(other_calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_group_is_merged_once_in_stable_rule_order() {
+    let policies = PolicyRegistry::default();
+    let mut registry = CodecRegistry::default();
+    registry
+        .register(Arc::new(MergingCodec(Default::default())))
+        .unwrap();
+    let build = |id, part| {
+        rule(
+            id,
+            serde_json::json!({"kind":"test.merge", "part":part}),
+            "",
+            &registry,
+        )
+    };
+    let a = build("a", 1);
+    let b = build("b", 2);
+    let c = build("c", 3);
+    let context = ExecutionContext {
+        codecs: &registry,
+        metadata: &RegisteredRules(&policies),
+    };
+    for group in [[&c, &a, &b], [&a, &b, &c], [&b, &c, &a]] {
+        let codec = encoded::merged_codec(&context, &group).unwrap();
+        assert_eq!(
+            codec.configuration(),
+            &serde_json::json!({"parts":[{"part":1},{"part":2},{"part":3}]})
+        );
+        let prepared = encoded::prepared_codec(&context, &group).unwrap();
+        assert_eq!(prepared.declaration().unwrap(), codec);
+    }
+}

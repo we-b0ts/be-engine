@@ -7,10 +7,11 @@ use serde::Serialize;
 use super::{Proof, Protocol, SourceCondition, TimestampFormat, compiler};
 use traffic_policy_schema::native::*;
 
-pub mod codec_binding;
 mod http_request;
 pub mod ownership;
+mod payload;
 mod response;
+pub use payload::CompiledBodyCodec;
 mod source;
 pub mod time;
 pub use ownership::*;
@@ -21,6 +22,8 @@ use time::{validate_json_time, validate_time};
 pub struct CompiledNativeRule {
     pub rule: NativeRule,
     pub domain: NativeDomain,
+    #[serde(skip)]
+    pub response_codec: Option<CompiledBodyCodec>,
     pub fingerprint: String,
     #[serde(skip)]
     pub execution_plan: std::sync::Arc<crate::plan::RuleExecutionPlan>,
@@ -51,6 +54,8 @@ pub fn compile_definition(
     let compiled = CompiledNativeRule {
         rule: rule.clone(),
         domain: rule.effect.domain(),
+        response_codec: payload::compile(rule, context)
+            .with_context(|| format!("invalid response codec for rule {:?}", rule.id))?,
         fingerprint: compiler::digest("traffic-policy/native-runtime/v1", &semantic_rule(rule)?)?,
         execution_plan: std::sync::Arc::new(super::validate_native_coverage(rule).with_context(
             || {
@@ -101,6 +106,18 @@ pub fn semantic_rule(rule: &NativeRule) -> Result<serde_json::Value> {
     }
     let mut rule = rule.clone();
     source::normalize_process_owner(&mut rule);
+    // Only the binding itself can carry evidence for a registered payload.
+    // Its options belong to the provider, including objects shaped like proofs.
+    if matches!(
+        &rule.effect,
+        NativeEffect::ResponseBody(BodyEffect {
+            codec: BodyCodec::Registered { .. },
+            ..
+        })
+    ) {
+        rule.proof = None;
+        return Ok(serde_json::to_value(rule)?);
+    }
     let mut value = serde_json::to_value(rule)?;
     strip_proofs(&mut value);
     Ok(value)
@@ -111,7 +128,7 @@ fn validate_match(selector: &NativeMatch) -> Result<()> {
         api_parts(api)?;
     }
     if let Some(host) = &selector.http_host {
-        let authority = host.parse::<hyper::http::uri::Authority>().ok();
+        let authority = host.parse::<http::uri::Authority>().ok();
         ensure!(host.len() <= 255 && !host.contains('*')
             && authority.is_some_and(|authority|authority.host() == host && authority.port().is_none()),
             "HTTP host selector requires a literal host without port, path or wildcard");
@@ -180,7 +197,7 @@ fn validate_match(selector: &NativeMatch) -> Result<()> {
         text(operation, "operation", 32)?;
     }
     if let Some(key) = &selector.key {
-        validate_key(key)?;
+        key.validate()?;
     }
     if let Some(path) = &selector.path {
         compiler::validate_path(path)?;
@@ -226,10 +243,10 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 ResponseIdentityEffect::Header { header } => {
                     text(header, "response header", 128)?;
                     let name = header
-                        .parse::<hyper::header::HeaderName>()
+                        .parse::<http::header::HeaderName>()
                         .context("invalid identity response header")?;
                     ensure!(
-                        !traffic_protocol_http::header_values::is_framing_or_integrity(&name),
+                        !traffic_protocol_http_rules::headers::is_framing_or_integrity(&name),
                         "HTTP framing and integrity headers cannot be response identities"
                     );
                     Ok(())
@@ -252,7 +269,7 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 );
                 location
                     .header
-                    .parse::<hyper::header::HeaderName>()
+                    .parse::<http::header::HeaderName>()
                     .context("invalid JWT response header")?;
             }
             for nonce in &effect.nonces {
@@ -326,9 +343,8 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
                 "structured response accepts at most 128 fields"
             );
             for field in &effect.fields {
-                proven(field, |field| validate_body_field(effect.codec, field))?;
+                proven(field, |field| validate_body_field(&effect.codec, field))?;
             }
-            effect.value_codec(context.codecs)?;
             Ok(())
         }
         NativeEffect::HttpRequest(effect) => http_request::validate(selector, effect),
@@ -378,7 +394,7 @@ fn validate_effect(rule: &NativeRule, context: &crate::CompilationContext<'_>) -
             match &effect.location {
                 InputTokenLocation::BearerHeader { name }
                 | InputTokenLocation::RawHeader { name } => {
-                    hyper::header::HeaderName::from_bytes(name.as_bytes())?;
+                    http::header::HeaderName::from_bytes(name.as_bytes())?;
                     ensure!(
                         name == &name.to_ascii_lowercase(),
                         "input JWT header must be lowercase"
@@ -758,27 +774,6 @@ pub fn validate_startup_key(key: &StartupKey) -> Result<()> {
                 "startup key file must be absolute"
             );
             identifier(field, "startup key file field")
-        }
-    }
-}
-
-pub fn validate_key(key: &NativeKeySelector) -> Result<()> {
-    match key {
-        NativeKeySelector::Exact { value } => text(value, "exact key", 1024),
-        NativeKeySelector::Affix { prefix, suffix }
-        | NativeKeySelector::Numeric { prefix, suffix } => {
-            ensure!(
-                !prefix.is_empty() || !suffix.is_empty(),
-                "key selector requires fixed affixes"
-            );
-            ensure!(
-                prefix.len() <= 1024
-                    && suffix.len() <= 1024
-                    && !prefix.contains(['\r', '\n', '\0'])
-                    && !suffix.contains(['\r', '\n', '\0']),
-                "invalid key affixes"
-            );
-            Ok(())
         }
     }
 }

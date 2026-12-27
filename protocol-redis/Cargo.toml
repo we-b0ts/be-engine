@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+traffic-protocol-redis-rules = { workspace = true }
 futures-util = { workspace = true }
 traffic-codec-json = { workspace = true }
 sha1 = { workspace = true }

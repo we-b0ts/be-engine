@@ -21,7 +21,7 @@ fn nested_body_pages_are_issue_and_report_bound() {
     let query = Query::Body {
         failure: 2,
         candidate: 1,
-        side: http_request_diagnosis::Side::Target,
+        side: Side::Target,
         offset: 16384,
     };
     let mut facts = json!({"target_body_query":query});

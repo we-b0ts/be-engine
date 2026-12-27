@@ -41,7 +41,7 @@ pub fn host(raw: &str) -> Result<String> {
             && !raw.contains(['@', '/', '?', '#', '*']),
         "HTTP request host requires one bounded literal authority"
     );
-    raw.parse::<hyper::http::uri::Authority>()?;
+    raw.parse::<http::uri::Authority>()?;
     Ok(raw.to_ascii_lowercase())
 }
 
@@ -261,12 +261,12 @@ pub fn lower(
 ) -> Result<NativeRule> {
     let authority = host(&entry.host)?;
     let method = entry.method.to_ascii_uppercase();
-    hyper::Method::from_bytes(method.as_bytes())?;
+    http::Method::from_bytes(method.as_bytes())?;
     ensure!(
         entry.path.len() <= 2048,
         "HTTP request path exceeds 2048 bytes"
     );
-    traffic_protocol_http::path_pattern::validate_path_selector(&entry.path)?;
+    traffic_protocol_http_rules::path_pattern::validate_path_selector(&entry.path)?;
     ensure!(
         entry.path_identity.is_some() != entry.response.is_some(),
         "HTTP request requires exactly one path_identity or response capture"
@@ -342,7 +342,7 @@ pub fn expand(
                 request_metadata: document.request_metadata,
                 request_sigv4,
             }
-            .compile(context)?,
+            .compile(context.compilation.policies)?,
         )
     } else {
         None

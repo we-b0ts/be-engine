@@ -105,7 +105,7 @@ async fn derived_idle_scope_requires_actual_inventory_without_requiring_a_missin
             );
             continue;
         }
-        let metadata = result.unwrap().unwrap();
+        let metadata = result.unwrap().0.unwrap();
         assert!(metadata.normal_completion);
         assert!(!metadata.source_stop_required);
         assert!(!metadata.failure_completion);
@@ -176,6 +176,7 @@ async fn derived_idle_scope_requires_actual_inventory_without_requiring_a_missin
     )
     .await
     .unwrap()
+    .0
     .unwrap();
     assert!(repaired.normal_completion);
     assert!(repaired.source_stop_required);

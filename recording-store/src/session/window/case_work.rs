@@ -1,49 +1,105 @@
 //! Find primary requests and owners for a Case-based coordinator handoff.
 
 use super::*;
+use crate::session::ownership::OwnershipOverrides;
+use traffic_model::recording::RecordingManifest;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum CaseWorkOwner {
     Request(u64),
-    Dependency {
-        sequence: u64,
-        owner: Option<Box<CaseWorkOwner>>,
-    },
-    ProcessTask(Uuid),
+    Task(RequestScope, Uuid),
     Startup,
     Shutdown,
 }
 
-#[derive(Default)]
-pub struct SourceCaseWork {
-    pub through_sequence: u64,
-    pub requests: BTreeMap<u64, PrimaryRoute>,
-    pub owners: BTreeMap<u64, CaseWorkOwner>,
+/// Admission and owner are independent. A dependency can have known wire
+/// receipts even when neither the ledger nor a frozen correction names an owner.
+#[derive(Debug, Clone, Copy)]
+pub struct CaseWorkItem {
+    pub admission: Option<u64>,
+    pub owner: Option<CaseWorkOwner>,
 }
 
-/// Scan one sealed timeline to select primary requests and resolve the named
-/// evidence events. Dependency bodies are only needed for an unowned event
-/// selected for further diagnosis.
+impl CaseWorkItem {
+    fn direct(owner: CaseWorkOwner) -> Self {
+        Self {
+            admission: None,
+            owner: Some(owner),
+        }
+    }
+
+    fn request(&self) -> Option<u64> {
+        match self.owner {
+            Some(CaseWorkOwner::Request(seq)) => Some(seq),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct SourceCaseWork {
+    pub recording_epoch: Uuid,
+    pub through_sequence: u64,
+    pub requests: BTreeMap<u64, PrimaryRoute>,
+    pub items: BTreeMap<u64, CaseWorkItem>,
+}
+
+/// Resolve the effective owner before selecting routes. Unlinked admissions
+/// use a single batched header lookup without opening either payload.
 pub fn source_case_work(
     root: &Path,
     frontier: u64,
     interested: &BTreeSet<u64>,
+    corrections: Option<&OwnershipOverrides>,
 ) -> Result<SourceCaseWork> {
-    let (mut scanner, mut input) = open_scanner(root)?;
-    let mut work = SourceCaseWork::default();
+    let (root, manifest) = recording::manifest(root)?;
+    if let Some(plan) = corrections {
+        plan.require_recording(&manifest)?;
+    }
+    let (mut scanner, mut input) = open_scanner_with(&root, &manifest)?;
+    let mut work = SourceCaseWork {
+        recording_epoch: manifest.run_epoch,
+        ..Default::default()
+    };
     let mut row = Vec::new();
     let mut found_frontier = false;
     let last_evidence = interested.last().copied().unwrap_or(frontier).max(frontier);
     let mut focused_dependencies = BTreeSet::new();
+    let mut legacy_starts = BTreeMap::new();
     while input.read_until(b'\n', &mut row)? > 0 {
-        let (seq, _, kind, fields) = parse_prefix(&row)?;
-        if seq > last_evidence && focused_dependencies.is_empty() {
+        let event = event_format::Row::parse(&row)?;
+        let seq = event.sequence;
+        let kind = event.kind;
+        let fields = event.payload();
+        let past_window = seq > last_evidence && focused_dependencies.is_empty();
+        if past_window && legacy_starts.is_empty() {
             break;
         }
+        // Current seals index cancellations, including those published long
+        // after the terminal receipt. Older ledgers need to inspect the tail.
+        if kind == b"wire_output_cancelled" && !legacy_starts.is_empty() {
+            let (dependency, start) = output_cancellation(fields)?;
+            if legacy_starts.get(&start) == Some(&dependency) {
+                legacy_starts.remove(&start);
+                work.items.remove(&start);
+            }
+        }
+        if past_window {
+            if kind == b"primary_request" {
+                scanner.observe(event)?;
+            }
+            row.clear();
+            continue;
+        }
         found_frontier |= seq == frontier;
-        scanner.observe(seq, kind, fields, &row)?;
+        scanner.observe(event)?;
         if found_frontier {
             work.through_sequence = seq;
+        }
+        // Stop ends pending business deliveries. Post-stop receipts belong
+        // to cleanup and must not extend the implementer's assignment.
+        if scanner.source_stopped {
+            focused_dependencies.clear();
         }
         let lifecycle = if matches!(
             kind,
@@ -55,13 +111,17 @@ pub fn source_case_work(
         };
         if (interested.contains(&seq)
             || lifecycle.is_some_and(|(dependency, _)| focused_dependencies.contains(&dependency)))
-            && let Some(owner) = scanner.case_work_owner(seq, kind, fields)?
+            && !scanner.cancelled_starts.contains(&seq)
+            && let Some(item) = scanner.case_work_item(seq, kind, fields)?
         {
-            if let CaseWorkOwner::Dependency { sequence, .. } = owner {
+            if let Some(sequence) = item.admission {
                 focused_dependencies.insert(sequence);
-                work.owners.entry(sequence).or_insert_with(|| owner.clone());
+                if kind == b"wire_output_started" && scanner.legacy_starts.is_some() {
+                    legacy_starts.insert(seq, sequence);
+                }
+                work.items.entry(sequence).or_insert(item);
             }
-            work.owners.insert(seq, owner);
+            work.items.insert(seq, item);
         }
         if let Some((dependency, output)) = lifecycle
             && closes_admission(kind, output)
@@ -75,11 +135,27 @@ pub fn source_case_work(
         found_frontier,
         "Source session does not contain sequence {frontier}"
     );
+    work.resolve_owners(&root, &manifest, corrections)?;
     let resolved = work
-        .owners
+        .items
         .values()
-        .filter_map(CaseWorkOwner::request)
+        .filter_map(CaseWorkItem::request)
         .collect::<BTreeSet<_>>();
+    // A correction can reference a later primary request. Continue at the
+    // first unread row without extending the window of completed actions.
+    if let Some(&last) = resolved.last().filter(|&&seq| seq > work.through_sequence) {
+        while !row.is_empty() {
+            let event = event_format::Row::parse(&row)?;
+            if event.kind == b"primary_request" && resolved.contains(&event.sequence) {
+                scanner.observe(event)?;
+            }
+            if event.sequence >= last {
+                break;
+            }
+            row.clear();
+            input.read_until(b'\n', &mut row)?;
+        }
+    }
     let mut probes = BTreeSet::new();
     for request in resolved {
         match scanner.request_owner(request)? {
@@ -89,55 +165,85 @@ pub fn source_case_work(
             Some(WindowFailureOwner::Startup) => {
                 probes.insert(request);
             }
-            _ => {}
+            _ => anyhow::bail!("find corrected primary Source request {request}"),
         }
     }
     // Readiness probes have Case IDs on the wire but no API assignment.
     // Preserve the admission number for dependent wire evidence.
     if !probes.is_empty() {
-        for owner in work.owners.values_mut() {
-            if owner.request().is_some_and(|seq| probes.contains(&seq)) {
-                match owner {
-                    CaseWorkOwner::Dependency { owner, .. } => {
-                        *owner = Some(Box::new(CaseWorkOwner::Startup));
-                    }
-                    _ => *owner = CaseWorkOwner::Startup,
-                }
+        for item in work.items.values_mut() {
+            if item.request().is_some_and(|seq| probes.contains(&seq)) {
+                item.owner = Some(CaseWorkOwner::Startup);
             }
         }
     }
     Ok(work)
 }
 
-impl CaseWorkOwner {
-    pub fn request(&self) -> Option<u64> {
-        match self {
-            Self::Request(seq) => Some(*seq),
-            Self::Dependency { owner, .. } => owner.as_deref().and_then(Self::request),
-            Self::ProcessTask(_) | Self::Startup | Self::Shutdown => None,
+impl SourceCaseWork {
+    fn resolve_owners(
+        &mut self,
+        root: &Path,
+        manifest: &RecordingManifest,
+        corrections: Option<&OwnershipOverrides>,
+    ) -> Result<()> {
+        let corrected = |seq: &u64| corrections.and_then(|plan| plan.dependencies.get(seq));
+        let missing = self
+            .items
+            .iter()
+            .filter_map(|(&sequence, item)| {
+                (item.admission == Some(sequence)
+                    && item.owner.is_none()
+                    && corrected(&sequence).is_none())
+                .then_some(sequence)
+            })
+            .collect();
+        let headers = crate::session_records::find_admission_owners(root, manifest, missing)?;
+        for item in self.items.values_mut() {
+            if let Some(admission) = item.admission {
+                if let Some(case) = corrected(&admission) {
+                    item.owner = Some(CaseWorkOwner::Request(case.case_request_seq));
+                } else if item.owner.is_none()
+                    && let Some(Some(meta)) = headers.get(&admission)
+                {
+                    let request = match meta.scope {
+                        RequestScope::Case { case_id } => {
+                            IdentityKind::Case.sequence(manifest.run_epoch, case_id)
+                        }
+                        RequestScope::Process => None,
+                    };
+                    item.owner = Some(
+                        request
+                            .map(CaseWorkOwner::Request)
+                            .unwrap_or(CaseWorkOwner::Task(meta.scope, meta.task_id)),
+                    );
+                }
+            }
+            if let Some(CaseWorkOwner::Task(RequestScope::Process, task)) = item.owner
+                && let Some(case) = corrections.and_then(|plan| plan.task_ownership.get(&task))
+            {
+                item.owner = Some(CaseWorkOwner::Request(case.case_request_seq));
+            }
         }
+        Ok(())
     }
 }
 
 impl WindowScanner {
-    fn case_work_owner(
-        &self,
-        seq: u64,
-        kind: &[u8],
-        fields: &[u8],
-    ) -> Result<Option<CaseWorkOwner>> {
+    fn case_work_item(&self, seq: u64, kind: &[u8], fields: &[u8]) -> Result<Option<CaseWorkItem>> {
         use PrimaryEventKind::*;
         let owner = |context: traffic_model::observation::RequestObservation| match context.scope {
             RequestScope::Case { case_id } => IdentityKind::Case
                 .sequence(self.epoch, case_id)
                 .map(CaseWorkOwner::Request),
             RequestScope::Process if self.source_stopped => Some(CaseWorkOwner::Shutdown),
-            RequestScope::Process => Some(CaseWorkOwner::ProcessTask(context.task_id)),
+            RequestScope::Process => Some(CaseWorkOwner::Task(context.scope, context.task_id)),
         };
+        let direct = |owner| Ok(Some(CaseWorkItem::direct(owner)));
         let dependency = match primary_kind(kind) {
-            Some(SourceStart | Ready) => return Ok(Some(CaseWorkOwner::Startup)),
-            Some(Stop | SourceExit) => return Ok(Some(CaseWorkOwner::Shutdown)),
-            Some(PrimaryRequest) => return Ok(Some(CaseWorkOwner::Request(seq))),
+            Some(SourceStart | Ready) => return direct(CaseWorkOwner::Startup),
+            Some(Stop | SourceExit) => return direct(CaseWorkOwner::Shutdown),
+            Some(PrimaryRequest) => return direct(CaseWorkOwner::Request(seq)),
             Some(
                 PrimaryResponseHeaders
                 | PrimaryResponsePart
@@ -145,27 +251,29 @@ impl WindowScanner {
                 | PrimaryResponseEnd
                 | PrimaryCancel,
             ) => {
-                return Ok(Some(CaseWorkOwner::Request(linked_request_sequence(
+                return direct(CaseWorkOwner::Request(linked_request_sequence(
                     first_field(fields),
                     seq,
-                )?)));
+                )?));
             }
             None if kind == b"capture_started" => seq,
             None if matches!(
                 kind,
-                b"wire_output_started"
-                    | b"wire_output"
-                    | b"wire_output_cancelled"
-                    | b"capture_terminated"
+                b"wire_output_started" | b"wire_output" | b"capture_terminated"
             ) =>
             {
                 parse(first_field(fields), "dependency sequence")?
             }
-            Some(Scheduler) => return Ok(owner(serde_json::from_slice(first_field(fields))?)),
+            Some(Scheduler) => {
+                return Ok(
+                    owner(serde_json::from_slice(first_field(fields))?).map(CaseWorkItem::direct)
+                );
+            }
             None if kind == SOURCE_TIMER_KIND.as_bytes() => {
-                return Ok(owner(
-                    serde_json::from_slice::<SourceTimerEvent>(fields)?.context,
-                ));
+                return Ok(
+                    owner(serde_json::from_slice::<SourceTimerEvent>(fields)?.context)
+                        .map(CaseWorkItem::direct),
+                );
             }
             None => return Ok(None),
         };
@@ -174,15 +282,13 @@ impl WindowScanner {
             .get(&dependency)
             .copied()
             .flatten()
-            .map(|link| {
-                Box::new(match link {
-                    OwnerLink::Request(seq) => CaseWorkOwner::Request(seq),
-                    OwnerLink::Startup => CaseWorkOwner::Startup,
-                    OwnerLink::Shutdown => CaseWorkOwner::Shutdown,
-                })
+            .map(|link| match link {
+                OwnerLink::Request(seq) => CaseWorkOwner::Request(seq),
+                OwnerLink::Startup => CaseWorkOwner::Startup,
+                OwnerLink::Shutdown => CaseWorkOwner::Shutdown,
             });
-        Ok(Some(CaseWorkOwner::Dependency {
-            sequence: dependency,
+        Ok(Some(CaseWorkItem {
+            admission: Some(dependency),
             owner,
         }))
     }

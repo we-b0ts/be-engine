@@ -47,6 +47,7 @@ pub(crate) trait ProtocolSourceLoader: Send + Sized + 'static {
         path: &Path,
         index: &FileIndex,
         reader: &mut RecordReader,
+        evidence: &traffic_protocol::evidence::EvidenceRegistry,
     ) -> Result<Vec<(usize, <Self::Protocols as ReplayProtocolSet>::SourceRecord)>>;
     fn shared_source_lines(
         path: &Path,

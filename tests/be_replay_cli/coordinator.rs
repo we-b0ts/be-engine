@@ -738,17 +738,20 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let terminal =
         Path::new(attempt["progress"].as_str().unwrap()).with_file_name("event-result.json");
     let mut failure: Value = serde_json::from_slice(&fs::read(&terminal).unwrap()).unwrap();
+    failure["events"]["failure"]["planned_timer_wakes"] = json!([{"planned_seq":7,"wake_seq":8,"stream":"main","site":"wait","occurrence":1,"wake_offset_micros":4}]);
     failure["events"]["failure"]["request_context"] = json!({
         "total":3,"same_endpoint":2,"arrivals":[
-            {"target_observation_id":"one","owner":"different_scope"},
-            {"target_observation_id":"two","owner":"missing_metadata"},
-            {"target_observation_id":"three","owner":"compatible"}
+            {"target_observation_id":uuid::Uuid::from_u128(11),"owner":"different_scope"},
+            {"target_observation_id":uuid::Uuid::from_u128(12),"owner":"missing_metadata"},
+            {"target_observation_id":uuid::Uuid::from_u128(13),"owner":"compatible",
+             "comparison":{"differences":1,"positions":[{"slot":"argument","index":0}]},
+             "byte_changes":{"positions":[{"slot":"argument","index":0},{"slot":"argument","index":1}]}}
         ]
     });
     let evidence = terminal.with_file_name("deferred-response-findings.jsonl");
-    fs::write(&evidence, "{\"sequence\":13,\"pointer\":\"/optional\"}\n").unwrap();
+    fs::write(&evidence, "{\"sequence\":13,\"kind\":\"response_optional\",\"pointer\":\"/optional\",\"source\":\"null\",\"target\":\"missing\"}\n").unwrap();
     failure["events"]["deferred_findings"] = json!({
-        "first_sequence": 13, "count": 1, "retained": 1, "evidence": evidence
+        "first_sequence": 13, "count": 1, "retained": 1, "bytes": fs::metadata(&evidence).unwrap().len(), "evidence": evidence
     });
     persist_attempt(&failure);
 
@@ -757,7 +760,13 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     assert_eq!(status["failure"]["seq"], 8);
     assert_eq!(
         status["failure"]["queries"]["case"],
-        json!(["sequences", "--case-request-seq", "8"])
+        json!([
+            "sequences",
+            "--case-request-seq",
+            "8",
+            "--recording-run-id",
+            RECORDING_ID
+        ])
     );
     assert_eq!(status["case_review"]["owner"]["group"], "one");
     assert_eq!(status["case_review"]["phase"], "findings");
@@ -772,12 +781,29 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
         root,
         &["task", status["action"]["task_id"].as_str().unwrap()],
     ));
+    assert!(status["failure"].get("planned_timer_wakes").is_none());
+    assert_eq!(task["failure"]["planned_timer_wakes"][0]["wake_seq"], 8);
+    let row = &task["failure"]["request_context"]["arrivals"][2];
+    assert_eq!(row["comparison"]["differences"], 1);
+    assert_eq!(row["byte_changes"]["positions"][1]["index"], 1);
     assert_eq!(
         task["failure"]["request_context"]["arrivals"][2]["owner"],
         "compatible"
     );
-    assert_eq!(task["failure"]["queries"]["other_targets"][1][3], "two");
+    assert_eq!(
+        task["failure"]["queries"]["other_targets"][1][3],
+        json!(uuid::Uuid::from_u128(12))
+    );
     assert_eq!(task["response_repairs"]["first_sequence"], 13);
+    let scoped = |task: &Value| {
+        let args = task["task"]["guide"]["findings"].as_array().unwrap();
+        successful(command(
+            root,
+            &args.iter().map(|a| a.as_str().unwrap()).collect::<Vec<_>>(),
+        ))
+    };
+    // The first group owns the blocker, but the response repair is for group two.
+    assert_eq!(scoped(&task)["rows"], json!([]));
     assert_eq!(status["action"]["role"], "api-implementer");
     assert_eq!(status["action"]["group"], "one");
     let path = active_round_file(root);
@@ -790,6 +816,10 @@ async fn case_dispatch_routes_deferred_findings_and_expands_the_case_on_demand()
     let next = bare(root);
     assert_eq!(next["action"]["kind"], "dispatch_agent");
     assert_eq!(next["action"]["group"], "two");
+    let second = role_input(root, &next["action"]);
+    let page = scoped(&second);
+    assert_eq!(page["rows"][0]["sequence"], 13);
+    assert_eq!(page["rows"][0]["pointer"], "/optional");
 
     let _ = command(root, &["run", "--wait"]);
     assert_eq!(bare(root)["session"]["attempts"], 1);

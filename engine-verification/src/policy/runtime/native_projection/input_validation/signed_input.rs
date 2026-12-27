@@ -1,67 +1,45 @@
 //! The custom signature has the same immutable request and private-key witnesses
 //! as JWT input rules. Source self-validation still requires fresh Target Replay.
 use super::*;
-use crate::request_rules::{jwt, signed_timestamp};
+use crate::request_rules::signed_timestamp;
 
 pub(super) fn validate(
-    compiled: &CompiledPolicy,
-    root: &Path,
-    case: &SourceInputCase<'_>,
+    matching: &[&CompiledNativeRule],
+    source: &Value,
+    signing: &mut SigningInputs<'_>,
     checked: &mut SourceInputValidation,
 ) -> Result<()> {
-    let body = super::super::super::case_condition::request_body(case.request);
-    let path = super::super::super::pattern::uri_path(
-        case.request["uri"]
-            .as_str()
-            .context("Source input URI is absent")?,
-    );
-    for native in &compiled.native {
-        let NativeEffect::InputSignedTimestamp(effect) = &native.rule.effect else {
-            continue;
-        };
-        if !NativeScopeGuard::from_rule(&native.rule).matches_case(
-            case.request["method"].as_str().unwrap_or_default(),
-            &path,
-            body.as_ref(),
-        ) {
-            continue;
-        }
-        let (original, decrypted) =
-            crate::request_headers::read_request_file_parts(&case.dir.join("request.json"))?;
-        let original: Value = serde_json::from_slice(&original)?;
-        let source = decrypted
-            .as_deref()
-            .map(serde_json::from_slice::<Value>)
-            .transpose()?
-            .unwrap_or_else(|| original.clone());
-        ensure!(
-            *case.request == original || *case.request == source,
-            "Source signed input differs from its immutable recording"
-        );
-        let Some(body) = signed_timestamp::body(&source)? else {
-            continue;
-        };
-        let key = crate::request_rules::keys::resolve(root, &signed_timestamp::key_source(effect))?;
-        if !signed_timestamp::verifies(&body, effect, key.bytes()) {
-            continue;
-        }
-        let mut translated = source.clone();
-        let Some(observation) = signed_timestamp::apply(
-            &mut translated,
-            effect,
-            key.bytes(),
-            jwt::request_timestamp(&source)?,
-        )?
+    let mut rules = matching
+        .iter()
+        .filter_map(|native| {
+            let NativeEffect::InputSignedTimestamp(effect) = &native.rule.effect else {
+                return None;
+            };
+            Some((&native.rule.id, effect))
+        })
+        .peekable();
+    if rules.peek().is_none() {
+        return Ok(());
+    }
+    let Some(body) = signed_timestamp::body(source)? else {
+        return Ok(());
+    };
+    let mut translated = source.clone();
+    for (id, effect) in rules {
+        let key = signing.resolve(id, &signed_timestamp::key_source(effect))?;
+        let Some(observation) =
+            signed_timestamp::apply_body(&mut translated, body.clone(), effect, key, None)?
         else {
             continue;
         };
+        if observation.offset_seconds.is_none() {
+            continue;
+        }
         ensure!(
-            observation.offset_seconds == Some(0) && translated == source,
+            observation.offset_seconds == Some(0) && translated == *source,
             "Source signed input self translation changed the request"
         );
-        key.ensure_current()?;
-        checked.key_witnesses.extend(key.witnesses().cloned());
-        *checked.rules.entry(native.rule.id.clone()).or_default() += 1;
+        *checked.rules.entry(id.clone()).or_default() += 1;
     }
     Ok(())
 }

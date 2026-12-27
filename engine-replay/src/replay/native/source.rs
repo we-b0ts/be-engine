@@ -125,7 +125,8 @@ impl SourcePreparation {
             .providers
             .bindings()
             .for_protocol(protocol.as_str())
-            .rebase_time;
+            .rebase_time
+            .clone();
         let mut messages = IndexedMessages::new(messages)?;
         if resolved
             .capture
@@ -155,7 +156,7 @@ pub(super) fn project_request(
         && let RecordedInput::Request(request) = &mut exchange.input
     {
         *request = policy.native_request_projection(
-            protocol.id(),
+            protocol,
             &exchange.endpoint,
             request.clone(),
             Some(event),

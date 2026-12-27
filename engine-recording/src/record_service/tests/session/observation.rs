@@ -114,7 +114,7 @@ async fn exercise_redis_observation(failure: Option<Failure>, named: bool) -> an
     let (mut source_redis, capture_client) = pair().await?;
     let (capture_upstream, mut redis) = pair().await?;
     let capture = tokio::spawn(crate::recorder::native::handle_connected(
-        crate::protocols::DependencyProtocol::Redis,
+        crate::protocols::REDIS,
         capture_client,
         capture_upstream,
         state.clone(),

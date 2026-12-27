@@ -2,13 +2,14 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader},
+    io::Read,
 };
 
 use super::*;
+use crate::round::{ArtifactStamp, SnapshotStamp, persist_serialized};
 use serde::{Deserialize, Serialize};
 use traffic_e2e::{
-    E2eEventSessionDeferredFindings, policy_evidence,
+    policy_evidence,
     session::{self, CaseAssignment, case_dispatch},
 };
 
@@ -57,17 +58,12 @@ impl Workflow {
             ..Window::default()
         };
         self.groups.retain_lookahead(|_| false);
-        for case in &cases {
-            self.groups.reopen(
-                &case.group,
-                WorkItem {
-                    scope: case.scope.clone(),
-                    sequences: [case.request_seq].into(),
-                    apis: Vec::new(),
-                },
-                base,
-            );
-        }
+        self.groups.reopen_scopes(
+            base,
+            cases
+                .iter()
+                .map(|case| (case.group.as_str(), case.scope.as_str(), case.request_seq)),
+        );
         window.case_assignments = Some(cases);
         self.window = Some(window);
         self.preflight = Some(super::super::Preflight {
@@ -92,6 +88,20 @@ impl Workflow {
             .flat_map(|pending| pending.into_owned())
             .filter(|seq| self.groups.gap_for_sequence(*seq).is_none())
             .collect()
+    }
+
+    pub(in crate::handoff) fn case_index_fingerprint(&self) -> Option<&str> {
+        Some(&self.window.as_ref()?.case_index.as_ref()?.fingerprint)
+    }
+
+    pub fn case_index_stamp(&self) -> Result<Option<ArtifactStamp>> {
+        let Some(index) = self.window.as_ref().and_then(|w| w.case_index.as_ref()) else {
+            return Ok(None);
+        };
+        Ok(Some(ArtifactStamp {
+            path: index.path.clone(),
+            stamp: index.stamp.context("Case index has not been loaded")?,
+        }))
     }
 
     pub fn load_case_dispatch(&mut self, round_path: &Path) -> Result<()> {
@@ -134,18 +144,28 @@ impl Workflow {
         let attempt_id = super::super::attempt_uuid(attempt)?;
         let same_failure = self.failure_observed(attempt, seq);
         let mut observed = BTreeSet::from([seq]);
-        for summary in [
-            attempt.events.deferred_findings.as_ref(),
-            attempt.events.deferred_http_header_findings.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            observed.extend(deferred_sequences(summary)?);
+        let generated = session::generated_failure(attempt.events.failure.as_ref());
+        if let Some(failure) = &generated {
+            observed.extend(
+                failure
+                    .affected_sites()
+                    .filter_map(|site| site.case_request_seq),
+            );
+        }
+        for summary in attempt.events.deferred_repairs() {
+            summary.require_attempt(&attempt.progress)?;
+            observed.extend(summary.sequences()?);
         }
         let mut findings = self.pending_case_deliveries();
         findings.extend(&observed);
-        let batch = case_dispatch(target, recording, seq, &findings, &attempt.report)?;
+        let batch = case_dispatch(
+            target,
+            recording,
+            seq,
+            &findings,
+            &attempt.report,
+            generated.as_ref(),
+        )?;
         let policy = self.policy_findings.pending_sequences();
         self.groups.retain_lookahead(|seq| policy.contains(&seq));
         self.api_cases = None;
@@ -203,6 +223,7 @@ impl Workflow {
                 coverage.reopen(finding);
             }
         }
+        let mut pending = Vec::new();
         for case in window.case_assignments.iter().flatten() {
             if !same_failure && !case.findings.is_disjoint(&observed) {
                 coverage.reopen(case.request_seq);
@@ -219,15 +240,7 @@ impl Workflow {
                 window.exchanges.entry(finding).or_insert(case.request_seq);
             }
             if !coverage.acknowledged(case.request_seq) {
-                self.groups.reopen(
-                    &case.group,
-                    WorkItem {
-                        scope: case.scope.clone(),
-                        sequences: [case.request_seq].into(),
-                        apis: Vec::new(),
-                    },
-                    base,
-                );
+                pending.push((case.group.as_str(), case.scope.as_str(), case.request_seq));
             }
         }
         for (finding, owner) in &batch.findings {
@@ -238,15 +251,7 @@ impl Workflow {
             if let Some(owner) = owner
                 && let Some(group) = &owner.group
             {
-                self.groups.reopen(
-                    group,
-                    WorkItem {
-                        scope: owner.scope.clone(),
-                        sequences: [*finding].into(),
-                        apis: Vec::new(),
-                    },
-                    base,
-                );
+                pending.push((group.as_str(), owner.scope.as_str(), *finding));
             } else if *finding != seq {
                 // Individual evidence with no known owner remains a review item.
                 window
@@ -254,6 +259,7 @@ impl Workflow {
                     .insert(*finding, WindowMatchKind::DependencyRequest);
             }
         }
+        self.groups.reopen_scopes(base, pending);
         let owner = batch.findings.get(&seq).cloned().flatten();
         let repeated = self
             .failure
@@ -269,6 +275,30 @@ impl Workflow {
         self.observe_failed_seq(base, attempt_id, seq, owner, repeated)
     }
 
+    /// The frozen Case index already links each finding to its assigned
+    /// request. Reading repair evidence never needs a full timeline expansion.
+    pub fn assigned_findings(
+        &self,
+        assignment: Uuid,
+        scope: Option<&str>,
+    ) -> Result<(BTreeSet<u64>, BTreeSet<u64>)> {
+        let mut sequences = self.assignment_sequences(assignment, scope)?;
+        let mut requests = BTreeSet::new();
+        if let Some(cases) = self
+            .window
+            .as_ref()
+            .and_then(|window| window.case_assignments.as_ref())
+        {
+            for case in cases {
+                if sequences.contains(&case.request_seq) {
+                    requests.insert(case.request_seq);
+                    sequences.extend(&case.findings);
+                }
+            }
+        }
+        Ok((sequences, requests))
+    }
+
     pub fn case_assignment_sequences(
         &self,
         target: &Path,
@@ -276,23 +306,9 @@ impl Workflow {
         assignment: Uuid,
         scope: Option<&str>,
     ) -> Result<BTreeSet<u64>> {
-        let mut sequences = self.assignment_sequences(assignment, scope)?;
-        let Some(cases) = self
-            .window
-            .as_ref()
-            .and_then(|window| window.case_assignments.as_ref())
-        else {
+        let (mut sequences, requests) = self.assigned_findings(assignment, scope)?;
+        if requests.is_empty() {
             return Ok(sequences);
-        };
-        let requests = cases
-            .iter()
-            .filter(|case| sequences.contains(&case.request_seq))
-            .map(|case| case.request_seq)
-            .collect();
-        for case in cases {
-            if sequences.contains(&case.request_seq) {
-                sequences.extend(&case.findings);
-            }
         }
         for members in traffic_e2e::e2e_run::assigned_case_sequences(target, recording, &requests)?
             .into_values()
@@ -386,6 +402,8 @@ impl Workflow {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct CaseIndex {
     path: PathBuf,
+    #[serde(skip)]
+    stamp: Option<SnapshotStamp>,
     fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog: Option<String>,
@@ -396,11 +414,23 @@ impl CaseIndex {
         let bytes = serde_json::to_vec(cases)?;
         let fingerprint = policy_evidence::digest(&bytes);
         let path = Self::location(rounds, &fingerprint)?;
-        if !path.exists() {
-            crate::round::persist(&path, &cases)?;
-        }
+        let stamp = if let Some(stamp) = SnapshotStamp::read_artifact(&path)? {
+            // A pre-existing path alone does not establish the identity of
+            // the stored bytes. Reuse only a complete, matching index.
+            let existing = fs::read(&path)?;
+            ensure!(
+                existing.strip_suffix(b"\n").unwrap_or(&existing) == bytes,
+                "Case assignment index changed at {}",
+                path.display()
+            );
+            stamp
+        } else {
+            persist_serialized(&path, &bytes)?;
+            SnapshotStamp::read_artifact(&path)?.context("Case index disappeared")?
+        };
         Ok(Self {
             path,
+            stamp: Some(stamp),
             fingerprint,
             catalog,
         })
@@ -425,18 +455,10 @@ impl CaseIndex {
             &self.fingerprint,
         )?;
         if self.path == durable || durable.try_exists()? {
-            self.path = durable;
-            return self.read();
+            self.path = durable.clone();
         }
-        let cases = self.read()?;
-        crate::round::persist(&durable, &cases)?;
-        self.path = durable;
-        Ok(cases)
-    }
-
-    fn read(&self) -> Result<Vec<CaseAssignment>> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(error).context(crate::round::MissingCaseIndex(self.path.clone()));
             }
@@ -445,14 +467,26 @@ impl CaseIndex {
                     .with_context(|| format!("read Case assignments {}", self.path.display()));
             }
         };
-        // Round persistence appends a newline. The identity covers the JSON.
+        let metadata = file.metadata()?;
+        let stamp = SnapshotStamp::from(&metadata);
+        let mut bytes = Vec::with_capacity(metadata.len().try_into()?);
+        file.read_to_end(&mut bytes)?;
         let json = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
         ensure!(
-            policy_evidence::digest(json) == self.fingerprint,
+            policy_evidence::digest(json) == self.fingerprint
+                && SnapshotStamp::read_artifact(&self.path)? == Some(stamp),
             "Case assignment index changed at {}",
             self.path.display()
         );
-        Ok(serde_json::from_slice(json)?)
+        let cases = serde_json::from_slice(json)?;
+        self.stamp = Some(if self.path == durable {
+            stamp
+        } else {
+            persist_serialized(&durable, json)?;
+            self.path = durable;
+            SnapshotStamp::read_artifact(&self.path)?.context("Case index disappeared")?
+        });
+        Ok(cases)
     }
 }
 
@@ -462,35 +496,6 @@ fn catalog_fingerprint(target: &Path) -> Result<Option<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).context("read the API catalog for Case dispatch"),
     }
-}
-
-#[derive(Deserialize)]
-struct DeferredEvent {
-    sequence: u64,
-}
-
-fn deferred_sequences(summary: &E2eEventSessionDeferredFindings) -> Result<BTreeSet<u64>> {
-    let reader = BufReader::new(
-        File::open(&summary.evidence)
-            .with_context(|| format!("open deferred evidence {}", summary.evidence.display()))?,
-    );
-    let mut captured = 0;
-    let mut sequences = BTreeSet::from([summary.first_sequence]);
-    for row in reader.lines().take(summary.retained) {
-        let event: DeferredEvent = serde_json::from_str(&row?)?;
-        ensure!(
-            event.sequence > 0,
-            "deferred evidence has an invalid Source sequence"
-        );
-        sequences.insert(event.sequence);
-        captured += 1;
-    }
-    ensure!(
-        captured == summary.retained,
-        "deferred evidence {} is incomplete",
-        summary.evidence.display()
-    );
-    Ok(sequences)
 }
 
 #[cfg(test)]

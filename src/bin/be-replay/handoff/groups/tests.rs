@@ -283,3 +283,57 @@ fn passing_replay_retires_window_work_but_keeps_required_apis() {
     assert_eq!(groups.work["things"].assignment.as_ref().unwrap().id, lease);
     assert_eq!(groups.active_slots().collect::<Vec<_>>(), [0]);
 }
+
+#[test]
+fn batch_reopen_matches_incremental_delivery_order_and_respects_api_items() {
+    let mut single = Groups::default();
+    let mut api = item("api:/orders", &[3]);
+    api.apis.push(ApiConfirmation {
+        api: "GET /orders".into(),
+        implemented: false,
+        case_pattern: Some("/orders".into()),
+        group: Some("order".into()),
+    });
+    single.enqueue("order", api, "base");
+    single.enqueue("order", item("job:reindex", &[5]), "base");
+    single
+        .work
+        .get_mut("order")
+        .unwrap()
+        .reviewed
+        .insert("job:reindex".into(), [11, 12, 13].into());
+    let mut batch: Groups = serde_json::from_value(json!(single)).unwrap();
+    let entries = [
+        ("order", "api:/orders", 3),
+        ("order", "api:/items", 7),
+        ("billing", "api:/orders", 9),
+        ("order", "job:reindex", 11),
+        ("order", "api:/orders", 15),
+        ("billing", "api:/orders", 9),
+        ("order", "job:reindex", 13),
+    ];
+    for (group, scope, seq) in entries {
+        single.reopen(group, item(scope, &[seq]), "changed");
+    }
+    batch.reopen_scopes("changed", entries);
+    assert_eq!(json!(batch), json!(single));
+    assert_eq!(batch.work["order"].reviewed["job:reindex"], [12].into());
+    assert_eq!(batch.work["order"].items.len(), 4);
+    assert_eq!(batch.work["order"].items[2].sequences, [3, 15].into());
+    assert_eq!(batch.work["billing"].base_commit, "changed");
+}
+
+#[test]
+fn reopening_a_batch_notifies_registered_workers_even_if_every_seq_is_known() {
+    let mut groups = Groups::default();
+    groups.enqueue("order", item("job:reindex", &[1, 3]), "base");
+    groups.reserve(1, None, || Ok(0)).unwrap();
+    let lease = groups.work["order"].assignment.as_ref().unwrap().id;
+    start_worker(&mut groups, "order", lease);
+    let entries = [("order", "job:reindex", 1), ("order", "job:reindex", 3)];
+    groups.reopen_scopes("updated", entries);
+    let action = groups.next_worker(&BTreeSet::new()).unwrap();
+    assert_eq!(action["kind"], "notify_agent");
+    assert_eq!(action["task_id"], lease.simple().to_string());
+    assert_eq!(groups.work["order"].base_commit, "base");
+}

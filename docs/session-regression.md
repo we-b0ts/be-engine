@@ -13,6 +13,13 @@ and shutdown in increasing Source sequence. The first three columns are
 `seq`, `offset_us` and the event kind. Sequences can have gaps. An HTTP
 response refers to the sequence of its primary request.
 
+Recorder counts all Source timer transitions in `session-summary.json` as
+`source_timer_rows`. A sealed zero lets Replay skip the startup timer scan.
+Otherwise Replay indexes the transitions incrementally before Target starts.
+The streaming reader checks the count again. For a partial recording it stops
+at `replay_stop_before` and leaves registrations open at that boundary, even
+if the corresponding wake occurs later in the recording.
+
 For a WebSocket GET, Recorder marks the primary request with
 `_session_websocket` and negotiates uncompressed RFC 6455 on HTTP/1.1.
 A refusal remains an HTTP response. After a 101, each `primary_response_part`
@@ -299,10 +306,81 @@ a `reason` and its origin. Expanded status adds the expected event and Target ob
 `be-replay` invocation. `command_after_approval` requires caller approval.
 `action.query` reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
+The first `be-replay task TASK_ID` result includes an implementer's guide.
+Read `task.api_cases`, then execute `task.next_cases` with `be-replay`
+until absent. Each page has up to 32 rows and 256 related Source positions.
+Merge slices of a single `request_seq` by `finding_offset` through
+`finding_count`. `task.api_case_count` counts distinct requests across
+all pages. Later pages omit the guide and failure evidence. A change of
+recording, round, attempt, assignment, Case index or pending Case set
+invalidates the cursor. Read the current task again to resume. Use
+`sequences --assignment-id UUID` for the full list of assigned events.
+
+When Replay has deferred differences, `findings.query` reads all retained
+locations for that attempt. `task.guide.findings` limits them to one active
+assignment. Run each argument array with `be-replay`. A bare `be-replay findings`
+selects the business attempt used for the current handoff even after a newer
+setup failure. To inspect specific positions, use e.g.
+`be-replay findings --seq 11 --seq 24 --limit 10`. The default page size is 50
+and the maximum is 200. Follow `next` unchanged. The page cursor is bound to
+the recording, run, attempt, assignment and selected sequence set. Start
+from the pinned query when changing filters. Refresh a stale assignment
+from its task. Reads leave the action cursor and the active recording alone.
+
+`attempt_findings` counts the whole attempt, including omitted rows.
+Each stream retains up to 16,384 rows and 16 MiB. Space is reserved for
+one row at each of the first 4,096 distinct failing Source sequences in
+publication order. Additional fields can be omitted before later sequences
+are published. A `location_omitted` row preserves a position when its field
+will not fit. Always follow `next` through the last page. For a positive
+`omitted` count, check complete responses and follow up after the next
+Replay. Rows contain locations and categories. `queries.events` selects their Source positions and
+`queries.targets` selects available dependency observations. A live query
+sees only published records. Recheck after stop. A failed complete timeline
+can carry `failure.seq_role` set to `first_finding`. The referenced position
+was reached and needs repair. A blocking failure can coexist with earlier
+findings and has its own evidence in `failure.queries`.
+
+A blocking primary HTTP assertion can include
+`failure.response_context.count` and up to eight `differences`.
+Use the kind and JSON Pointer together or check the expected and actual
+status. An oversized or non-printable path is left out. These diagnostics
+belong to the current blocking position. They carry no commit or binding.
+
+For a fully received primary response, plain JSON comparison can report
+multiple `response_body` findings. Each has a JSON Pointer and a change such
+as `value`, `type`, `missing`, `unexpected`, `array_length` or `array_order`.
+Length and order differences are recorded at the array. Optional-state
+differences keep their two states. At most 64 locations are retained for
+one plain JSON response. A further difference emits `response_limit`.
+A nonzero `limited_responses` makes the observed count a lower bound.
+Oversized paths can produce `location_omitted`. These limits are independent
+of the overall journal budget.
+
+Only a completed, stateless comparison can take this path. The driver
+checks HTTP status and delivery, respects declared rules and rejects
+incomplete or invalid evidence. It never derives identity bindings from
+these differences. A header finding stays attached to its exchange through
+cancellation. The driver records findings at their Source position before
+committing that event and increments completed Cases after acknowledgement.
+Any retained or omitted difference fails the attempt, including when later
+Cases passed. A blocked dependency still needs its own delivery proof.
+
 Current status gives one action and an opaque `action_cursor`. Execute the
-action, send its conditional receipt, then read bare `status`. When idle,
-`status --after CURSOR --wait 30s` waits for a new action. Ordinary sequence
-progress leaves the cursor unchanged. A timeout sets `timed_out: true`.
+action, send its conditional receipt, then read bare `status`. A change of
+action or waiting reason advances the cursor. Ordinary sequence progress
+leaves it unchanged. When idle use `watch.command`, usually
+`status --after CURSOR --wait 30s`. A timeout sets `timed_out: true`.
+
+- `replay_running` and `awaiting_work` allow monitoring alongside worker notifications.
+- `awaiting_agent` names the registered specialist. Collect its result or
+  wait for `check_agent`. At `delivery_held` the result is recorded and the
+  engine will issue `submit_delivery` when ready.
+- `unchanged_action` on timeout means a pending operation was already shown.
+  Read bare `status` and check for an existing handle before acting again.
+- A historical query or warning about a missing Case index has no watch.
+  Inspect the selected evidence or repair the missing index before continuing.
+
 When the running executable is replaced in place, the watch resumes with the
 new engine and the remaining wait budget.
 If `be-replay` and its sibling `traffic-e2e` report different engine revisions,
@@ -558,15 +636,70 @@ diagnostic stop cannot establish a full pass or advance delivery.
 
 ## Request evidence at a stop
 
+Foreground `run --wait`, `status` and `task` project the failure from the
+same registered attempt. A completed timeline can still fail its verdict.
+In that case `failure.seq_role: first_finding` selects the earliest accumulated
+repair when there is no blocked event. Its event and Case commands use the
+recording that produced the finding. A blocked event keeps priority even
+when the attempt also contains earlier repairs.
+
 For dependency request failures, `failure.request_context` captures the
 Source operation and a bounded sample of rejected, waiting and arriving
 Target requests before cancellation. The sample prioritizes the witness,
 the request that triggered rejection and the expected endpoint. Bare status
 keeps two rows. The task and expanded status retain up to eight. Counts
-cover the snapshot, not the entire attempt. A protocol error before admission
-can appear only in the reason. Check `failure.queries` for protected payloads
-and compare scope and task binding before interpreting a value mismatch.
+describe the snapshot at the first failure. A provider rejecting an undecoded
+command can publish a `rejection: command` arrival. Other protocol errors
+before admission can appear only in the reason. A transaction mismatch has
+`rejection: session_step`. Compare scope, task binding, command and ordering
+before interpreting a value mismatch.
+
+Two independent signals can appear on an arrival. `comparison` summarizes
+the failed candidate for this Source exchange, with up to eight distinct
+provider-approved positions. `byte_changes` samples projected slots on the
+same endpoint and operation with compatible or unknown ownership. Replay
+inspects at most 128 slots and 128 KiB per sample, reports up to eight
+positions, and marks limits. Indices are zero-based. An ID mapping or codec
+can explain a byte difference. Neither signal changes matching, creates a
+finding, authorizes a later exchange, or counts as an extra failed request.
+Follow `failure.queries` for protected payloads and use expanded status or
+the assigned task to compare planned and optimistic timer wakes.
 [Diagnosis by symptom](../plugins/ai-engine/skills/be-replay/references/api-implementer-diagnosis.md)
+
+### Generated input failures
+
+`failure.generated_context` describes the failed SDK call and the Source
+stream at `focus`. The published traffic cursor is still the event awaiting
+progress. The coordinator follows the stream's Case request or named task
+when known. The recording epoch must resolve the claimed Case request.
+A rejected draw leaves the next sample available. A reserved draw needs a
+successful SDK write before the Source exit can commit. Dropping a sender
+or failing that write fails Replay.
+
+At exit `kind: unconsumed` includes up to eight outstanding streams.
+One named process can use the exit event as its work item. Each distinct
+Case gets priority over repeated sites in the same Case. The coordinator
+reopens each represented Case. During execution, related
+sites describe the same owner's recent work only. A correction retry for
+`missing_site` or `extra_draw` must supply evidence to the failed owner
+and site. Other SDK errors keep their own diagnosis. Observation numbers
+belong to the sealed sidecar. Numbers ending in `evidence_seq` belong to the
+Source timeline. See [generated inputs](../plugins/ai-engine/skills/be-replay/references/generated-inputs.md#diagnose-the-first-divergence).
+
+`failure.queries.inputs` selects the Cases or task from the failed attempt.
+`failure.queries.other_inputs` supplies commands for other owners. Use
+`task.guide.inputs` for one assignment. Each command can select multiple
+Cases via repeated `--case-request-seq`. Run each array with `be-replay`. The same command appears for
+dependency failures with recent draws. To inspect Source before the first
+Replay, run `be-replay inputs --recording-run-id ID --case-request-seq SEQ`.
+Add `--run-key KEY --attempt ID` for the frozen plan. `frozen_plan` reports
+whether a plan existed. Selection by `--source-task-id` includes the named
+owner and observed task, and `--site` selects the effective site.
+`--observation` selects a recorded sample, `--evidence-seq` a correction.
+The default page contains up to 25 rows. Follow `next` to continue or set
+`--limit` from 1 to 200. `matched_draws` includes repeated reads.
+The query verifies sealed observations without resolving references or
+printing any sampled values, selectors, digests or constraints.
 
 ## Missing HTTP Case ID
 
@@ -624,21 +757,42 @@ see preceding requests.
 
 ```sh
 be-replay --target-root /absolute/target events --recording-run-id ID --seq SEQ
+be-replay --target-root /absolute/target events --recording-run-id ID --sequences-file assigned.txt
+be-replay --target-root /absolute/target events --recording-run-id ID --event-type scheduler
+be-replay --target-root /absolute/target events --recording-run-id ID --event-type source_timer
 be-replay --target-root /absolute/target events --recording-run-id ID --from-seq 182 --window-seconds 60
 be-replay --target-root /absolute/target apis --recording-run-id ID --case-pattern '/reports/*' --from-seq FROM --through-seq THROUGH
 ```
 
-Use `--after-seq` with the same `--from-seq` and window to continue a page series.
+Keep all filters fixed across pages. Pass `next_after_sequence` as
+`--after-seq` until the cursor is null. The limit counts matching rows
+(default 50, maximum 200). A time window starts at the first timeline event
+at or after `--from-seq`, before filtering or pagination.
 Lower `--from-seq` when the related request precedes the failure. The default
 page hides server push notification lifecycle rows and includes client
 commands such as Redis `PUBLISH` and `SUBSCRIBE`. Add `--with-push-event` to
 show the push rows in a page. Repeat `--seq` to select exact events, including
-push rows. Replay still verifies the full recorded sequence. Use
-`events --payload` when analysis needs the protected primary HTTP payload.
+push rows. Alternatively supply a nonempty file of positive sequences from
+`be-replay sequences`, separated by commas or newlines. Results follow
+Source order with duplicates removed. Check for gaps before confirming work.
+On a complete immutable local recording, a page can seek past unrelated rows.
+A successful query alone does not establish that the skipped prefix is valid.
+Partial recordings authenticate the intervening chunks during inspection.
+Replay still verifies the full recorded sequence up to its allowed boundary.
+
+Use `--event-type source_timer` for recorded register, wake and cancel events,
+including waits that finish after the HTTP response. Use `--event-type scheduler`
+to review job registrations, submissions and deliveries. A type filter narrows
+explicit selections as well. Summaries omit HTTP bodies, query strings and
+headers, and scheduler arguments and results. Use `events --payload` for the
+specific protected event when needed. Keep all evidence private.
 Use `be-replay dependency <seq>` for the protected request and result
 associated with a dependency admission. Use `be-replay target --attempt ID
 OBSERVATION_ID` for the authenticated Target observation named by `failure`.
-Explicit `--report` remains available for reading a specific report file.
+For historical attempts, add both `--run-key KEY` and `--recording-run-id ID`.
+The commands in `failure.queries` include their original selectors and
+remain scoped after changing the active recording. Explicit `--report`
+remains available for reading a specific report file.
 
 When the report says a Target dependency request is missing Replay ownership
 metadata at a Source sequence, inspect that dependency with `be-replay
@@ -728,6 +882,12 @@ The engine requests another Replay when the checked candidate changes.
 A candidate already verified by Replay proceeds to its progress commit.
 Committing `.traffic-e2e/progress.yaml` keeps the verification for that candidate.
 [Pre-final validation and Replay](../plugins/ai-engine/skills/be-replay/references/coordinator.md#pre-final-validation-and-replay)
+
+On the persistent driver connection a successful wait or commit returns
+an acknowledgement. The driver requests Session progress separately.
+Progress includes blocking evidence and the current position. The final
+report retains all derived HTTP exchange receipts. Receipts stay out of
+per-event acknowledgements and progress reads, even on a failed attempt.
 
 Session Replay advances recorded I/O on the shared timeline as soon as its
 matching request, delivery receipt, or timer gate allows it. Fast mode dispatches

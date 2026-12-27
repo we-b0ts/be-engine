@@ -75,7 +75,9 @@ Global details may be represented by a source-bound shared inventory plus
 sparse session changes instead of repeated arrays. Use the explicit counters
 for aggregation and `traffic-e2e diagnose global-dependencies --report <path>
 --protocol <name> --offset 0 --limit 100` for bounded detail inspection during
-an engine capability investigation. Retain or export the referenced inventory
+an engine capability investigation. Use the exact section name from
+`global_evidence` and follow `next_offset` while present.
+Retain or export the referenced inventory
 with its report; the disposable dependency-index cache is not its evidence
 owner. An unused Global exemption does not authorize omitting Case dependencies
 or actual failed deliveries. Older replay report versions

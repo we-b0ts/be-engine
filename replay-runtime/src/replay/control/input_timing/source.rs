@@ -10,64 +10,112 @@ pub(super) struct Plan {
     pub fast: Option<fast::Source>,
 }
 
+// Probe only the timing discriminator. Dispatch verifies the original request;
+// other inputs do not need a second copy of their body or any header secrets.
+#[derive(Deserialize)]
+struct TimingProbe {
+    interaction: Option<Interaction>,
+}
+
+#[derive(Deserialize)]
+struct Interaction {
+    protocol: Protocol,
+}
+
 #[derive(Deserialize)]
 struct Request {
     timestamp: Option<DateTime<Utc>>,
     interaction: InputTranscript,
 }
 
-pub(super) fn load(
-    case: &ReplayCase,
-    fast_cap: Option<u64>,
-    prepared_dependencies: Option<&[u8]>,
-    evidence: &traffic_protocol::evidence::EvidenceRegistry,
-) -> Result<Plan> {
-    let raw = crate::request_headers::load_request_file(&case.dir.join("request.json"))?;
-    let request: Request = serde_json::from_slice(&raw)?;
+fn socket_io_request(path: &Path) -> Result<Option<Request>> {
+    let raw = std::fs::read(path)?;
+    let hint: TimingProbe = serde_json::from_slice(&raw)?;
+    if hint.interaction.map(|input| input.protocol) != Some(Protocol::SocketIo) {
+        return Ok(None);
+    }
+    let decoded = crate::request_headers::ReplayRequest::from_bytes(&raw, path)?;
+    let request: Request = serde_json::from_value(decoded.into_value())?;
     request.interaction.validate()?;
     ensure!(
         request.interaction.protocol == Protocol::SocketIo,
         "input timing requires Socket.IO"
     );
-    // Other protocols retain recorded timing until their actual delivery
-    // adapters exist. Their claim/consumed state is not a delivery substitute.
+    Ok(Some(request))
+}
+
+pub(super) fn load<R: dependencies::SourceRecord>(
+    case: &ReplayCase,
+    fast_cap: Option<u64>,
+    prepared_dependencies: Option<&[(usize, R)]>,
+    evidence: &traffic_protocol::evidence::EvidenceRegistry,
+) -> Result<Option<Plan>> {
+    let Some(request) = socket_io_request(&case.dir.join("request.json"))? else {
+        return Ok(None);
+    };
     let mut covered = request.timestamp.is_some();
     let mut fast = fast_cap
         .zip(request.timestamp)
         .filter(|_| !request.interaction.policy.preserve_input_timing)
         .map(|(cap, start)| fast::Source::new(&case.dir, &request.interaction, cap, start));
-    #[derive(Deserialize)]
-    struct Kind {
-        event_type: String,
-    }
-    let mut observe = |raw: &[u8]| -> Result<()> {
-        if raw.iter().all(u8::is_ascii_whitespace) {
+    let mut observe = |event: Option<&Value>| -> Result<()> {
+        let Some(event) = event else {
+            // An engine transport failure has no native timing adapter.
+            covered = false;
+            fast = None;
             return Ok(());
-        }
-        let kind: Kind = serde_json::from_slice(raw)?;
-        covered &= evidence.supports_input_timing(&kind.event_type);
+        };
+        let kind = event["event_type"]
+            .as_str()
+            .context("dependency event type missing")?;
+        covered &= evidence.supports_input_timing(kind);
         if let Some(fast) = fast.as_mut() {
-            fast.record(raw, evidence)?;
+            fast.record(event, evidence)?;
         }
         Ok(())
     };
-    // Deferred preparation already authenticated the frozen scope. Reuse
-    // those bytes instead of traversing the recording again after admission.
-    if let Some(bytes) = prepared_dependencies {
-        for raw in bytes.split(|byte| *byte == b'\n') {
-            observe(raw)?;
+    if let Some(records) = prepared_dependencies {
+        for (_, record) in records {
+            observe(record.native_event())?;
         }
     } else {
         let mut records =
             crate::dependency_index::RecordStream::open_for_replay(&case.dependencies_path)?;
-        while let Some((_, raw)) = records.next()? {
-            observe(raw)?;
+        while let Some((_, event)) = records.next_event()? {
+            observe(Some(&event))?;
         }
     }
-    Ok(Plan {
+    Ok(Some(Plan {
         input: request.interaction,
         source_start: request.timestamp,
         covered,
         fast,
-    })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_socket_io_admits_a_timing_program_and_requires_a_valid_input() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        for raw in [
+            r#"{"method":"POST","body":{"data":"example"}}"#,
+            r#"{"interaction":{"protocol":"web_socket"}}"#,
+            r#"{"interaction":{"protocol":"sse"}}"#,
+        ] {
+            std::fs::write(file.path(), raw)?;
+            assert!(socket_io_request(file.path())?.is_none());
+        }
+        for raw in [
+            r#"{"interaction":{"protocol":"socket_io"}}"#,
+            r#"{"private_uri":"missing envelope","interaction":{"protocol":"socket_io"}}"#,
+            r#"{"interaction":null,"interaction":{"protocol":"socket_io"}}"#,
+        ] {
+            std::fs::write(file.path(), raw)?;
+            assert!(socket_io_request(file.path()).is_err());
+        }
+        Ok(())
+    }
 }

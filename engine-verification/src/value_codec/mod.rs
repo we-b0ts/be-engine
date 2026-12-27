@@ -23,18 +23,12 @@ pub fn try_recognize(
 
 #[allow(dead_code)]
 #[cfg(any(test, feature = "test-support"))]
-pub fn protobuf(schema: traffic_codec_protobuf::ProtobufCodec) -> crate::policy::Codec {
+pub fn protobuf(schema: crate::policy::ProtobufCodec) -> crate::policy::Codec {
     crate::policy::Codec::registered(
         "protobuf",
         serde_json::to_value(schema).expect("typed codec schema is serializable"),
     )
     .expect("typed codec options form a named configuration")
-}
-
-pub fn protobuf_schema(
-    codec: &crate::policy::Codec,
-) -> Option<traffic_codec_protobuf::ProtobufCodec> {
-    traffic_policy_compiler::native_compile::codec_binding::protobuf_schema(codec)
 }
 
 pub struct CodecView;

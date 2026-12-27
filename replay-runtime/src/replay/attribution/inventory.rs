@@ -64,12 +64,8 @@ pub(super) fn effective_with_evidence(
     let mut identities = BTreeSet::new();
     let input_ids: BTreeSet<_> = manifest.inputs.iter().map(|input| input.case_id).collect();
     let mut record_count = 0_u64;
-    while let Some((record, bytes)) = input.next()? {
-        if bytes.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
+    while let Some((record, value)) = input.next_event()? {
         record_count += 1;
-        let value: Value = serde_json::from_slice(bytes)?;
         if !crate::dependency_index::proof::is_evidence(&value) {
             continue;
         }
@@ -77,7 +73,7 @@ pub(super) fn effective_with_evidence(
         let raw = selector
             .get("capture")
             .context("current Source fact lacks capture metadata")?;
-        let capture: CaptureMetadata = serde_json::from_value(raw.clone())?;
+        let capture: CaptureMetadata = serde::Deserialize::deserialize(raw)?;
         ensure!(
             !raw_tcp_has_payload(&value) || capture.semantic_required,
             "unparsed TCP payload cannot be classified as protocol control"

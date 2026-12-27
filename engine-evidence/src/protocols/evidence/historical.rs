@@ -50,6 +50,20 @@ impl EvidenceAdapter for Historical {
             "motan_exchange",
         ]
     }
+    fn case_target(
+        &self,
+        event: &Value,
+    ) -> Result<Option<traffic_protocol::observation::CaseTarget>> {
+        let Some((protocol, _)) = event["event_type"]
+            .as_str()
+            .and_then(|kind| kind.split_once('_'))
+        else {
+            return Ok(None);
+        };
+        Ok(traffic_protocol::observation::CaseTarget::from_command(
+            protocol, event, None,
+        ))
+    }
     fn supports_interaction_inventory(&self) -> bool {
         false
     }

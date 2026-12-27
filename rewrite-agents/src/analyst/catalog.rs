@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
-use traffic_engine::config::api_catalog::{self, ApiCatalog};
+use traffic_engine_config::config::api_catalog::{self, ApiCatalog};
 
 use super::model::{CatalogDocument, RepositoryAnalysisSnapshot};
 

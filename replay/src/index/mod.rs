@@ -10,6 +10,23 @@ mod postings;
 pub use lane::{LaneIndex, LaneKey, LaneOwner};
 pub use postings::Postings;
 
+/// One sorted set of completed Source slots for the entire refill. A slot can
+/// finish out of order, so a high-water mark alone cannot authorize eviction.
+#[derive(Clone, Copy)]
+pub(crate) struct Retired<'a>(&'a [usize]);
+
+impl<'a> Retired<'a> {
+    pub(crate) fn new(indices: &'a [usize]) -> Self {
+        debug_assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
+        Self(indices)
+    }
+
+    fn contains(self, index: usize) -> bool {
+        let [first, ..] = self.0 else { return false };
+        index >= *first && index <= self.0[self.0.len() - 1] && self.0.binary_search(&index).is_ok()
+    }
+}
+
 /// Merge posting lists lazily by original inventory position, deduplicating
 /// candidates found by more than one request shape.
 #[derive(Debug, Clone)]

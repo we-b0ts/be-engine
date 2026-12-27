@@ -15,7 +15,7 @@ pub struct SourceFact {
 }
 
 impl SourceFact {
-    pub(super) fn from_event(event: &Value) -> Option<Self> {
+    pub(in super::super) fn from_event(event: &Value) -> Option<Self> {
         let protocol = match event["event_type"].as_str()? {
             "http_exchange" => ProtocolKind::Http,
             "redis_exchange" => ProtocolKind::Redis,
@@ -142,6 +142,7 @@ impl SourceFact {
 }
 
 impl RequestContracts {
+    #[cfg(test)]
     pub fn observe_plan_fact(&self, case: &str, event: &Value) {
         if let Some(fact) = SourceFact::from_event(event) {
             self.state

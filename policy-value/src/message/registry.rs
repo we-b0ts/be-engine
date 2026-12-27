@@ -1,5 +1,7 @@
 //! Application-owned bindings reuse one semantic rule across native locations.
-use std::collections::{BTreeMap, BTreeSet};
+use crate::MessageRules;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use traffic_value::codec::FieldBinding as CodecField;
 
 use anyhow::{Result, ensure};
 
@@ -7,18 +9,45 @@ use super::*;
 
 pub use traffic_protocol::evidence::MessageSide;
 
+/// A session can reuse validated explicit layouts. Automatic recognition
+/// always runs against the same installation and the actual Source bytes.
+pub trait MessageCodecs {
+    fn registry(&self) -> &CodecRegistry;
+    fn plan(&self, codec: &Codec) -> Result<CodecPlan> {
+        CodecPlan::compile(codec, self.registry())
+    }
+}
+
+impl MessageCodecs for CodecRegistry {
+    fn registry(&self) -> &CodecRegistry {
+        self
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct BindingRegistry {
     codecs: CodecRegistry,
     rules: BTreeMap<String, Arc<ValueRule>>,
-    bindings: BTreeMap<String, Bindings>,
+    bindings: BTreeMap<String, MessageRules>,
+    layouts: HashMap<Codec, Layout>,
 }
 
-#[derive(Clone, Default)]
-struct Bindings {
-    request: Vec<RuleBinding>,
-    response: Vec<RuleBinding>,
-    rebase_time: BTreeSet<String>,
+#[derive(Clone)]
+struct Layout {
+    plan: CodecPlan,
+    fields: BTreeMap<String, CodecField>,
+}
+
+impl MessageCodecs for BindingRegistry {
+    fn registry(&self) -> &CodecRegistry {
+        &self.codecs
+    }
+    fn plan(&self, codec: &Codec) -> Result<CodecPlan> {
+        match self.layouts.get(codec) {
+            Some(layout) => Ok(layout.plan.clone()),
+            None => CodecPlan::compile(codec, &self.codecs),
+        }
+    }
 }
 
 impl std::fmt::Debug for BindingRegistry {
@@ -50,17 +79,27 @@ impl BindingRegistry {
         let rules = self
             .rules
             .iter()
-            .map(|(name, rule)| Ok((name, contract_signature(&rule.contract)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let bindings = self.bindings.iter().map(|(protocol, bindings)| {
-            let describe = |values: &[RuleBinding]| values.iter().map(|binding| serde_json::json!({
-                "rule":binding.rule.id,"selector":binding.selector,"codec":binding.codec,"pointer":binding.pointer
-            })).collect::<Vec<_>>();
-            (protocol, serde_json::json!({"request":describe(&bindings.request),"response":describe(&bindings.response),"rebase_time":bindings.rebase_time}))
-        }).collect::<BTreeMap<_, _>>();
-        Ok(serde_json::to_vec(
-            &serde_json::json!({"rules":rules,"bindings":bindings}),
-        )?)
+            .map(|(name, rule)| Ok((name.as_str(), contract_signature(&rule.contract)?)))
+            .collect::<Result<_>>()?;
+        let bindings = self
+            .bindings
+            .iter()
+            .map(|(protocol, rules)| {
+                (
+                    protocol.as_str(),
+                    ProtocolSignature {
+                        request: rules.request.iter().map(BindingSignature::from).collect(),
+                        response: rules.response.iter().map(BindingSignature::from).collect(),
+                        rebase_time: &rules.rebase_time,
+                    },
+                )
+            })
+            .collect();
+        Ok(serde_json::to_vec(&RegistrySignature {
+            codecs: self.codecs.descriptors().collect(),
+            rules,
+            bindings,
+        })?)
     }
 
     pub fn register(
@@ -94,7 +133,7 @@ impl BindingRegistry {
             );
         }
         traffic_contract::path::validate_pointer(&binding.pointer, true)?;
-        CodecPlan::compile(&binding.codec, &self.codecs)?;
+        self.register_field(protocol, side, &binding)?;
         self.rules
             .insert(binding.rule.id.clone(), binding.rule.clone());
         let bindings = self.bindings.entry(protocol.into()).or_default();
@@ -108,14 +147,91 @@ impl BindingRegistry {
         Ok(())
     }
 
-    pub fn for_protocol(&self, protocol: &str) -> crate::MessageRules {
-        match self.bindings.get(protocol) {
-            Some(bindings) => crate::MessageRules {
-                request: bindings.request.clone(),
-                response: bindings.response.clone(),
-                rebase_time: bindings.rebase_time.clone(),
-            },
-            None => crate::MessageRules::default(),
+    fn register_field(
+        &mut self,
+        protocol: &str,
+        side: MessageSide,
+        binding: &RuleBinding,
+    ) -> Result<()> {
+        let rules = self.for_protocol(protocol);
+        let peers = match side {
+            MessageSide::Request => &rules.request,
+            MessageSide::Response => &rules.response,
+        };
+        let plan = self.plan(&binding.codec)?;
+        let codec = plan.prepared();
+        let layout = self.layouts.get(&binding.codec);
+        let field = match layout.and_then(|layout| layout.fields.get(&binding.pointer)) {
+            Some(field) => field.clone(),
+            None => codec.bind_field(&binding.pointer)?,
+        };
+        for peer in peers.iter().filter(|p| p.selector == binding.selector) {
+            ensure!(
+                peer.codec == binding.codec,
+                "one native selector has conflicting content codecs"
+            );
+            let claimed = layout
+                .and_then(|layout| layout.fields.get(&peer.pointer))
+                .context("native binding has no prepared field")?;
+            ensure!(
+                !codec.fields_overlap(&peer.pointer, claimed, &binding.pointer, &field)?,
+                "native rules {:?} and {:?} claim overlapping fields {:?} and {:?}",
+                peer.rule.id,
+                binding.rule.id,
+                peer.pointer,
+                binding.pointer,
+            );
+        }
+        self.layouts
+            .entry(binding.codec.clone())
+            .or_insert_with(|| Layout {
+                plan,
+                fields: BTreeMap::new(),
+            })
+            .fields
+            .insert(binding.pointer.clone(), field);
+        Ok(())
+    }
+
+    pub fn for_protocol(&self, protocol: &str) -> &MessageRules {
+        static EMPTY: MessageRules = MessageRules {
+            request: Vec::new(),
+            response: Vec::new(),
+            rebase_time: BTreeSet::new(),
+        };
+        self.bindings.get(protocol).unwrap_or(&EMPTY)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct RegistrySignature<'a> {
+    codecs: Vec<traffic_value::codec::CodecDescriptor>,
+    rules: BTreeMap<&'a str, Value>,
+    bindings: BTreeMap<&'a str, ProtocolSignature<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct ProtocolSignature<'a> {
+    request: Vec<BindingSignature<'a>>,
+    response: Vec<BindingSignature<'a>>,
+    rebase_time: &'a BTreeSet<String>,
+}
+
+#[derive(serde::Serialize)]
+struct BindingSignature<'a> {
+    rule: &'a str,
+    selector: &'a Value,
+    codec: &'a Codec,
+    pointer: &'a str,
+}
+
+impl<'a> From<&'a RuleBinding> for BindingSignature<'a> {
+    fn from(binding: &'a RuleBinding) -> Self {
+        Self {
+            rule: &binding.rule.id,
+            selector: &binding.selector,
+            codec: &binding.codec,
+            pointer: &binding.pointer,
         }
     }
 }

@@ -3,6 +3,18 @@ use crate::replay::control::{begin_case, end_case};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
+async fn register_file(inventory: &mut Inventory, path: &Path) -> Result<()> {
+    use traffic_engine_replay::protocols::replay::source::DependencyRecord;
+    let source = dependencies::read_dependency_file::<DependencyRecord>(path, false).await?;
+    inventory.register(
+        "case",
+        &source.records,
+        &BTreeSet::new(),
+        &mut BTreeMap::new(),
+        &crate::protocols::default_providers(),
+    )
+}
+
 fn command(command: &str) -> super::super::control::ReplayControlRequest {
     super::super::control::ReplayControlRequest {
         command: command.into(),
@@ -195,13 +207,7 @@ async fn overlapping_normal_and_failed_source_connections_fail_closed() {
     tokio::fs::write(&path, format!("{normal}\n{failure}\n"))
         .await
         .unwrap();
-    let error = Inventory::default()
-        .load(
-            "case",
-            &path,
-            &mut BTreeMap::new(),
-            &crate::protocols::default_providers(),
-        )
+    let error = register_file(&mut Inventory::default(), &path)
         .await
         .unwrap_err();
     assert!(
@@ -229,14 +235,7 @@ async fn http_predecessors_use_their_physical_authority_and_cannot_be_skipped() 
             .await
             .unwrap();
         let mut inventory = Inventory::default();
-        let result = inventory
-            .load(
-                "case",
-                &path,
-                &mut BTreeMap::new(),
-                &crate::protocols::default_providers(),
-            )
-            .await;
+        let result = register_file(&mut inventory, &path).await;
         if overlapping {
             assert!(
                 result
@@ -370,13 +369,7 @@ async fn failure_inventory_rejects_duplicate_ids_and_unbounded_transport_values(
         .await
         .unwrap();
         assert!(
-            Inventory::default()
-                .load(
-                    "case",
-                    &path,
-                    &mut BTreeMap::new(),
-                    &crate::protocols::default_providers()
-                )
+            register_file(&mut Inventory::default(), &path)
                 .await
                 .is_err(),
             "accepted {change}"
@@ -419,4 +412,55 @@ async fn common_case_deadline_stops_a_long_recorded_connection_failure() {
             .contains("common Case deadline")
     );
     assert!(state.lock().await.connect_failures.snapshot().is_dirty());
+}
+
+#[test]
+fn only_complete_transport_inventory_can_rule_out_connect_failures() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("dependencies.jsonl");
+    for failed in [false, true] {
+        let mut rows = format!("{}\n", normal_event());
+        if failed {
+            rows.push_str(&format!("{}\n", event(Uuid::new_v4(), 10)));
+        }
+        std::fs::write(&path, rows)?;
+        let mut index = crate::dependency_index::load_file_for_replay(
+            &path,
+            crate::protocols::default_providers().evidence(),
+        )?;
+        assert_eq!(needs_history(&index), failed);
+        index.proof_records = None;
+        assert!(needs_history(&index));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failure_ordering_only_uses_records_in_the_current_case() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("dependencies.jsonl");
+    let mut inventory = Inventory::default();
+    for i in 0..2 {
+        let failure = event(Uuid::new_v4(), 10);
+        std::fs::write(&path, format!("{failure}\n"))?;
+        let source = dependencies::read_dependency_file::<
+            traffic_engine_replay::protocols::replay::source::DependencyRecord,
+        >(&path, false)
+        .await?;
+        inventory.register(
+            &format!("case-{i}"),
+            &source.records,
+            &BTreeSet::new(),
+            &mut BTreeMap::new(),
+            &crate::protocols::default_providers(),
+        )?;
+    }
+    assert_eq!(inventory.entries.len(), 2);
+    assert!(
+        inventory
+            .entries
+            .iter()
+            .all(|entry| entry.predecessors.is_empty())
+    );
+    Ok(())
 }

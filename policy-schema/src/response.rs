@@ -320,7 +320,7 @@ impl ResponseRules {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ResponseBodyCodec {
     #[default]
@@ -330,6 +330,19 @@ pub enum ResponseBodyCodec {
     Hessian2,
     Docx,
     ExactBytes,
+    /// Provider names survive publication and evidence round trips.
+    #[serde(untagged)]
+    Registered(String),
+}
+
+impl ResponseBodyCodec {
+    pub fn for_payload(id: &str) -> Self {
+        match id {
+            "json" => Self::Json,
+            "protobuf" => Self::Protobuf,
+            other => Self::Registered(other.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -434,26 +447,7 @@ impl ResponseBodyUnorderedPath {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-pub enum ProtobufRepeatedElementType {
-    String,
-    Message,
-    Int32,
-    Int64,
-    Uint32,
-    Uint64,
-    Sint32,
-    Sint64,
-    Bool,
-    Enum,
-    Fixed32,
-    Sfixed32,
-    Float,
-    Fixed64,
-    Sfixed64,
-    Double,
-}
+pub use traffic_codec_protobuf_schema::ProtobufRepeatedElementType;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResponseBodyRuleMatch {

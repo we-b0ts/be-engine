@@ -4,7 +4,12 @@ use crate::policy::{Proof, TimeAnchor, TimeRelation, TimestampFormat};
 use serde_json::json;
 mod automatic;
 mod docx;
+mod registered;
 mod response_identity;
+
+fn prepared_codec(declaration: crate::policy::Codec) -> Arc<CodecPlan> {
+    Arc::new(crate::value_codec::compile(&declaration).unwrap())
+}
 
 fn clocks() -> AnchorClocks {
     AnchorClocks {
@@ -57,7 +62,7 @@ fn repeated_complete_signed_tokens_cannot_split_even_when_each_signature_and_tim
         header_jwt: vec![],
         identities: Default::default(),
         generated: vec![],
-        codec: Some(crate::policy::Codec::Json),
+        codec: Some(prepared_codec(crate::policy::Codec::Json)),
         codec_ids: vec![],
         jwt: vec![JwtField {
             id: "token".into(),
@@ -109,7 +114,7 @@ fn signed_native_tokens_compose_in_ordered_items_and_reject_reordering() {
         header_jwt: vec![],
         identities: Default::default(),
         generated: vec![],
-        codec: Some(crate::policy::Codec::Json),
+        codec: Some(prepared_codec(crate::policy::Codec::Json)),
         codec_ids: vec![],
         jwt: vec![JwtField {
             id: "token".into(),
@@ -181,7 +186,7 @@ fn global_expiry_formats_compose_with_signed_jwt_companion_proofs() {
         header_jwt: vec![],
         identities: Default::default(),
         generated: vec![],
-        codec: Some(crate::policy::Codec::Json),
+        codec: Some(prepared_codec(crate::policy::Codec::Json)),
         codec_ids: vec![],
         jwt: vec![JwtField {
             id: "token".into(),

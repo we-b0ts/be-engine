@@ -11,6 +11,7 @@ use traffic_protocol::evidence::EvidenceRegistry;
 
 mod async_inventory;
 mod interaction_inventory;
+mod published;
 mod references;
 #[cfg(test)]
 mod scope_tests;
@@ -54,6 +55,8 @@ struct DependencyTailObservation {
 #[derive(Deserialize)]
 struct AsyncObservation {
     version: u32,
+    api: Option<String>,
+    scenario_index: Option<usize>,
     request_timeout_ms: u64,
     end_reason: String,
     capture_complete: bool,
@@ -86,52 +89,49 @@ struct EndingObservation {
     elapsed_ms: u64,
 }
 
-pub(super) async fn load(
+async fn load(
+    snapshot: published::Snapshot,
     case_dir: &Path,
     async_rules: &crate::recorder::async_api::CompletionPolicy,
     request_timeout: Duration,
     evidence: &EvidenceRegistry,
 ) -> Result<Option<Metadata>> {
-    let mut metadata = if let Some(raw) = read(&case_dir.join("async-api-observation.json")).await?
-    {
-        Some(async_metadata(&raw)?)
+    let mut metadata = if let Some(observation) = snapshot.captured {
+        Some(async_observation(observation)?)
     } else {
         async_inventory::from_complete_source(case_dir, async_rules, request_timeout, evidence)
             .await?
     };
-    let general =
-        if let Some(raw) = read(&case_dir.join("dependency-tail-observation.json")).await? {
-            let observation: DependencyTailObservation = serde_json::from_slice(&raw)
-                .context("invalid dependency-tail observation metadata")?;
-            ensure!(
-                observation.version == 1,
-                "unsupported dependency-tail observation version"
-            );
-            ensure!(
-                observation.outcome == "quiet",
-                "dependency-tail observation did not complete normally"
-            );
-            ensure!(
-                observation.inventory_complete,
-                "dependency-tail exchange inventory is incomplete"
-            );
-            Some(Metadata {
-                recorded_idle_completion: false,
-                normal_completion: true,
-                request_timeout_ms: observation.request_timeout_ms,
-                interaction_post_input_ms: None,
-                references: observation.completed_refs,
-                strict_references: BTreeSet::new(),
+    let general = if let Some(observation) = snapshot.general {
+        ensure!(
+            observation.version == 1,
+            "unsupported dependency-tail observation version"
+        );
+        ensure!(
+            observation.outcome == "quiet",
+            "dependency-tail observation did not complete normally"
+        );
+        ensure!(
+            observation.inventory_complete,
+            "dependency-tail exchange inventory is incomplete"
+        );
+        Some(Metadata {
+            recorded_idle_completion: false,
+            normal_completion: true,
+            request_timeout_ms: observation.request_timeout_ms,
+            interaction_post_input_ms: None,
+            references: observation.completed_refs,
+            strict_references: BTreeSet::new(),
 
-                source_stop_required: false,
-                source_stop_after_ms: None,
-                cleanup_refs: BTreeSet::new(),
-                failure_completion: false,
-                timeout_completion: false,
-            })
-        } else {
-            None
-        };
+            source_stop_required: false,
+            source_stop_after_ms: None,
+            cleanup_refs: BTreeSet::new(),
+            failure_completion: false,
+            timeout_completion: false,
+        })
+    } else {
+        None
+    };
     if let Some(general) = general {
         if let Some(metadata) = &mut metadata {
             metadata.references = metadata
@@ -154,8 +154,7 @@ pub(super) async fn load(
     if let Some(metadata) = &metadata {
         validate(metadata)?;
     }
-    if let Some(raw) = read(&case_dir.join("api-origin-observation.json")).await? {
-        let legacy = legacy(&raw)?;
+    if let Some(legacy) = snapshot.origin {
         if let Some(metadata) = &mut metadata {
             // A general stream inventory cannot revoke previously declared
             // API-origin business obligations. Preserve their exact identity
@@ -189,13 +188,19 @@ pub(super) async fn load_effective(
     async_rules: &crate::recorder::async_api::CompletionPolicy,
     request_timeout: Duration,
     evidence: &EvidenceRegistry,
-) -> Result<Option<Metadata>> {
+) -> Result<(
+    Option<Metadata>,
+    crate::recorder::async_api::CompletionRequirements,
+)> {
+    let snapshot = published::Snapshot::read(case_dir).await?;
+    let requirements = async_rules.requirements(snapshot.selection());
     let original = crate::dependency_index::scoped::case_path(case_dir);
     let derived = crate::dependency_index::scoped::view_path(dependencies).is_some()
         && dependencies != original
         && dependencies != case_dir.join("dependencies.jsonl");
     let empty = crate::recorder::async_api::CompletionPolicy::default();
     let mut metadata = load(
+        snapshot,
         case_dir,
         if derived { &empty } else { async_rules },
         request_timeout,
@@ -203,7 +208,7 @@ pub(super) async fn load_effective(
     )
     .await?;
     if !derived {
-        return Ok(metadata);
+        return Ok((metadata, requirements));
     }
     let recorded_idle = metadata
         .as_ref()
@@ -224,7 +229,7 @@ pub(super) async fn load_effective(
             effective.cleanup_refs = captured.cleanup_refs;
         }
         validate(&effective)?;
-        return Ok(Some(effective));
+        return Ok((Some(effective), requirements));
     }
     if let Some(tail) = &mut metadata {
         let path = dependencies.to_owned();
@@ -233,11 +238,8 @@ pub(super) async fn load_effective(
             tokio::task::spawn_blocking(move || -> Result<BTreeSet<RecordedReference>> {
                 let mut input = crate::dependency_index::RecordStream::open_for_replay(&path)?;
                 let mut references = BTreeSet::new();
-                while let Some((_, raw)) = input.next()? {
-                    if raw.iter().all(u8::is_ascii_whitespace) {
-                        continue;
-                    }
-                    if let Some(item) = reference(&serde_json::from_slice(raw)?, &evidence)? {
+                while let Some((_, event)) = input.next_event()? {
+                    if let Some(item) = reference(&event, &evidence)? {
                         let inserted = references.insert(item);
                         ensure!(
                             !recorded_idle || inserted,
@@ -266,12 +268,15 @@ pub(super) async fn load_effective(
         tail.references = references.into_iter().collect();
         validate(tail)?;
     }
-    Ok(metadata)
+    Ok((metadata, requirements))
 }
 
+#[cfg(test)]
 fn async_metadata(raw: &[u8]) -> Result<Metadata> {
-    let observation: AsyncObservation =
-        serde_json::from_slice(raw).context("invalid async API observation metadata")?;
+    async_observation(serde_json::from_slice(raw)?)
+}
+
+fn async_observation(observation: AsyncObservation) -> Result<Metadata> {
     ensure!(
         observation.version == 2,
         "unsupported async API observation version"
@@ -378,17 +383,10 @@ fn async_metadata(raw: &[u8]) -> Result<Metadata> {
 }
 
 pub(crate) fn load_cleanup_refs(case_dir: &Path) -> Result<BTreeSet<RecordedReference>> {
-    let path = case_dir.join("async-api-observation.json");
-    let metadata = match std::fs::metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error).context("failed to inspect async cleanup evidence"),
-    };
-    ensure!(
-        metadata.is_file() && metadata.len() <= MAX_METADATA_BYTES,
-        "async cleanup metadata exceeds its immutable evidence bound"
-    );
-    Ok(async_metadata(&std::fs::read(path)?)?.cleanup_refs)
+    match published::read_capture(case_dir)? {
+        Some(observation) => Ok(async_observation(observation)?.cleanup_refs),
+        None => Ok(BTreeSet::new()),
+    }
 }
 
 fn legacy(raw: &[u8]) -> Result<Metadata> {
@@ -440,40 +438,11 @@ fn validate(metadata: &Metadata) -> Result<()> {
     Ok(())
 }
 
-/// Native requirements are selected from the captured Source scenario.
-pub(super) async fn completion_requirements(
-    case_dir: &Path,
-    rules: &crate::recorder::async_api::CompletionPolicy,
-) -> Result<crate::recorder::async_api::CompletionRequirements> {
-    let captured = read(&case_dir.join("async-api-observation.json"))
-        .await?
-        .map(|raw| serde_json::from_slice::<serde_json::Value>(&raw))
-        .transpose()?;
-    Ok(rules.requirements(captured.as_ref()))
-}
-
 async fn read(path: &Path) -> Result<Option<Vec<u8>>> {
-    let metadata = match tokio::fs::metadata(path).await {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("failed to inspect dependency observation"),
-    };
-    ensure!(
-        metadata.is_file(),
-        "dependency observation is not a regular file"
-    );
-    ensure!(
-        metadata.len() <= MAX_METADATA_BYTES,
-        "dependency observation exceeds its metadata bound"
-    );
-    let raw = tokio::fs::read(path)
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || published::read_file(&path))
         .await
-        .context("failed to read dependency observation")?;
-    ensure!(
-        raw.len() as u64 <= MAX_METADATA_BYTES,
-        "dependency observation exceeds its metadata bound"
-    );
-    Ok(Some(raw))
+        .context("dependency observation read task failed")?
 }
 
 #[cfg(test)]
@@ -485,6 +454,55 @@ mod cleanup_tests {
         json!({"version":2,"request_timeout_ms":100,"end_reason":"timeout",
             "capture_complete":true,"business_complete":false,"business_completion":"unobserved","inventory_complete":true,"source_stop_required":true,
             "source_stop_after_ms":100,"completed_refs":[reference],"cleanup_refs":[reference]})
+    }
+
+    #[tokio::test]
+    async fn one_observation_selects_completion_and_cleanup_even_if_the_file_changes() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("async-api-observation.json");
+        let empty = published::Snapshot::read(dir.path()).await?;
+        assert!(empty.selection().is_none());
+        assert!(empty.captured.is_none());
+        let rules: BTreeMap<String, crate::policy::AsyncApiRules> = BTreeMap::from([(
+            "POST /jobs".into(),
+            serde_json::from_value(json!([
+                {"end":[{"http":{"method":"GET","endpoint":"executor.test:80","path":"/first"}}]},
+                {"end":[{"http":{"method":"GET","endpoint":"executor.test:80","path":"/second"}}]}
+            ]))?,
+        )]);
+        let policy: crate::recorder::async_api::CompletionPolicy = rules.into();
+        let mut captured = observation();
+        captured["api"] = json!("POST /jobs");
+        captured["scenario_index"] = json!(1);
+        std::fs::write(&path, serde_json::to_vec(&captured)?)?;
+        let snapshot = published::Snapshot::read(dir.path()).await?;
+        std::fs::write(&path, b"invalid")?;
+        let requirements = policy.requirements(snapshot.selection());
+        let ends = requirements
+            .get::<Vec<crate::policy::AsyncHttpEnd>>()
+            .unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].path, "/second");
+        let metadata = async_observation(snapshot.captured.unwrap())?;
+        assert_eq!(metadata.cleanup_refs.len(), 1);
+        assert!(published::Snapshot::read(dir.path()).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn observation_snapshot_checks_file_kinds_and_bounds_before_allocation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("api-origin-observation.json");
+        let file = std::fs::File::create(&path)?;
+        file.set_len(MAX_METADATA_BYTES + 1)?;
+        let error = published::Snapshot::read(dir.path()).await.err().unwrap();
+        assert!(error.to_string().contains("metadata bound"));
+        std::fs::remove_file(path)?;
+        std::fs::create_dir(dir.path().join("dependency-tail-observation.json"))?;
+        let error = published::Snapshot::read(dir.path()).await.err().unwrap();
+        assert!(error.to_string().contains("regular file"));
+        Ok(())
     }
 
     #[test]

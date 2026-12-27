@@ -28,6 +28,7 @@ use super::{
     control::{ResponseValues, SessionControl},
     primary_dispatch::PrimaryDispatch,
 };
+use crate::request_headers::ReplayRequest;
 use crate::{
     primary_protocol::assertion::ResponseAssertionRuntime, request_rules::RequestRuleRuntime,
 };
@@ -55,11 +56,12 @@ impl<'a> Http<'a> {
         target_root: &Path,
         primary_dispatch: PrimaryDispatch,
     ) -> Result<Self> {
+        let assertions = ResponseAssertionRuntime::load_for_session(&config.replay_policy)?;
         Ok(Self {
             config,
             source,
-            rules: RequestRuleRuntime::load(target_root, &config.replay_policy)?,
-            assertions: ResponseAssertionRuntime::load_for_session(&config.replay_policy)?,
+            rules: assertions.request_rules(target_root)?,
+            assertions,
             references: ResponseReferences::default(),
             exchanges: HashMap::new(),
             detached_requests: JoinSet::new(),
@@ -78,16 +80,17 @@ impl<'a> Http<'a> {
 
     pub(super) async fn prepare(
         &self,
-        request: &Value,
+        protected: Value,
         exchange: Uuid,
         sequence: u64,
         control: &SessionControl,
     ) -> Result<PreparedRequest> {
         let sent_at = Utc::now();
+        let input = ReplayRequest::from_owned(protected, self.source)?;
+        let request = input.as_value();
         let mut outbound = crate::recorded_request::prepare_session_request(
             &self.config.target_http_origin,
-            request,
-            self.source,
+            &input,
             &self.rules,
             sent_at,
         )
@@ -127,6 +130,7 @@ impl<'a> Http<'a> {
                 .insert(SOURCE_TIMESTAMP_HEADER, timestamp);
         }
         Ok(PreparedRequest {
+            request: input,
             outbound,
             headers,
             sent_at,
@@ -136,7 +140,6 @@ impl<'a> Http<'a> {
     pub(super) fn start(
         &mut self,
         id: Uuid,
-        request: Value,
         prepared: PreparedRequest,
         sequence: u64,
         control: &SessionControl,
@@ -146,11 +149,12 @@ impl<'a> Http<'a> {
             "duplicate primary HTTP request"
         );
         let PreparedRequest {
+            request,
             outbound,
             headers,
             sent_at,
         } = prepared;
-        let probe = request["_session_probe"].as_bool() == Some(true);
+        let probe = request.as_value()["_session_probe"].as_bool() == Some(true);
         let timeout = if probe {
             self.config.target_startup_timeout
         } else {
@@ -191,7 +195,11 @@ impl<'a> Http<'a> {
         Ok(())
     }
 
-    pub(super) async fn headers(&mut self, id: Uuid, expected: Value) -> Result<Vec<String>> {
+    pub(super) async fn headers(
+        &mut self,
+        id: Uuid,
+        expected: Value,
+    ) -> Result<Vec<traffic_session_findings::Finding>> {
         let exchange = self
             .exchanges
             .get_mut(&id)
@@ -208,7 +216,7 @@ impl<'a> Http<'a> {
             .context("recorded primary response has no HTTP status")?;
         ensure!(
             expected_status == actual,
-            "primary HTTP status differs (expected {expected_status}, observed {actual})"
+            crate::primary_protocol::assertion::ResponseBlocker::status(expected_status, actual)
         );
         if exchange.probe && actual == self.config.target_readiness_status {
             self.ready_probe_seen = true;
@@ -216,7 +224,7 @@ impl<'a> Http<'a> {
         let limit = self.config.target_max_response_bytes;
         let socket = if actual == 101 {
             ensure!(
-                exchange.request["_session_websocket"] == true,
+                exchange.request.as_value()["_session_websocket"] == true,
                 "unexpected Target upgrade"
             );
             Some(
@@ -352,13 +360,14 @@ fn source_timestamp_header(request: &Value) -> Option<header::HeaderValue> {
 }
 
 pub(super) struct PreparedRequest {
+    request: ReplayRequest<'static>,
     outbound: Request<Full<Bytes>>,
     headers: response::Headers,
     sent_at: DateTime<Utc>,
 }
 
 struct Exchange {
-    request: Value,
+    request: ReplayRequest<'static>,
     headers: response::Headers,
     sent_at: DateTime<Utc>,
     budget: ResponseBudget,

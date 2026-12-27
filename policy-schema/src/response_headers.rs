@@ -40,7 +40,7 @@ impl ResponseHeaderDateRule {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            traffic_protocol_http::headers::STANDARD_RESPONSE_HEADERS
+            traffic_protocol_http_rules::headers::STANDARD_RESPONSE_HEADERS
                 .iter()
                 .any(|name| self.header.eq_ignore_ascii_case(name)),
             "response header date rule must select a captured standard header"
@@ -79,7 +79,7 @@ pub fn validate(rules: &ResponseHeaderRules) -> Result<()> {
             api.starts_with('/'),
             "header date rules require an HTTP route selector"
         );
-        traffic_protocol_http::path_pattern::validate_path_selector(api)?;
+        traffic_protocol_http_rules::path_pattern::validate_path_selector(api)?;
         ensure!(
             !entries.is_empty() && entries.len() <= 32,
             "response header rules must contain 1-32 date selectors"
@@ -112,7 +112,7 @@ pub fn validate(rules: &ResponseHeaderRules) -> Result<()> {
                             && (other_parameter == &parameter
                                 || other_parameter == "$"
                                 || parameter == "$")
-                            && traffic_protocol_http::path_pattern::path_patterns_overlap(
+                            && traffic_protocol_http_rules::path_pattern::path_patterns_overlap(
                                 other_api, api
                             )
                     ),

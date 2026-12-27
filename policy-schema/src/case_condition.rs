@@ -129,7 +129,7 @@ pub fn request_body(request: &Value) -> Option<Value> {
         return None;
     }
     let bytes = match body["encoding"].as_str()? {
-        "utf8" => data.as_bytes().to_vec(),
+        "utf8" => return traffic_codec_json::parse(data.as_bytes()),
         "base64" => base64::engine::general_purpose::STANDARD
             .decode(data)
             .ok()?,

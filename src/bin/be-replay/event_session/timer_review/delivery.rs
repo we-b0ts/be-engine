@@ -97,13 +97,10 @@ fn verify_sequences(recording: &Path, id: &str, sequences: &BTreeSet<u64>) -> Re
                 limit: chunk.len(),
                 payload: false,
                 with_push_event: true,
+                event_type: None,
             },
         )?;
-        let found: BTreeSet<_> = page
-            .events
-            .iter()
-            .filter_map(|event| event["sequence"].as_u64())
-            .collect();
+        let found: BTreeSet<_> = page.events.iter().map(|event| event.sequence).collect();
         ensure!(
             page.recording_id == id && found == wanted,
             "timer correction anchors must exist in the selected Source recording"

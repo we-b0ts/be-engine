@@ -11,6 +11,8 @@ use hyper::HeaderMap;
 use serde_json::Value;
 
 pub mod evidence;
+mod replay;
+pub use replay::ReplayRequest;
 mod secrets;
 pub use secrets::SourceSecrets;
 
@@ -93,7 +95,7 @@ pub fn load_request_file(path: &Path) -> Result<Vec<u8>> {
 pub fn read_request_file_parts(path: &Path) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     let raw = std::fs::read(path)
         .with_context(|| format!("failed to read recorded request {}", path.display()))?;
-    let decrypted = decrypt_request_payload(&raw, Some(path))
+    let decrypted = decrypt_request_payload(&raw, path)
         .with_context(|| format!("failed to decrypt recorded request {}", path.display()))?;
     Ok((raw, decrypted))
 }
@@ -140,31 +142,10 @@ pub fn decrypt_dependency_headers(
     Ok(protected)
 }
 
-fn decrypt_request_payload(raw: &[u8], request_path: Option<&Path>) -> Result<Option<Vec<u8>>> {
+fn decrypt_request_payload(raw: &[u8], request_path: &Path) -> Result<Option<Vec<u8>>> {
     let mut request: Value =
-        serde_json::from_slice(raw).context("recorded request is not valid JSON")?;
-    let mut changed = if let Some(path) = request_path {
-        crate::interaction::private::decrypt_request(&mut request, path)?
-    } else {
-        ensure!(
-            request.get("private_uri").is_none() && request.get("private_headers").is_none(),
-            "private interaction request requires its evidence path"
-        );
-        false
-    };
-    changed |= decrypt_header_snapshot(request.get_mut("headers"), request_path)?;
-    if let Some(actions) = request
-        .pointer_mut("/interaction/actions")
-        .and_then(Value::as_array_mut)
-    {
-        for action in actions {
-            if action.pointer("/action/kind").and_then(Value::as_str) == Some("upgrade") {
-                changed |=
-                    decrypt_header_snapshot(action.pointer_mut("/action/headers"), request_path)?;
-            }
-        }
-    }
-    if !changed {
+        crate::json_value::parse_document(raw).context("recorded request is not valid JSON")?;
+    if !decrypt_in_place(&mut request, request_path)? {
         return Ok(None);
     }
     let mut payload =
@@ -173,23 +154,46 @@ fn decrypt_request_payload(raw: &[u8], request_path: Option<&Path>) -> Result<Op
     Ok(Some(payload))
 }
 
-fn decrypt_header_snapshot(value: Option<&mut Value>, path: Option<&Path>) -> Result<bool> {
+fn decrypt_in_place(request: &mut Value, request_path: &Path) -> Result<bool> {
+    let mut changed = crate::interaction::private::decrypt_request(request, request_path)?;
+    let mut cipher = None;
+    changed |= decrypt_header_snapshot(request.get_mut("headers"), request_path, &mut cipher)?;
+    if let Some(actions) = request
+        .pointer_mut("/interaction/actions")
+        .and_then(Value::as_array_mut)
+    {
+        for action in actions {
+            if action.pointer("/action/kind").and_then(Value::as_str) == Some("upgrade") {
+                changed |= decrypt_header_snapshot(
+                    action.pointer_mut("/action/headers"),
+                    request_path,
+                    &mut cipher,
+                )?;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn decrypt_header_snapshot(
+    value: Option<&mut Value>,
+    path: &Path,
+    cipher: &mut Option<RequestHeaderCipher>,
+) -> Result<bool> {
     let Some(headers) = value.and_then(Value::as_object_mut) else {
         return Ok(false);
     };
     if !headers.values().any(contains_encrypted_value) {
         return Ok(false);
     }
-    decrypt_headers(
-        headers,
-        &RequestHeaderCipher::from_environment_or_request_path(path)?,
-    )?;
+    let cipher = match cipher {
+        Some(cipher) => cipher,
+        None => cipher.insert(RequestHeaderCipher::from_environment_or_request_path(
+            Some(path),
+        )?),
+    };
+    decrypt_headers(headers, cipher)?;
     Ok(true)
-}
-
-/// Decode a caller-owned immutable view without creating plaintext evidence files.
-pub fn decrypt_request_bytes(raw: &[u8], path: &Path) -> Result<Option<Vec<u8>>> {
-    decrypt_request_payload(raw, Some(path))
 }
 
 fn decrypt_headers(

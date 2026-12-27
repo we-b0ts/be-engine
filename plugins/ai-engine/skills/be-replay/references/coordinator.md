@@ -16,17 +16,25 @@ Start or resume with `be-replay status` in the canonical Target. On
 using `action.command_after_approval`. Use bare `status` on the work branch
 to resume the round. Keep one active Replay per Target.
 Execute the single `action` and its conditional `next`, then read bare
-`status`. Resume the same way after an interruption. For `action: null`,
-use `status --after ACTION_CURSOR --wait 30s` alongside runtime notifications.
-A timeout retains the cursor and sets `timed_out: true`; resume the watch.
-Replay progress alone leaves the cursor unchanged.
+`status`. Resume the same way after an interruption. When `action` is null,
+follow `watch.command` alongside runtime notifications. A timeout retains the
+cursor and sets `timed_out: true`. Replay progress alone leaves the cursor
+unchanged. If there is no watch, inspect any warning or historical selection
+before returning to bare `status`.
+
+Use each command or query as an argument array for `be-replay` in the
+canonical Target. Keep the array intact, including recording and attempt
+selectors and paths with spaces. A worker in another worktree can pass
+`--target-root /absolute/target`.
 
 - Before the first attempt, `case_review.phase: initial` covers one full Case
   per method and pattern. Dispatch all ready groups. Registration reserves a
   worker. Only accepted deliveries and integration clear the gate.
 - During Replay, monitor progress and accumulated differences. On stop,
   `case_review.phase: findings` covers specific failed and deferred work.
-  Use `case_review.owner` and `failure.queries` to route evidence. The engine
+  Start with `case_review.owner` and `failure.queries`. Read
+  [the retained findings](session-regression.md#read-failed-assertions)
+  to identify shared causes and parallel work for other owners. The engine
   resolves known owners directly from Source and frozen corrections.
   [Source and Target ownership](source-target-integration.md)
 - Use `task TASK_ID` for one handoff. For each ready delivery, check the
@@ -76,7 +84,10 @@ reusing a worktree slot. Integrators receive every ready fix and rule plan.
 
 When the runtime returns the handle, fill in `action.next.receipt` and run
 `action.next.command` immediately. Keep the receipt for retries. If registration
-was interrupted, recover the handle from the runtime. Each acknowledgement
+was interrupted, recover the handle from the runtime by task ID before
+launching anything else for that task. After a lost acknowledgement, retry
+the same receipt with the original cursor. On a stale cursor, read `status`
+and reconcile the task and handle. Each acknowledgement
 points to `status`, which may dispatch another agent while the first is working.
 Continue registering ready dispatches while active implementers work.
 

@@ -25,7 +25,7 @@ use traffic_model::recording::{CaptureCoverage, SourceArtifactIdentity};
 use super::{CaseContext, should_write_traffic_event};
 use crate::CapturedEvent;
 use traffic_protocol::capture::CaptureEvidence;
-use traffic_recording_store::writer::RowStamp;
+use traffic_recording_store::{observations::ObservationFiles, writer::RowStamp};
 
 type WriterAck = oneshot::Sender<std::result::Result<(), String>>;
 
@@ -95,6 +95,10 @@ enum WriterCommand {
         Option<String>,
         Option<Uuid>,
     ),
+    Observations {
+        files: ObservationFiles,
+        ack: WriterAck,
+    },
     SuccessfulConnection,
     RegisterInput {
         case_id: Uuid,
@@ -313,6 +317,11 @@ impl RecorderWriter {
             ))));
             Ok(stamp.sequence)
         })
+    }
+
+    pub(crate) async fn observations(&self, files: ObservationFiles) -> Result<()> {
+        self.request(|ack| WriterCommand::Observations { files, ack })
+            .await
     }
 
     pub async fn register_input(&self, case_id: Uuid, path: String, complete: bool) -> Result<()> {
@@ -551,6 +560,9 @@ async fn process_command(
             if let Err(error) = state.ledger.task_start(ctx, path, parent) {
                 record_failure(failure, error.to_string());
             }
+        }
+        WriterCommand::Observations { files, ack } => {
+            acknowledge(ack, state.ledger.observations(files), failure);
         }
         WriterCommand::SuccessfulConnection => state.ledger.note_successful_connection(),
         WriterCommand::CapturePolicyIdentity {

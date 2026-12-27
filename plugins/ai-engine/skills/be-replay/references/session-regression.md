@@ -98,9 +98,20 @@ invocation. Run `command_after_approval` after caller approval. `action.query`
 reads supporting state. Pass the task query to the assigned role. Historical attempts have `action: null`.
 
 Current status gives one action and an opaque `action_cursor`. Execute the
-action, send its conditional receipt, then read bare `status`. When idle,
-`status --after CURSOR --wait 30s` waits for a new action. Ordinary sequence
-progress leaves the cursor unchanged. A timeout sets `timed_out: true`.
+action, send its conditional receipt, then read bare `status`. A change of
+action or waiting reason advances the cursor. Ordinary sequence progress
+leaves it unchanged. When idle use `watch.command`, usually
+`status --after CURSOR --wait 30s`. A timeout sets `timed_out: true`.
+
+- `replay_running` and `awaiting_work` allow monitoring alongside worker notifications.
+- `awaiting_agent` names the registered specialist. Collect its result or
+  wait for `check_agent`. At `delivery_held` the result is recorded and the
+  engine will issue `submit_delivery` when ready.
+- `unchanged_action` on timeout means a pending operation was already shown.
+  Read bare `status` and check for an existing handle before acting again.
+- A historical query or warning about a missing Case index has no watch.
+  Inspect the selected evidence or repair the missing index before continuing.
+
 `run` starts a detached process and returns one JSON receipt when the attempt
 is queryable. A gated start returns `accepted: false`. Both point to
 `next.command: ["status"]`. Use `run --wait` for the foreground final report.
@@ -186,10 +197,64 @@ of the currently displayed action.
 ```
 
 For `check_agent`, copy the issued receipt and report the actual runtime state.
-Add `artifact` for a delivered specialist. `submit_delivery` supplies the
-command for the returned file when the attempt is ready. Report a confirmed
-exit to make the task eligible for dispatch again.
+Use the runtime's actual handle and include an absolute `artifact` path only
+for a delivered specialist. `submit_delivery` supplies the command for the
+returned file when the attempt is ready. An exit before delivery releases
+the registration. After delivery, a late exit or a different artifact is
+rejected. A duplicate submission of the same conditional receipt is safe.
 [Delivery formats](#plan-implement-and-verify)
+
+## Read failed assertions
+
+1. Use `findings.query` from status for the attempt. Implementers use
+   `task.guide.findings` from their task for assigned positions. Run each
+   array as arguments to `be-replay` in the canonical Target. A separate
+   worktree can pass `--target-root`. Follow `next` unchanged until absent.
+   If you change the sequence filter, start from the pinned first query.
+   When the assignment changes, fetch its task again. A cursor belongs to
+   the previous selection and can skip evidence outside that selection.
+2. For each page use `queries.events` to see the Source events together.
+   Use `queries.targets` for the available Target dependency observations.
+   Group by owning Case or process task. Check fields and related consumers
+   together. Keep post-response work in scope. Page order reflects publication.
+3. `attempt_findings` counts the whole attempt even on filtered pages.
+   `omitted` counts unretained rows. Under pressure each stream reserves
+   space for the first 4,096 distinct failed positions. A later Case can
+   appear even when earlier fields were dropped. Read to the end. When
+   `omitted` is positive, check sibling fields in the assigned responses
+   even if a page names only one. A `location_omitted` row still gives the
+   owning sequence. A `response_limit` row marks another difference after
+   64 locations in one plain JSON response. When `limited_responses` is
+   positive, `count` is a lower bound. Inspect the entire response in the
+   assigned Case. Recheck after stop and name any evidence gaps. An empty
+   page cannot confirm unexecuted work. The next managed Replay verifies fixes.
+
+If `failure.seq_role` is `first_finding`, the failed assertion was already
+observed and the timeline could finish. For a true blocker, also investigate
+`failure.queries` even if the findings page is empty. Resolve any earlier
+causal difference first. A newer setup failure has its own action and does
+not erase the previous business findings. Keep the returned attempt selectors.
+
+### Example with an earlier difference and a later stop
+
+Suppose seq 9 has a dependency header difference, seq 11 has two incorrect
+JSON fields and seq 24 is waiting for a request. Use the returned event
+queries for 9 and 11 and the Target observation for 9. Check whether one
+producer supplied the header and both fields. For 24, open `failure.queries`
+and compare arrivals against the expected admission. The three earlier
+differences remain actionable even if 24 belongs to another task. Record
+the observed differences, the earliest proven cause and the outstanding
+wait separately. A later unobserved call still needs Replay.
+
+For a focused check after reading the full findings, use the recording,
+run key and attempt from the returned `findings.query`. Keep the blocking
+event separate from the two earlier assertions.
+
+```sh
+be-replay findings --recording-run-id "$RUN" --run-key "$KEY" --attempt "$ATTEMPT" \
+  --seq 9 --seq 11
+be-replay events --recording-run-id "$RUN" --seq 24
+```
 
 ## Diagnose the first failure
 
@@ -197,13 +262,24 @@ Retain `recording_id`, `session.attempt_id`, `failure`, and `action`. The
 expanded `failure` can give `seq`, an `expected` event summary, a `reason`, and
 a `target_observation_id`. `expected.kind` identifies the expected event.
 `expected.dependency_sequence` identifies the corresponding dependency
-admission when available.
+admission when available. Run `failure.queries.inputs` when present to
+check [generated inputs](generated-inputs.md#diagnose-the-first-divergence)
+with the ownership and corrections frozen for that attempt.
 For a missing request, `observation_role: pending_request` identifies a
 Target request that was waiting when the Source sequence timed out. Current
 engines select retained evidence from the expected protocol, host and port.
 Check the command and arguments to establish how that request relates to the
-Source timeline. Other concurrent arrivals are available in the Replay report.
+Source timeline. Compare the concurrent `request_context.arrivals` in
+expanded status or the assigned task. Check `comparison` for a failed
+candidate and use `byte_changes` only as leads. Both use zero-based native
+positions. Follow the [diagnosis checklist](api-implementer-diagnosis.md).
+For timer-dependent work, compare the expanded `planned_timer_wakes` and
+`optimistic_timer_wakes` against the blocked sequence and task stream.
 A failed `run --wait` with a Replay result prints JSON before exiting unsuccessfully.
+Use its top-level `failure` and `failure.queries` just as in `status`.
+When `failure.seq_role` is `first_finding`, the timeline finished. The seq
+locates the first retained repair. Check every assigned Case with findings.
+Do not infer that Target failed to issue a request at that position.
 For `setup_required`, the coordinator uses the reported error to resolve the
 recording, configuration, or launch inputs. For a failed Target image build,
 give the code integrator the attempt evidence. Read `status` after committing
@@ -245,14 +321,20 @@ or provide `--target-root /absolute/target`.
 - `events --recording-run-id ID --seq SEQ` reads the exact Source event.
   Repeat `--seq` to read multiple exact positions. Explicitly selected server
   push deliveries appear even without `--with-push-event`.
+  Use `--sequences-file FILE` in place of `--seq` to read a nonempty sequence
+  list from `sequences` or a receipt. Pages return unique positions in Source
+  order, 50 by default and up to 200 with `--limit`.
+- Use `events --event-type scheduler` for [job actions](scheduler.md) and
+  `events --event-type source_timer` for [timer transitions](target-timers.md#find-a-recorded-wait).
+  The type filter also applies to explicitly selected sequences.
 - `events --recording-run-id ID --from-seq SEQ --window-seconds 60` reads
   the surrounding Source window. Start before the expected event. Continue
   with `--after-seq` set to `next_after_sequence`, keeping the start, window,
   and push visibility options. Default pages hide server push delivery events.
   Add `--with-push-event` to show them. Client
   requests such as `PUBLISH` and `SUBSCRIBE` are always visible. This display
-  option applies to the event query. Use `--payload` only when protected
-  primary HTTP payloads are necessary.
+  option applies to the event query. Use `--payload` only for a specific
+  primary HTTP payload, scheduled job argument or result. Keep values private.
 - `dependency --recording-run-id ID SEQ` reads the protected semantic request
   and result for a dependency's **admission** sequence. The exact Source event
   may identify it in `dependency_sequence`.
@@ -264,7 +346,10 @@ or provide `--target-root /absolute/target`.
   bounds, until `request` is `null`.
 - `target --attempt UUID OBSERVATION_ID` reads an authenticated Target
   observation for the active recording using the exact attempt and observation
-  ID. Use `--report /absolute/report.json` to read a specific report file.
+  ID. For another run, append `--run-key KEY --recording-run-id ID` to
+  select the registered attempt without changing the active round.
+  `failure.queries` already includes the selectors. Pass them through unchanged.
+  Use `--report /absolute/report.json` to read a specific report file.
 
 Use the exact event link or relevant Source call path when confirming
 ownership. For diagnosis, implementers trace assigned events to the observed
@@ -479,19 +564,23 @@ Managed outbound HTTP checks the normalized host and port, method, path,
 query parameters and decoded body. Trace changing application values to
 [generated inputs](generated-inputs.md).
 
-A JSON comparison stops at the first blocking difference. Use the reported
-pointer to start diagnosis. Compare the remaining fields of the same payload
-during the repair, including any other uses of a generated value.
+A completed plain JSON response can expose multiple `response_body` rows
+and let later Cases run in the same attempt. These are failed assertions.
+Trace `pointer` and `change` to their producer. For `array_length` or
+`array_order`, compare membership and sorting before matching indices.
+Review sibling fields and other consumers of the same input together.
+A status mismatch, invalid payload, explicit contract or identity binding
+can still block at its own sequence. Inspect the blocker as well as earlier
+findings. Never infer a pass from reaching the end.
 
 For managed JSON responses, differences among a missing field, `null` and
 an empty string are deferred. An empty array in an object can also be
 deferred against a missing field or `null`, in either direction.
 The evidence retains the JSON Pointer and the two states, including
 `empty_array`. Preserve explicit field rules, array contents and order.
-An empty value paired with a meaningful value still blocks Replay. Ordinary
+A meaningful value paired with an empty value fails the body contract. Ordinary
 HTTP response headers and outgoing dependency request headers also defer to
-repair. The analyst action includes `response_repairs.evidence` and
-`http_header_repairs.evidence` when available. The files list sequences,
+repair. The [findings query](#read-failed-assertions) lists sequences,
 affected header names or JSON pointers and optional-value states.
 Identify the first sequence's API or job owner while
 Replay is running. Use the finalized evidence to group the remaining
@@ -584,6 +673,17 @@ Redirect output to a file when handling a large assignment. Lookahead uses
 one `api:/case/pattern` scope across methods. Each `api_cases` row retains
 the actual HTTP method and selected request.
 
+Keep the first `task TASK_ID` result for its guide and evidence. For large
+assignments, run each `task.next_cases` argument array with `be-replay`
+until absent. Subsequent pages contain the assignment identity and Case
+rows. Each page has at most 32 rows and 256 associated finding sequences.
+When a Case spans pages, join its `findings` by `request_seq` in
+`finding_offset` order. Check the total against `finding_count`. Count
+distinct requests across pages to match `task.api_case_count`. If the
+assignment or pending set changed, restart with the current task query.
+Read the individual differences separately via `task.guide.findings` and
+its `next` commands. Page reads leave the coordinator action unchanged.
+
 For an implementer dispatch, copy the one-worker receipt from the action.
 `task TASK_ID` supplies the reservation and current work.
 
@@ -657,7 +757,8 @@ deliveries and outstanding assignments carry forward. When present,
 `session.attempts` comes from a persisted counter. Older rounds without the
 counter omit the field.
 
-Use `task TASK_ID` to see the Case scopes and `sequences --assignment-id ID`
+Use `task TASK_ID` and its [Case pages](#implementer-handoffs) to see the
+scopes and `sequences --assignment-id ID`
 to expand them into the original Source sequence list. Use
 `sequences --case-pattern PATTERN --after-seq SEQUENCE` to inspect the first
 matching Case independently, or `--case-request-seq REQUEST` to query an

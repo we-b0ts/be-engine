@@ -66,6 +66,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 observation.observation_retained,
                 arbitration::candidate(self, observation.case.as_deref(), observation.epoch),
             );
+            if let Some(result) = &self.diagnostics {
+                pending.publish_comparisons(result);
+            }
             arbitration::reserve_pending_read(state, self, observation, &mut pending);
             observation.pending = Some(pending);
         }
@@ -153,6 +156,9 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
         state: &mut RuntimeState<P>,
         observation: &admission::RequestAdmission,
     ) -> Result<Matched, Rejected> {
+        // Each retry observes a new frontier. Early exits must not retain
+        // diagnostics from a previous selection.
+        self.diagnostics = None;
         if let Some(reason) = observation.cancel_reason(state) {
             return Err(Rejected {
                 reason: reason.into(),
@@ -183,9 +189,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .as_ref()
                 .and_then(|session| session.runtime.expected())
             && expected.kind == traffic_replay::EventKind::Request
-            && let Some(source) = usize::try_from(expected.dependency_sequence)
-                .ok()
-                .and_then(|index| native.core.exchanges.get(index))
+            && let Some(source) = native.core.session_exchange(expected.dependency_sequence)
             && source.protocol == self.protocol
             && source.native.endpoint == self.endpoint
             && source.native.observation_scope().is_some()
@@ -239,7 +243,14 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .core
                 .select_observed(context, clocks, validate, observe)
         };
-        self.diagnostics = diagnostics.into_inner();
+        let diagnostics = diagnostics.into_inner();
+        if !diagnostics.candidate_comparisons.is_empty() {
+            let result = Arc::new(diagnostics);
+            if let Some(pending) = &observation.pending {
+                pending.publish_comparisons(&result);
+            }
+            self.diagnostics = Some(result);
+        }
         let mut selected = selected?;
         // A mapped ID can change hash-set iteration order. Retry only a
         // rejected head, without creating aliases from the permutation.
@@ -250,8 +261,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                 .as_ref()
                 .and_then(|s| s.runtime.expected())
             && head.kind == traffic_replay::EventKind::Request
-            && let Ok(index) = usize::try_from(head.dependency_sequence)
-            && let Some(exchange) = native.core.exchanges.get(index)
+            && let Some(exchange) = native.core.session_exchange(head.dependency_sequence)
             && exchange.protocol == self.protocol
             && exchange.native.endpoint == self.endpoint
             && let Some(source) = exchange.native.request()
@@ -274,7 +284,7 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
                     .core
                     .select(context, clocks, |candidate, comparison| {
                         anyhow::ensure!(
-                            candidate.index == index,
+                            candidate.index == exchange.index,
                             "mapped order belongs to another request"
                         );
                         validate(candidate, comparison)
@@ -610,11 +620,21 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             let (witness, later_source_seq) = if timed_out && session_mismatch.is_none() {
                 missing_request_witness(self, &state.native, session, observation)
             } else {
-                (observation.observation_id, None)
+                (
+                    observation
+                        .observation_id
+                        .filter(|_| observation.observation_retained),
+                    None,
+                )
             };
-            let rejected = observation
-                .observation_id
-                .map(|id| (&*self, id, observation.observation_retained));
+            let rejected = observation.observation_id.map(|id| {
+                crate::replay::session::RejectedArrival::rejected(
+                    id,
+                    observation.observation_retained,
+                    self,
+                    session_mismatch.is_some(),
+                )
+            });
             session.fail_request(
                 &state.native,
                 rejected,
@@ -630,7 +650,10 @@ impl<P: ReplayProtocolSet> admission::request::DependencyRequestAdapter<RuntimeS
             observation.case.clone(),
             (observation.event_index, observation.observation_id),
             reason,
-            self.diagnostics.clone(),
+            self.diagnostics
+                .take()
+                .map(Arc::unwrap_or_clone)
+                .unwrap_or_default(),
         );
     }
 }
@@ -658,9 +681,9 @@ fn missing_request_witness(
         return (Some(id), Some(later_seq));
     }
     // Any waiter can expire first. Keep the timeout evidence on the missing resource.
-    let waiting = usize::try_from(head.dependency_sequence)
-        .ok()
-        .and_then(|index| native.core.exchanges.get(index))
+    let waiting = native
+        .core
+        .session_exchange(head.dependency_sequence)
         .and_then(|source| {
             session
                 .pending_requests

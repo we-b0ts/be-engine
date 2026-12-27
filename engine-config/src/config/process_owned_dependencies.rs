@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use hyper::http::{Method, Uri, uri::Authority};
 use serde::{Deserialize, Serialize};
 use traffic_protocol::evidence::FiniteProcessRequest;
-use traffic_protocol_redis::process_request::PublishSelector;
+use traffic_protocol_redis::process_request::{PublishSelector, ScriptRequest};
 
 use crate::protocols::recording::events::RecorderEvent;
 
@@ -34,7 +34,7 @@ pub struct RedisKeyPatternConfig {
 pub enum BackgroundDependencyRuleConfig {
     RedisScript {
         name: String,
-        selector: crate::policy::native::RedisScriptSelector,
+        selector: ScriptRequest<crate::policy::Resource>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         source_revision: String,
         source_evidence: String,
@@ -197,7 +197,7 @@ pub fn validate(rules: &[BackgroundDependencyRuleConfig]) -> Result<()> {
                 source_evidence,
                 ..
             } => {
-                crate::policy::native::validate_redis_script(selector)?;
+                crate::policy::native::validate_redis_script(&selector.declaration)?;
                 if !source_revision.is_empty() {
                     validate_source_revision(source_revision)?;
                 }

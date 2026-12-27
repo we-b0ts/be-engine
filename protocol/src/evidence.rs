@@ -6,8 +6,9 @@ use std::{
 
 use crate::observation::{NativeSummaries, NativeSummary, RecordingSummary, TrafficInteraction};
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use traffic_model::recording::ProtocolRef;
+use traffic_model::{attribution::DependencyOwner, recording::ProtocolRef};
 pub mod index;
 mod payload;
 #[cfg(test)]
@@ -57,6 +58,14 @@ pub trait SessionScopeFacts: Send + Sync {
     fn finish(self: Box<Self>) -> Result<Vec<crate::connection::SessionDecision>>;
 }
 
+/// Native proof available from a bounded prefix of each connection. The
+/// provider selects its own window and validates the complete wire sequence.
+pub struct SessionSetup {
+    pub proof: crate::connection::DriverPrelude,
+    pub prefix_records: usize,
+    pub facts: Box<dyn SessionScopeFacts>,
+}
+
 /// Sealed admissions selected for transaction reproof on their native connections.
 #[derive(Default)]
 pub struct TransactionReproofAnchors {
@@ -72,6 +81,9 @@ pub struct TransactionReproofAnchors {
 pub trait EvidenceAdapter: Send + Sync {
     fn schema(&self) -> &'static str;
     fn session_scope_facts(&self) -> Option<Box<dyn SessionScopeFacts>> {
+        None
+    }
+    fn session_setup(&self) -> Option<SessionSetup> {
         None
     }
     /// Reprove selected transactions from sealed native connection evidence.
@@ -97,6 +109,12 @@ pub trait EvidenceAdapter: Send + Sync {
     fn capture_complete(&self, _event: &Value) -> bool {
         true
     }
+    /// Case lookup groups that establish connection or subscription state
+    /// before the Case opens. Ordinary records can remain deferred.
+    fn startup_indexes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn lookup_projection(&self, event: &Value) -> Result<index::IndexProjection> {
         self.index_projection(event)
     }
@@ -166,6 +184,11 @@ pub trait EvidenceAdapter: Send + Sync {
     fn supports_interaction_inventory(&self) -> bool {
         true
     }
+    fn case_target(&self, event: &Value) -> Result<Option<crate::observation::CaseTarget>> {
+        Ok(self
+            .interaction(event)
+            .and_then(crate::observation::CaseTarget::from_interaction))
+    }
     fn interaction(&self, _event: &Value) -> Option<TrafficInteraction> {
         None
     }
@@ -205,10 +228,42 @@ struct Registration {
     adapter: Arc<dyn EvidenceAdapter>,
 }
 
+/// An installed adapter owns one protocol. Historical readers can cover
+/// several protocols but never acquire an active identity.
+struct IndexBinding<'a> {
+    owner: Option<&'a str>,
+    adapter: &'a dyn EvidenceAdapter,
+}
+
+/// Connect failures are replayable only with explicit Case ownership.
+/// Other events delegate completeness and support to their native provider.
+pub fn supports_recorded_dependency(
+    event: &Value,
+    owner: &DependencyOwner,
+    registry: &EvidenceRegistry,
+) -> bool {
+    if event["event_type"] == "dependency_connect_failure" {
+        return matches!(owner, DependencyOwner::Case { .. })
+            && event["replay_safe"] != false
+            && event["capture_complete"] != false
+            && event["_capture_complete"] != false;
+    }
+    registry.supports_replay(event)
+}
+
+/// Stable identity of the installed projections and their execution roles.
+/// A historical adapter never establishes a replay obligation's support.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRevisions {
+    pub active: BTreeMap<String, String>,
+    pub historical: BTreeMap<String, String>,
+}
+
 /// Frozen with the connection providers. Unknown events retain an unsupported
 /// obligation, including when no parser is installed for their native payload.
 #[derive(Clone, Default)]
 pub struct EvidenceRegistry {
+    revisions: Arc<EvidenceRevisions>,
     registrations: Vec<Registration>,
     index_fallbacks: Vec<Registration>,
     events: BTreeMap<&'static str, usize>,
@@ -217,15 +272,28 @@ pub struct EvidenceRegistry {
 
 impl std::fmt::Debug for EvidenceRegistry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_map().entries(self.revisions()).finish()
+        self.revisions().fmt(formatter)
     }
 }
 
 impl EvidenceRegistry {
+    pub fn startup_indexes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.registrations
+            .iter()
+            .flat_map(|entry| entry.adapter.startup_indexes().iter().copied())
+    }
+
     pub fn session_scope_facts(&self) -> BTreeMap<String, Box<dyn SessionScopeFacts>> {
         self.registrations
             .iter()
             .filter_map(|entry| Some((entry.name.clone(), entry.adapter.session_scope_facts()?)))
+            .collect()
+    }
+
+    pub fn session_setups(&self) -> BTreeMap<&str, SessionSetup> {
+        self.registrations
+            .iter()
+            .filter_map(|entry| Some((entry.name.as_str(), entry.adapter.session_setup()?)))
             .collect()
     }
 
@@ -284,6 +352,9 @@ impl EvidenceRegistry {
                 "index fallback event type is empty or already registered"
             );
         }
+        Arc::make_mut(&mut self.revisions)
+            .historical
+            .insert(name.to_owned(), adapter.schema().to_owned());
         self.index_fallbacks.push(Registration {
             name: name.into(),
             adapter,
@@ -291,17 +362,26 @@ impl EvidenceRegistry {
         Ok(())
     }
 
-    fn index_adapter(&self, event: &Value) -> Option<&dyn EvidenceAdapter> {
+    fn index_binding(&self, event: &Value) -> Option<IndexBinding<'_>> {
         let kind = event["event_type"].as_str()?;
-        self.events
-            .get(kind)
-            .map(|index| &self.registrations[*index])
-            .or_else(|| {
-                self.index_fallbacks
-                    .iter()
-                    .find(|entry| entry.adapter.event_types().contains(&kind))
+        if let Some(index) = self.events.get(kind) {
+            let entry = &self.registrations[*index];
+            return Some(IndexBinding {
+                owner: Some(&entry.name),
+                adapter: entry.adapter.as_ref(),
+            });
+        }
+        self.index_fallbacks
+            .iter()
+            .find(|entry| entry.adapter.event_types().contains(&kind))
+            .map(|entry| IndexBinding {
+                owner: None,
+                adapter: entry.adapter.as_ref(),
             })
-            .map(|entry| entry.adapter.as_ref())
+    }
+
+    fn index_adapter(&self, event: &Value) -> Option<&dyn EvidenceAdapter> {
+        self.index_binding(event).map(|binding| binding.adapter)
     }
 
     pub fn capture_complete(&self, event: &Value) -> bool {
@@ -471,6 +551,13 @@ impl EvidenceRegistry {
             })
     }
 
+    pub(crate) fn has_owner(&self, name: &str) -> bool {
+        self.registrations
+            .iter()
+            .chain(&self.index_fallbacks)
+            .any(|entry| entry.name == name)
+    }
+
     pub fn register(&mut self, name: &str, adapter: Arc<dyn EvidenceAdapter>) -> Result<()> {
         ensure!(!name.is_empty(), "evidence adapter name is empty");
         ensure!(
@@ -515,6 +602,9 @@ impl EvidenceRegistry {
                 "native summary type is empty or already registered"
             );
         }
+        Arc::make_mut(&mut self.revisions)
+            .active
+            .insert(name.to_owned(), adapter.schema().to_owned());
         self.registrations.push(Registration {
             name: name.into(),
             adapter,
@@ -530,10 +620,10 @@ impl EvidenceRegistry {
         name: &str,
         adapter: Option<Arc<dyn EvidenceAdapter>>,
     ) -> Result<()> {
-        let mut replacement = Self {
-            index_fallbacks: self.index_fallbacks.clone(),
-            ..Self::default()
-        };
+        let mut replacement = Self::default();
+        for entry in &self.index_fallbacks {
+            replacement.register_index_fallback(&entry.name, entry.adapter.clone())?;
+        }
         for entry in &self.registrations {
             if entry.name != old_name {
                 replacement.register(&entry.name, entry.adapter.clone())?;
@@ -568,13 +658,27 @@ impl EvidenceRegistry {
         Some(&self.registrations[*index].name)
     }
 
-    /// Part of off-path inventory cache identity, independent of payload bytes.
-    pub fn revisions(&self) -> BTreeMap<&str, &str> {
-        self.registrations
-            .iter()
-            .chain(&self.index_fallbacks)
-            .map(|entry| (entry.name.as_str(), entry.adapter.schema()))
-            .collect()
+    /// Compare cache identity without allocating a map per Case or event.
+    pub fn revisions(&self) -> &EvidenceRevisions {
+        &self.revisions
+    }
+
+    /// Diagnostic projections may also read known historical event types.
+    /// As with evidence indexes, any active owner takes precedence.
+    pub fn case_target(&self, event: &Value) -> Result<Option<crate::observation::CaseTarget>> {
+        let Some(binding) = self.index_binding(event) else {
+            return Ok(None);
+        };
+        let Some(target) = binding.adapter.case_target(event)? else {
+            return Ok(None);
+        };
+        if let Some(owner) = binding.owner {
+            ensure!(
+                target.protocol == owner,
+                "Case target protocol differs from registered evidence owner {owner}"
+            );
+        }
+        Ok(Some(target))
     }
 
     pub fn interaction(&self, event: &Value) -> Option<TrafficInteraction> {
@@ -681,11 +785,7 @@ mod tests {
                 }),
             )
             .unwrap();
-        let before = registry
-            .revisions()
-            .into_iter()
-            .map(|(name, schema)| (name.to_owned(), schema.to_owned()))
-            .collect::<BTreeMap<_, _>>();
+        let before = registry.revisions().clone();
         assert!(
             registry
                 .register(
@@ -707,12 +807,8 @@ mod tests {
                 )
                 .is_err()
         );
-        let after = registry
-            .revisions()
-            .into_iter()
-            .map(|(name, schema)| (name.to_owned(), schema.to_owned()))
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(before, after);
+        let after = registry.revisions();
+        assert_eq!(&before, after);
         assert!(
             !registry.supports_replay(&json!({"event_type":"new_call","native_complete":true}))
         );

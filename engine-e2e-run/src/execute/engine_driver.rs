@@ -157,15 +157,20 @@ impl ExecutionDriver for ApplicationDriver<'_> {
             let config = self.config;
             let layout = self.layout;
             let state = &mut *self.state;
-            let case_runtime = CaseExecutionRuntime {
-                request_rules: Arc::new(crate::request_rules::RequestRuleRuntime::load(
+            let response_assertions = config
+                .runner_owned_response_assertions
+                .then(|| ResponseAssertionRuntime::load(&config.replay_policy))
+                .transpose()?;
+            let request_rules = match &response_assertions {
+                Some(assertions) => assertions.request_rules(&layout.target_root)?,
+                None => crate::request_rules::RequestRuleRuntime::load(
                     &layout.target_root,
                     &config.replay_policy,
-                )?),
-                response_assertions: config
-                    .runner_owned_response_assertions
-                    .then(|| ResponseAssertionRuntime::load(&config.replay_policy))
-                    .transpose()?,
+                )?,
+            };
+            let case_runtime = CaseExecutionRuntime {
+                request_rules: Arc::new(request_rules),
+                response_assertions,
             };
 
             super::super::case_sequence::execute(config, layout, state, &case_runtime).await?;
